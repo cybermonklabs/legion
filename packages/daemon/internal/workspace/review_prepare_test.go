@@ -11,6 +11,15 @@ import (
 	"time"
 )
 
+func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
+	store, err := openReviewPreparation(ctx, run, dir, base, head)
+	if err != nil {
+		return err
+	}
+	defer store.close()
+	_, err = store.prepare(ctx, base, head, origin, true)
+	return err
+}
 func reviewStoredObjectCount(t *testing.T, h reviewHistoryFixture) int {
 	t.Helper()
 	total := 0
@@ -351,6 +360,98 @@ func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testin
 			}
 		})
 	}
+}
+
+func TestReviewLaunchFetchesOnlyItsRecordedSnapshotsBeforeTheReaderRepairsHistory(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 20, 1)
+	const reviewRef = "refs/heads/review-snapshots"
+	common := addReviewOriginCommit(t, h, reviewRef, h.base, "fork", 30)
+	baseParent := addReviewOriginCommit(t, h, "refs/heads/main", common, "base-parent", 31)
+	base := addReviewOriginCommit(t, h, "refs/heads/main", baseParent, "new-base", 32)
+	middle := addReviewOriginCommit(t, h, reviewRef, common, "middle", 33)
+	head := addReviewOriginCommit(t, h, reviewRef, middle, "new-head", 34)
+	if err := PrepareReviewSnapshots(t.Context(), h.run, h.ws.Dir, baseParent, middle, h.originRead()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{baseParent, middle} {
+		h.fixture.Run(h.ws.Clone, h.git, "cat-file", "-e", id)
+	}
+	launch := &reviewCommandLog{Runner: h.run}
+	if err := PrepareReviewSnapshots(t.Context(), launch, h.ws.Dir, base, head, h.originRead()); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range launch.argv {
+		if slices.Contains(args, "rev-list") && !slices.Contains(args, "--no-walk") ||
+			slices.Contains(args, "fetch") && !slices.Contains(args, "--depth=1") {
+			t.Fatalf("launch entered history: %v", args)
+		}
+	}
+	for _, row := range []struct{ id, name string }{{base, "new-base"}, {head, "new-head"}} {
+		if got := h.fixture.Run(h.ws.Clone, h.git, "show", row.id+":probe/"+row.name+".txt"); got != row.name {
+			t.Fatalf("file at %s = %q, want %s", row.id, got, row.name)
+		}
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", common); err == nil {
+		t.Fatalf("launch fetched the deeper common ancestor %s", common)
+	}
+
+	read := &reviewCommandLog{Runner: h.run}
+	listings := &reviewRangeListings{Runner: read}
+	store, err := openReviewObjectStore(t.Context(), listings, h.ws.Dir, reviewSHA1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	diff, err := store.pullDiff(t.Context(), base, head, "", h.originRead())
+	if err != nil || diff.From != common || !strings.Contains(string(diff.Patch), "+new-head") {
+		t.Fatalf("diff after reader repair: %+v, %v, want the change from %s", diff, err, common)
+	}
+	repaired := false
+	for _, args := range read.argv {
+		if slices.Contains(args, "fetch") {
+			repaired = repaired || slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "--depth=") })
+		}
+		if slices.Contains(args, "--ancestry-path") {
+			t.Errorf("the reader ran a speculative listing after the launcher fetched shallow tips: %v", args)
+		}
+	}
+	if !repaired {
+		t.Fatal("the reader did not fetch the missing review history")
+	}
+	if len(listings.commits) != 1 {
+		t.Fatalf("reader listed %d ranges, want exactly one after the shallow repair", len(listings.commits))
+	}
+	want := strings.Fields(h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-list", head, "^"+common))
+	if len(want) != 2 {
+		t.Fatalf("Git listed %v, want the two commits added to the reviewer side", want)
+	}
+	got := listings.commits[0]
+	if !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+		t.Errorf("reader listed %v, want Git's exact %d review commits %v", got, len(want), want)
+	}
+	for _, id := range want {
+		if _, ok := store.commits[id]; !ok {
+			t.Errorf("the read did not verify commit %s, which Git listed in the review range", id)
+		}
+	}
+}
+
+type reviewRangeListings struct {
+	Runner
+	commits [][]string
+}
+
+func (r *reviewRangeListings) Run(ctx context.Context, command Command) (Result, error) {
+	result, err := r.Runner.Run(ctx, command)
+	if slices.Contains(command.Argv, "--boundary") && !slices.Contains(command.Argv, "--ancestry-path") {
+		entries := strings.Fields(string(result.stdoutBytes))
+		commits := slices.DeleteFunc(entries, func(id string) bool {
+			return strings.HasPrefix(id, "-") || strings.HasPrefix(id, "?")
+		})
+		r.commits = append(r.commits, commits)
+	}
+	return result, err
 }
 
 type reviewSlowSnapshot struct {

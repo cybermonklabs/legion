@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -154,6 +155,42 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}, nil, nil
 }
 
+var errStaleFixFinding = errors.New("the recorded session no longer holds the active CI fix for this finding")
+
+// checkFixFinding refuses the finding of a failed CI run (taskFixFindingIntentPrefix) with errStaleFixFinding
+// once target no longer holds the fix that it is about, and passes every other message.
+func (m *messageRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
+	key := m.intent.DedupeID
+	finding, isFinding := strings.CutPrefix(key, taskFixFindingIntentPrefix)
+	if !isFinding {
+		return nil
+	}
+	fields := strings.Split(finding, ":")
+	session := m.intent.Addressee
+	if len(fields) != 4 || m.message.IssueKey == nil || session == "" || target.redirect != nil ||
+		(target.SessionID != nil && *target.SessionID != session) {
+		return errStaleFixFinding
+	}
+	var assigned bool
+	err := pgx.BeginTxFunc(ctx, m.s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *m.message.IssueKey)
+		if err != nil || !workflow.Open {
+			return err
+		}
+		for _, fix := range workflow.ActiveCIFixTargets(fields[0], fields[1]) {
+			if fix.LatestLaunch().Session == session && taskFixFindingIntentKey(fields[0], fields[1], fix) == key {
+				assigned = true
+				break
+			}
+		}
+		return nil
+	})
+	if err == nil && !assigned {
+		return errStaleFixFinding
+	}
+	return err
+}
+
 func (m *messageRelay) undoStopped(ctx context.Context) error {
 	return m.s.unpinStoppedMessageIntent(ctx, m.intent, m.read.SessionID, m.pending)
 }
@@ -176,14 +213,21 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome, state re
 		}
 		if held {
 			m.pending = renewed
-			now, err := m.s.relayNow(ctx)
-			if err != nil {
+			switch err := m.checkFixFinding(ctx, ResolvedMention{SessionID: &renewed.resolved.attemptSessionID}); {
+			case errors.Is(err, errStaleFixFinding):
+				outcome = sendOutcome{failure: err.Error()}
+			case err != nil:
 				return relayAnswer{}, err
-			}
-			if now.Before(state.deadline(m.intent, m.createdAt(), now)) {
-				outcome, answer.cutoff = m.s.queueForUnknownSession(
-					ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
-				answer.secondarySend = true
+			default:
+				now, err := m.s.relayNow(ctx)
+				if err != nil {
+					return relayAnswer{}, err
+				}
+				if now.Before(state.deadline(m.intent, m.createdAt(), now)) {
+					outcome, answer.cutoff = m.s.queueForUnknownSession(
+						ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+					answer.secondarySend = true
+				}
 			}
 		}
 		answer.handOn = held

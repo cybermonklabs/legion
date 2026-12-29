@@ -309,6 +309,39 @@ func (v *Verifier) Recheck(ctx context.Context, r *http.Request, verified Verifi
 	return caller, v.began.Add(fresh.deadline), nil
 }
 
+// RecheckCurrent asks the broker about the token of an already authenticated request. It
+// checks the bound key without spending the same proof again or reading a cached answer.
+func (v *Verifier) RecheckCurrent(ctx context.Context, r *http.Request, keyThumbprint string) (Caller, error) {
+	token, ok := Presented(r)
+	if !ok {
+		return Caller{}, ErrNotPresented
+	}
+	if keyThumbprint == "" {
+		return Caller{}, ErrKeyMismatch
+	}
+	answer, sent, err := v.introspect(ctx, token)
+	if err != nil {
+		return Caller{}, err
+	}
+	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesDeploys)
+	if err != nil {
+		return Caller{}, err
+	}
+	if answer.Thumbprint != keyThumbprint {
+		return Caller{}, ErrKeyMismatch
+	}
+	validFor, err := ValidFor(answer)
+	if err != nil {
+		return Caller{}, err
+	}
+	kept := timedAnswer{answer: answer, deadline: sent + validFor}
+	if err := kept.check(v.elapsed()); err != nil {
+		return Caller{}, err
+	}
+	caller.KeyThumbprint = answer.Thumbprint
+	return caller, nil
+}
+
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	_, kept, caller, err := v.live(ctx, r, false)
 	if err != nil {

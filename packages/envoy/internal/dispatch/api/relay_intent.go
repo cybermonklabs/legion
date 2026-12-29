@@ -125,6 +125,21 @@ func (s *server) tryIntent(
 		return model.IntentOutcome{}, err
 	}
 	prepared, outcome := s.prepareDeliveryAudience(ctx, send)
+	if message, ok := attempt.(*messageRelay); ok && outcome.failure == "" {
+		err := message.checkFixFinding(ctx, prepared.target)
+		if errors.Is(err, errStaleFixFinding) {
+			return settle(relaySettle{
+				claim: message.pending.attemptClaim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+				failure: new(err.Error()), updateAttempt: true,
+			})
+		}
+		if err != nil {
+			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+				return model.IntentOutcome{}, undoErr
+			}
+			return model.IntentOutcome{}, err
+		}
+	}
 	now, err := s.relayNow(ctx)
 	if err != nil {
 		if undoErr := attempt.undoStopped(ctx); undoErr != nil {

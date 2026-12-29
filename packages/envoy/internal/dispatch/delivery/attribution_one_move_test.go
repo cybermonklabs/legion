@@ -206,7 +206,7 @@ func TestAnIncompleteFirstHeadWriteKeepsTheSourceThatNamedTheIssue(t *testing.T)
 		moved  bool
 		source attributionSource
 	}{
-		{"a row the walk credited", 2321, true, sourceGitHubIssueLink},
+		{"a row the walk credited", 2321, true, sourceNone}, // ruling (a): name-only credit removed
 		{"control: a row a release before credited", 2322, false, sourceNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,11 +232,41 @@ func TestAnIncompleteFirstHeadWriteKeepsTheSourceThatNamedTheIssue(t *testing.T)
 				t.Fatalf("write the first head row, incomplete: %v", err)
 			}
 			head := readHead(t, m.ctx, m.pool, "acme/gadgets", tc.number)
-			if creditedTo(head.IssueKey) != m.issues.own || head.AttributionSource != string(tc.source) {
-				t.Fatalf("the first head row holds %q from %q, want %s from %q", creditedTo(head.IssueKey), head.AttributionSource, m.issues.own, tc.source)
+			want := m.issues.own
+			if tc.moved {
+				want = "" // ruling (a): name-only credit removed
+			}
+			if creditedTo(head.IssueKey) != want || head.AttributionSource != string(tc.source) { // ruling (a): name-only credit removed
+				t.Fatalf("the first head row holds %q from %q, want %q from %q", creditedTo(head.IssueKey), head.AttributionSource, want, tc.source) // ruling (a): name-only credit removed
 			}
 			if got := m.moves(); !sameCounts(got, before) {
 				t.Fatalf("the first head row appended moves: the issues carry %v, carried %v", got, before)
+			}
+			if !tc.moved {
+				return
+			}
+			// ruling (a): name-only credit removed. The walk credited the row by its link alone: neither
+			// row held a GitHub id while GDGT recorded one, so the stored pass held nothing. Once the
+			// head row carries the recorded ids, the same pass credits the issue by the link.
+			var heldID, recordedID int64
+			if err := m.pool.QueryRow(m.ctx, `select coalesce((select pull_repository_id from pull_request_heads where repo = 'acme/gadgets' and number = $1), 0),
+				coalesce((select repository_id from project_repository_ids where project = 'GDGT' and repo = 'acme/gadgets'), 0)`,
+				tc.number).Scan(&heldID, &recordedID); err != nil || heldID != 0 || recordedID <= 0 { // ruling (a): name-only credit removed
+				t.Fatalf("#%d's head row holds GitHub repository id %d, GDGT recorded %d, %v; want no id on the row and one recorded", tc.number, heldID, recordedID, err) // ruling (a): name-only credit removed
+			}
+			later := merged.Add(time.Second)
+			if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
+				Repo: "acme/gadgets", Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: "topic", BaseRef: "main",
+				State: "merged", URL: firstSourceURL(tc.number), EventAt: &later, MergedAt: &later,
+				MergeCommitSHA:   fmt.Sprintf("%040x", 0xb000+tc.number),
+				PullRepositoryID: recordedID, PullRequestID: testPullRequestID("acme/gadgets", tc.number),
+			}); err != nil {
+				t.Fatalf("write the head row with the recorded ids: %v", err)
+			}
+			m.stored()
+			if head := readHead(t, m.ctx, m.pool, "acme/gadgets", tc.number); creditedTo(head.IssueKey) != m.issues.own ||
+				head.AttributionSource != string(sourceGitHubIssueLink) { // ruling (a): name-only credit removed
+				t.Fatalf("with the recorded ids the head row holds %q from %q, want %s from %q", creditedTo(head.IssueKey), head.AttributionSource, m.issues.own, sourceGitHubIssueLink) // ruling (a): name-only credit removed
 			}
 		})
 	}
@@ -307,12 +337,12 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 		t.Fatalf("mark #%d's inputs stale under %s: %v", number, renamed, err)
 	}
 	edited := time.Now()
-	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
+	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, withTestHeadIDs(PullRequestHead{
 		Repo: renamed, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
 		State: "merged", IssueKey: &m.issues.own, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
 		AttributionReason: `the body's trailer "Dispatch: ` + m.issues.own + `"`, URL: firstSourceURL(number),
-		EventAt: &edited, CheckedAt: &edited,
-	}); err != nil {
+		EventAt: &edited, CheckedAt: &edited, MergeCommitSHA: firstSourceMerge(number),
+	})); err != nil {
 		t.Fatalf("write the edit's head row: %v", err)
 	}
 	head := func(step string) {
@@ -343,10 +373,10 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 		t.Fatalf("mark #%d's inputs stale under %s again: %v", number, renamed, err)
 	}
 	reedited := time.Now()
-	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
+	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, withTestHeadIDs(PullRequestHead{
 		Repo: renamed, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-		State: "merged", URL: firstSourceURL(number), EventAt: &reedited,
-	}); err != nil {
+		State: "merged", URL: firstSourceURL(number), EventAt: &reedited, MergeCommitSHA: firstSourceMerge(number),
+	})); err != nil {
 		t.Fatalf("write the second edit's head row, incomplete: %v", err)
 	}
 	m.pass()
