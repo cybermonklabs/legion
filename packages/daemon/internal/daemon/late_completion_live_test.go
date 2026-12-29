@@ -550,7 +550,11 @@ func (r *lateCompletionLive) finishedImplementerRepeats() {
 	if after := r.issue(r.key); after.Phase != phase.Testing {
 		t.Fatalf("%s is in %s after the finished implementer's repeat, want testing: a completion of a phase the issue left moves nothing", r.key, after.Phase)
 	}
-	r.sameReport("the implementer's", r.retained, r.implementReceipt)
+	if r.twoTreeInputs != nil {
+		r.oneRecord("implement", r.implementRecord)
+	} else {
+		r.sameReport("the implementer's", r.retained, r.implementReceipt)
+	}
 	r.note("read back: %s is still in %s", r.key, phase.Testing)
 	r.implementerRepeat = lateAnswer{result: result, lines: lines}
 }
@@ -600,7 +604,11 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 		r.note("daemon: %s", answeredLine(line))
 	}
 	r.note("read back: requests the daemon answered for the tester's claim in that turn: %d", len(lines))
-	r.sameReport("the tester's", r.testerRetained, r.testReceipt)
+	if r.twoTreeInputs != nil {
+		r.oneRecord("test", r.testRecord)
+	} else {
+		r.sameReport("the tester's", r.testerRetained, r.testReceipt)
+	}
 	if after := r.issue(r.key); after.Phase != phase.Reviewing {
 		t.Fatalf("%s is in %s after the finished tester's repeat, want reviewing: a report its launch already wrote moves nothing", r.key, after.Phase)
 	}
@@ -625,6 +633,12 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	}
 	if len(wrong) > 0 {
 		t.Fatal(strings.Join(wrong, "; "))
+	}
+	if r.twoTreeInputs != nil {
+		r.note("the finished implementer's repeat: %v at its head %s, not the tester's commit %s its workspace stands on, in one request, record %s unchanged",
+			r.implementerRepeat.lines[0].Attrs["code"], r.head, r.testerCommit, r.implementRecord.ID)
+		r.note("the finished tester's repeat: refused, record %s unchanged", r.testRecord.ID)
+		return
 	}
 	r.note("the tester's completion through the route the legacy claims use: 409 HANDOFF_NO_RUN at its head %s, no report written", r.head)
 	r.note("the finished implementer's repeat: %v at its head %s, not the tester's commit %s its workspace stands on, in one request, no report written beside receipt %s",
@@ -666,6 +680,14 @@ func (r *lateCompletionLive) recorded(session, word string, line loggedRecord) h
 	r.note("read back %s's %s record, written by the daemon for session %s: version %d (id %s), its body the report the completion carried",
 		r.key, word, session, written.Version, written.ID)
 	return written
+}
+
+func (r *lateCompletionLive) oneRecord(word string, want handoffRecord) {
+	r.t.Helper()
+	if got := r.dispatch.latest(r.key, word); got.ID != want.ID || got.Version != want.Version {
+		r.t.Fatalf("the newest %s record of %s is %s version %d, want %s version %d: a refused completion writes no record",
+			word, r.key, got.ID, got.Version, want.ID, want.Version)
+	}
 }
 
 func recordHeadOf(body string) string {
