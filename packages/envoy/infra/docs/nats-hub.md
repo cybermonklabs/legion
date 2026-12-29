@@ -157,7 +157,7 @@ It refuses:
   argument, which a space would split, and the listener trims what it reads, so a value that is
   whitespace alone is no value at all there;
 - a `sessionUser` whose `nkey` is empty;
-- a missing provider (see Providers).
+- a missing provider.
 
 ## The hub's users
 
@@ -165,7 +165,7 @@ It refuses:
 `users` is `name`, `nkey` and exactly one of:
 
 - `machineId`: the user of one host, whose listener and sessions all connect as it, granted
-  `HostPermissions(machineId)` (see Permission sets). Give it the
+  `HostPermissions(machineId)`. Give it the
   listener's own `machineId`: the set names that machine's durable consumer and queue group. The set
   holds no stream's create or update, so that listener (`ENVOY_LISTENER_ROLE=host`) creates and
   raises no stream or bucket: a listener of a user of its own (`listener` or `listenerMachineId`)
@@ -190,8 +190,7 @@ It refuses:
   user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
   (`gcp:Dispatch`'s inputs).
-- `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
-  Permission sets). Its seed belongs only to that daemon. The set
+- `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()`. Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
   consumer its earlier releases made,
   `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`: the server
@@ -204,7 +203,7 @@ It refuses:
 
   The set holds nothing of the task bucket `legion_tasks`.
 - `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
-  `ClickHousePermissions()` (see Permission sets): the info, pull
+  `ClickHousePermissions()`: the info, pull
   and acknowledgements of ClickHouse's durables, `clickhouse-notifications` on
   `ENVOY_NOTIFICATIONS` and `clickhouse-ci` on `ENVOY_CI_EVENTS`, and every reply inbox,
   `_INBOX.>`, the same grant the auth service answers the reader's broker-minted credential with.
@@ -291,7 +290,7 @@ The topology service keeps its declared store's provisioning calls
 (Permission sets).
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
-store it wrote (see NATS seeds): a host's listener reads it from there
+store it wrote: a host's listener reads it from there
 into its `seed` with the hub's `natsUrl` as its `natsUrls`, and a Legion daemon reads its own. In the authorization `core`
 renders (see NATS authorization), each of `users` is a keyed
 user with `HasSeed` set. The listener's user follows them, named `<h>`, with `listener.nkey` and
@@ -344,7 +343,7 @@ way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dis
 Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
 `dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
-a new secret, empty (see Making a seed); `envoy-infra seed generate`
+a new secret, empty; `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);
 the entry's `nkey` becomes the key it printed; and the client is pointed at the new secret and
 restarted. A change to the hub's users rewrites its user data, which replaces the VM, and from the
@@ -415,8 +414,55 @@ broker's `BROKER_NATS_SERVICES` entry
 `listener/<machine id>/*=system:serviceaccount:<namespace>:<n>-listener` as
 `listener/<machine id>`, with the listener grant of that machine id (the same file,
 `TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout`, against a stand-in auth service).
-The session listener says what that mode needs: the entry,
-the audience, the broker's issuer, the image and the order of the switch.
+The listener is declared once, as `listener`
+or as `tailnet.listener`; `<l>`
+stands for the path it is declared at.
+The auth service admits the listener as
+`listener/<l.machineId>`, with the listener's grant for that machine id, only where four things
+hold:
+
+- the broker's `BROKER_NATS_SERVICES` lists the listener's account as a listener of that machine
+  id, with `*`: `listener/<l.machineId>/*=system:serviceaccount:<namespace>:<n>-listener`. With
+  `-` in place of `*` the auth service refuses the connection, since it cannot hold a listener's
+  grant to projects. The grant it answers is the whole listener grant, held to no project, as the
+  seeded listener's user is;
+- `<l>.natsAudience` is the broker's `BROKER_NATS_K8S_AUDIENCE`. The component cannot read the
+  broker's setting. It refuses an audience holding whitespace or a control character anywhere, as
+  it refuses one in `<l>.oidcAudience`: the broker trims its own audience, so one with leading or
+  trailing whitespace would never verify. It refuses one equal to `<l>.oidcAudience`, since the
+  listener receives its callers' tokens for that audience and the auth service admits a token by
+  its account alone, and one equal to `<l>.oidcIssuer`, since on GKE the cluster's API server takes
+  its issuer's URL as an audience, so the NATS token would be spendable there and a token minted
+  for the API server would be a bearer the auth service admits. The component does not compare
+  `<l>.natsAudience` with the hub cluster's own issuer, which is not an input, unless
+  `<l>.oidcIssuer` is that issuer, and a `tailnet.listener` with no `clientNamespaces` takes no
+  `<l>.oidcIssuer`: do not give the cluster's own issuer as `<l>.natsAudience` either, since on GKE
+  its API server takes that URL as an audience too;
+- the broker's `BROKER_K8S_OIDC_ISSUER` is the issuer of the cluster the hub runs in, which GKE
+  gives as `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster name>`.
+  The auth service picks the verifier of a token by the token's own `iss`, and its one Kubernetes
+  issuer is that setting, so it refuses a token of any other cluster. The component cannot read
+  this setting either. On a broker of another issuer the update below leaves the listener off
+  NATS until it is rolled back: the auth service refuses the new pod's token, and the same update
+  has taken the seeded listener's key out of `auth_users`, so the old pod's seed no longer admits
+  it either;
+- `<l>.image` is `legion-envoy-v32.9.0` or later, the first release whose listener reads
+  `NATS_SERVICE_TOKEN_FILE`. An older listener ignores the variable and connects with no
+  credential, which a hub with a `sessionUser` admits as that user, with a session's grant, and
+  whose connection the auth service refuses on a hub without one. The component cannot refuse an
+  older image, for the reason above.
+
+Move a running listener to `<l>.natsAudience` in this order. First add its entry to the broker's
+`BROKER_NATS_SERVICES` and let the broker roll out with it, so the entry is live before any
+listener presents a token. Then, in one update, set `<l>.natsAudience` and unset `<l>.nkey`,
+`<l>.seedSecretName` and `<l>.seedSecretKey`. That update rolls the listener pod onto the token,
+and, since `auth_users` loses the listener's key, it changes the hub pods' callout annotation and
+restarts them one at a time as well. With `privateProjects` a
+listener with `<l>.natsAudience` is taken only where it requires a credential on `/v1`, the hub's
+own `listener` or a `tailnet.listener` with `clientNamespaces`; a `tailnet.listener` with no
+`clientNamespaces` is refused, naming `tailnet.listener`, since its `/v1` would answer every
+project's sessions and messages, a private project's among them, to every caller the tailnet hosts
+forward.
 
 The provisioning Job that runs `envoy-infra topology apply` is admitted the same way, by its
 service identity: the broker's entry `topology/-/*=system:serviceaccount:<namespace>:<name>`
@@ -755,8 +801,7 @@ an address left out of both is answered 421 from the moment the new VM boots.
 The listener connects as the listener's user (see [The hub's users](#the-hubs-users)) with the
 seed `listener.seedSecret` holds. The hub's service account gets
 `roles/secretmanager.secretAccessor` on that secret and nothing more; the consumer declares the
-secret and writes the seed with `envoy-infra seed generate`, whose printed key is `listener.nkey`
-(see Making a seed). The seed reaches the listener's environment as
+secret and writes the seed with `envoy-infra seed generate`, whose printed key is `listener.nkey`. The seed reaches the listener's environment as
 `NATS_NKEY_SEED` through `docker run --env-file`, which Docker reads as root, since the listener's
 image runs as an unprivileged user.
 
@@ -781,8 +826,7 @@ because a role claim names its holder session and no machine,
 so that listener will read a record across machines.
 A grant acts on subjects alone, so every listener user can still purge either bucket
 with a `Nats-Rollup: all` write to a key it may write
-and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
-(see Permission sets).
+and change either bucket's configuration through `$JS.API.STREAM.UPDATE`.
 The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
 The listener's user also has the [refusal-history grant](nats-permissions.md#listener-grant).
@@ -1170,7 +1214,7 @@ The release that limits Dispatch's lane and GitHub's lane adds a publish deny to
 on the listener grant: `notifications.dispatch.>` and `notifications.github.>` to
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, and
 `notifications.github.>` with the listener's resume lane, `notifications.envoy.resume.>`, to
-`DispatchPermissions` (see Permission sets). That changes the
+`DispatchPermissions`. That changes the
 rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a
 `dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with none of them keeps its VM. A clustered hub reloads its users instead
@@ -1186,8 +1230,7 @@ webhook through it as a `webhook-listener` entry, whose grant publishes that lan
 The release that adds the CI lane adds `notifications.ci.>` to the publish deny of
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, a subscribe deny of it to
 `HostPermissions`, and the `ENVOY_CI_EVENTS` stream's info and create to
-`WebhookListenerHostPermissions`; `DispatchPermissions` keeps the lane open (see
-Permission sets). That changes the rendered users of every hub with
+`WebhookListenerHostPermissions`; `DispatchPermissions` keeps the lane open. That changes the rendered users of every hub with
 a `listener`, a `machineId` or a `listenerMachineId` user: upgrading such a hub to it replaces its
 VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
@@ -1329,10 +1372,31 @@ A standalone server cannot tell the two successful creates apart, so the run pri
 
 An operator who holds no such user's seed creates each missing bucket with
 `envoy-infra buckets create --break-glass` instead, until the auth service's cutover gives the
-operator an identity the auth service admits
-(the module README has the command). It
-runs as the NATS user of a listener of the same hub, with one `--bucket` for each bucket. Read that
-user's seed for that run alone, through a pipe, and never write it to disk. It is the same create:
+operator an identity the auth service admits. It
+runs as the NATS user of a listener of the same hub, with one `--bucket` for each bucket.
+Read the seed of that hub's listener `<listener>` from its secret, `<listener-seed-secret>`, for
+that run alone, through a pipe, and never write it to disk.
+Use that hub's address for `<hub>` below:
+
+```sh
+NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-seed-secret> \
+    --project=<the deployment's project>) \
+  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_sessions \
+  --nats nats://<hub>:4222
+```
+
+It is `create` with another credential: each `--bucket` is judged and made as `create` does, at
+`--replicas` or `ENVOY_NATS_REPLICAS` copies (set it to the deployment's count, 3 on a clustered
+hub), present when it is there with its own configuration and refused naming each difference when
+it is there with another, and nothing is updated or deleted. Besides:
+
+- it takes its replies on the default `_INBOX.` prefix, which a listener's user may receive on;
+- it logs one line to standard error before each create, naming the operator (`--operator`,
+  required), the hub, the bucket and `break-glass`;
+- it is refused with `check`, beside `--inbox-prefix` (it takes `_INBOX.` already), and without a
+  `--bucket`.
+
+It is the same create:
 it makes only an absent bucket, leaves a bucket that is there as it is, and needs no listener
 stopped. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
