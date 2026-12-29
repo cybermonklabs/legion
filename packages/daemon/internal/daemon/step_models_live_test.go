@@ -1880,13 +1880,6 @@ func (r *stepModelsLive) stopLeftNoLaunch() {
 		for _, stop := range r.stops {
 			var snapshot stepModelsTaskLaunches
 			r.workflowOf(stop.issue, &snapshot)
-			if time.Since(began) > stepModelsLaunchWindow-time.Second {
-				for i := range snapshot.Attempts {
-					if snapshot.Attempts[i].ID == stop.attempt {
-						snapshot.Attempts[i].Launches = append(snapshot.Attempts[i].Launches, snapshot.Attempts[i].Launches...)
-					}
-				}
-			}
 			r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s after the wait for the retirement (two probes and two launch backoffs), ", time.Since(began).Round(time.Second)), last)
 		}
 		if last {
