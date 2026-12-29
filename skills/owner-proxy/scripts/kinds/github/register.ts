@@ -79,7 +79,8 @@ export async function verdictAuthority(
   const { work } = job;
   const records = await current();
   const mode = stopIsCurrent(records) ? "off" : await resolveMode(records);
-  const validate = mode === "off" ? undefined : githubVerdictValidator({ ...work, mode }, job.configPath);
+  const validate =
+    mode === "off" ? undefined : githubVerdictValidator({ ...work, mode }, job.configPath);
   return { records, mode, validate };
 }
 

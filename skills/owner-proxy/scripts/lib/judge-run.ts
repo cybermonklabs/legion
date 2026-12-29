@@ -151,7 +151,11 @@ async function runJudge(job: JudgeJob) {
     });
     finished = await activeModel.close();
     model = undefined;
-    const { records: latestRecords, mode, validate } = await verdictAuthority(job, current, (rows) =>
+    const {
+      records: latestRecords,
+      mode,
+      validate,
+    } = await verdictAuthority(job, current, (rows) =>
       finalJudgeMode(job, rows, item.evidence_at, judgedRevision, instructionsRevision)
     );
     if (mode === "off") {

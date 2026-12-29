@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import {
   createLedger,
   type DispatchLedgerDeps,
@@ -21,9 +22,9 @@ const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import
 
 async function finishReview(
   otherMode: "decide" | "shadow" | "off",
-  options: { remapOnRetry?: boolean; directRecord?: boolean } = {}
+  options: { remapOnRetry?: boolean; directRecord?: boolean; staleInstructions?: boolean } = {}
 ) {
-  const { remapOnRetry, directRecord } = options;
+  const { remapOnRetry, directRecord, staleInstructions } = options;
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-judge-scope-"));
   try {
     const session = randomUUID();
@@ -126,6 +127,8 @@ async function finishReview(
         })
       );
     }
+    const { revision } = await readJudgeInstructions(config, work.project, await ledger.readDays());
+    const instructions_revision = staleInstructions ? "e".repeat(64) : revision;
     const first = { verdict: "hold", hold_reason: "credential", evidence: [] };
     const hash = createHash("sha256").update(JSON.stringify(first)).digest("hex");
     await ledger.append(
@@ -139,6 +142,7 @@ async function finishReview(
         verdict_before: first,
         verdict_before_at: at,
         verdict_before_hash: hash,
+        instructions_revision,
         initial_reads: "fixture",
       })
     );
@@ -209,6 +213,7 @@ printf '%s\\n' '${JSON.stringify(mappings)}'
       verdict_before: first,
       verdict_before_at: at,
       verdict_before_hash: hash,
+      instructions_revision,
     });
     const { exitCode, stderr, stdout } = Bun.spawnSync([process.execPath, ...command], {
       env: {
@@ -251,6 +256,16 @@ test("a saved GitHub judgement resumes its own first verdict after rebinding bac
   expect(rows[1]?.verdict_before_hash).toBe(rows[0]?.verdict_before_hash);
 });
 
+test("a saved GitHub judgement with changed instructions finishes in shadow", async () => {
+  const rows = await finishReview("decide", { staleInstructions: true });
+  expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
+  expect(rows[1]).toMatchObject({
+    mode: "shadow",
+    verdict: "hold",
+    instructions_revision: rows[0]?.instructions_revision,
+  });
+});
+
 test("a GitHub verdict retry reads the changed repository mappings", async () => {
   const rows = await finishReview("decide", { remapOnRetry: true });
   expect(rows.map((row) => row.type)).toEqual(["verdict_before", "cancelled"]);
@@ -286,6 +301,7 @@ test("a sibling hold on the next day blocks a stale GitHub verdict retry", async
       verdict_before: first,
       verdict_before_at: previousDay,
       verdict_before_hash: createHash("sha256").update(JSON.stringify(first)).digest("hex"),
+      instructions_revision: "f".repeat(64),
     };
     await writer.append(
       newEntry({ ...subject, ...persisted, at: previousDay, type: "verdict_before" })
