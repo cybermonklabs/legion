@@ -186,6 +186,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared.unplaced = c.unplaced
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
+	check.CIUnread = ciUnread(*check, compared)
 	return nil
 }
 

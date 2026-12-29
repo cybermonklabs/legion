@@ -17,7 +17,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-"$pgbin/initdb" -D "$data" -U postgres --auth=trust --no-sync -E UTF8 --locale=C.UTF-8
+"$pgbin/initdb" -D "$data" -U postgres --auth=trust --no-sync --wal-segsize=1 -E UTF8 --locale=C.UTF-8
 if ! "$pgbin/pg_ctl" -D "$data" -l "$scratch/postgres.log" -w start \
   -o "-h '' -k '$scratch' -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c fsync=off -c synchronous_commit=off -c jit=off"; then
   cat "$scratch/postgres.log" >&2
