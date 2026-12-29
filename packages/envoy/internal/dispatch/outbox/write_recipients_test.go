@@ -15,10 +15,12 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -437,8 +439,8 @@ func TestAnAgentCommentAnswerReachesItsAuthorWhoClaimsTheFirstControllerRoleBefo
 	})
 	deps := rig.deps()
 	selected, err := SelectWriteDestinations(ctx, deps, []int64{answer.ID})
-	if err != nil || len(selected) != 1 || len(selected[0].Items) != 0 {
-		t.Fatalf("write selection before the first controller claim = %+v (%v), want no session or role route", selected, err)
+	if err != nil || len(selected) != 1 || !reflect.DeepEqual(selected[0].Items, []model.WriteRecipient{{Kind: "session", ID: feedHolder, State: "routed"}}) {
+		t.Fatalf("write selection before the first controller claim = %+v (%v), want the addressed author's session", selected, err)
 	}
 	claimed := false
 	deps.Publisher = publisherBeforeWindow{Publisher: deps.Publisher, beforeWindow: func() {
@@ -454,6 +456,152 @@ func TestAnAgentCommentAnswerReachesItsAuthorWhoClaimsTheFirstControllerRoleBefo
 	}
 	if got := recipient.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(answer.ID) {
 		t.Fatalf("the newly claimed controller received %v, want its explicitly addressed comment answer %d once", got, answer.ID)
+	}
+}
+
+type replyClaimRead struct {
+	*roleresolution.Buckets
+	read func(map[string]struct{})
+}
+
+func (r replyClaimRead) ReadControllerHolders(ctx context.Context) (map[string]struct{}, error) {
+	holders, err := r.Buckets.ReadControllerHolders(ctx)
+	if err == nil {
+		r.read(holders)
+	}
+	return holders, err
+}
+
+type replyClaimPublisher struct {
+	Publisher
+	opened func()
+	before func(contracts.Envelope)
+}
+
+func (p replyClaimPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	p.opened()
+	return replyClaimWindow{Sender: p.Publisher.WindowUntil(deadline), before: p.before}
+}
+
+type replyClaimWindow struct {
+	envoybustest.Sender
+	before func(contracts.Envelope)
+}
+
+func (w replyClaimWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	w.before(item)
+	return w.Sender.PublishAsync(item)
+}
+
+func (w replyClaimWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+	w.before(item)
+	return w.Sender.PublishStoredAsync(subject, item, msgID)
+}
+
+func TestAnAddressedAnswerRemainsOwedThroughControllerReleaseAndReacquisition(t *testing.T) {
+	t.Parallel()
+	t.Run("issue_thread", func(t *testing.T) { addressedAnswerSurvivesControllerRelease(t, false) })
+	t.Run("ask_thread_after_unfollow", func(t *testing.T) { addressedAnswerSurvivesControllerRelease(t, true) })
+}
+
+func addressedAnswerSurvivesControllerRelease(t *testing.T, inAsk bool) {
+	t.Helper()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const issue = "TT-1"
+	entry := roleresolution.SessionEntry{SelfSubscribed: true}
+	rig.claim(t, feedRole, feedHolder, entry)
+	recipient := rig.receiver(t, feedHolder)
+	seedIssue(t, rig.database, issue, nil)
+	author := model.Actor{Kind: "session", ID: feedHolder}
+	answerer := model.Actor{Kind: "session", ID: "ses_comment_answerer"}
+	question := seedComment(t, rig.database, issue, author, "May the change ship?", nil)
+	reply := seedComment(t, rig.database, issue, answerer, "The change may ship.", &question)
+	kind := "comment.answered"
+	payload := map[string]any{"id": reply, "reply_to": question, "answers": question, "body": "The change may ship."}
+	if inAsk {
+		ask := seedAsk(t, rig.database, issue, model.Actor{Kind: "user", ID: "alice"}, "What can ship?")
+		seedFollower(t, rig.database, ask, feedHolder)
+		inFollowTransaction(t, rig.database, func(tx pgx.Tx) error {
+			unfollowed, err := asks.Unfollow(ctx, tx, ask, feedHolder, author, time.Now())
+			if err != nil || !unfollowed.Removed {
+				t.Fatalf("unfollow the answered author's ask thread: %+v, %v", unfollowed, err)
+			}
+			return nil
+		})
+		if _, err := rig.database.Pool.Exec(ctx, `update comments set ask_id = $1, reply_to = null where id in ($2, $3)`, ask, question, reply); err != nil {
+			t.Fatalf("record the two comments in the ask thread: %v", err)
+		}
+		kind = "comment.created"
+		delete(payload, "reply_to")
+		payload["ask_id"] = ask
+	}
+	answer := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: kind, Actor: answerer, Notify: false, Payload: payload,
+	})
+	if _, err := rig.registry.Remove(ctx, feedHolder, []string{contracts.RoleTopicPrefix + feedRole}, envoystore.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("release the author's controller claim: %v", err)
+	}
+	deps := rig.deps()
+	roles := deps.RoleClaims.(*roleresolution.Buckets)
+	opened, releasedAtSelection, reacquired := false, false, false
+	reclaim := func() {
+		if reacquired {
+			return
+		}
+		rig.claim(t, feedRole, feedHolder, entry)
+		claim, err := rig.registry.RoleClaimFromLeader(ctx, feedRole)
+		if err != nil || claim.HolderSessionID != feedHolder {
+			t.Fatalf("reacquire the author's controller claim: %+v, %v", claim, err)
+		}
+		reacquired = true
+	}
+	deps.RoleClaims = replyClaimRead{Buckets: roles, read: func(holders map[string]struct{}) {
+		if reacquired {
+			return
+		}
+		if _, alreadyHeld := holders[feedHolder]; alreadyHeld {
+			t.Fatalf("the author's controller claim is present before reacquisition: %v", holders)
+		}
+		if opened {
+			t.Log("the final controller read saw the author's role vacant")
+		} else {
+			releasedAtSelection = true
+		}
+	}}
+	key := envelopeKey(answer.ID)
+	deps.Publisher = replyClaimPublisher{Publisher: deps.Publisher, opened: func() { opened = true }, before: func(item contracts.Envelope) {
+		if item.EventID == key && item.Topic == contracts.DispatchIssueSubject("TT", issue, answer.Type) {
+			if publishedAt(t, rig.database, answer.ID) != nil {
+				t.Fatal("the outbox settled the answer before the author's reacquisition")
+			}
+			claim, err := rig.registry.RoleClaimFromLeader(ctx, feedRole)
+			if err != nil || claim.HolderSessionID != "" {
+				t.Fatalf("the author's controller role at the shared reacquisition point is %+v, want vacant: %v", claim, err)
+			}
+			reclaim()
+		}
+	}}
+
+	publisher := holding(t, deps)
+	publisher.scan(ctx, unfenced{})
+	if !opened || !releasedAtSelection || !reacquired || publishedAt(t, rig.database, answer.ID) == nil {
+		t.Fatalf("answer %d: window opened=%t, author released at selection=%t, reacquired=%t, event settled=%t",
+			answer.ID, opened, releasedAtSelection, reacquired, publishedAt(t, rig.database, answer.ID) != nil)
+	}
+	publisher.scan(ctx, unfenced{})
+	var copies int
+	for _, item := range recipient.receivedNow(t, rig.client) {
+		if item.EventID == key {
+			copies++
+		}
+	}
+	if copies != 1 {
+		t.Fatalf("the author reacquired controller and the outbox settled answer %d, but the inbox had %d copies, want one", answer.ID, copies)
+	}
+	_, _, destinations := eventState(t, rig.database, answer.ID)
+	if !slices.Contains(destinations, contracts.LegacyAgentSubject(feedHolder)) && !slices.Contains(destinations, contracts.AgentSubject("TT", feedHolder)) {
+		t.Fatalf("the outbox recorded destinations %v for answer %d, want the author's session", destinations, answer.ID)
 	}
 }
 

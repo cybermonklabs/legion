@@ -1970,7 +1970,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations, carriedA
 			continue
 		}
 		d.addressedReplies[index] = recipient
-		if !slices.Contains(followers, recipient) && d.addressedController(recipient) {
+		if !slices.Contains(followers, recipient) && (recipient == answered || d.addressedController(recipient)) {
 			d.addDirectSession(recipient, "publish addressed ask reply to", recipient, false)
 		}
 	}
