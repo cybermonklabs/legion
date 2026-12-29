@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	searchRerankDepth        = 50
-	searchRerankCharacters   = 600
-	searchRerankPassageWords = 6
+	searchRerankDepth             = 50
+	searchRerankCharacters        = 600
+	searchRerankPassageWords      = 6
+	searchRerankPassageCharacters = 2000
 )
 
 var searchMarkRemover = strings.NewReplacer("<mark>", "", "</mark>", "")
@@ -61,9 +62,14 @@ func (p *searchPage) addRerankPassages(query string) {
 				snippet = passage
 			}
 		}
-		if snippet != "" {
-			p.inputs[i].Text += "\nMatched passage: " + html.UnescapeString(searchMarkRemover.Replace(snippet))
+		if snippet == "" {
+			continue
 		}
+		passage := []rune(html.UnescapeString(searchMarkRemover.Replace(snippet)))
+		if len(passage) > searchRerankPassageCharacters {
+			passage = passage[:searchRerankPassageCharacters]
+		}
+		p.inputs[i].Text += "\nMatched passage: " + string(passage)
 	}
 }
 

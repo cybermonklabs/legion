@@ -36,6 +36,7 @@ var searchPipelineChanges = map[string]func(*searchPipelineInputs){
 	"RerankerDepth":        func(inputs *searchPipelineInputs) { inputs.RerankerDepth = searchRerankDepth },
 	"RerankerCharacters":   func(inputs *searchPipelineInputs) { inputs.RerankerCharacters = searchRerankCharacters },
 	"RerankerPassageWords": func(inputs *searchPipelineInputs) { inputs.RerankerPassageWords = searchRerankPassageWords },
+	"RerankerPassageRunes": func(inputs *searchPipelineInputs) { inputs.RerankerPassageRunes = searchRerankPassageCharacters },
 }
 
 func TestEachPipelineInputChangesTheVersion(t *testing.T) {

@@ -21,6 +21,7 @@ type searchPipelineInputs struct {
 	RerankerDepth        int           `json:",omitempty"`
 	RerankerCharacters   int           `json:",omitempty"`
 	RerankerPassageWords int           `json:",omitempty"`
+	RerankerPassageRunes int           `json:",omitempty"`
 }
 
 func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
@@ -40,6 +41,7 @@ func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
 		inputs.RerankerDepth = searchRerankDepth
 		inputs.RerankerCharacters = searchRerankCharacters
 		inputs.RerankerPassageWords = searchRerankPassageWords
+		inputs.RerankerPassageRunes = searchRerankPassageCharacters
 	}
 	return inputs
 }

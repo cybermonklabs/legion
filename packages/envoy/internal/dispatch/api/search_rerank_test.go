@@ -485,6 +485,25 @@ func TestSearchRerankerReadsAnIssuesPassageFromItsDocument(t *testing.T) {
 	}
 }
 
+func TestSearchRerankerPassageIsCutAtItsBound(t *testing.T) {
+	t.Parallel()
+	var sent []rerank.Input
+	ranker := SearchReranking{Timeout: time.Second, Client: rerankForTest(func(ctx context.Context, query string, inputs []rerank.Input) ([]int, error) {
+		sent = slices.Clone(inputs)
+		return reverseRerank(ctx, query, inputs)
+	})}
+	page := searchPage{SearchResponse: displaymodel.SearchResponse{
+		Limit:   1,
+		Results: []displaymodel.SearchResult{{Kind: "comment", ID: "long", Snippet: "<mark>" + strings.Repeat("é", 2100) + "</mark>"}},
+	}, inputs: []rerank.Input{{Kind: "comment", Text: "c"}}, passageIDs: []string{""}}
+	if err := ranker.finishPage(t.Context(), searchParameters{limit: 1, text: "one two three four five six"}, &page); err != nil {
+		t.Fatal(err)
+	}
+	if want := "c\nMatched passage: " + strings.Repeat("é", 2000); len(sent) != 1 || sent[0].Text != want {
+		t.Errorf("the reranker got %d inputs, the first of %d bytes; want one of %d bytes", len(sent), len(sent[0].Text), len(want))
+	}
+}
+
 // The caller's own deadline, ending while the reranker runs, keeps the hits already read in their
 // fused order and records the rerank as timed out, as the reranker's own timeout does. A caller
 // that went away still ends the search, and the rerank is recorded as canceled. Control: with
