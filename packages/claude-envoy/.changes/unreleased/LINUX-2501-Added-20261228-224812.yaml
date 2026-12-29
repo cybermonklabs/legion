@@ -19,9 +19,11 @@ body: |-
   rollouts; one whose records are older than the Codex process and that has no recorded end, as
   after a resume, shows as incomplete. A host that starts after the last record that shows a Codex
   subagent running shows it as incomplete, as before, when the host's first read of its own rollout
-  gives no turn start or end because the host cannot open it, does not find it or finds it empty,
-  and as its own rollout says once that rollout gives one. Where that process start cannot be read,
-  the host start stands as before.
+  gives no turn start or end, as when the host cannot open it, does not find it or finds it empty.
+  Once that rollout gives a turn start or end, the row returns to what the main agent's rollout
+  last showed, and the rule on dated records below decides between the two rollouts, so a subagent
+  whose own records are all older than the main agent's last one shows as running although its own
+  rollout records an end. Where that process start cannot be read, the host start stands as before.
   Except as the limits below say, an interrupted, stopped or denied subagent,
   and one still running when the host stops, shows as incomplete, a Codex subagent whose turn errors
   shows as failed, and a subagent that SendMessage resumes after its end, or that followup_task or
@@ -50,7 +52,9 @@ body: |-
   remain: a Codex subagent whose own rollout the host does not find as `rollout-*.jsonl` under the
   `sessions` directory of the session's Codex home, such as a compressed one, or finds and cannot
   open, or finds empty or holding no record newer than the main agent's, shows only what the main
-  agent's rollout records, except for a host that started after that record as said above, so it
+  agent's rollout records, except that a host which started after that record shows it as
+  incomplete from a first read that gives no turn start or end until its own rollout gives one, as
+  said above, so it
   can show an end while it works on a second task and show as running after an end that only its
   own rollout records; a Codex subagent whose row left the list
   and that then works on a task that the main agent's rollout does not record as one, such as a
