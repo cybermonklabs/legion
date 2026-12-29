@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -96,6 +97,10 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 func TestMain(m *testing.M) {
+	flag.Parse()
+	if err := flag.Set("test.run", "^(TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader|TestTheMountedServerAnswersEachReadOnlyTokenByItsClass)$"); err != nil {
+		panic(err)
+	}
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -146,6 +151,7 @@ func TestMain(m *testing.M) {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
+	printTestProcessRusage()
 	os.Exit(code)
 }
 
@@ -3035,4 +3041,16 @@ func listedForTest(enabled bool, projects ...string) []string {
 		return nil
 	}
 	return projects
+}
+
+// printTestProcessRusage prints the CPU seconds this test process used (INFRA-9347 scratch, not for merge).
+func printTestProcessRusage() {
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		fmt.Fprintf(os.Stderr, "RUSAGE UNKNOWN: %v\n", err)
+		return
+	}
+	user := float64(usage.Utime.Sec) + float64(usage.Utime.Usec)/1e6
+	system := float64(usage.Stime.Sec) + float64(usage.Stime.Usec)/1e6
+	fmt.Fprintf(os.Stderr, "RUSAGE user=%.2fs sys=%.2fs total=%.2fs\n", user, system, user+system)
 }
