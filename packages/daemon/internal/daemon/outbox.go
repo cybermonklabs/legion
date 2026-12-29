@@ -407,7 +407,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		if err := r.finish(ctx, row, finished.follow...); err != nil {
+		if err := r.finish(ctx, row, &finished.successor); err != nil {
 			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -445,7 +445,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass {
 		return
 	}
-	if err := r.finish(ctx, row); err != nil {
+	if err := r.finish(ctx, row, nil); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 	}
 }
@@ -473,7 +473,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 		return false
 	}
 	kept := storetext.FarSideError(cause.Error())
-	if err := r.finish(ctx, row); err != nil {
+	if err := r.finish(ctx, row, nil); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err, "cause", kept)
 		return true
 	}
@@ -482,7 +482,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 	return true
 }
 
-func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...record.OutboxRow) error {
+func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *record.OutboxRow) error {
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -503,8 +503,8 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...rec
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		for _, next := range follow {
-			if err := r.records.Enqueue(ctx, tx, next); err != nil {
+		if successor != nil {
+			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, *successor); err != nil {
 				return err
 			}
 		}
@@ -1218,11 +1218,11 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 const closedOutcome = "closed"
 
 type finishedWith struct {
-	follow []record.OutboxRow
+	successor record.OutboxRow
 }
 
 func (f *finishedWith) Error() string {
-	return fmt.Sprintf("the row's run is done, and its finish queues %d rows", len(f.follow))
+	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
 }
 
 func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
@@ -1289,7 +1289,8 @@ func (r *outbox) closeTaken(row record.OutboxRow, payload record.StatusWrite, cl
 	if err != nil {
 		return fmt.Errorf("outbox row %d: queue the reason of its close: %w", row.ID, err)
 	}
-	return &finishedWith{follow: []record.OutboxRow{reason}}
+	reason.CreatedAt = row.CreatedAt
+	return &finishedWith{successor: reason}
 }
 
 func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func()) {

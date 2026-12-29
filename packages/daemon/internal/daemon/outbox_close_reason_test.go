@@ -3,24 +3,32 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchbody"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const closeReason = "Closed at its architect's request: the human decided no change is needed"
 
 type dispatchCloses struct {
-	board   *outboxDispatch
-	sent    []dispatch.CloseRequest
-	records []dispatch.CloseRecord
-	lose    bool
-	other   bool
+	board    *outboxDispatch
+	sent     []dispatch.CloseRequest
+	records  []dispatch.CloseRecord
+	lose     bool
+	other    bool
+	answered func()
 }
 
 func (c *dispatchCloses) request(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
@@ -37,6 +45,9 @@ func (c *dispatchCloses) request(_ context.Context, issue string, request dispat
 	c.records = append(c.records, answer)
 	if c.lose && answer.Outcome == closedOutcome {
 		return dispatch.CloseRecord{}, errors.New("read the answer of POST /api/v2/issues/" + issue + "/close: unexpected EOF")
+	}
+	if c.answered != nil {
+		c.answered()
 	}
 	return answer, nil
 }
@@ -191,5 +202,259 @@ func TestACloseAnotherCloseMadeQueuesNoReason(t *testing.T) {
 	}
 	if kinds := noticeKinds(t, runner); len(kinds) != 0 {
 		t.Fatalf("notices = %v, want none", kinds)
+	}
+}
+
+type reasonPost struct {
+	at        time.Time
+	key, body string
+}
+
+type reasonBoard struct {
+	*outboxDispatch
+	now   func() time.Time
+	posts []reasonPost
+}
+
+func (d *reasonBoard) PostNoticeComment(ctx context.Context, issue, body, key string, refusal *dispatchbody.ArtifactRefusal) error {
+	return postNoticeForTest(ctx, d.PostComment, issue, body, key, refusal)
+}
+
+func (d *reasonBoard) PostComment(_ context.Context, _, body, key string) error {
+	d.posts = append(d.posts, reasonPost{at: d.now(), key: key, body: body})
+	return nil
+}
+
+func (d *reasonBoard) NoticeBodiesSince(_ context.Context, _ string, since time.Time) ([]dispatch.NoticeBody, error) {
+	var found []dispatch.NoticeBody
+	for _, post := range d.posts {
+		if !post.at.Before(since) {
+			found = append(found, dispatch.NoticeBody{Event: "comment.created", Body: post.body, ByWriter: true})
+		}
+	}
+	return found, nil
+}
+
+type lapsedClose struct {
+	closes *dispatchCloses
+	second *outbox
+	row    int64
+	at     time.Time
+}
+
+func (l lapsedClose) claim(t *testing.T) record.OutboxRow {
+	t.Helper()
+	var held record.OutboxRow
+	var claimed bool
+	if err := store.Transact(t.Context(), l.second.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		held, claimed, err = l.second.records.ClaimRow(ctx, tx, l.row, l.at, outboxLease)
+		return err
+	}); err != nil || !claimed {
+		t.Fatalf("claim the close row %d at %s = %t, %v; want the lapsed lease taken", l.row, l.at, claimed, err)
+	}
+	return held
+}
+
+func (l lapsedClose) runHeld(t *testing.T, want error) (settle func()) {
+	t.Helper()
+	held := l.claim(t)
+	l.second.now = func() time.Time { return l.at }
+	err := l.second.execute(t.Context(), held)
+	if !errors.Is(err, want) {
+		t.Fatalf("the second run of the close row %d answered %v, want %v", l.row, err, want)
+	}
+	return func() { l.second.settle(t.Context(), held, err) }
+}
+
+func (l lapsedClose) runReopened(t *testing.T, answer *dispatch.Error) (settle func()) {
+	t.Helper()
+	l.closes.board.issue.Status, l.closes.board.issue.LastSeq = "in_progress", l.closes.board.issue.LastSeq+1
+	l.second.requestClose = func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+		return dispatch.CloseRecord{}, answer
+	}
+	return l.runHeld(t, answer)
+}
+
+type reasonRow struct {
+	id            int64
+	kind, body    string
+	attempts      int
+	lastError     string
+	leased        bool
+	created, next time.Duration
+}
+
+func outboxRowsAt(t *testing.T, runner *outbox, start time.Time) []reasonRow {
+	t.Helper()
+	rows, err := runner.pool.Query(t.Context(), `select id, kind, coalesce(payload->>'body', ''), attempts, last_error,
+		lease_token <> '' or lease_until is not null, created_at, next_at from outbox order by id`)
+	if err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (reasonRow, error) {
+		var r reasonRow
+		var created, next time.Time
+		err := row.Scan(&r.id, &r.kind, &r.body, &r.attempts, &r.lastError, &r.leased, &created, &next)
+		r.created, r.next = created.Sub(start), next.Sub(start)
+		return r, err
+	})
+	if err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	return found
+}
+
+func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                       string
+		meanwhile                  func(t *testing.T, l lapsedClose) (settleSecond func())
+		closeRows, reasons, posted int
+	}{
+		{
+			name: "the first run ends before the reason is posted",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				runOutboxAt(t, l.second, l.at)
+				return nil
+			},
+			reasons: 1,
+		},
+		{
+			name: "the first run ends after the reason is posted and its row is gone",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				runOutboxAt(t, l.second, l.at)
+				runOutboxAt(t, l.second, l.at.Add(time.Second))
+				return nil
+			},
+			posted: 1,
+		},
+		{
+			name: "the first run ends while the second run holds the close row and never settles it",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				l.claim(t)
+				return nil
+			},
+			closeRows: 1,
+		},
+		{
+			name: "the second run finishes the close row it held: the issue has a new generation",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				tag, err := l.second.pool.Exec(t.Context(), `update issues set generation = generation + 1 where key = $1`, closeRequestIssue)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("take %s back in a new generation: %d rows, %v; want one", closeRequestIssue, tag.RowsAffected(), err)
+				}
+				return l.runHeld(t, nil)
+			},
+			closeRows: 1,
+		},
+		{
+			name: "the second run finishes the close row it held: the newest close of the issue is another one",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				reopened := l.closes.board.issue.LastSeq + 1
+				l.closes.board.issue.LastSeq = reopened + 1
+				l.closes.records = append(l.closes.records, dispatch.CloseRecord{Issue: closeRequestIssue, RequestID: "another close",
+					ExpectedRevision: reopened, Outcome: closedOutcome, Revision: reopened + 1})
+				return l.runHeld(t, nil)
+			},
+			closeRows: 1,
+		},
+		{
+			name: "the second run retries the close row it held: the issue is open again and Dispatch is out",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				return l.runReopened(t, &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "try later"})
+			},
+			closeRows: 1,
+		},
+		{
+			name: "the second run drops the close row it held: the issue is open again and Dispatch refuses the next close",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				return l.runReopened(t, &dispatch.Error{Status: http.StatusConflict, Code: "CLOSE_CHECK_PENDING", Message: "Check c-tests has not passed at 3f2a."})
+			},
+			closeRows: 1,
+		},
+		{
+			name: "the close row is dropped while the first run works",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				if err := store.Transact(t.Context(), l.second.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return l.second.records.DropStatusWrites(ctx, tx, closeRequestIssue)
+				}); err != nil {
+					t.Fatalf("drop the close row: %v", err)
+				}
+				return nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			closes := &dispatchCloses{}
+			first := closeOutbox(t, closes)
+			start := first.now().Add(-time.Hour).Truncate(time.Microsecond)
+			var row int64
+			if err := first.pool.QueryRow(t.Context(), `update outbox set created_at = $3, next_at = $3, attempts = 2, last_error = 'Dispatch gave no answer'
+				where issue = $1 and kind = $2 returning id`, closeRequestIssue, record.OutboxKindDispatchStatus, start).Scan(&row); err != nil {
+				t.Fatalf("date the close row an hour back, after two failed attempts: %v", err)
+			}
+			board := &reasonBoard{outboxDispatch: closes.board}
+			first.dispatch, first.clock = board, &heldClock{at: start}
+			second := &outbox{pool: first.pool, records: first.records, dispatchProject: first.dispatchProject, dispatch: board,
+				requestClose: first.requestClose, closeState: first.closeState, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: first.coreNow}
+			board.now = func() time.Time { return second.now() }
+			lapsed, firstEnds := outboxLease+time.Second, time.Minute
+			var settleSecond func()
+			closes.answered = func() {
+				settleSecond = tc.meanwhile(t, lapsedClose{closes: closes, second: second, row: row, at: start.Add(lapsed)})
+				if left, reasons := closeRowsLeft(t, first), queuedReasons(t, first); left != tc.closeRows || len(reasons) != tc.reasons || len(board.posts) != tc.posted {
+					t.Fatalf("before the first run ends: close rows %d, queued reasons %q, comments %+v; want %d, %d and %d",
+						left, reasons, board.posts, tc.closeRows, tc.reasons, tc.posted)
+				}
+				first.now = func() time.Time { return start.Add(firstEnds) }
+			}
+
+			runOutboxAt(t, first, start)
+			want := []reasonRow{{id: row, kind: string(record.OutboxKindDispatchMessage), body: closeReason, next: firstEnds}}
+			if tc.reasons == 1 {
+				want[0].next = lapsed
+			}
+			if got := outboxRowsAt(t, first, start); !slices.Equal(got, want) {
+				t.Errorf("outbox after the first run ended = %+v, want only the reason %+v", got, want)
+			}
+			if settleSecond != nil {
+				settleSecond()
+				if got := outboxRowsAt(t, first, start); !slices.Equal(got, want) {
+					t.Fatalf("outbox after the second run ended too = %+v, want only the reason, unchanged %+v", got, want)
+				}
+			}
+			for _, after := range []time.Duration{2 * time.Minute, 3 * time.Minute, 4 * time.Minute} {
+				runOutboxAt(t, second, start.Add(after))
+			}
+
+			if len(closes.sent) != 1 {
+				t.Fatalf("Dispatch was asked to close the issue %d times, want once: %+v", len(closes.sent), closes.sent)
+			}
+			key, body := fmt.Sprintf("legion-LEGION-outbox-%d", row), fmt.Sprintf("%s\n\n<!-- legion-outbox:%d -->", closeReason, row)
+			if len(board.posts) != 1 || board.posts[0].key != key || board.posts[0].body != body {
+				t.Fatalf("comments = %+v, want one with the key %q and the body %q", board.posts, key, body)
+			}
+			if left := outboxRows(t, first.pool); left != 0 {
+				t.Fatalf("outbox rows left = %d, want none", left)
+			}
+		})
+	}
+}
+
+func TestTheReasonOfACloseWakesItsLane(t *testing.T) {
+	t.Parallel()
+	runner := closeOutbox(t, &dispatchCloses{})
+	var wakes []string
+	runner.records = projectRecords{Store: record.NewStore(), project: "LEGION", log: quietLogger(), wake: func(issue string, kind record.OutboxKind) {
+		wakes = append(wakes, issue+":"+string(kind))
+	}}
+
+	runOutboxAt(t, runner, runner.now())
+
+	if want := []string{"LEGION-208:dispatch_message"}; !slices.Equal(wakes, want) {
+		t.Fatalf("lanes woken after the close = %v, want %v: the reason waits for the outbox's next sweep without a wake", wakes, want)
 	}
 }
