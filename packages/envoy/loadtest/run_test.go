@@ -925,6 +925,21 @@ func TestSamplesReadEachDispatchPodByName(t *testing.T) {
 		t.Errorf("pods %+v; want four, worker-a with 4000 goroutines and 40 MiB", res.Pods)
 	}
 
+	thin := newSampler(ep)
+	thin.pods, thin.goroutines.every = pods, time.Minute
+	var minutes []sample
+	for i := range 25 {
+		sm := sample{At: winStart.Add(time.Duration(i)*sampleInterval - time.Duration(i%2)*time.Second), InWindow: true}
+		if err := thin.readGoroutines(t.Context(), &sm); err != nil {
+			t.Fatal(err)
+		}
+		minutes = append(minutes, sm)
+	}
+	if res := summarizeResources(minutes, 1, 5); res.Goroutines.N != 3 || res.Goroutines.P50 != 4330 || res.Pods["worker-a"].Goroutines.N != 3 || res.PprofReadErrors != 0 {
+		t.Errorf("two minutes read each minute hold %d goroutine reads, %d of worker-a, p50 %v, %d read errors; want 3, 3, 4330 and none",
+			res.Goroutines.N, res.Pods["worker-a"].Goroutines.N, res.Goroutines.P50, res.PprofReadErrors)
+	}
+
 	refused := fourDispatchPods()
 	refused[2].failGoroutines = true
 	s.pods, ep = serveDispatchPods(t, refused)

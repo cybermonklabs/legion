@@ -335,6 +335,8 @@ var copyConditionalSettings = map[string]copyConditional{
 	"ENVOY_REVIEWER_APP_ID":                  {[]string{"--github-fake"}, whenFake},
 	"ENVOY_VERDICT_APP_ID":                   {[]string{"--github-fake"}, whenFake},
 	"ENVOY_MERGE_WINDOW_APP_ID":              {[]string{"--github-fake"}, whenFake},
+	"ENVOY_MERGE_BOT_APP_ID":                 {[]string{"--github-fake"}, whenFake},
+	"ENVOY_GITHUB_BODIES":                    {[]string{"--github-fake"}, whenFake},
 	"ENVOY_CI_VERIFY":                        {[]string{"--github-fake"}, whenFake},
 	"ENVOY_CI_LANE":                          {[]string{"--github-fake"}, whenFake},
 }

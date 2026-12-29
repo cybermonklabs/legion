@@ -447,7 +447,8 @@
 #       finds them unmeasured with the span's reason.
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
-#                 [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--production-peak FILE]
+#                 [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--goroutine-interval D]
+#                 [--production-peak FILE]
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -558,6 +559,8 @@
 #       --background-multiple. At the bound the run starts anyway. The wait writes
 #       <step>/tree-fill-wait.json ({ended: finished|bound|none, waited_seconds, bound_seconds,
 #       rows_left, version}), which state.json keeps as tree_fill_waits.<NAME> and the report gives.
+#       --goroutine-interval D (at least 5s, the default) is how often loadgen run reads each
+#       Dispatch pod's goroutines, a read whose cost to that pod grows with their number.
 #       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run, with its own
 #       probe, migrate step, setting and readiness (a failed step stops the run), and reports
 #       whether it serves (its /readyz or /healthz answer, or the refusal it logged). images.json
@@ -852,7 +855,8 @@
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
-#                  [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--production-peak FILE]
+#                  [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--goroutine-interval D]
+#                  [--production-peak FILE]
 #                  [--db-reading NAME:EDGES:LIMIT=FILE]...
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
@@ -6398,7 +6402,7 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 
 layout_opts() {
   local memory=$1 cpu=${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT} role f api worker
@@ -7071,6 +7075,10 @@ replay_mix_check_opts() {
   fi
   ci_lane_check_opts "$cmd"
   prewindow_check_opts "$cmd"
+  if [ -n "${OPT[goroutine-interval]+set}" ]; then
+    { valid duration "${OPT[goroutine-interval]}" && (($(duration_seconds "${OPT[goroutine-interval]}") >= 5)); } ||
+      die "$cmd: --goroutine-interval '${OPT[goroutine-interval]}' is not a whole number of s, m or h of at least 5s"
+  fi
   if [ -n "${OPT[tree-fill-wait]+set}" ]; then
     go_duration_seconds "${OPT[tree-fill-wait]}" >/dev/null ||
       die "$cmd: --tree-fill-wait '${OPT[tree-fill-wait]}' is not a Go duration of 0 or more (for example 90m or 2h30m): how long the run waits for the display tree fill before its window"
@@ -8588,6 +8596,7 @@ replay_mix_run() {
   fi
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
   [ -z "${OPT[create-project]:-}" ] || probe_args+=(-mix-create-project "${OPT[create-project]}")
+  [ -z "${OPT[goroutine-interval]:-}" ] || probe_args+=(-goroutine-interval "${OPT[goroutine-interval]}")
   [ -z "$schedule_path" ] || probe_args+=(-schedule "$schedule_path" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")

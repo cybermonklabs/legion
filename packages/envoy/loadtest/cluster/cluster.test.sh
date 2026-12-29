@@ -5055,26 +5055,28 @@ jobs_created() {
 }
 
 part_tree_fill_refusals() {
-local cmd bad problems=""
+local cmd bad flag why problems=""
 for cmd in replay-mix tenfold; do
-  for bad in 90 1x '5 m' 1h-2m m; do
+  for bad in 90 1x '5 m' 1h-2m m 4s; do
+    flag=tree-fill-wait why="is not a Go duration"
+    [ "$bad" != 4s ] || flag=goroutine-interval why="is not a whole number of s, m or h of at least 5s"
     reset_fake
     export LOADTEST_CLUSTER_ROOT=$tmp/root-tree-fill-refusals
     rm -rf -- "$LOADTEST_CLUSTER_ROOT"
     if [ "$cmd" = replay-mix ]; then
       run_cluster replay-mix --namespace "$ns" refused --mix "$replay_mix_file" "${embed_args[@]}" \
-        --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m --tree-fill-wait "$bad"
+        --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m "--$flag" "$bad"
     else
       run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --mix "$replay_mix_file" "${embed_args[@]}" \
-        --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m --tree-fill-wait "$bad"
+        --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m "--$flag" "$bad"
     fi
-    { ((RC != 0)) && grep -qF -- "$cmd: --tree-fill-wait '$bad' is not a Go duration" "$tmp/out" &&
+    { ((RC != 0)) && grep -qF -- "$cmd: --$flag '$bad' $why" "$tmp/out" &&
       [ ! -s "$fake/kubectl.log" ] && [ ! -s "$fake/runner-starts" ]; } ||
-      problems+="$cmd --tree-fill-wait '$bad' was not refused by name before any kubectl or runner call: exit $RC: $(tail -n 2 "$tmp/out")"$'\n'
+      problems+="$cmd --$flag '$bad' was not refused by name before any kubectl or runner call: exit $RC: $(tail -n 2 "$tmp/out")"$'\n'
   done
 done
 [ -z "$problems" ] || fail "${problems%$'\n'}"
-pass "replay-mix and tenfold refuse a --tree-fill-wait that is no Go duration, by name, before any kubectl or runner call"
+pass "replay-mix and tenfold refuse a --tree-fill-wait that is no Go duration and a --goroutine-interval below 5s, by name, before any kubectl or runner call"
 }
 
 part_tree_fill_wait() {
@@ -7179,7 +7181,7 @@ replay_mix_setup "$tmp/root-layout-json" --layout split --api-replicas 2 --api-c
 split_pods
 printf '{"at":"2026-12-20T10:00:00.000000Z","role":"dispatch","deployment":"dispatch-worker","pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,"throttled_usec":0,"cpu_max":"400000 100000","memory_current":1,"inactive_file":0,"memory_max":"max","error":""}\n' >>"$run_dir/cgroup.jsonl"
 printf '{"at":"2099-01-01T00:00:00.000000Z","role":"dispatch","deployment":"dispatch-worker","pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":7,"throttled_usec":0,"cpu_max":"400000 100000","memory_current":1,"inactive_file":0,"memory_max":"max","error":""}\n' >>"$run_dir/cgroup.jsonl"
-FAKE_CP_GROWING=$run_dir/cgroup.jsonl run_cluster replay-mix --namespace "$ns" lj --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+FAKE_CP_GROWING=$run_dir/cgroup.jsonl run_cluster replay-mix --namespace "$ns" lj --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --goroutine-interval 60s "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix on layout split exited $RC: $(cat "$tmp/out")"
 jq -e '. == {layout: "split",
   deployments: [{name: "dispatch", roles: ["api", "rooms"], replicas: 2, cpu: "8", memory: "16Gi", pools: {DISPATCH_POOL_SIZE_SHARED: "48"}},
@@ -7187,6 +7189,8 @@ jq -e '. == {layout: "split",
   pods: [{pod: "dispatch-a1", deployment: "dispatch", roles: ["api", "rooms"]}, {pod: "dispatch-a2", deployment: "dispatch", roles: ["api", "rooms"]},
     {pod: "dispatch-worker-w1", deployment: "dispatch-worker", roles: ["worker"]}]}' "$run_dir/steps/lj/layout.json" >/dev/null ||
   fail "layout.json does not give the layout, each Deployment and each pod's Deployment and roles: $(cat "$run_dir/steps/lj/layout.json" 2>/dev/null)"
+grep -qF -- " -goroutine-interval 60s " <(grep '^replay-mix-lj ' "$fake/runner-starts") ||
+  fail "the replay did not take --goroutine-interval 60s: $(grep '^replay-mix-lj ' "$fake/runner-starts")"
 grep -qF -- " -dispatch-pods http://dispatch-pods.$ns.svc:8766 " <(grep '^replay-mix-lj ' "$fake/runner-starts") ||
   fail "a split run's replay does not read each Dispatch pod by name: $(grep '^replay-mix-lj ' "$fake/runner-starts")"
 cmp -s "$run_dir/steps/lj/layout.json" "$fake/runner/work/steps/lj/layout.json" || fail "layout.json did not reach the runner's step directory"

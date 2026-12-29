@@ -40,6 +40,7 @@ type sample struct {
 	PGTotal           int                   `json:"pg_total"`
 	Goroutines        int                   `json:"goroutines"`
 	PoolWait          int                   `json:"pool_acquire_goroutines"`
+	GoroutinesSkipped bool                  `json:"goroutines_skipped,omitempty"`
 	HeapLiveBytes     float64               `json:"heap_live_bytes"`
 	HeapLiveObjects   float64               `json:"heap_live_objects"`
 	MemStatsHeapInuse float64               `json:"heap_inuse,omitzero"`
@@ -85,11 +86,15 @@ type sampler struct {
 	stitch      map[string]*cpuStitch
 	kick        chan struct{}
 	heapSamples bool
-	pulls       *pullSpy
-	mu          sync.Mutex
-	samples     []sample
-	exits       map[string]stackExit
-	restarting  string
+	goroutines  struct {
+		every time.Duration
+		next  time.Time
+	}
+	pulls      *pullSpy
+	mu         sync.Mutex
+	samples    []sample
+	exits      map[string]stackExit
+	restarting string
 }
 
 type stackExit struct {
@@ -500,6 +505,13 @@ func (s *sampler) readHeaps(ctx context.Context, out chan<- heapRead) {
 }
 
 func (s *sampler) readGoroutines(ctx context.Context, sm *sample) error {
+	if g := &s.goroutines; g.every > sampleInterval {
+		if sm.At.Before(g.next) {
+			sm.GoroutinesSkipped = true
+			return nil
+		}
+		g.next = sm.At.Add(g.every - sampleInterval/2)
+	}
 	pods, err := s.pods.find(ctx)
 	if err != nil {
 		return err
@@ -1001,9 +1013,11 @@ func summarizeResources(ss []sample, ops int, durationS float64) *resourcesSumma
 		for k, v := range s.RSSKiB {
 			res.RSSMiBMax[k] = max(res.RSSMiBMax[k], v/1024)
 		}
-		if slices.Contains(s.FailedReads, readGoroutines) || len(s.Pods) < most {
+		switch {
+		case s.GoroutinesSkipped:
+		case slices.Contains(s.FailedReads, readGoroutines) || len(s.Pods) < most:
 			res.PprofReadErrors++
-		} else {
+		default:
 			gor = append(gor, float64(s.Goroutines))
 			pw = append(pw, float64(s.PoolWait))
 		}

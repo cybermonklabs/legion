@@ -670,7 +670,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title:   "Pool acquire waiters",
-		about:   fmt.Sprintf("Dispatch's goroutines waiting in pgx's pool Acquire, every %s.", sampleInterval),
+		about:   fmt.Sprintf("Dispatch's goroutines waiting in pgx's pool Acquire, every %s unless -goroutine-interval sets longer.", sampleInterval),
 		sampler: true,
 		cols: []curveCol{
 			colPoolP50,

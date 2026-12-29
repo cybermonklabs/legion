@@ -89,6 +89,7 @@ type runConfig struct {
 	boxBusyBefore                    float64
 	busyGate                         busyGate
 	xactInterval                     time.Duration
+	goroutineInterval                time.Duration
 	editors                          editorConfig
 	probe                            string
 	githubFake                       string
@@ -292,6 +293,7 @@ Other environment:
 	rngSeed := fs.Uint64("rng-seed", 1, "seed for the step's random streams")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
 	heapSamples := fs.Bool("heap-samples", false, fmt.Sprintf("read Dispatch's heap profile (/debug/pprof/heap) every %s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures", heapReadEvery))
+	goroutineInterval := fs.Duration("goroutine-interval", sampleInterval, fmt.Sprintf("read Dispatch's goroutines (/debug/pprof/goroutine?debug=1) this often, at least %s; the read's cost grows with the goroutines and is charged to the CPU this harness measures", sampleInterval))
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	phaseProbe := fs.String("phase-probe", "", "unix socket for causal send snapshots in a -phase-copies run; wait for the coordinator's first snapshot before starting")
@@ -483,6 +485,8 @@ Other environment:
 		return fmt.Errorf("-live must be 0 or more")
 	case *boxBusyBefore > 1 || !finite(*boxBusyBefore):
 		return fmt.Errorf("-box-busy-before must be a fraction between 0 and 1")
+	case *goroutineInterval < sampleInterval:
+		return fmt.Errorf("-goroutine-interval must be %s or more, the interval of the samples it is read with", sampleInterval)
 	case *xactInterval < 0:
 		return fmt.Errorf("-xact-interval must be 0 or more")
 	case *restartAt < 0 || *restartAt >= *duration:
@@ -705,7 +709,7 @@ Other environment:
 		loopListeners: loopEndpoints, driverTopics: *driverTopics, receiptDeadline: *receiptDeadline,
 		buildCommit: *buildCommit, harnessCommit: *harnessCommit, buildDirty: *buildDirty, boxBusyBefore: *boxBusyBefore, busyGate: gate,
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
-		xactInterval:     *xactInterval,
+		xactInterval: *xactInterval, goroutineInterval: *goroutineInterval,
 		editors:          editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
 		args:             recordedArgs(fs),
 		copyMeta:         copyMeta,
@@ -982,9 +986,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	if len(cfg.schedule) > 0 {
 		schedText = cfg.schedule.String()
 	}
-	lg.Printf("config: step=%s source=%s sessions=%d events=%g/s requests=%g/s schedule=%s event-mix=%s route-mix=%s warmup=%s duration=%s grace=%s human=%.2f live=%d live-resume=%t live-stale=%d restart-at=%s mention-frac=%.2f mentions=%d rng-seed=%d xact-interval=%s editors=%d editor-rate=%g editor-docs=%d heap-samples=%t marker-nonce=%s",
+	lg.Printf("config: step=%s source=%s sessions=%d events=%g/s requests=%g/s schedule=%s event-mix=%s route-mix=%s warmup=%s duration=%s grace=%s human=%.2f live=%d live-resume=%t live-stale=%d restart-at=%s mention-frac=%.2f mentions=%d rng-seed=%d xact-interval=%s goroutine-interval=%s editors=%d editor-rate=%g editor-docs=%d heap-samples=%t marker-nonce=%s",
 		cfg.name, cfg.sourceName(), cfg.sessions, cfg.events, cfg.requests, schedText, cfg.writeMix().Name, cfg.routes.Source, cfg.warmup, cfg.duration, cfg.grace, cfg.human,
-		cfg.live, cfg.liveResume, cfg.liveStale, cfg.restartAt, cfg.mentionFrac, cfg.mentions, cfg.rngSeed, cfg.xactInterval,
+		cfg.live, cfg.liveResume, cfg.liveStale, cfg.restartAt, cfg.mentionFrac, cfg.mentions, cfg.rngSeed, cfg.xactInterval, cfg.goroutineInterval,
 		cfg.editors.editors, cfg.editors.rate, cfg.editors.docs, cfg.heapSamples, formatNonce(nonce))
 	if cfg.loop != nil {
 		lg.Printf("loop seed %s: %d proposals of project %s, plan %s", cfg.loopSeedPath, len(cfg.loop.Proposals), cfg.loop.Project, cfg.loop.PlanID)
@@ -1719,6 +1723,7 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
 	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
+	p.smp.goroutines.every = st.cfg.goroutineInterval
 	p.smp.pods = st.pods
 	p.wg.Go(func() { p.acc.loop(ctx, st.start, st.winStart, st.winEnd, st.lg) })
 	go func() {
