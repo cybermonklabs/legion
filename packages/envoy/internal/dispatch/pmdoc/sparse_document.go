@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -233,6 +234,13 @@ func (d *SparseDocument) BlockText() map[string]string {
 	return BlockText(d.node())
 }
 
+// BlocksGainingText is BlocksGainingText over the blocks the edit read. A stand-in filled during
+// an operation is filled in place in the document before it too, so prior must be that document's
+// BlockText taken after the operation, or such a block reads as new text.
+func (d *SparseDocument) BlocksGainingText(prior map[string]string) ([]string, map[string]string) {
+	return BlocksGainingText(prior, d.node())
+}
+
 // Size is the document's size in ProseMirror positions, a block no edit read taking its own.
 func (d *SparseDocument) Size() int {
 	return Size(d.node())
@@ -256,7 +264,7 @@ func (d *SparseDocument) Empty() (empty, read bool) {
 // the document's own node, stands for the document holding none of its blocks, so no reader takes
 // it for the document.
 func (d *SparseDocument) ContainingTextblock(position int) (TextblockAt, bool) {
-	alone, start, ok := d.blockAround(position)
+	alone, _, start, ok := d.blockAround(position)
 	if !ok {
 		return TextblockAt{}, false
 	}
@@ -269,19 +277,66 @@ func (d *SparseDocument) ContainingTextblock(position int) (TextblockAt, bool) {
 	return at, true
 }
 
-func (d *SparseDocument) blockAround(position int) (alone *Node, start int, ok bool) {
-	pos := 0
-	for _, child := range d.node().Children {
-		end := pos + nodeSize(child)
-		if pos < position && position < end {
-			if child.unfilled() {
-				return nil, 0, false
-			}
-			return &Node{Type: d.doc.Type, Attrs: d.doc.Attrs, Children: []*Node{child}}, pos, true
-		}
-		pos = end
+// MarkerAt is MarkerAt over d, and ErrStandIn for a position inside a block no edit read. The
+// marker of a top-level list's items alternates with the lists before it (otherListMarkers), so
+// read fills, by live index, each unread block back to the first that ends that run.
+func (d *SparseDocument) MarkerAt(position int, read func(live int) error) (BlockMarker, bool, error) {
+	alone, index, start, ok := d.blockAround(position)
+	if !ok {
+		return BlockMarker{}, false, standInWithin(d.node(), Range{From: position, To: position})
 	}
-	return nil, 0, false
+	marker, depth, found := markerAt(alone, position-start)
+	if !found || depth != 3 || marker.Kind != MarkerOrdered && marker.Kind != MarkerBullet {
+		return marker, found, nil
+	}
+	other, err := d.otherListMarker(index, read)
+	if err != nil {
+		return BlockMarker{}, false, err
+	}
+	marker.Other = other
+	return marker, true, nil
+}
+
+func (d *SparseDocument) blockAround(position int) (alone *Node, index, start int, ok bool) {
+	doc := d.node()
+	index, start, ok = topLevelAround(doc, position)
+	if !ok || doc.Children[index].unfilled() {
+		return nil, 0, 0, false
+	}
+	return &Node{Type: doc.Type, Attrs: doc.Attrs, Children: []*Node{doc.Children[index]}}, index, start, true
+}
+
+func (d *SparseDocument) otherListMarker(index int, read func(live int) error) (bool, error) {
+	children := d.doc.Children
+	class := markerClass(children[index])
+	first := 0
+scan:
+	for at := index - 1; at >= 0; at-- {
+		block := children[at]
+		if slot := block.standIn(); slot != nil {
+			if read == nil {
+				return false, fmt.Errorf("%w: the marker of block %d depends on unread live block %d", ErrStandIn, index, slot.live)
+			}
+			if err := read(int(slot.live)); err != nil {
+				return false, err
+			}
+			if block.unfilled() {
+				return false, fmt.Errorf("%w: the marker of block %d depends on live block %d, which its read left unread", ErrStandIn, index, slot.live)
+			}
+		}
+		switch markerClass(block) {
+		case blockEmptyParagraph, class:
+		default:
+			first = at + 1
+			break scan
+		}
+	}
+	var markers listMarkers
+	other := false
+	for _, block := range children[first : index+1] {
+		other = markers.next(markerClass(block))
+	}
+	return other, nil
 }
 
 // MarksCovering is MarksCovering over d.
@@ -397,6 +452,18 @@ func (d ValidSparseDocument) rootless(boundary Boundary) Boundary {
 	return boundary
 }
 
+// SetHeadingLevel is ValidDocument.SetHeadingLevel.
+func (d ValidSparseDocument) SetHeadingLevel(position, level int) (*SparseDocument, error) {
+	out, err := d.valid.SetHeadingLevel(position, level)
+	return d.doc.derived(out), err
+}
+
+// SetTaskChecked is ValidDocument.SetTaskChecked.
+func (d ValidSparseDocument) SetTaskChecked(position int, checked bool) (*SparseDocument, error) {
+	out, err := d.valid.SetTaskChecked(position, checked)
+	return d.doc.derived(out), err
+}
+
 // BlockIndexes is ValidDocument.BlockIndexes.
 func (d ValidSparseDocument) BlockIndexes(target Range) (first, last int, err error) {
 	return d.valid.BlockIndexes(target)
@@ -406,6 +473,23 @@ func (d ValidSparseDocument) BlockIndexes(target Range) (first, last int, err er
 func (d ValidSparseDocument) InsertTableRows(target Range, markdown string, after bool, labels []string, budget *WriteBudget) (*SparseDocument, bool, error) {
 	out, inserted, err := d.valid.InsertTableRows(target, markdown, after, labels, budget)
 	return d.doc.derived(out), inserted, err
+}
+
+// TableIndexErrorFor is TableIndexErrorFor over d's validated tree, whose unread blocks its
+// layout admitted, so the refusal reads no block but the table's. A table not found while d holds
+// a block no edit read is ErrStandIn: the table can stand in that block.
+func (d ValidSparseDocument) TableIndexErrorFor(blockID, axis, index, problem string) error {
+	if d.valid.doc == nil {
+		return wantsDocument("TableIndexErrorFor")
+	}
+	_, table, err := tableAt(d.valid.doc, blockID)
+	if errors.Is(err, ErrTargetNotFound) && holdsStandIn(d.valid.doc) {
+		return fmt.Errorf("%w: table %q is in no block this edit read", ErrStandIn, blockID)
+	}
+	if err != nil {
+		return err
+	}
+	return tableIndexError(table, axis, index, problem)
 }
 
 // DeleteTableRow is ValidDocument.DeleteTableRow.

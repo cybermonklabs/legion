@@ -38,21 +38,20 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 		trees.textIn(mode, field, markdown)
 		return
 	}
-	trees.into(mode, func(tree json.RawMessage) {
+	trees.project(mode, field, pmdoc.WithStandInDefinitions(markdown, source.labels), func(schema pmdoc.Schema, tree json.RawMessage) json.RawMessage {
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
-			*field = displaymodel.DisplayTree(shown)
-			return
+			return shown
 		}
-		*field = displaymodel.DisplayTree(builtDisplayTreeUnder(trees.schema, pmdoc.TextSum(markdown), markdown, mode))
-	}, pmdoc.WithStandInDefinitions(markdown, source.labels))
+		return builtDisplayTreeUnder(schema, pmdoc.TextSum(markdown), markdown, mode)
+	})
 }
 
-func boundedBlockTree(mode pmdoc.DisplayMode, markdown string, source blockTreeSource, allowance int) (json.RawMessage, bool) {
+func boundedBlockTreeUnder(ctx context.Context, mode pmdoc.DisplayMode, markdown string, source blockTreeSource, allowance int) (json.RawMessage, bool) {
 	if source.piece {
 		markdown = pmdoc.PieceMarkdown(markdown)
 	}
 	if len(source.labels) == 0 {
-		return pmdoc.DisplayJSONBounded(markdown, mode, allowance)
+		return boundedIssueTreeText(ctx, markdown, mode, allowance)
 	}
 	parsed := pmdoc.ReadForDisplay(pmdoc.WithStandInDefinitions(markdown, source.labels), mode)
 	kept := len(parsed.Children) - len(source.labels)
@@ -69,7 +68,7 @@ func boundedBlockTree(mode pmdoc.DisplayMode, markdown string, source blockTreeS
 			return parsed.DisplayJSONBounded(allowance)
 		}
 	}
-	return pmdoc.DisplayJSONBounded(markdown, mode, allowance)
+	return boundedIssueTreeText(ctx, markdown, mode, allowance)
 }
 
 func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage, bool) {
@@ -184,7 +183,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 			slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", err)
 			continue
 		}
-		parse, err := footnoteParseOf(stored.Text, artifactID, version != 0 || len(ranged[artifactID]) > 0)
+		parse, err := footnoteParseOf(ctx, stored.Text, artifactID, version != 0 || len(ranged[artifactID]) > 0)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -220,11 +219,11 @@ func documentVersionIn(ctx context.Context, query store.Queryer, artifactID stri
 	return stored, nil
 }
 
-func documentFootnoteContext[K comparable](stored versions.Stored, texts map[K]drawnText, ranged bool) (map[K]blockTreeSource, map[K]string, error) {
+func documentFootnoteContext[K comparable](ctx context.Context, stored versions.Stored, texts map[K]drawnText, ranged bool) (map[K]blockTreeSource, map[K]string, error) {
 	if err := stored.Admit(); err != nil {
 		return nil, nil, err
 	}
-	parse, err := readFootnoteParse(stored.Text, ranged, true)
+	parse, err := readFootnoteParse(ctx, stored.Text, ranged, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -286,8 +285,8 @@ type footnoteParse struct {
 	Nested  [][2]int            `json:"nested,omitempty"`
 }
 
-func footnoteParseOf(markdown, artifactID string, ranged bool) (footnoteParse, error) {
-	parse, err := readFootnoteParse(markdown, ranged, false)
+func footnoteParseOf(ctx context.Context, markdown, artifactID string, ranged bool) (footnoteParse, error) {
+	parse, err := readFootnoteParse(ctx, markdown, ranged, false)
 	if errors.Is(err, docs.ErrSchemaChangedDuringRead) {
 		return footnoteParse{}, err
 	}
@@ -297,17 +296,28 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) (footnoteParse, e
 	return parse, nil
 }
 
-func readFootnoteParse(markdown string, ranged, strict bool) (footnoteParse, error) {
-	parse, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (footnoteParse, error) {
-		return readFootnoteParseUnder(markdown, ranged, strict, schema)
+func readFootnoteParse(ctx context.Context, markdown string, ranged, strict bool) (footnoteParse, error) {
+	type parsedFootnotes struct {
+		parse footnoteParse
+		err   error
+	}
+	made, _, err := underDisplaySchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (parsedFootnotes, error) {
+		parse, err := readFootnoteParseUnder(ctx, markdown, ranged, strict, schema)
+		return parsedFootnotes{parse: parse, err: err}, nil
 	})
 	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) {
 		return footnoteParse{}, docs.ErrSchemaChangedDuringRead
 	}
-	return parse, err
+	if err != nil {
+		return footnoteParse{}, err
+	}
+	return made.parse, made.err
 }
 
-func readFootnoteParseUnder(markdown string, ranged, strict bool, schema pmdoc.Schema) (footnoteParse, error) {
+func readFootnoteParseUnder(ctx context.Context, markdown string, ranged, strict bool, schema pmdoc.Schema) (footnoteParse, error) {
+	if pmdoc.ServedSchema() != schema {
+		return footnoteParse{}, docs.ErrSchemaChangedDuringRead
+	}
 	sum := pmdoc.TextSum(markdown)
 	held, ok := footnoteParses.Get(footnoteParseKey{sum: sum, schema: schema, ranged: true})
 	if !ok && !ranged {
@@ -326,7 +336,12 @@ func readFootnoteParseUnder(markdown string, ranged, strict bool, schema pmdoc.S
 	if err != nil {
 		if !strict && pmdoc.ServedSchema() == schema {
 			encoded, _ := json.Marshal(footnoteParse{})
-			footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: true}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+			key := footnoteParseKey{sum: sum, schema: schema, ranged: true}
+			keepDisplayAnswer(ctx, func() {
+				if pmdoc.ServedSchema() == schema {
+					footnoteParses.PutSize(key, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+				}
+			})
 		}
 		return footnoteParse{}, err
 	}
@@ -346,7 +361,12 @@ func readFootnoteParseUnder(markdown string, ranged, strict bool, schema pmdoc.S
 	}
 	if pmdoc.ServedSchema() == schema {
 		encoded, _ := json.Marshal(parse)
-		footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: ranged}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+		key := footnoteParseKey{sum: sum, schema: schema, ranged: ranged}
+		keepDisplayAnswer(ctx, func() {
+			if pmdoc.ServedSchema() == schema {
+				footnoteParses.PutSize(key, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+			}
+		})
 	}
 	return parse, nil
 }

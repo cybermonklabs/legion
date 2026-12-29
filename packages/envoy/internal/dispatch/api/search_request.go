@@ -50,6 +50,7 @@ type searchParameters struct {
 	viewer         model.Viewer
 	logKey         string
 	clock          clock.Clock
+	display        *searchDisplayCapture
 }
 
 func (p searchParameters) boundClock() clock.Clock {

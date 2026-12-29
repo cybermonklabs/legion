@@ -37,15 +37,23 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, sch
 	return RenderStamp{Token: &token, Renderer: &renderer, SchemaDigest: schema.Digest()}
 }
 
+func renderedStampOf(logger *slog.Logger, artifactID string, rendered renderedTree) RenderStamp {
+	if rendered.token == "" {
+		return renderStampOf(logger, artifactID, rendered.tree, rendered.schema)
+	}
+	token, renderer := rendered.token, pmdoc.RendererVersion
+	return RenderStamp{Token: &token, Renderer: &renderer, SchemaDigest: rendered.schema.Digest()}
+}
+
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if written, held := l.wholeTextOf(artifactID); held && written.markdown == markdown {
 		return written.stamp
 	}
 	rendered := l.writtenRendering(artifactID)
-	if rendered.tree == nil || rendered.markdown != markdown {
+	if rendered.tree == nil && rendered.document == nil || rendered.markdown != markdown {
 		return RenderStamp{}
 	}
-	return renderStampOf(l.logger(), artifactID, rendered.tree, l.schemaOf(artifactID))
+	return renderedStampOf(l.logger(), artifactID, rendered)
 }
 
 var storedVersionSQL = `

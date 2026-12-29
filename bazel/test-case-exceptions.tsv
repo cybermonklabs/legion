@@ -22620,7 +22620,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/prioritystore:prioritystore_test	go	["TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt"]	300	-
 //packages/envoy/internal/dispatch/prioritystore:prioritystore_test	go	["TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem"]	300	-
 //packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestADeletedBucketWaitsForProvisioning"]	300	-
-//packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestAKeyOfAProjectThatIsNotPrivateIsRemoved"]	300	-
 //packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestAMissingBucketIsRetriedAndLoggedOncePerChange"]	300	-
 //packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestAPrivateProjectGetsItsKeyInTheProvisionedBucket"]	300	-
 //packages/envoy/internal/dispatch/privateprojects:privateprojects_test	go	["TestAProjectSwitchedPublicLosesItsKey"]	300	-

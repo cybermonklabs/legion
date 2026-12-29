@@ -338,7 +338,7 @@ func placeRequestAsDocument(markdown, outer string, texts []string) []string {
 			continue
 		}
 		if !parsed {
-			parse, _ := footnoteParseOf(markdown, "document", true)
+			parse, _ := footnoteParseOf(context.Background(), markdown, "document", true)
 			nested, parsed = parse.Nested, true
 		}
 		if prefix, found := rangedPrefix(markdown, nested, texts[index]); found {

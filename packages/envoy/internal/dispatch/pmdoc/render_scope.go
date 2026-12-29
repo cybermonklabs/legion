@@ -7,7 +7,7 @@ type typedScope struct {
 }
 
 type scope struct {
-	node           *Node
+	node           renderNode
 	prefix         string
 	items          int
 	quotes         int
@@ -30,10 +30,10 @@ func (r *renderer) scope() scope {
 
 func (r *renderer) inFootnote() bool { return r.scope().footnote != nil }
 
-func (r *renderer) enter(container *Node, prefix string) {
+func (r *renderer) enter(container renderNode, prefix string) {
 	frame := r.scope()
 	frame.node, frame.prefix = container, prefix
-	switch container.Type {
+	switch container.renderType() {
 	case "blockquote":
 		frame.quotes++
 	case "list_item":
@@ -44,13 +44,13 @@ func (r *renderer) enter(container *Node, prefix string) {
 	r.scopes = append(r.scopes, frame)
 }
 
-func (r *renderer) enterTyped(container *Node, prefix string, colons int) {
+func (r *renderer) enterTyped(container renderNode, prefix string, colons int) {
 	r.enter(container, prefix)
 	frame := &r.scopes[len(r.scopes)-1]
 	frame.typed = &typedScope{prefix: prefix, colons: colons, quotes: frame.quotes}
 }
 
-func (r *renderer) enterItem(item *Node, indent string, listReadsLoose bool) {
+func (r *renderer) enterItem(item renderNode, indent string, listReadsLoose bool) {
 	r.enter(item, indent)
 	r.scopes[len(r.scopes)-1].listReadsLoose = listReadsLoose
 }
@@ -63,12 +63,12 @@ func (r *renderer) definitionOpensOnALaterLine() bool {
 		return false
 	}
 	item := frame.node
-	return item.Type == "list_item" && listSpread(item).Value() && !spreadByItsOwnLines(item, false, false)
+	return item.renderType() == "list_item" && item.renderSpread() && !spreadByItsOwnLines(item, false, false)
 }
 
-func (r *renderer) itemBelowQuotes() *Node {
+func (r *renderer) itemBelowQuotes() renderNode {
 	for index := len(r.scopes) - 1; index >= 0; index-- {
-		switch node := r.scopes[index].node; node.Type {
+		switch node := r.scopes[index].node; node.renderType() {
 		case "blockquote":
 			return nil
 		case "list_item":
@@ -80,13 +80,13 @@ func (r *renderer) itemBelowQuotes() *Node {
 
 func (r *renderer) inTightItemBelowQuotes() bool {
 	item := r.itemBelowQuotes()
-	return item != nil && !listSpread(item).Value()
+	return item != nil && !item.renderSpread()
 }
 
 func (r *renderer) emptyCodeWrittenBare() bool {
 	typed := false
 	for index := len(r.scopes) - 1; index >= 0; index-- {
-		switch r.scopes[index].node.Type {
+		switch r.scopes[index].node.renderType() {
 		case "blockquote":
 			return false
 		case "footnote_definition":
@@ -95,7 +95,7 @@ func (r *renderer) emptyCodeWrittenBare() bool {
 			if !typed {
 				continue
 			}
-			if r.bareEmptyCode || !listSpread(r.scopes[index].node).Value() || !r.scopes[index].listReadsLoose {
+			if r.bareEmptyCode || !r.scopes[index].node.renderSpread() || !r.scopes[index].listReadsLoose {
 				return true
 			}
 			r.wroteBlankEmptyCode = true

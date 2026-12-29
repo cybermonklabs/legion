@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -17,23 +19,29 @@ const goingAnswerTreeMember = "text_tree"
 
 type goingAnswerTree struct{ text going.AnswerText }
 
-func (a *goingAnswerTree) endingWithTree(event string, data map[string]any) (map[string]any, bool) {
+func (a *goingAnswerTree) endingWithTree(ctx context.Context, event string, data map[string]any) (map[string]any, bool, error) {
 	piece, _ := data["text"].(string)
 	a.text.Add(event, piece)
 	if !(going.Event{Name: event}).Terminal() || data["code"] == contracts.GoingErrorAnswerWithdrawn {
-		return nil, false
+		return nil, false, nil
 	}
 	text := a.text.String()
-	tree := builtDisplayTree(pmdoc.TextSum(text), text, pmdoc.DisplayAnswer)
+	var tree displaymodel.DisplayTree
+	reader := builtDisplayTrees(ctx, true)
+	reader.textIn(pmdoc.DisplayAnswer, &tree, text)
+	reader.resolve()
+	if reader.err != nil {
+		return nil, false, reader.err
+	}
 	if tree == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	ending := maps.Clone(data)
 	ending[goingAnswerTreeMember] = tree
-	return ending, true
+	return ending, true, nil
 }
 
-func (a *goingAnswerTree) streamed(frames []goingEvent) error {
+func (a *goingAnswerTree) streamed(ctx context.Context, frames []goingEvent) error {
 	if a == nil {
 		return nil
 	}
@@ -49,17 +57,26 @@ func (a *goingAnswerTree) streamed(frames []goingEvent) error {
 		if err := decoder.Decode(&data); err != nil {
 			return fmt.Errorf("decode frame %d: %w", frames[index].Sequence, err)
 		}
-		if ending, ok := a.endingWithTree(event.Name, data); ok {
+		ending, ok, err := a.endingWithTree(ctx, event.Name, data)
+		if err != nil {
+			return err
+		}
+		if ok {
 			event.Data = ending
 		}
 	}
 	return nil
 }
 
-func framesWithAnswerTree(frames []model.GraphFrame) []model.GraphFrame {
+func framesWithAnswerTree(ctx context.Context, frames []model.GraphFrame) []model.GraphFrame {
 	var answer goingAnswerTree
 	for index, frame := range frames {
-		if ending, ok := answer.endingWithTree(frame.Name, frame.Data); ok {
+		ending, ok, err := answer.endingWithTree(ctx, frame.Name, frame.Data)
+		if err != nil {
+			displayFailure(ctx, err)
+			return nil
+		}
+		if ok {
 			frames = slices.Clone(frames)
 			frames[index].Data = ending
 		}

@@ -51,14 +51,20 @@ func (s *Service) prepareOwedIndex(ctx context.Context, tx pgx.Tx, id string, re
 	if joinedLiveWrite(ctx, id) != nil {
 		s.countOwedIndex(ctx, id)
 	}
-	if rendered.tree == nil {
+	if rendered.tree == nil && rendered.document == nil {
 		return rendered, true, nil
 	}
 	schema := pmdoc.ServedSchema()
 	if rendered.layout != nil && rendered.schema == schema && rendered.layout.Schema() == schema {
-		return rendered, true, nil
+		if _, _, err := versionIndexSources(s.logger, id, rendered.markdown, rendered); err == nil {
+			return rendered, true, nil
+		}
 	}
-	markdown, offsets, layout, err := documentRenderingWithLayout(rendered.tree)
+	tree, err := rendered.sparseDocument().Whole()
+	if err != nil {
+		return rendered, true, fmt.Errorf("%w: document %s's owed index needs its complete source rendering", ErrServiceUnavailable, id)
+	}
+	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
 	if err != nil {
 		return rendered, true, err
 	}

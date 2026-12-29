@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -70,5 +73,29 @@ func TestTheDisplayResponseGateRefusesAStaleValidatorAndKeepsNothing(t *testing.
 	handler(response, httptest.NewRequest(http.MethodGet, "/api/v1/test", nil))
 	if response.Code != http.StatusServiceUnavailable || response.Header().Get("ETag") != "" || kept {
 		t.Fatalf("status=%d ETag=%q kept=%t, want 503 without a stale validator or cache write", response.Code, response.Header().Get("ETag"), kept)
+	}
+}
+
+//nolint:paralleltest // it installs the process-wide block schema inside the projection.
+func TestDisplayProjectionPublishesOnlyItsWinningSchema(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	var field displaymodel.DisplayTree
+	runs := 0
+	reader := builtDisplayTrees(t.Context(), true)
+	reader.project(pmdoc.DisplayLatest, &field, schemaCommentBody, func(schema pmdoc.Schema, tree json.RawMessage) json.RawMessage {
+		runs++
+		if field != nil {
+			t.Error("an overtaken projection assigned the response field")
+		}
+		if runs == 1 {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return tree
+	})
+	reader.resolve()
+	if reader.err != nil || runs != 2 || !bytes.Contains(field, []byte(`"kind":"note"`)) {
+		t.Fatalf("projection attempts=%d error=%v tree=%s, want only the installed schema's second projection", runs, reader.err, field)
 	}
 }

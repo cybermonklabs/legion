@@ -262,7 +262,6 @@ type Service struct {
 	commitHooks                 commitHooks
 	forkTrees                   forkTreeCounts
 	liveWrites                  liveWriteCounts
-	shadowMeasures              shadowMeasureCounts
 	instances                   sync.Map
 	roomLoads                   sync.Map
 	reads                       *documentReads

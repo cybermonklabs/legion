@@ -37,6 +37,8 @@ function liveToken(): { readonly credential: BrokerNatsCredential; counted(): nu
     needsReconnect: () => false,
     tokenGeneration: () => 1,
     tokenSession: () => "ses_a",
+    asksAgain: () => false,
+    awaitsAdmission: () => false,
     drop: () => {},
     admitted: () => {},
     admissions: () => ({ count: 0, dialedAt: undefined }),
@@ -267,7 +269,7 @@ describe("two different refusals, one after the other", () => {
   });
 });
 
-describe("one name with two addresses: the last address's failure decides", () => {
+describe("one name with two addresses: the last address's failure decides on another dial, and each refusal counts", () => {
   const VIOLATION = { refusal: "Authorization Violation" };
   const LATE = { refusal: "Authentication Timeout" };
   const rows = [
@@ -275,8 +277,8 @@ describe("one name with two addresses: the last address's failure decides", () =
       name: "a violation, then a refused port",
       at: [VIOLATION, undefined],
       none: "dials again",
-      broker: "dials again",
-      counted: 0,
+      broker: "dials again on the backoff",
+      counted: 1,
     },
     {
       name: "an authentication timeout, then a violation",
@@ -289,8 +291,8 @@ describe("one name with two addresses: the last address's failure decides", () =
       name: "a violation, then an authentication timeout",
       at: [VIOLATION, LATE],
       none: "dials again",
-      broker: "dials again",
-      counted: 0,
+      broker: "dials again on the backoff",
+      counted: 1,
     },
   ] as const;
   for (const { name, at, none, broker, counted } of rows) {

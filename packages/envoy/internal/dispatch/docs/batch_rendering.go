@@ -7,11 +7,10 @@ import (
 )
 
 const wholeCauseNoRendering = "no held rendering"
-const wholeCauseSchemaInstall = "schema install"
 
 func (w *liveWrite) spliceInto() (*layoutRendering, string) {
 	var held *layoutRendering
-	if w.tree != nil {
+	if w.tree != nil || w.document != nil {
 		if w.layout == nil {
 			return nil, wholeCauseNoRendering
 		}
@@ -77,7 +76,9 @@ func measureOwedIndexTotals(batch *sparseBatch, write *liveWrite) error {
 		if write.indexHeld {
 			site, cause = totalsWholeSite, write.totalsCause
 		}
-		write.scope.countWhole(site, cause)
+		if write.scope != nil {
+			write.scope.countWhole(site, cause)
+		}
 	}
 	if err := batch.fillAll(); err != nil {
 		return err
@@ -106,4 +107,60 @@ func beforeLayoutOf(write *liveWrite, held *pmdoc.Layout) *pmdoc.Layout {
 		return held
 	}
 	return write.batchLayout
+}
+
+func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, after *pmdoc.SparseDocument) (*renderedTree, string) {
+	if held == nil || held.layout == nil {
+		return nil, missing
+	}
+	runs, _ := sparse.runs(after)
+	layout := held.layout
+	if sparse.layout.SameRendering(layout) {
+		layout = sparse.layout
+	}
+	markdown, offsets, next, ok, cause, again := layout.AgentSplice(held.markdown, held.offsets, runs, sparse.spliceRead(after))
+	if !ok {
+		return nil, cause
+	}
+	index := 0
+	record := func(index int) {
+		block, read := after.Block(index)
+		if read {
+			sparse.write.blockWork().renderedBlock(block.ID(), "")
+		}
+	}
+	for _, run := range runs {
+		switch run.Edit {
+		case pmdoc.BlockDeleted:
+		case pmdoc.BlockKept:
+			index += run.Blocks
+		default:
+			for range run.Blocks {
+				record(index)
+				index++
+			}
+		}
+	}
+	for _, index := range again {
+		record(index)
+	}
+	return &renderedTree{document: after, markdown: markdown, offsets: offsets, layout: next, schema: held.schema}, ""
+}
+
+func renderedAskBlockIDs(doc *pmdoc.SparseDocument, held *layoutRendering) map[string]struct{} {
+	ids := map[string]struct{}{}
+	if held != nil {
+		for _, offset := range held.offsets {
+			if pmdoc.TypeWaitsOnPerson(offset.Type) {
+				ids[offset.ID] = struct{}{}
+			}
+		}
+	}
+	doc.WalkRead(func(node *pmdoc.Node) bool {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
+			ids[node.ID()] = struct{}{}
+		}
+		return true
+	})
+	return ids
 }

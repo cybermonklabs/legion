@@ -78,6 +78,21 @@ func priorityAnswer(ctx context.Context, priority displaymodel.Priority, trees b
 	return priority
 }
 
+func (s *server) preparePriorityRows(r *http.Request, rows []displaymodel.PriorityRow) error {
+	_, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (struct{}, error) {
+		for index := range rows {
+			rows[index].DescriptionTree = nil
+			rows[index].DescriptionTreeExact = nil
+			rows[index].DescriptionReferences = nil
+		}
+		attempt := r.WithContext(ctx)
+		s.readPriorityTrees(attempt, rows)
+		s.readPriorityReferences(attempt, rows)
+		return struct{}{}, nil
+	})
+	return err
+}
+
 func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.PriorityRow) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	for index := range rows {
@@ -116,10 +131,7 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	actor, _, ok := admittedCallerOf(r)
 	err := errNoAdmittedCaller
 	if ok {
-		trees := s.readDisplayTrees(r.Context(), true)
-		if answers, err = s.referenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
-			trees.resolve()
-		}
+		answers, err = s.prepareReferenceTargets(r.Context(), actor, actor.Reader(), distinct, true)
 	}
 	if err != nil {
 		s.log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
@@ -193,8 +205,10 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.readPriorityTrees(r, body.Priorities)
-	s.readPriorityReferences(r, body.Priorities)
+	if err := s.preparePriorityRows(r, body.Priorities); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, body)
 }
 

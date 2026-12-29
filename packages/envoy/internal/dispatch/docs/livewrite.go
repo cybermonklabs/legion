@@ -39,11 +39,16 @@ type liveWrite struct {
 	flushed            *RoomFlush
 	shadow             *roomShadow
 	tree               *pmdoc.Node
+	document           *pmdoc.SparseDocument
+	readAskBlocks      map[string]struct{}
+	token              string
 	markdown           string
 	offsets            []pmdoc.BlockOffset
+	layout             *pmdoc.Layout
 	pointRendering     *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
+	anchorsDocument    *pmdoc.SparseDocument
 	readTree           *pmdoc.Node
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
@@ -63,7 +68,6 @@ type liveWrite struct {
 	indexHeld          bool
 	totals             *heldTotals
 	batchLayout        *pmdoc.Layout
-	layout             *pmdoc.Layout
 	versionState       *versionState
 	registration       *liveWriteRegistration
 	roomNames          map[string]roomName
@@ -426,15 +430,17 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering() (renderedTree, bool) {
-	if w.tree == nil {
+	if w.tree == nil && w.document == nil {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout, schema: w.layout.Schema(), state: w.versionState}, true
+	return renderedTree{tree: w.tree, document: w.document, markdown: w.markdown, offsets: w.offsets, layout: w.layout, schema: w.layout.Schema(), state: w.versionState, token: w.token}, true
 }
 
 func (w *liveWrite) releaseFork() {
-	w.tree, w.markdown, w.offsets, w.anchorsTree = nil, "", nil, nil
-	w.layout, w.versionState, w.batchLayout, w.totals = nil, nil, nil, nil
+	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree = nil, "", nil, nil, nil
+	w.versionState, w.batchLayout, w.totals = nil, nil, nil
+	w.document, w.token = nil, ""
+	w.anchorsDocument = nil
 }
 
 func (w *liveWrite) abandoned(panicked bool) {
@@ -473,7 +479,7 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	}
 	if fork != nil {
 		write := joinedLiveWrite(ctx, artifactID)
-		if rendering, reused := s.reuseRendering(write, "docTree"); reused {
+		if rendering, reused := s.reuseRendering(write, "docTree"); reused && rendering.tree != nil {
 			return rendering.tree, nil
 		}
 		valid, err := s.readForkTree(ctx, write)
@@ -644,6 +650,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
 	write.readTree = nil
+	write.readAskBlocks = nil
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil

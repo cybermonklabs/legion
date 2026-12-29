@@ -327,6 +327,30 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 			kept: without(0), blocks: 7,
 		},
 		{
+			name: "a task item checked through its validated document",
+			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
+				return valid.SetTaskChecked(quoteRange(t, doc, "one").From, true)
+			},
+			kept: without(2), blocks: 7,
+			check: func(t *testing.T, _, out *Node) {
+				if checked, task := attrsOf[ListItemAttrs](listItemOfText(t, out, "one").Attrs.Core).Checked.Get(); !task || !checked {
+					t.Fatalf("the task item holds checked=%t, task=%t; want a checked task", checked, task)
+				}
+			},
+		},
+		{
+			name: "a heading's level set through its validated document",
+			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
+				return valid.SetHeadingLevel(quoteRange(t, doc, "Title").From, 2)
+			},
+			kept: without(0), blocks: 7,
+			check: func(t *testing.T, _, out *Node) {
+				if level := HeadingLevel(out.Children[0]); level != 2 {
+					t.Fatalf("the heading's level is %d, want 2", level)
+				}
+			},
+		},
+		{
 			name: "blocks inserted into a typed block",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
 				out, _, err := valid.InsertInto("c1", func(string) (*Node, error) { return parsedFragment(t, "Added.\n"), nil })

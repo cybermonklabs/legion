@@ -23,6 +23,10 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	written := string(r.b.Bytes()[from:])
+	var firstEscapes []carryEscape
+	if r.carryEscapes != nil {
+		firstEscapes = slices.Clone((*r.carryEscapes)[r.carryEscapeFrom(from):])
+	}
 	var segments *runSegments
 	if firstReads == 0 {
 		segments = newRunSegments(nodes, prefix)
@@ -77,6 +81,10 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
+	if r.carryEscapes != nil {
+		r.cutCarryEscapes(from)
+		*r.carryEscapes = append(*r.carryEscapes, firstEscapes...)
+	}
 }
 
 type runNeeds struct {

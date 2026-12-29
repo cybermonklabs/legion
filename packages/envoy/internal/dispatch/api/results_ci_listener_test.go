@@ -103,7 +103,7 @@ func readBridgeGateChecks(t *testing.T, served *server, repo string, pr mergewin
 		Modes: mergebot.Modes{repo: mergebot.ModePrint},
 		Results: func(ctx context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
 			called = true
-			body, _, readErr = served.readIssueChecks(ctx, issue, head, false, newCIGate(repo, pr.Number), nil)
+			body, _, readErr = served.readIssueChecks(ctx, issue, head, false, newCIGate(repo, pr.Number))
 			return mergebot.IssueResults{Read: true}, readErr
 		},
 	}}
@@ -341,12 +341,12 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if response := post(); response.Code != http.StatusConflict {
 		t.Errorf("a verified absent former head revived a superseded fallback: %d", response.Code)
 	}
-	named, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, false, nil, nil)
+	named, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, false, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("an absent former head must not recover a superseded verdict: %+v, err=%v", named, err)
 	}
 	f.set(cistore.State{}, false, nil)
-	named, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit, false, nil, nil)
+	named, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit, false, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("expiry must not recover a verdict or revive the old fallback: %+v, err=%v", named, err)
 	}
@@ -486,7 +486,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			}
 			namedAt := func() string {
 				t.Helper()
-				body, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, false, nil, nil)
+				body, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, false, nil)
 				if err != nil || len(body.Checks) != 1 {
 					t.Fatalf("named read of the tested head: %+v, err=%v", body, err)
 				}

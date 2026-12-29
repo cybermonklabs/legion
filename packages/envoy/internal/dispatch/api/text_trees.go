@@ -80,7 +80,14 @@ type readDisplayText struct {
 	fields  []*displaymodel.DisplayTree
 	into    []func(json.RawMessage)
 	exact   []**bool
+	projected []displayProjection
 	verdict bool
+}
+
+type displayProjection struct {
+	field *displaymodel.DisplayTree
+	build func(pmdoc.Schema, json.RawMessage) json.RawMessage
+	tree json.RawMessage
 }
 
 func (s *server) readDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
@@ -165,6 +172,11 @@ func (r *displayTreeReader) into(mode pmdoc.DisplayMode, assign func(json.RawMes
 	slot.into = append(slot.into, assign)
 }
 
+func (r *displayTreeReader) project(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, build func(pmdoc.Schema, json.RawMessage) json.RawMessage) {
+	slot := r.slotOf(markdown, mode)
+	slot.projected = append(slot.projected, displayProjection{field: field, build: build})
+}
+
 func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *readDisplayText {
 	key := texttrees.Key{Sum: pmdoc.TextSum(markdown), Mode: mode}
 	if index, held := r.at[key]; held {
@@ -183,13 +195,30 @@ func (r *displayTreeReader) resolve() {
 		return
 	}
 	ctx := r.ctx
-	missing, schema, err := underDisplaySchema(r.ctx, func(ctx context.Context, schema pmdoc.Schema) ([]int, error) {
-		r.schema = schema
-		r.ctx = ctx
+	_, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, schema pmdoc.Schema) (struct{}, error) {
+		r.schema, r.ctx = schema, ctx
 		for index := range r.texts {
 			r.texts[index].tree = nil
 		}
-		return r.resolveUnder(schema), nil
+		missing := r.resolveUnder(schema)
+		for index := range r.texts {
+			slot := &r.texts[index]
+			for at := range slot.projected {
+				projected := &slot.projected[at]
+				projected.tree = projected.build(schema, slot.tree)
+			}
+		}
+		keepDisplayAnswer(ctx, func() {
+			for index := range r.texts {
+				slot := &r.texts[index]
+				pmdoc.PutStoredDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode, slot.tree)
+				if len(slot.exact) > 0 {
+					pmdoc.PutDisplayExactUnder(schema, slot.key.Sum, slot.verdict)
+				}
+			}
+		})
+		r.storeOf(missing)
+		return struct{}{}, nil
 	})
 	r.ctx = ctx
 	if err != nil {
@@ -197,7 +226,6 @@ func (r *displayTreeReader) resolve() {
 		displayFailure(r.ctx, err)
 		return
 	}
-	r.schema = schema
 	for index := range r.texts {
 		slot := &r.texts[index]
 		if slot.tree == nil {
@@ -212,17 +240,10 @@ func (r *displayTreeReader) resolve() {
 		for _, exact := range slot.exact {
 			*exact = &slot.verdict
 		}
-	}
-	keepDisplayAnswer(r.ctx, func() {
-		for index := range r.texts {
-			slot := &r.texts[index]
-			pmdoc.PutStoredDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode, slot.tree)
-			if len(slot.exact) > 0 {
-				pmdoc.PutDisplayExactUnder(schema, slot.key.Sum, slot.verdict)
-			}
+		for _, projected := range slot.projected {
+			*projected.field = displaymodel.DisplayTree(projected.tree)
 		}
-	})
-	r.storeOf(missing)
+	}
 }
 
 func (r *displayTreeReader) resolveUnder(schema pmdoc.Schema) []int {

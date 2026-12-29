@@ -50,11 +50,20 @@ func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent
 	if l.Schema() != ServedSchema() {
 		return nil, ErrSchemaChangedTwice
 	}
-	parsed, err := parseForWriteHoldingLayout(markdown, nil, live.node(), opensDocument && parent == "", parent, keepLeadingMark, budget, l)
+	parsed, _, err := parseForWriteHoldingLayout(markdown, nil, live.node(), opensDocument && parent == "", parent, keepLeadingMark, budget, l)
 	if l.Schema() != ServedSchema() {
 		return nil, ErrSchemaChangedTwice
 	}
 	return parsed, err
+}
+
+// ParseSparseFragmentReferring keeps the batch's forward footnote definitions in the parser's
+// context without decoding the blocks those definitions belong to.
+func (l *Layout) ParseSparseFragmentReferring(markdown string, opensDocument bool, parent string, labels []string, budget *WriteBudget, live *SparseDocument) (*Node, bool, error) {
+	doc, err := parseReferring(markdown, labels, budget, func(markdown string, budget *WriteBudget) (*Node, error) {
+		return l.ParseSparseFragment(markdown, opensDocument, parent, budget, live)
+	})
+	return doc, budget.ReadLinkDefinition(), err
 }
 
 func (l *Layout) heldUncreatable(doc *Node, present map[Element]bool) error {

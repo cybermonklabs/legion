@@ -130,3 +130,55 @@ func TestSnapshotStoresItsSourceVersionState(t *testing.T) {
 		t.Fatalf("snapshot disagrees with its source: held=%t delta=%+v", held, change)
 	}
 }
+
+func TestVersionTotalsAndStateMigrationsKeepReaderAccessAndCascade(t *testing.T) {
+	t.Parallel()
+	service, id := newTestService(t)
+	seedServiceText(t, service, id, "First.\n\nSecond.\n")
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := service.SnapshotVersion(ctx, id, actor)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for table, columns := range map[string][]string{
+		"document_version_totals": {"artifact_id", "markdown_sha256", "schema_digest", "schema_version", "renderer_version", "version", "totals", "written_at"},
+		"document_version_states": {"artifact_id", "version", "markdown_sha256", "schema_digest", "renderer_version", "state_vector", "delete_set", "block_ends", "spread_blocks", "transformed_blocks", "render_flags", "written_at"},
+	} {
+		for _, column := range columns {
+			var readable bool
+			if err := service.store.Pool.QueryRow(t.Context(), `select has_column_privilege('dispatch_reader', $1, $2, 'SELECT')`, table, column).Scan(&readable); err != nil {
+				t.Fatal(err)
+			}
+			if !readable {
+				t.Fatalf("dispatch_reader cannot select %s.%s", table, column)
+			}
+		}
+	}
+	tx, err := service.store.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var totals, states int
+	if err := tx.QueryRow(t.Context(), `select
+		(select count(*) from document_version_totals where artifact_id=$1),
+		(select count(*) from document_version_states where artifact_id=$1)`, id).Scan(&totals, &states); err != nil {
+		t.Fatal(err)
+	}
+	if totals == 0 || states != 1 {
+		t.Fatalf("version retained %d totals and %d states", totals, states)
+	}
+	if _, err := tx.Exec(t.Context(), `delete from artifacts where id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(t.Context(), `select
+		(select count(*) from document_version_totals where artifact_id=$1),
+		(select count(*) from document_version_states where artifact_id=$1)`, id).Scan(&totals, &states); err != nil {
+		t.Fatal(err)
+	}
+	if totals != 0 || states != 0 {
+		t.Fatalf("deleted document retained %d totals and %d states", totals, states)
+	}
+}

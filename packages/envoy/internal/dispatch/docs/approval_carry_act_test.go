@@ -115,7 +115,7 @@ func renderedWithoutAskServerAttributes(a, b string) (bool, error) {
 		}
 		trees[index], _ = withoutAskServerAttributes(tree)
 	}
-	return renderSame(trees[0], trees[1])
+	return carryInput{}.renderSame(trees[0], trees[1])
 }
 
 func answerActAsk(t *testing.T, service *Service, artifactID, blockID string, answer model.AskAnswer) {

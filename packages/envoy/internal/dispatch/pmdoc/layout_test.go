@@ -139,6 +139,10 @@ func cloneLayout(layout *Layout) *Layout {
 	clone := *layout
 	clone.ends = slices.Clone(layout.ends)
 	clone.flags = slices.Clone(layout.flags)
+	if layout.census != nil {
+		census := slices.Clone(*layout.census)
+		clone.census = &census
+	}
 	return &clone
 }
 
@@ -981,7 +985,7 @@ func layoutSize(l *Layout) int {
 			size += blockStoredPayloadSize(stored)
 		}
 	}
-	return size
+	return size + carryCensusSize(l.census)
 }
 
 func blockStoredPayloadSize(stored blockStored) int {

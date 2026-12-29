@@ -39,13 +39,13 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	rendered := ledger.writtenRendering(artifactID)
-	if rendered.tree != nil && rendered.markdown != markdown {
+	if (rendered.tree != nil || rendered.document != nil) && rendered.markdown != markdown {
 		s.log().Warn("dispatch: a document version left its reference excerpts and blocks to the reconciliation: the tree its transaction wrote does not render as the version's markdown",
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	if rendered.tree != nil {
-		if err := recordVersionRows(ctx, tx, artifactID, version, markdown, pmdoc.WholeDocument(rendered.tree), rendered.layout, rendered.state); err != nil {
+	if rendered.tree != nil || rendered.document != nil {
+		if err := recordVersionRows(ctx, tx, artifactID, version, markdown, rendered.sparseDocument(), rendered.layout, rendered.state); err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 		}
 	}
@@ -60,13 +60,16 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	blocks := offsetBlocks(rendered.offsets)
 	record, err := indexedVersionOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered.tree),
-		typedSources(ctx, tx, artifactID, rendered.tree, settled))
+	tree, pointers, err := versionIndexSources(s.logger, artifactID, markdown, rendered)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, rendered.offsets, tree, pointers,
+		typedSources(ctx, tx, artifactID, tree, settled))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -96,7 +99,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	if rendered.tree == nil {
+	if rendered.tree == nil && rendered.document == nil {
 		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 		}
@@ -112,18 +115,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
 	}
-	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
-}
-
-func offsetBlocks(offsets []pmdoc.BlockOffset) []model.ArtifactBlock {
-	blocks := make([]model.ArtifactBlock, len(offsets))
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{
-			ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To,
-			Attributes: offset.Attributes,
-		}
-	}
-	return blocks
+	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled, nil)
 }
 
 var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
@@ -183,7 +175,11 @@ func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, e
 	}, nil
 }
 
-func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, renderedTree{tree: tree, offsets: blocks}, settled, publicationSeq)
+}
+
+func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	end, err := boundWholeVersionIndex(ctx, tx)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -193,8 +189,11 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
-	tree = versionTree(s.logger, artifactID, markdown, blocks, tree)
-	pointers := blockPointers(blocks, tree)
+	tree, pointers, err := versionIndexSources(s.logger, artifactID, markdown, rendered)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	blocks := rendered.offsets
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -218,7 +217,27 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	return changes, stated, endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
-func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) *pmdoc.Node {
+func versionIndexSources(logger *slog.Logger, artifactID, markdown string, rendered renderedTree) (*pmdoc.Node, []refs.Pointer, error) {
+	tree := rendered.tree
+	if tree == nil && rendered.document != nil {
+		if rendered.schema == pmdoc.ServedSchema() && rendered.layout != nil && rendered.layout.Schema() == rendered.schema {
+			facts, factsOK := rendered.layout.TypedFactsTree()
+			pointers, pointersOK := rendered.layout.BlockPointers()
+			if factsOK && pointersOK {
+				return facts, referencePointers(pointers), nil
+			}
+		}
+		var err error
+		tree, err = rendered.document.Whole()
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: document %s's sparse block index needs complete source facts under the current schema", ErrServiceUnavailable, artifactID)
+		}
+	}
+	tree = versionTree(logger, artifactID, markdown, rendered.offsets, tree)
+	return tree, blockPointers(rendered.offsets, tree), nil
+}
+
+func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) *pmdoc.Node {
 	if tree != nil || len(blocks) == 0 || (!pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks)) {
 		return tree
 	}
@@ -231,11 +250,14 @@ func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []mode
 	return read
 }
 
-func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointer {
+func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer {
 	if len(blocks) == 0 || tree == nil || !pmdoc.HasLinkKinds() {
 		return nil
 	}
-	found := pmdoc.BlockPointers(tree)
+	return referencePointers(pmdoc.BlockPointers(tree))
+}
+
+func referencePointers(found []pmdoc.BlockPointer) []refs.Pointer {
 	pointers := make([]refs.Pointer, len(found))
 	for index, pointer := range found {
 		pointers[index] = refs.Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets}
@@ -674,7 +696,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
 		schema := pmdoc.ServedSchema()
-		markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.FromID)
+		markdown, blocks, _, hasState, err := s.indexedRead(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, ctx.Err()

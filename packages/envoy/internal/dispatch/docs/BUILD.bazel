@@ -18,6 +18,7 @@ go_library(
         "approval_ask.go",
         "approval_carry.go",
         "approval_carry_cases.go",
+        "approval_carry_stream.go",
         "approval_review.go",
         "ask_authors.go",
         "ask_block_text.go",
@@ -131,6 +132,7 @@ go_library(
         "speculation.go",
         "stored_head.go",
         "storedorder.go",
+        "stream_edit.go",
         "task_progress.go",
         "testhooks.go",
         "testhooks_block_work.go",
@@ -254,6 +256,8 @@ go_test(
         "approval_carry_act_test.go",
         "approval_carry_approved_test.go",
         "approval_carry_marks_test.go",
+        "approval_carry_room_test.go",
+        "approval_carry_stream_test.go",
         "approval_carry_test.go",
         "approval_move_test.go",
         "approval_review_content_test.go",
@@ -443,7 +447,6 @@ go_test(
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
         "observer_test.go",
-        "offset_blocks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",
         "page_drop_test.go",
@@ -511,11 +514,11 @@ go_test(
         "render_storm_test.go",
         "replace_marked_span_test.go",
         "replace_span_matrix_test.go",
-        "resident_splice_extensions_test.go",
         "require_document_test.go",
         "resident_render_drain_test.go",
         "resident_render_overtaken_test.go",
         "resident_render_test.go",
+        "resident_splice_extensions_test.go",
         "retire_preventions_test.go",
         "retire_settlement_test.go",
         "retire_socket_test.go",
@@ -555,6 +558,7 @@ go_test(
         "room_release_test.go",
         "room_reservation_attempt_test.go",
         "room_residency_test.go",
+        "room_rollback_test.go",
         "room_server_test.go",
         "room_settle_and_store_order_test.go",
         "room_state_joined_test.go",
@@ -563,6 +567,7 @@ go_test(
         "room_sync_test.go",
         "room_tx_end_test.go",
         "roomstate_lifecycle_test.go",
+        "route_inventory_test.go",
         "schema_admission_sockets_hooks_test.go",
         "schema_admission_sockets_test.go",
         "schema_admission_test.go",
@@ -632,6 +637,7 @@ go_test(
         "storedorder_pending_test.go",
         "storedorder_reference_test.go",
         "storedorder_test.go",
+        "stream_edit_test.go",
         "suppress_slot_test.go",
         "swept_preload_test.go",
         "table_row_insert_test.go",
@@ -665,6 +671,7 @@ go_test(
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
         "uploaded_document_version_test.go",
+        "version_index_bench_test.go",
         "version_line_feeds_test.go",
         "version_schema_admission_test.go",
         "version_task_identities_test.go",
@@ -692,7 +699,10 @@ go_test(
         # edits_test.go's R19 rows read these two made-up documents.
         "testdata/trailing-space/alternating-lists.md",  # keep
         "testdata/trailing-space/one-list.md",  # keep
+        # route_inventory_test.go parses this package's and the api package's sources.
+        ":go_files",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
+        "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep

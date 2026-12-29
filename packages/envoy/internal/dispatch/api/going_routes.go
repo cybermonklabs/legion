@@ -374,7 +374,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		if len(frames) != 0 {
 			read = frames[len(frames)-1].Sequence
 		}
-		if err := answer.streamed(frames); err != nil {
+		if err := answer.streamed(ctx, frames); err != nil {
 			slog.Warn("dispatch going: read an answer for its tree", "request", id, "error", err)
 			return
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type handoffBodies struct {
@@ -114,6 +115,13 @@ func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string
 }
 
 func answerHandoffBodies(ctx context.Context, ids []string, stored map[string]string, trees bool) (handoffBodies, error) {
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (handoffBodies, error) {
+		return answerHandoffBodiesUnder(ctx, ids, stored, trees)
+	})
+	return answer, err
+}
+
+func answerHandoffBodiesUnder(ctx context.Context, ids []string, stored map[string]string, trees bool) (handoffBodies, error) {
 	entries := make([]handoffBody, 0, len(ids))
 	sizes := make([]int, 0, len(ids))
 	count := 0
