@@ -178,6 +178,10 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	case g.views[spec.key] != view:
 	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
 		view.takeReaderLocked(checks)
+		checked := checkedSubs(checks)
+		for sub := range view.subs {
+			h.joinedUncheckedLocked(g, sub, checked, now)
+		}
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
