@@ -1613,6 +1613,23 @@ func main() {
 	}
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
+	go func() {
+		const bucket = "envoy_new_feature"
+		for {
+			_, err := bus.OpenKeyValue(stopping, client.Connection(), client.JS(), bucket)
+			if err == nil {
+				logger.Info("the new feature's bucket is open", slog.String("bucket", bucket))
+				return
+			}
+			logger.Error("the new feature is unavailable: could not open its bucket; the listener retries the open in the background",
+				slog.String("bucket", bucket), slog.String("error", err.Error()))
+			select {
+			case <-stopping.Done():
+				return
+			case <-time.After(time.Minute):
+			}
+		}
+	}()
 	consumerSweep := newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger)
 	relays.setOwned(true)
 
