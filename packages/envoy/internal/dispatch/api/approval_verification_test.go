@@ -153,10 +153,17 @@ func TestAskingAgainWithTheVerificationDocumentAnswersBoth(t *testing.T) {
 	uploadDocument(t, handler, owner, "spec.md", "A spec\n\nMore of it.\n")
 
 	both := request(map[string]any{"include_verification": true})
-	if again := decodeBody[approvalRequestAsk](t, both).Ask; again.ID != first || len(again.Approval.Documents) != 2 {
-		t.Fatalf("asking again with both = %#v, want the open request %s with two documents", again, first)
+	if joint := decodeBody[approvalRequestAsk](t, both).Ask; joint.ID != first || len(joint.Approval.Documents) != 2 {
+		t.Fatalf("asking again with both = %#v, want the open request %s with two documents", joint, first)
 	}
 	requireTheAnswerIsTheNextRead(t, handler, both, issue.PrimaryArtifactID, 2)
+
+	uploadDocument(t, handler, owner, "spec.md", "A spec\n\nMore of it, and an end.\n")
+	again := request(map[string]any{"summary": "The spec has an end."})
+	requireTheAnswerIsTheNextRead(t, handler, again, issue.PrimaryArtifactID, 2)
+	if asked := decodeBody[approvalRequestAsk](t, again).Ask.Approval.Documents; asked[0].RequestedVersion != 3 || asked[1].RequestedVersion != 1 {
+		t.Errorf("asking again about a newer spec asks about %s, want its version 3 and version 1 of the Verification document", asJSON(t, asked))
+	}
 }
 
 func TestApprovalRequestWithTheVerificationDocumentRefusesAnIssueThatHasNone(t *testing.T) {
