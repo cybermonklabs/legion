@@ -278,7 +278,10 @@ interface Pictured {
   readonly imagesOmitted?: number;
 }
 
-function withNewImages<T extends Pictured>(known: T, again: Pictured): Omit<T, keyof Pictured> & Pictured {
+function withNewImages<T extends Pictured>(
+  known: T,
+  again: Pictured
+): Omit<T, keyof Pictured> & Pictured {
   if (again.images === undefined && again.imagesOmitted === undefined) return known;
   if (
     JSON.stringify([known.images, known.imagesOmitted]) ===
@@ -336,7 +339,10 @@ export function mergeReplay(
       seq > (state.applied.conversation ?? 0) &&
       isTypedBackgroundNotice(message) &&
       completesBackgroundNotice(previous, message);
-    const next = withNewImages(completes ? { ...previous, parts: message.parts } : previous, message);
+    const next = withNewImages(
+      completes ? { ...previous, parts: message.parts } : previous,
+      message
+    );
     if (next !== previous) {
       byID.set(message.id, next);
       messagesChanged = true;
@@ -503,11 +509,14 @@ function withoutPlaceholderLines(output: string, count: number): string {
   return hidden.size === 0 ? output : lines.filter((_, index) => !hidden.has(index)).join("\n");
 }
 
+const CODE_TEXT = /```[\s\S]*?```|`[^`\n]*`/g;
+
 function deliveredPictures(message: AgentStreamMessage): number {
   const addresses = new Set<string>();
   for (const part of message.parts) {
     if (part.type !== "text") continue;
-    for (const match of part.text.matchAll(pictureSyntax())) addresses.add(match[1] as string);
+    const prose = part.text.replace(CODE_TEXT, "");
+    for (const match of prose.matchAll(pictureSyntax())) addresses.add(match[1] as string);
   }
   return addresses.size;
 }
@@ -598,7 +607,9 @@ function threadParts(
   const listed = shownImages(message.images, message.imagesOmitted);
   const placeholders = placeholdersOf(listed);
   const images =
-    message.role === "user" && placeholders === deliveredPictures(message) ? undefined : listed;
+    message.role === "user" && placeholders > 0 && placeholders === deliveredPictures(message)
+      ? undefined
+      : listed;
   const hidden = lastPlaceholders(
     message.parts.map((part) => (part.type === "text" ? part.text : undefined)),
     placeholders

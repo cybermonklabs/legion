@@ -5,7 +5,7 @@ import {
   type PictureType,
 } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { isAgentHistoryNoAnswer } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
@@ -29,7 +29,7 @@ function useObjectUrl(blob: Blob | undefined): string | undefined {
 
 function ShownImage({
   image,
-  session: { reports, sessionId },
+  session: { replays, reports, sessionId },
   type,
 }: {
   image: AgentStreamImage;
@@ -50,6 +50,17 @@ function ShownImage({
     queryKey: ["agent-stream-image", sessionId, image.cursor],
     staleTime: "static",
   });
+  const refused = bytes.isError && isAgentHistoryNoAnswer(bytes.error);
+  const { refetch } = bytes;
+  const readAt = useRef(replays);
+  useEffect(() => {
+    if (!refused || readAt.current === replays) {
+      readAt.current = replays;
+      return;
+    }
+    readAt.current = replays;
+    void refetch();
+  }, [refetch, refused, replays]);
   const src = useObjectUrl(bytes.data);
   const format = type.slice("image/".length).toUpperCase();
   return (
@@ -59,7 +70,7 @@ function ShownImage({
           <ImageMark crossed={bytes.isError} />
           {!bytes.isError ? (
             <span className="sr-only">Loading the image…</span>
-          ) : isAgentHistoryNoAnswer(bytes.error) ? (
+          ) : refused ? (
             <p className={`text-sm ${textMutedOnCanvas}`}>This image cannot be shown.</p>
           ) : (
             <QueryError
