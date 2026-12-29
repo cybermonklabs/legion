@@ -606,7 +606,6 @@ filegroup(
         "e2e/users.ts",
         "package.json",
         "tsconfig.json",
-        "//packages/proof-editor:srcs",
     ] + glob(
         ["web/src/**"],
         exclude = [

@@ -66,14 +66,15 @@ if [ "$mode" = issuer ]; then
     --sign-in-as "alice@$signin_domain"
 fi
 
-if ! [[ "$DATABASE_URL" =~ ^(postgres(ql)?://[^/?]+)/([A-Za-z0-9_.-]+)(\?(.*))?$ ]]; then
-  echo "run-broker.sh: DATABASE_URL must be postgres://<user>@<host>:<port>/<database>, with a database name of letters, digits, '_', '.' and '-'" >&2
+database_url_shape='^(postgres(ql)?://([^][/?[:space:]]|\[[^][/?[:space:]]+\])+)/([A-Za-z0-9_.-]+)(\?([^[:space:]]*))?$'
+if ! [[ "$DATABASE_URL" =~ $database_url_shape ]]; then
+  echo "run-broker.sh: DATABASE_URL must be postgres://<user>@<host>:<port>/<database> without spaces, with brackets only around a host, and with a database name of letters, digits, '_', '.' and '-'" >&2
   exit 2
 fi
 broker_server="${BASH_REMATCH[1]}"
-broker_database="${BASH_REMATCH[3]}_broker"
-broker_database_url="${broker_server}/${broker_database}${BASH_REMATCH[4]}"
-IFS='&' read -r -a database_url_params <<<"${BASH_REMATCH[5]}"
+broker_database="${BASH_REMATCH[4]}_broker"
+broker_database_url="${broker_server}/${broker_database}${BASH_REMATCH[5]}"
+IFS='&' read -r -a database_url_params <<<"${BASH_REMATCH[6]}"
 for param in "${database_url_params[@]}"; do
   pg_url_decode param_name "${param%%=*}" || param_name=""
   if [ "$param_name" = dbname ]; then
