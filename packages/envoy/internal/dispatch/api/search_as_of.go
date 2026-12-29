@@ -409,10 +409,30 @@ page as (
 )`
 
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfQuery(versions, ranksFirst, kinds)
+	case zzBefore:
+		return zzBefore_searchAsOfQuery(versions, ranksFirst, kinds)
+	case zzDocs:
+		return zzDocs_searchAsOfQuery(versions, ranksFirst, kinds)
+	case zzRowed:
+		return zzRowed_searchAsOfQuery(versions, ranksFirst, kinds)
+	}
 	return searchAsOfKeywordQuery(versions, ranksFirst, kinds, false)
 }
 
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	case zzBefore:
+		return zzBefore_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	case zzDocs:
+		return zzDocs_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	case zzRowed:
+		return zzRowed_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	}
 	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
@@ -426,6 +446,16 @@ func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, 
 }
 
 func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfMeaningQueryWalking(versions, ranksFirst, scope, kinds)
+	case zzBefore:
+		return zzBefore_searchAsOfMeaningQueryWalking(versions, ranksFirst, scope, kinds)
+	case zzDocs:
+		return zzDocs_searchAsOfMeaningQueryWalking(versions, ranksFirst, scope, kinds)
+	case zzRowed:
+		return zzRowed_searchAsOfMeaningQueryWalking(versions, ranksFirst, scope, kinds)
+	}
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
