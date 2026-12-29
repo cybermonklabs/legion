@@ -336,9 +336,9 @@ jobs:
               if [[ -z $shared ]]; then
                 comparison_inventory_tree=$tree
                 ci_comparison_traps
-                status=0
-                ci_comparison_capture || status=$?
-                case $status in
+                capture_status=0
+                ci_comparison_capture || capture_status=$?
+                case $capture_status in
                   0)
                     ci_comparison_run env BAZEL="$scratch/inventory-bazel" LEGION_INVENTORY_BAZEL="$BAZEL" \
                       bash -c 'cd -- "$1" && exec bash bazel/check-inventory.sh --base-rules "$2"' \
@@ -346,8 +346,8 @@ jobs:
                     keep_comparison=true
                     exit 0
                     ;;
-                  7 | 75) ci_comparison_close || exit "$status" ;;
-                  *) exit "$status" ;;
+                  7 | 75) ci_comparison_close || exit "$capture_status" ;;
+                  *) exit "$capture_status" ;;
                 esac
               fi
             fi
