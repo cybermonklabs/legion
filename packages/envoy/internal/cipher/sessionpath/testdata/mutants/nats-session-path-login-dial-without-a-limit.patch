@@ -1,0 +1,23 @@
+# nats-session-path-login-dial-without-a-limit: a dial to the login's database has no limit of its own, so pgx's cancel to an address where nobody answers keeps a dead connection's place for 15 seconds.
+# package: ./internal/cipher/logindb/
+# must fail: TestADialToTheLoginsDatabaseEndsInTime/the-pool-that-makes-the-tables
+# must fail: TestADialToTheLoginsDatabaseEndsInTime/a-pool-of-a-login
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -183,7 +183,6 @@
+ }
+ 
+ const (
+-	dialLimit         = 2 * time.Second
+ 	idleInTransaction = time.Minute
+ )
+ 
+@@ -197,7 +196,7 @@
+ // the dead connection, where after a failover nobody may answer, and the pool waits for it.
+ func leaveDeadConnections(config *pgxpool.Config) {
+ 	config.BeforeClose = closeUnanswered
+-	dialer := &net.Dialer{Timeout: dialLimit, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3}}
++	dialer := &net.Dialer{KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3}}
+ 	config.ConnConfig.DialFunc = dialer.DialContext
+ }
+ 

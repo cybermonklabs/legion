@@ -38,7 +38,7 @@ func approveTestTokens(jkt string) []approveTestToken {
 func approveRows(served *server) []apiRoute {
 	var rows []apiRoute
 	for _, route := range served.routes() {
-		if slices.Contains(route.Caller.scopes(), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
+		if slices.Contains(callerRuleScopes(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
 			return slices.Contains(rule.Scopes, model.ScopeApprove)
 		}) {
 			rows = append(rows, route)
@@ -49,7 +49,7 @@ func approveRows(served *server) []apiRoute {
 
 func approveProbeBody(t *testing.T, route apiRoute) json.RawMessage {
 	t.Helper()
-	if slices.Contains(route.Caller.scopes(), model.ScopeApprove) {
+	if slices.Contains(callerRuleScopes(route.Caller), model.ScopeApprove) {
 		return json.RawMessage(routeProbeBody(route))
 	}
 	for _, rule := range route.Authorities {
@@ -309,7 +309,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		if _, listed := credentialCreationRows[name]; listed {
 			continue
 		}
-		if route.Caller.auth() == "sign-in" {
+		if callerRuleAuth(route.Caller) == "sign-in" {
 			t.Run("sign-in only "+name, func(t *testing.T) {
 				response := rig.serve(caller.presenting(t, route.Method, routeProbePath(route.Pattern), token, approveProbeBody(t, route)))
 				if refused, code := authRefusal(response, route.Caller); !refused || code != "403 "+apicode.OAuthScopeRequired.V1Name() {
@@ -365,7 +365,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	}
 	probed := 0
 	for _, route := range rig.served.routes() {
-		if !slices.Contains(route.Caller.scopes(), model.ScopePerson) {
+		if !slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern

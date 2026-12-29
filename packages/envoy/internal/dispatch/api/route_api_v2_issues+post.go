@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var routePostIssues = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues", Caller: callerRule{Kind: callerIssueCreator}, Versions: onlyV2,
 		Sight: sightOpenOnly,

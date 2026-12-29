@@ -632,8 +632,9 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		t.Fatalf("make the dead holder's row lapse: %v", err)
 	}
 	timers.Set(lapseTimer)
-	waitFor(t, "the backlog marked published by the next holder", func() bool {
-		return unpublishedCount(t, database) == 0
+	// The outbox counts a batch only after the commit that marks it published.
+	waitFor(t, "the backlog marked published and counted by the next holder", func() bool {
+		return unpublishedCount(t, database) == 0 && publishedTotal(t, standbyRegistry) >= count
 	})
 	var firstPublished time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select min(published_at) from events`).Scan(&firstPublished); err != nil {
