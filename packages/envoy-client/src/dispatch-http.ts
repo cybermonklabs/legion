@@ -3725,7 +3725,20 @@ export class DispatchClient {
       }
       void response.body?.cancel().catch(() => undefined);
       const message = "Dispatch session move reservation response body omitted";
-      if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
+      if (!response.ok) {
+        const answer = `${message} (HTTP ${response.status})`;
+        const mayHaveReachedDispatch = proxyOwnAnswer(response)?.left ?? true;
+        const advice = mayHaveReachedDispatch
+          ? "The reservation may have taken effect. Check it before retrying."
+          : "The proxy sent nothing to Dispatch. The reservation was not made.";
+        throw new DispatchGatewayError(
+          response.status,
+          answer,
+          advice,
+          `${answer}. ${advice}`,
+          mayHaveReachedDispatch
+        );
+      }
       return { status: response.status, payload: { message, status: response.status } };
     }
     const { answer: response, presentations } = await this.#send(

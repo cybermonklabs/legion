@@ -2624,6 +2624,11 @@ its hint
 neither a 2xx nor Dispatch's JSON, such as a proxy's page or a redirect, is named by its status. A
 usage error, such as a path outside `/api/v1` or a body with no method, exits 2.
 
+A session move reservation prints its HTTP status and omits the response body.
+For a 4xx or 5xx response, the command writes `dispatch: status: <number>` to standard error.
+When an error response leaves forwarding uncertain, the command advises checking whether the reservation took effect before retrying.
+A proxy response that proves it forwarded nothing gives a definite refusal.
+
 Under a host it acts as that host's session, as every command does, and refuses a missing
 session id with the usage error they give. Where no host is found (`commandHost`), as in a
 GitHub Actions job, it runs all the same, like `dispatch login`: it reads Dispatch from the

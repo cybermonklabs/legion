@@ -213,6 +213,34 @@ describe("reachedNothing", () => {
   });
 });
 
+async function runRawPost(origin: string, path: string, body: string) {
+  const state = makeDirectory();
+  const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
+  const child = Bun.spawn(
+    [process.execPath, entry, "api", "--method", "POST", "--path", path, "--body", body],
+    {
+      cwd: state,
+      env: {
+        PATH: process.env.PATH,
+        NO_PROXY: process.env.NO_PROXY,
+        no_proxy: process.env.no_proxy,
+        HOME: state,
+        DISPATCH_STATE_DIR: state,
+        DISPATCH_URL: origin,
+        DISPATCH_TOKEN: fixtureSecret("cli"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const [exit, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { exit, stdout, stderr };
+}
+
 test.each([
   ["plain-text", "forwarded", true, false],
   ["plain-text", "blocked without proof", false, false],
@@ -275,30 +303,7 @@ test.each([
       const error = await client
         .sendRoute("POST", path, libraryBody)
         .catch((caught: unknown) => caught);
-      const state = makeDirectory();
-      const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
-      const child = Bun.spawn(
-        [process.execPath, entry, "api", "--method", "POST", "--path", path, "--body", cliBody],
-        {
-          cwd: state,
-          env: {
-            PATH: process.env.PATH,
-            NO_PROXY: process.env.NO_PROXY,
-            no_proxy: process.env.no_proxy,
-            HOME: state,
-            DISPATCH_STATE_DIR: state,
-            DISPATCH_URL: gateway.url.origin,
-            DISPATCH_TOKEN: fixtureSecret("cli"),
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        }
-      );
-      const [exit, stdout, stderr] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
+      const { exit, stdout, stderr } = await runRawPost(gateway.url.origin, path, cliBody);
       expect(requests).toEqual([
         { method: "POST", path, key: null },
         { method: "POST", path, key: null },
@@ -327,6 +332,102 @@ test.each([
     }
   }
 );
+
+test.each([
+  [429, "forwarding"],
+  [302, "forwarding"],
+  [429, "refusal with proof"],
+] as const)("raw session move reservation gets %i after gateway %s", async (status, outcome) => {
+  const path = "/api/v2/session-moves";
+  const redirectPath = "/redirect-target";
+  const sandboxUid = "00000000-0000-4000-8000-000000000001";
+  const registrationProof = "fixture-registration-proof";
+  const responseMarker = "fixture-gateway-reservation-response-body";
+  const forwarded = outcome === "forwarding";
+  const reservations: { session_id: string; sandbox_uid: string }[] = [];
+  const originStatuses: number[] = [];
+  const gatewayRequests: string[] = [];
+  const origin = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (new URL(request.url).pathname !== path) return new Response(null, { status: 404 });
+      if (request.method === "GET") return Response.json(reservations);
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const input = (await request.json()) as { sandbox_uid?: string; registration_proof?: string };
+      if (input.sandbox_uid !== sandboxUid || input.registration_proof !== registrationProof) {
+        return new Response(null, { status: 400 });
+      }
+      const reservation = { session_id: "fixture-session", sandbox_uid: input.sandbox_uid };
+      reservations.push(reservation);
+      return Response.json(reservation, { status: 201 });
+    },
+  });
+  const gateway = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      gatewayRequests.push(`${request.method} ${pathname}`);
+      if (pathname === redirectPath) return new Response("redirect target");
+      if (request.method !== "POST" || pathname !== path) {
+        return new Response(null, { status: 404 });
+      }
+      if (forwarded) {
+        const answer = await fetch(new URL(path, origin.url), {
+          method: "POST",
+          body: await request.text(),
+          headers: { "Content-Type": "application/json" },
+        });
+        originStatuses.push(answer.status);
+        await answer.text();
+      }
+      const headers = new Headers();
+      if (status === 302) headers.set("Location", redirectPath);
+      if (!forwarded) headers.set("Cipher-Proxy-Forwarded", "false");
+      return Response.json({ error: responseMarker }, { status, headers });
+    },
+  });
+  try {
+    if (status === 302) {
+      const target = await fetch(new URL(redirectPath, gateway.url));
+      expect(await target.text()).toBe("redirect target");
+      expect(gatewayRequests.splice(0)).toEqual([`GET ${redirectPath}`]);
+    }
+    const body = JSON.stringify({ sandbox_uid: sandboxUid, registration_proof: registrationProof });
+    const { exit, stdout, stderr } = await runRawPost(gateway.url.origin, path, body);
+    expect(gatewayRequests).toEqual([`POST ${path}`]);
+    expect(originStatuses).toEqual(forwarded ? [201] : []);
+    const readBack = await fetch(new URL(path, origin.url));
+    expect(readBack.status).toBe(200);
+    expect(await readBack.json()).toEqual(
+      forwarded ? [{ session_id: "fixture-session", sandbox_uid: sandboxUid }] : []
+    );
+    expect(exit).toBe(1);
+    expect(stdout + stderr).not.toContain(responseMarker);
+    const uncertain = /\bmay (?:or may not )?have (?:reached Dispatch|taken effect|been made)\b/i;
+    const notSent =
+      /\b(?:did not forward|did not reach Dispatch|nothing reached Dispatch|reservation was not made)\b/i;
+    const checkBeforeRetrying = /\b(?:check|read)\b.*\bbefore retrying\b/i;
+    if (forwarded) {
+      expect(stdout).toMatch(uncertain);
+      expect(stdout).toMatch(checkBeforeRetrying);
+      expect(stdout).not.toMatch(notSent);
+    } else {
+      expect(stdout).toMatch(notSent);
+      expect(stdout).not.toMatch(uncertain);
+      expect(stdout).not.toMatch(checkBeforeRetrying);
+    }
+    if (status === 429) {
+      expect(stderr.trim().split("\n")).toContain("dispatch: status: 429");
+    } else {
+      expect(stdout).toMatch(/\b302\b/);
+    }
+  } finally {
+    gateway.stop(true);
+    origin.stop(true);
+  }
+});
 
 describe("an answer to the copy Bun sent again after its kept-alive connection closed", () => {
   const DELETE = "DELETE /api/v1/comments/comment-1 HTTP/1.1";

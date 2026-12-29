@@ -572,7 +572,9 @@ test("a CONNECT the proxy fails (503 GRANT_UNREADABLE) is asked again, then ends
     expect(refusal.message).toContain("nothing reached Dispatch");
     expect(refusal.message).toMatch(/\bgrant\b/i);
     expect(refusal.message).toMatch(/\bcould not read\b/i);
-    expect(refusal.message).toContain("dispatch review");
+    expect(refusal.message).toMatch(
+      /\bdispatch review\b`?\s+(?:again\s+)?(?:when|once|after) the broker can read (?:the )?grants?\b/i
+    );
     expect(refusal.message).not.toContain("once the broker answers");
   } finally {
     proxy.stop();
