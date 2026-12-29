@@ -319,11 +319,13 @@ class JobFixture(unittest.TestCase):
         self.server = self.tool / "envoy-dispatch"
         self.server.write_text(f"#!{sys.executable}\n" + STUB_SERVER, encoding="utf-8")
         self.server.chmod(0o700)
+        self.boot_waits_for_counts = True
         boot = job.CopyJob.boot
 
         def boot_until_counted(run, build, directory, tree, binary, log):
             url = boot(run, build, directory, tree, binary, log)
-            if binary == self.server and build["rows"].get("STUB_NO_COUNTS_LOG") != "1":
+            if (self.boot_waits_for_counts and binary == self.server
+                    and build["rows"].get("STUB_NO_COUNTS_LOG") != "1"):
                 counts = Path(f"/proc/self/fd/{log.fileno()}") if run.public else log
                 end = time.monotonic() + 10
                 while run.server.poll() is None and not copy_coverage.counts_ended(counts) and time.monotonic() < end:
@@ -1685,6 +1687,37 @@ class SeedGuardAndCoverageLoopTest(JobFixture):
         self.assertFalse(sleeps)
         self.assertEqual(self.events.read_text().splitlines(),
                          ["late:boot", "late:coverage", "late:healthz", "late:coverage", "late:stop"])
+
+    def test_a_late_counts_line_makes_the_run_clock_wait_and_check_the_gateway(self):
+        self.boot_waits_for_counts = False
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.binaries[self.commit, "dispatch"] = self.server
+        release, reads, checks = self.scratch / "release-late-counts", [], []
+        counts_ended, check_gateway = copy_coverage.counts_ended, run.check_gateway
+
+        def read_then_release(log):
+            reads.append((counts_ended(log), time.monotonic()))
+            release.touch()
+            return reads[-1][0]
+
+        def note_gateway_check():
+            checks.append(len(reads))
+            check_gateway()
+
+        build = self.build("slow")
+        build["rows"]["STUB_COUNTS_RELEASE"] = str(release)
+        ledger = "\n".join(str(v) for v in self.ALL_CREATORS)
+        with (patch.object(copy_coverage, "counts_ended", read_then_release),
+              patch.object(run, "check_gateway", note_gateway_check),
+              patch.object(run, "psql", side_effect=lambda sql, **_: ledger if "schema_migrations" in sql else "")):
+            run.serve(1, build, None)
+        self.assertFalse(reads[0][0])
+        self.assertTrue(reads[-1][0])
+        self.assertIn(1, checks)
+        self.assertGreaterEqual(reads[1][1] - reads[0][1], 0.1)
+        self.assertEqual(self.events.read_text().splitlines(),
+                         ["slow:boot", "slow:coverage", "slow:healthz", "slow:coverage", "slow:stop"])
 
     def test_build_migration_versions_fails_closed_when_migrations_are_absent(self):
         empty = self.scratch / "empty-tree"
