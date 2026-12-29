@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-package_dir=${1:?package directory}
+isolated=${1:?isolated repo root}
+package_dir=${2:?package directory}
 
-repo_root=$(cd "$package_dir/../.." && pwd -P)
-
-contract=$(bash "$repo_root/scripts/daemon-contract.sh")
+contract=$(bash "$isolated/scripts/daemon-contract.sh")
+manifest="$isolated/$package_dir/package.json"
 jq --argjson contract "$contract" \
   '.legion.daemonApiVersion = $contract | .omp.extensions = ["dist/legion.js"]' \
-  "$package_dir/package.json" > "$package_dir/package.json.tmp"
-mv "$package_dir/package.json.tmp" "$package_dir/package.json"
+  "$manifest" > "$manifest.tmp"
+mv "$manifest.tmp" "$manifest"
 
-(cd "$package_dir" && bun run build)
+(cd "$isolated/$package_dir" && bun run build)

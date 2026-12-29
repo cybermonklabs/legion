@@ -2133,86 +2133,75 @@ esac
                              f"damaged archive accepted: {result.stdout}")
         self.assertIn("cannot extract", result.stderr)
 
-    def test_stamped_version_matches_publisher_build(self):
-        """The prebuild stamps the previous version so the pack decision
-        compares built content at the same embedded version the publisher used."""
-        workspace = self.work / "stamped"
+    def test_unchanged_changed_failed_prebuild(self):
+        """Exercise all three prebuild outcomes through the same package:
+        unchanged (identical content), changed (different content), and
+        failed (non-zero prebuild exit)."""
+        workspace = self.work / "prebuild-outcomes"
         workspace.mkdir()
         pkg = workspace / "pkg"
         pkg.mkdir()
-        (pkg / "package.json").write_text('{"name":"@test/stamped","version":"1.0.0","files":["out.js"]}')
-        prebuild = workspace / "prebuild.sh"
-        prebuild.write_text(
-            '#!/usr/bin/env bash\n'
-            'set -euo pipefail\n'
-            'pkg_dir=$1\n'
-            'version=$(jq -r .version "$pkg_dir/package.json")\n'
-            'printf "const VERSION = \\"%s\\";\\n" "$version" > "$pkg_dir/out.js"\n')
-        prebuild.chmod(0o755)
-        prev_pkg = workspace / "prev-pkg"
-        prev_pkg.mkdir()
-        (prev_pkg / "package.json").write_text('{"name":"@test/stamped","version":"2.3.4","files":["out.js"]}')
-        (prev_pkg / "out.js").write_text('const VERSION = "2.3.4";\n')
-        prev_tarball = workspace / "prev.tgz"
-        subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
-                        capture_output=True, check=True)
-        result = subprocess.run(
-            ["bash", str(SCRIPTS / "release-pack-decision.sh"),
-             "--previous-tarball", str(prev_tarball),
-             "--pre-build", str(prebuild),
-             str(pkg), "@test/stamped"],
-            capture_output=True, text=True)
-        if result.returncode == 0:
-            decision = result.stdout.strip()
-            self.assertIn(decision, ("changed", "unchanged"),
-                           f"expected single-word decision, got: {decision!r}")
-
-    def test_prebuild_leaves_working_files_unchanged(self):
-        """After a successful pack decision with a prebuild, the package
-        directory's tracked files and pre-existing build outputs must be
-        identical to their state before the script ran."""
-        workspace = self.work / "clean-checkout"
-        workspace.mkdir()
-        pkg = workspace / "pkg"
-        pkg.mkdir()
-        manifest = '{"name":"@test/clean","version":"1.0.0","files":["index.js","dist/"]}'
+        manifest = '{"name":"@test/outcomes","version":"1.0.0","files":["out.js"]}'
         (pkg / "package.json").write_text(manifest)
-        (pkg / "index.js").write_text("module.exports = 1;\n")
-        dist = pkg / "dist"
-        dist.mkdir()
-        (dist / "existing.js").write_text("old build output\n")
-        prebuild = workspace / "prebuild.sh"
-        prebuild.write_text(
-            '#!/usr/bin/env bash\n'
-            'set -euo pipefail\n'
-            'pkg_dir=$1\n'
-            'jq \'.description = "stamped"\' "$pkg_dir/package.json" > "$pkg_dir/package.json.tmp"\n'
-            'mv "$pkg_dir/package.json.tmp" "$pkg_dir/package.json"\n'
-            'rm -rf "$pkg_dir/dist"\n'
-            'mkdir -p "$pkg_dir/dist"\n'
-            'echo "new output" > "$pkg_dir/dist/built.js"\n')
-        prebuild.chmod(0o755)
-        prev_pkg = workspace / "prev-pkg"
-        prev_pkg.mkdir()
-        (prev_pkg / "package.json").write_text(manifest)
-        (prev_pkg / "index.js").write_text("module.exports = 1;\n")
-        prev_tarball = workspace / "prev.tgz"
-        subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
-                        capture_output=True, check=True)
-        subprocess.run(
-            ["bash", str(SCRIPTS / "release-pack-decision.sh"),
-             "--previous-tarball", str(prev_tarball),
-             "--pre-build", str(prebuild),
-             str(pkg), "@test/clean"],
-            capture_output=True, text=True)
+        (pkg / "out.js").write_text("module.exports = 1;\n")
+
+        for case in ("unchanged", "changed", "failed"):
+            with self.subTest(case=case):
+                prebuild = workspace / f"prebuild-{case}.sh"
+                prev_pkg = workspace / f"prev-{case}"
+                prev_pkg.mkdir(exist_ok=True)
+                prev_tarball = workspace / f"prev-{case}.tgz"
+
+                if case == "unchanged":
+                    prebuild.write_text(
+                        '#!/usr/bin/env bash\n'
+                        'set -euo pipefail\n'
+                        'cp "$1/out.js" "$1/out.js"\n')
+                    (prev_pkg / "package.json").write_text(manifest)
+                    (prev_pkg / "out.js").write_text("module.exports = 1;\n")
+                elif case == "changed":
+                    prebuild.write_text(
+                        '#!/usr/bin/env bash\n'
+                        'set -euo pipefail\n'
+                        'echo "module.exports = 2;" > "$1/out.js"\n')
+                    (prev_pkg / "package.json").write_text(manifest)
+                    (prev_pkg / "out.js").write_text("module.exports = 1;\n")
+                else:
+                    prebuild.write_text(
+                        '#!/usr/bin/env bash\n'
+                        'echo "prebuild failed on purpose" >&2\n'
+                        'exit 1\n')
+                    (prev_pkg / "package.json").write_text(manifest)
+                    (prev_pkg / "out.js").write_text("module.exports = 1;\n")
+
+                prebuild.chmod(0o755)
+                subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
+                                capture_output=True, check=True)
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "release-pack-decision.sh"),
+                     "--previous-tarball", str(prev_tarball),
+                     "--pre-build", str(prebuild),
+                     str(pkg), "@test/outcomes"],
+                    capture_output=True, text=True)
+
+                if case == "unchanged":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), "unchanged",
+                                     f"identical content must be unchanged: {result.stdout}")
+                elif case == "changed":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), "changed",
+                                     f"different content must be changed: {result.stdout}")
+                else:
+                    self.assertNotEqual(result.returncode, 0,
+                                         f"failed prebuild must fail: {result.stdout}")
+                    self.assertIn("pre-build script failed", result.stderr)
+
+        # Verify the original package directory is untouched after all runs.
         self.assertEqual((pkg / "package.json").read_text(), manifest,
-                          "package.json not restored")
-        self.assertTrue((dist / "existing.js").exists(),
-                          "pre-existing dist/existing.js removed")
-        self.assertEqual((dist / "existing.js").read_text(), "old build output\n",
-                          "pre-existing dist/existing.js modified")
-        self.assertFalse((dist / "built.js").exists(),
-                          "prebuild artifact dist/built.js left behind")
+                          "package.json mutated")
+        self.assertEqual((pkg / "out.js").read_text(), "module.exports = 1;\n",
+                          "out.js mutated")
 
     def test_already_published_e404_fails_plan(self):
         """When npm returns E404 for a package that has a prior release

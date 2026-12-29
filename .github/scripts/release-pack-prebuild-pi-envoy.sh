@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-package_dir=${1:?package directory}
+isolated=${1:?isolated repo root}
+package_dir=${2:?package directory}
 
+manifest="$isolated/$package_dir/package.json"
 jq '.omp.extensions = ["dist/envoy.js"]' \
-  "$package_dir/package.json" > "$package_dir/package.json.tmp"
-mv "$package_dir/package.json.tmp" "$package_dir/package.json"
+  "$manifest" > "$manifest.tmp"
+mv "$manifest.tmp" "$manifest"
 
-(cd "$package_dir" && bun run build)
+(cd "$isolated/$package_dir" && bun run build)

@@ -1,19 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-package_dir=${1:?package directory}
-staging_dir=${2:?staging directory}
+isolated=${1:?isolated repo root}
+package_dir=${2:?package directory}
+staging=${3:?staging directory}
+previous=${4:?previous version}
 
-repo_root=$(cd "$package_dir/../.." && pwd -P)
+# The pack-decision stamps version and repository.url in the main
+# package.json.  Stamp the remaining manifests the publisher touches.
+url=$("$isolated/.github/scripts/repo-paths.sh" repository_url)
+for host in "$isolated/$package_dir/.claude-plugin/plugin.json" \
+            "$isolated/$package_dir/.omp-plugin/plugin.json" \
+            "$isolated/$package_dir/codex/.codex-plugin/plugin.json"; do
+  [ -f "$host" ] || continue
+  jq --arg v "$previous" '.version = $v' "$host" > "$host.tmp"
+  mv "$host.tmp" "$host"
+done
+codex_manifest="$isolated/$package_dir/codex/package.json"
+if [ -f "$codex_manifest" ]; then
+  jq --arg v "$previous" --arg u "$url" '.version = $v | .repository.url = $u' \
+    "$codex_manifest" > "$codex_manifest.tmp"
+  mv "$codex_manifest.tmp" "$codex_manifest"
+fi
 
-contract=$(bash "$repo_root/scripts/daemon-contract.sh")
+contract=$(bash "$isolated/scripts/daemon-contract.sh")
+manifest="$isolated/$package_dir/package.json"
 jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract' \
-  "$package_dir/package.json" > "$package_dir/package.json.tmp"
-mv "$package_dir/package.json.tmp" "$package_dir/package.json"
+  "$manifest" > "$manifest.tmp"
+mv "$manifest.tmp" "$manifest"
 
-build_out="$staging_dir/build"
-(cd "$package_dir" && bun scripts/build.ts --out "$build_out")
+build_out="$staging/build"
+(cd "$isolated/$package_dir" && bun scripts/build.ts --out "$build_out")
 
-rm -rf "$package_dir/dist" "$package_dir/legion"
-cp -r "$build_out/dist" "$package_dir/dist"
-cp -r "$build_out/legion" "$package_dir/legion"
+rm -rf "$isolated/$package_dir/dist" "$isolated/$package_dir/legion"
+cp -r "$build_out/dist" "$isolated/$package_dir/dist"
+cp -r "$build_out/legion" "$isolated/$package_dir/legion"

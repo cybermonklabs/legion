@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-package_dir=${1:?package directory}
+isolated=${1:?isolated repo root}
+package_dir=${2:?package directory}
 
-(cd "$package_dir" && bun scripts/build.ts)
+(cd "$isolated/$package_dir" && bun scripts/build.ts)
