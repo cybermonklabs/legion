@@ -614,8 +614,9 @@ Under that lock the attach moves at most one batch, and with more left it goes b
 It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
 Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
 The statement that moves them counts again under the lock, and moves none if more than a batch is left, because a writer can have committed vectors during the wait.
-Look for the project's vectors in the order of the primary key: the table's statistics are from before the batches, so without `order by` the planner can read the vectors of every other project in the default partition before it finds the few that are left, while the project's writers wait.
-The drop of an emptied partition has the longer limit itself instead, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
+Look for the project's vectors with `project_key >= $1 and project_key <= $1 order by project_key, kind, id`, which only the primary key can answer in order.
+The table's statistics are from before the batches and promise many vectors, so with `project_key = $1` the planner can take the index on `(kind, id)`, or no index, and read the vectors of every other project in the default partition before it finds the few that are left, while the project's writers wait.
+The drop of an emptied partition does not lock the table first and asks for its exclusive lock with the longer limit, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
 An autovacuum against wraparound is not cancelled, nor is the build of a graph: the step gives up, and a later pass goes on from there.
 So the key of a project made private while its graph is built stands in names until that build ends.
 While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
@@ -646,7 +647,7 @@ It first tries the owners' keys, exclusively, and compares in a later statement,
 On the way out the vectors of an owner whose key a writer holds stay for the next walk: the batch would wait for the copy that the writer has written, while the writer can wait for the key of another owner that the batch holds.
 Every writer of a source takes the owner's key first, and the owner repair takes none.
 A repair that waits for the batch gives way after 100 ms; a batch that meets a row of an open repair waits until the repair ends, or for its own 500 ms, which an owner with very many windows can reach.
-After the attach nothing moves any more, and such an owner is queued.
+After the attach nothing moves any more, so there the comparison queues the owner whose key a writer holds.
 Do not queue every owner that moves: the repair job takes `MeaningVectorOwnerRepairBatch` owners a minute, oldest first, so a large project would hold up the repairs of all others.
 The table `<partition>_unchecked` keeps the place of the comparison on the way back, from the attach to its end, so a stop does not lose it.
 The last step of an attach queues each owner that it moves under its lock, because a delete planned before the attach can miss the moved copy; those are at most the few vectors that were left.

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The step that gives a project its partition of `meaning_vectors` back finds the project's vectors by the primary key. With statistics from before the move PostgreSQL could read the vectors of every other project in the default partition, while the project's writers waited.
+time: 2026-12-29T18:20:00Z
+custom:
+  Issue: vector-attach-own-index
