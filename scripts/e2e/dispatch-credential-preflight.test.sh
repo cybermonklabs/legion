@@ -34,6 +34,7 @@ sources = (
     "scripts/e2e/dispatch-compose-credential.sh",
     "scripts/e2e/lib/dispatch-compose-credential.sh",
     "scripts/e2e/lib/codex-host.sh",
+    "scripts/e2e/lib/process-tree.sh",
     "scripts/e2e/lib/host-tools.sh",
     "scripts/e2e/lib/loopback-dsn.py",
     "scripts/e2e/lib/loopback-dsn.sh",
@@ -107,7 +108,7 @@ with tempfile.TemporaryDirectory(
         target = checkout / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / name, target)
-    package = checkout / "packages/pi-envoy/node_modules/nats/package.json"
+    package = checkout / "packages/pi-envoy/node_modules/@nats-io/transport-node/package.json"
     package.parent.mkdir(parents=True)
     package.write_text("{}\n")
     (checkout / "packages/claude-envoy").mkdir(parents=True, exist_ok=True)

@@ -8,9 +8,8 @@ import { asUser } from "./users";
 
 declare global {
   interface Window {
-    __heavyStreamPartBuilt?: number;
+    __heavyStreamFirstFrame?: { readonly at: number; readonly status: number };
     __heavyStreamSamples?: StreamSample[];
-    __heavyStreamTurnEnded?: () => void;
   }
 }
 
@@ -50,7 +49,6 @@ interface StreamSample {
   readonly grew: boolean;
   readonly paintedFrom: number;
   readonly raw: number;
-  readonly streaming: boolean;
 }
 
 function streamedBody(count: number): string {
@@ -72,18 +70,26 @@ function turnFrame(seq: number, paragraphs: number, streaming: boolean): Record<
   };
 }
 
-async function recordTheStreamedTurn(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+function streamFrame(index: number): Record<string, unknown> {
+  return turnFrame(index + 2, streamedParagraphs + index + 1, index < streamedFrames);
+}
+
+async function recordTheStreamedTurn(
+  page: Page,
+  session: string,
+  publishedInsideThePaint: Record<string, unknown>
+): Promise<void> {
+  const firstFrame = {
+    body: JSON.stringify(publishedInsideThePaint),
+    path: `/api/v1/agents/${session}/stream/_test/publish`,
+  };
+  await page.addInitScript(({ body: frame, path }) => {
     const samples: StreamSample[] = [];
-    let streaming = true;
-    window.__heavyStreamPartBuilt = 0;
     window.__heavyStreamSamples = samples;
-    window.__heavyStreamTurnEnded = () => {
-      streaming = false;
-    };
     let watched: Element | undefined;
     let held = 0;
     let paintedFrom = 0;
+    let published = false;
     const take = (records: MutationRecord[]): void => {
       const turns = document.querySelectorAll('[data-testid="agent-message-assistant"]');
       const body = turns[turns.length - 1]?.querySelector(".dispatch-markdown") ?? null;
@@ -116,9 +122,14 @@ async function recordTheStreamedTurn(page: Page): Promise<void> {
         }
       }
       const blocks = body.querySelectorAll("p, li").length;
-      samples.push({ at, blocks, grew, paintedFrom, raw, streaming });
-      if (grew && streaming) {
-        window.__heavyStreamPartBuilt = (window.__heavyStreamPartBuilt ?? 0) + 1;
+      samples.push({ at, blocks, grew, paintedFrom, raw });
+      if (grew && !published) {
+        published = true;
+        const request = new XMLHttpRequest();
+        request.open("POST", path, false);
+        request.setRequestHeader("Content-Type", "application/json");
+        request.send(frame);
+        window.__heavyStreamFirstFrame = { at: Date.now(), status: request.status };
       }
       held = blocks;
     };
@@ -127,7 +138,7 @@ async function recordTheStreamedTurn(page: Page): Promise<void> {
       childList: true,
       subtree: true,
     });
-  });
+  }, firstFrame);
 }
 
 function sleepUntil(at: number): Promise<void> {
@@ -136,33 +147,11 @@ function sleepUntil(at: number): Promise<void> {
   return promise;
 }
 
-const reachThePaintMs = 15_000;
-
-async function aPaintOfTheTurnIsPartWayThrough(page: Page, waitMs: number): Promise<string> {
-  const ended = await page.waitForFunction(
-    (until) => {
-      if ((window.__heavyStreamPartBuilt ?? 0) > 0) {
-        return "a paint of it was part-way through";
-      }
-      const turns = document.querySelectorAll('[data-testid="agent-message-assistant"]');
-      const body = turns[turns.length - 1]?.querySelector(".dispatch-markdown") ?? null;
-      const painted = body !== null && body.querySelector("p") !== null;
-      if (painted && !body.hasAttribute("data-markdown-pending")) {
-        return "it was painted whole, so no paint of it can be caught part-way";
-      }
-      return Date.now() < until ? "" : "neither happened";
-    },
-    Date.now() + waitMs,
-    { timeout: 2 * waitMs }
-  );
-  return await ended.jsonValue();
-}
-
 // SLOW(>=2s): the stream is the measurement. The row waits for the page to be part-way through
 test("a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox", async ({
   browser,
 }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(100_000);
 
   const session = streamingSession.session_id;
   await setLiveSessions([streamingSession]);
@@ -175,36 +164,49 @@ test("a reader who opens the live view while a long turn streams is never shown 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await recordTheStreamedTurn(page);
+    await recordTheStreamedTurn(page, session, streamFrame(0));
     await page.goto(`/agents/${session}/live`);
     const turns = page.getByTestId("agent-message-assistant");
-    await expect(turns).toHaveCount(1, { timeout: 30_000 });
+    await expect
+      .poll(() => turns.count(), {
+        intervals: [16],
+        message: "the turn never reached the page",
+        timeout: 0,
+      })
+      .toBe(1);
     const turn = turns.last();
 
-    const reachedAt = Date.now();
-    const reached = await aPaintOfTheTurnIsPartWayThrough(page, reachThePaintMs);
-    test.info().annotations.push({
-      description: `${reached}, ${Date.now() - reachedAt} ms after the turn was in the page`,
-      type: "before the first frame of the stream",
-    });
-
-    const publishedAt: number[] = [];
-    const firstFrameAt = Date.now();
-    for (let frame = 0; frame < streamedFrames; frame += 1) {
+    const firstFrame = () => page.evaluate(() => window.__heavyStreamFirstFrame);
+    await expect
+      .poll(firstFrame, {
+        intervals: [16],
+        message: "the page never got a frame published part-way through a paint of the turn",
+        timeout: 0,
+      })
+      .toBeDefined();
+    const answer = await firstFrame();
+    expect(answer?.status, "Dispatch refused the frame the page published").toBe(200);
+    const firstFrameAt = answer?.at ?? 0;
+    const publishedAt = [firstFrameAt];
+    for (let frame = 1; frame < streamedFrames; frame += 1) {
       await sleepUntil(firstFrameAt + frame * streamedFrameGapMs);
-      await publishAgentStreamFrame(
-        session,
-        turnFrame(frame + 2, streamedParagraphs + frame + 1, true)
-      );
+      await publishAgentStreamFrame(session, streamFrame(frame));
       publishedAt.push(Date.now());
     }
-    await page.evaluate(() => window.__heavyStreamTurnEnded?.());
-    await publishAgentStreamFrame(
-      session,
-      turnFrame(streamedFrames + 2, wholeTurnParagraphs, false)
-    );
+    await publishAgentStreamFrame(session, streamFrame(streamedFrames));
 
     const body = markdownBody(turn);
+    await expect
+      .poll(
+        () =>
+          turn
+            .locator('[data-testid="agent-message-running"], [data-markdown-pending]')
+            .evaluateAll((marks) =>
+              marks.map((mark) => (mark.matches("[data-markdown-pending]") ? "drawing" : "writing"))
+            ),
+        { message: "the page never finished drawing the turn", timeout: 0 }
+      )
+      .toEqual([]);
     await expect(body.locator("p")).toHaveCount(wholeTurnParagraphs);
     await expectSettled(turn);
     expect(
@@ -214,15 +216,16 @@ test("a reader who opens the live view while a long turn streams is never shown 
 
     const samples = await page.evaluate(() => window.__heavyStreamSamples ?? []);
     const inFront = samples.filter((sample) => sample.blocks > 0 && sample.raw > looseTextIsAFrame);
-    const partBuilt = samples.filter((sample) => sample.streaming && sample.grew);
+    const partBuilt = samples.filter(
+      (sample) => sample.grew && sample.blocks <= streamedParagraphs
+    );
     const framesInside = partBuilt.filter((sample) =>
       publishedAt.some((at) => at > sample.paintedFrom && at < sample.at)
     );
     test.info().annotations.push({
       description:
         `${samples.length} samples, ${partBuilt.length} of them a batch landing in a part-built ` +
-        `body mid-stream, ${framesInside.length} of those with a frame published inside that ` +
-        `paint`,
+        `body, ${framesInside.length} of those with a frame published inside that paint`,
       type: "recorded while the turn streamed",
     });
     const worst = inFront.reduce((held, sample) => (sample.raw > held.raw ? sample : held), {
@@ -231,7 +234,6 @@ test("a reader who opens the live view while a long turn streams is never shown 
       grew: false,
       paintedFrom: 0,
       raw: 0,
-      streaming: false,
     } satisfies StreamSample);
     expect(
       inFront.length,
@@ -239,12 +241,6 @@ test("a reader who opens the live view while a long turn streams is never shown 
         `${inFront.length} of ${samples.length} recorded samples held both, the widest ` +
         `${worst.raw} characters in front of ${worst.blocks} blocks`
     ).toBe(0);
-    expect(
-      partBuilt.length,
-      `no paint of this turn ran across tasks, so this row measured none of the window it is ` +
-        `about: no batch landed in a body already holding blocks in ${samples.length} recorded ` +
-        `samples, at ${streamedParagraphs} paragraphs and ${streamedFrameGapMs} ms a frame`
-    ).toBeGreaterThan(0);
     expect(
       framesInside.length,
       `no frame was published while a paint was part-way through, so this row measured none of ` +

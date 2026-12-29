@@ -617,10 +617,21 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 {"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}
 {"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
 	const graph = `{"version":2,"complete":true,"packages":["","pkg"],"global_names":["MODULE.bazel"],"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/BUILD.bazel","pkg/x.go"]}]}`
+	// The vet's events are from https://github.com/cybermonklabs/legion/actions/runs/52397833301
+	// (job 162078520924), //packages/envoy:go_vet_linux at a9637819: #15522 (98a0d9ad) squashed onto
+	// main after #15521 (c215da0d) merged, where the API's untagged test build stops at
+	// `undefined: linkGitHub` (INFRA-7964). The fixture keeps four of the run's events, drops most of
+	// their fields, and cuts the failure message after its first line. Like the row with labels and
+	// counts, the row adds OOM counts, which the run's events do not carry.
+	const vetLabel = "//packages/envoy:go_vet_linux"
+	const vetBEP = `{"id":{"started":{}},"started":{"uuid":"ae816c6b-9f68-4e7e-ab14-d877d76d4c24","command":"test"}}
+{"id":{"targetCompleted":{"label":"//packages/envoy:go_vet_linux","configuration":{"id":"c2177752078c8d06f564c2e4bd5d6e9d06e8e29d13899dd364103f7228f51462"}}},"completed":{"failureDetail":{"message":"builder failed: error executing RunNogo command (from target //packages/envoy/internal/dispatch/api:api_test_vet) ","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}
+{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
 	for _, row := range []struct {
-		name, artifact, wantLabel string
-		oneJob, single, counted   bool
-		wantVerdict               mergebot.StagingVerdict
+		name, artifact, stream, wantLabel string
+		oneJob, single, counted           bool
+		wantVerdict                       mergebot.StagingVerdict
 	}{
 		{name: "missing artifact", wantVerdict: mergebot.StagingSplits},
 		{name: "malformed legacy JSON", artifact: "{", wantVerdict: mergebot.StagingSplits},
@@ -629,6 +640,7 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 		{name: "a singleton with no artifact", single: true, wantVerdict: mergebot.StagingUnknown},
 		{name: "a singleton with labels and counts", oneJob: true, single: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
 		{name: "a singleton without OOM counts", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingUnknown},
+		{name: "a singleton whose untagged vet fails to build", stream: vetBEP, oneJob: true, single: true, counted: true, wantLabel: vetLabel, wantVerdict: mergebot.StagingLeaves},
 		{name: "legacy graph needs member files", artifact: graph},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -640,7 +652,11 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 			}
 			if row.oneJob {
 				r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
-				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(bep))
+				stream := bep
+				if row.stream != "" {
+					stream = row.stream
+				}
+				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(stream))
 				if err != nil || file == nil {
 					t.Fatalf("failed Bazel summary = %v, %v", file, err)
 				}

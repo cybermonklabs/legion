@@ -19,9 +19,8 @@ import (
 const draftStreamPoll = 200 * time.Millisecond
 
 func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {

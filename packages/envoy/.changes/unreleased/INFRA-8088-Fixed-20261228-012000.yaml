@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `TestClusteredNatsHubWebsocketSequentialRollDurability` no longer fails when a machine
+  takes more than 2 seconds to answer a NATS connect that is already authorized: both of
+  its connects now last until the test gives up. A session of this test or of
+  `TestClusteredNatsHubWebsocketReconnectViaConfiguredName` that is refused twice while it
+  reconnects, because the authorization was slow, now tries again.
+time: 2026-12-28T01:20:00Z
+custom:
+  Issue: INFRA-8088

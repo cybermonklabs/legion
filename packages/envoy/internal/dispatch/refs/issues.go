@@ -248,13 +248,26 @@ func issueChainTermStepping(chain, from, parent string, seen func(alias string) 
 }
 
 func IssueComponentOwnerTerms(chain string, byteOrder bool) string {
+	return issueComponentOwnerTermsReading(chain, byteOrder, `join issue_components ic on ic.issue_key = c.key`)
+}
+
+// IssueComponentOwnerTermsByKey is IssueComponentOwnerTerms that reads each issue's row of
+// issue_components by the issue's key, as IssueChainTermByKey reads each parent. At a cut that
+// table is built from events, and a join could build it for every issue of the deployment.
+func IssueComponentOwnerTermsByKey(chain string, byteOrder bool) string {
+	return issueComponentOwnerTermsReading(chain, byteOrder, `cross join lateral (
+			select one.mode, one.reason from issue_components one where one.issue_key = c.key offset 0
+		) ic`)
+}
+
+func issueComponentOwnerTermsReading(chain string, byteOrder bool, components string) string {
 	start := `c.start`
 	if byteOrder {
 		start = `c.start collate "C"`
 	}
 	return chain + `, comp_owner as (
 		select distinct on (` + start + `) c.start as key, c.key as owner_key, ic.mode, ic.reason
-		from comp_chain c join issue_components ic on ic.issue_key = c.key
+		from comp_chain c ` + components + `
 		order by ` + start + `, c.depth
 	)`
 }
@@ -268,17 +281,17 @@ func IssueComponentChainOn(chain string) string {
 }
 
 const IssueRepoJoin = `left join repo on repo.key = i.key
-	` + IssueRepoDefaultJoin
+	` + issueRepoDefaultJoin
 
-const IssueRepoDefaultJoin = `left join projects repo_default on repo_default.key = i.project_key`
+const issueRepoDefaultJoin = `left join projects repo_default on repo_default.key = i.project_key`
 
 var IssueRepoResolved = issueRepoResolvedOver(`repo.owned`)
 
 var IssueRepoTooDeep = issueRepoTooDeepOver(`repo.too_deep`)
 
-var IssueRepoColumns = IssueRepoColumnsOver(`repo.owned`, `repo.too_deep`)
+var IssueRepoColumns = issueRepoColumnsOver(`repo.owned`, `repo.too_deep`)
 
-func IssueRepoColumnsOver(owned, tooDeep string) string {
+func issueRepoColumnsOver(owned, tooDeep string) string {
 	return `i.repo, ` + issueRepoResolvedOver(owned) + `, ` + issueRepoTooDeepOver(tooDeep)
 }
 
@@ -338,8 +351,12 @@ func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string,
 	return resolved, nil
 }
 
+// ErrIssueRepoTooDeep is what the repository reads wrap for an issue whose parent chain passes
+// IssueDepthCap or loops. A later read answers the same until the chain changes.
+var ErrIssueRepoTooDeep = fmt.Errorf("its parent chain is deeper than %d links or loops", IssueDepthCap)
+
 func errIssueRepoTooDeep(key string) error {
-	return fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, IssueDepthCap)
+	return fmt.Errorf("resolve the repository of %s: %w", key, ErrIssueRepoTooDeep)
 }
 
 var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")

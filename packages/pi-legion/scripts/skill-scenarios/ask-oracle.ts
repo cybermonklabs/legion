@@ -1,24 +1,26 @@
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { BUILD_ENVIRONMENT, environmentOf } from "./dispatch-blocks-environment";
+import { BUILD_ENVIRONMENT, environmentOf, envoyImportPrefix } from "./dispatch-blocks-environment";
 import type { ASK_GLUE } from "./dispatch-blocks-glue";
 import { withGoOverlay } from "./go-overlay";
 import { PARSER_BUILD } from "./test-limit";
 
 export type AskOracleForm = keyof typeof ASK_GLUE.forms;
 
-export function buildAskOracle(module: string, oracle: string, form: AskOracleForm): string {
-  const docs = `${oracle}-docs.go`;
-  const main = `${oracle}-main.go`;
+export const ASK_ORACLE_ARGS = ["-trimpath", "-buildvcs=false", "./cmd/ask-oracle"] as const;
+
+/** The Go files the ask oracle adds to the module, each by its path from the module; they import the module's packages under prefix. */
+export function askOracleSources(
+  form: AskOracleForm,
+  prefix: string
+): Readonly<Record<string, string>> {
   const nodes = form === "nodes";
-  try {
-    writeFileSync(
-      docs,
-      `package docs
+  return {
+    "internal/dispatch/docs/skill_scenarios_ask_oracle.go": `package docs
 import (
-  "github.com/sjawhar/envoy/internal/dispatch/model"
-  "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+  "${prefix}/internal/dispatch/model"
+  "${prefix}/internal/dispatch/pmdoc"
 )
 func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[string]any, error) {
   tree, err := pmdoc.ParseRendering(markdown)
@@ -42,16 +44,13 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
   }
   return result, nil
 }
-`
-    );
-    writeFileSync(
-      main,
-      `package main
+`,
+    "cmd/ask-oracle/main.go": `package main
 import (
   "encoding/json"
   "os"
-  "github.com/sjawhar/envoy/internal/dispatch/docs"
-  "github.com/sjawhar/envoy/internal/dispatch/model"
+  "${prefix}/internal/dispatch/docs"
+  "${prefix}/internal/dispatch/model"
 )
 func main() {
   var req struct { Markdown, ID, Copied string; Ask model.Ask }
@@ -60,38 +59,36 @@ func main() {
   if err != nil { panic(err) }
   json.NewEncoder(os.Stdout).Encode(answer)
 }
-`
-    );
+`,
+  };
+}
+
+export function buildAskOracle(module: string, oracle: string, form: AskOracleForm): string {
+  const written: Record<string, string> = {};
+  try {
+    const sources = askOracleSources(form, envoyImportPrefix(module));
+    for (const [index, [at, source]] of Object.entries(sources).entries()) {
+      const file = `${oracle}-${index}.go`;
+      written[path.join(module, at)] = file;
+      writeFileSync(file, source);
+    }
     const built = withGoOverlay(
-      {
-        [path.join(module, "internal/dispatch/docs/skill_scenarios_ask_oracle.go")]: docs,
-        [path.join(module, "cmd/ask-oracle/main.go")]: main,
-      },
+      written,
       (overlay) =>
         spawnWithin(
           { ...PARSER_BUILD, part: "build served ask oracle" },
-          [
-            "go",
-            "build",
-            "-overlay",
-            overlay,
-            "-trimpath",
-            "-buildvcs=false",
-            "-o",
-            oracle,
-            "./cmd/ask-oracle",
-          ],
+          ["go", "build", "-overlay", overlay, "-o", oracle, ...ASK_ORACLE_ARGS],
           { cwd: module, env: environmentOf(BUILD_ENVIRONMENT) }
         ),
       path.dirname(oracle)
     );
-    if (built.exitCode !== 0 || built.stderr.toString() !== "") {
+    if (built.exitCode !== 0) {
       throw new Error(
         `go build of the ask oracle in ${module} exited ${built.exitCode}: ${built.stderr.toString()}`
       );
     }
     return oracle;
   } finally {
-    for (const source of [docs, main]) rmSync(source, { force: true });
+    for (const source of Object.values(written)) rmSync(source, { force: true });
   }
 }

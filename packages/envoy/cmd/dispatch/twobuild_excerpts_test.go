@@ -1881,11 +1881,17 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	}
 
 	blocksFor := func(sharedDocID, twinDocID string) func() (map[string]orderedBlock, map[string]orderedBlock) {
-		return sync.OnceValues(func() (map[string]orderedBlock, map[string]orderedBlock) {
-			sharedBlocks, _ := readDocumentBlocks(t, rolledBack.process, sharedDocID)
-			twinBlocks, _ := readDocumentBlocks(t, twin.process, twinDocID)
+		var (
+			blocksOnce               sync.Once
+			sharedBlocks, twinBlocks map[string]orderedBlock
+		)
+		return func() (map[string]orderedBlock, map[string]orderedBlock) {
+			blocksOnce.Do(func() {
+				sharedBlocks, _ = readDocumentBlocks(t, rolledBack.process, sharedDocID)
+				twinBlocks, _ = readDocumentBlocks(t, twin.process, twinDocID)
+			})
 			return sharedBlocks, twinBlocks
-		})
+		}
 	}
 
 	compareRollbackAgainstTwin := func(stage string, wantCuts map[string]string) {

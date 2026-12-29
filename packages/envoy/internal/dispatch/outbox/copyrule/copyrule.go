@@ -3,12 +3,11 @@ package copyrule
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 type Querier interface {
@@ -31,7 +30,10 @@ func Holder(
 		return nil, fmt.Errorf("read the earlier event that holds event %d's copy for %s: %w", eventID, key, err)
 	}
 	for _, o := range read {
-		if o.roleTopic == "" || (holds != nil && holds(ctx, strings.TrimPrefix(o.roleTopic, contracts.RoleTopicPrefix))) {
+		if o.roleTopic == "" {
+			return &o.by, nil
+		}
+		if role, ok := subjectnames.RoleClaim(o.roleTopic); ok && holds != nil && holds(ctx, role) {
 			return &o.by, nil
 		}
 	}

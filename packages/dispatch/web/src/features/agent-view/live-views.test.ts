@@ -255,6 +255,27 @@ test("an empty draft reloads with an upload warning only for the same login", ()
   expect(nextViews.draft(REVIEWER)).toBe("");
 });
 
+test("a change of reader keeps the live draft for the reader who wrote it", () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  liveViewsSignedIn(client, LOGIN);
+  const previous = liveViewsOf(client);
+  previous.show(PLANNER);
+  previous.setDraft(PLANNER, "a private live draft");
+
+  liveViewsSignedIn(client, `${LOGIN}-next`);
+  expect(previous.draft(PLANNER)).toBe("");
+  expect(liveViewsOf(client).draft(PLANNER)).toBe("");
+
+  liveViewsSignedIn(client, LOGIN);
+  const restored = liveViewsOf(client);
+  expect(restored.draft(PLANNER)).toBe("a private live draft");
+  restored.signOut(LOGIN);
+
+  liveViewsSignedIn(client, LOGIN);
+  expect(liveViewsOf(client).draft(PLANNER)).toBe("");
+});
+
 test("a sign-out ends the registry: it drops the drafts, and an old callback writes nothing", () => {
   jest.useFakeTimers();
   const client = new QueryClient();

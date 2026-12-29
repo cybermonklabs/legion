@@ -36,7 +36,7 @@ func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := newHarness()
 			reserveAndStop(t, h)
-			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p2").Cleanup(ctx, key); err != nil {
 				t.Fatalf("Cleanup over the open replace = %v", err)
 			}
 			rec := h.store.record(t, key)

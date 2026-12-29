@@ -3,7 +3,7 @@
 # must fail: TestEveryAdmittedKindRefusesTheRoleLeaseKeys
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -256,7 +256,9 @@
+@@ -145,7 +145,9 @@
  		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
  		return grant
  	case config.NATSDaemon:
@@ -24,4 +24,4 @@
 +	return []string{bus.RoleLeaseDroppedRebuiltKeys, bus.RoleLeaseAccountsMovedKey}
  }
  
- // built is p under the two deny rules every grant this package builds goes through: the
+ func built(p Permissions) Permissions {

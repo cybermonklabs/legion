@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
-
-type serverGoingState struct {
-	shortCardSlotsOnce sync.Once
-	shortCardSlots     chan struct{}
-}
 
 type goingCancellation struct {
 	ID          string    `json:"id"`

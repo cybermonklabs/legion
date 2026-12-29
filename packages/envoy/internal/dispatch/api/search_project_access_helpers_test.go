@@ -64,3 +64,5 @@ func seedConversationFileComment(t *testing.T, database *store.Store) string {
 	`, fileComment, file)
 	return fileComment
 }
+
+const conversationSession = "session-0123456789abcdef"

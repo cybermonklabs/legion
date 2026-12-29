@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type ReviewSubmitRequest struct {
@@ -133,8 +135,14 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	_, entry := c.ServingAt(position.issue.Generation, position.phase, role)
 	if role == claim.RoleReviewer && req.PullRequest != nil &&
 		(refusal == nil || refusal.Code == "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
-		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA)
+		sameOpenEntry := entry > 0 && position.run.Mark == record.RunOpen && position.run.Claim == c.Token &&
+			position.run.Ref.Generation() == position.issue.Generation && position.run.Entry.Entry == entry
+		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA, sameOpenEntry)
 		if err != nil {
+			if errors.Is(err, errAmbiguousReview) {
+				s.writeFailure(w, r, http.StatusConflict, "REVIEW_SUBMISSION_AMBIGUOUS", err.Error())
+				return
+			}
 			s.logRequestFailure(r, err, "api: read the completed review submission", "issue", grant.Issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the completed review submission")
 			return
@@ -165,7 +173,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: asked}
 	submitted.Request = reviewRequestKey(submitted, req)
 	defer s.reviewSubmissions.Lock(strings.ToLower(target.Repo) + ":" + fmt.Sprint(target.Number))()
-	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, s.pool, "start a review submission", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		submitted, err = s.records.StartSubmittedReview(ctx, tx, submitted)
 		if assigned := target.assignment; err == nil && submitted.ReviewID != 0 && assigned != nil &&
@@ -210,20 +218,49 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	submitted.ReviewID, submitted.SubmittedAt = review.ID, review.SubmittedAt
-	fact := intake.PullRequestReview{Repo: submitted.Repo, Number: submitted.Number, ID: review.ID, SubmittedAt: review.SubmittedAt,
-		State: githubReviewStates[submitted.Event], CommitID: review.CommitID, HeadSHA: submitted.Head, Author: review.User.Login, Body: review.Body,
-		Submitted: &submitted}
-	if _, err := s.apply(ctx, "api", "review-submitted:"+submitted.Request, fact,
-		submissionRecorder{records: s.records, submitted: submitted, assignment: target.assignment}); err != nil {
-		s.logRequestFailure(r, err, "api: apply a review the daemon submitted", "issue", grant.Issue, "review", review.ID)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf(
+	submitted.Assigned = target.assignment != nil
+	if err := store.TransactScoped(ctx, s.pool, "finish a review submission", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.records.PutSubmittedReview(ctx, tx, submitted); err != nil || target.assignment == nil {
+			return err
+		}
+		return s.records.CompleteReviewAssignment(ctx, tx, *target.assignment)
+	}); err != nil {
+		s.logRequestFailure(r, err, "api: record a review the daemon submitted", "issue", grant.Issue, "review", review.ID)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"GitHub took review %d, and the daemon could not record it; submit the same review again to recover the earlier review", review.ID))
 		return
 	}
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
 }
 
-func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string) (ReviewSubmitResponse, error) {
+func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string, sameOpenEntry bool) (ReviewSubmitResponse, error) {
+	if req.Head == "" && currentHead == "" {
+		session := c.Session
+		if sameOpenEntry {
+			session = ""
+		}
+		var answer ReviewSubmitResponse
+		err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			reviews, err := s.records.CompletedReviewsForPull(ctx, tx, record.SubmittedReview{
+				Issue: c.Issue, Claim: c.Token, Session: session, Entry: entry,
+				Repo: req.PullRequest.Repo, Number: req.PullRequest.Number, Event: req.Event,
+			})
+			if err != nil {
+				return err
+			}
+			for _, review := range reviews {
+				if reviewRequestKey(review, *req) != review.Request {
+					continue
+				}
+				if answer.ReviewID != 0 {
+					return fmt.Errorf("%w: name the reviewed commit to distinguish the earlier submissions", errAmbiguousReview)
+				}
+				answer = ReviewSubmitResponse{ReviewID: review.ReviewID, Head: review.Head}
+			}
+			return nil
+		})
+		return answer, err
+	}
 	head := req.Head
 	if head == "" && c.ReviewLaunchGeneration == c.Generation {
 		head = c.ReviewLaunchHead
@@ -328,9 +365,9 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		var assigned *record.ReviewAssignment
 		var err error
 		switch {
-		case target == nil:
-			assigned, err = s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
-		case role == claim.RoleReviewer:
+		case target == nil && len(position.plan.MergingTasks()) <= 1:
+			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
+		case target != nil && role == claim.RoleReviewer:
 			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
 		}
 		if named == nil || target != nil && target.State == record.PullRequestMerged {
@@ -365,14 +402,6 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		named.Repo, named.Number, issue.Key)}, nil
 }
 
-func worksLinks(position completionPosition) bool {
-	if position.plan == nil {
-		return true
-	}
-	merging, _ := position.plan.MergingTask()
-	return position.task == merging
-}
-
 func (s *server) reviewClient(ctx context.Context, submitted record.SubmittedReview) (githubrest.Client, string, error) {
 	recorded, err := ghrepo.Parse("the repository of "+submitted.Issue+"'s reviewed pull request", submitted.Repo)
 	if err != nil {
@@ -399,6 +428,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 	if submitted.AttemptedAt != nil && submitted.Before == nil {
 		return githubReview{}, fmt.Errorf("%w: the submission has no pre-create review list", errAmbiguousReview)
 	}
+	body := reviewPostBody(*submitted, req.Body)
 	before := make(map[int64]struct{}, len(submitted.Before))
 	for _, id := range submitted.Before {
 		before[id] = struct{}{}
@@ -406,7 +436,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 	path := fmt.Sprintf("/pulls/%d/reviews", submitted.Number)
 	var recovered githubReview
 	for _, review := range listed {
-		if _, existed := before[review.ID]; submitted.AttemptedAt == nil || existed || !matches(review, submitted, req, author) {
+		if _, existed := before[review.ID]; submitted.AttemptedAt == nil || existed || !matches(review, submitted, body, author) {
 			continue
 		}
 		var other *record.SubmittedReview
@@ -444,18 +474,18 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		submitted.Before[at] = review.ID
 	}
 	submitted.AttemptedAt = &now
-	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, s.pool, "record a review post attempt", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.SetSubmittedReviewAttempt(ctx, tx, *submitted)
 	}); err != nil {
 		return githubReview{}, err
 	}
 	var review githubReview
-	if err := github.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: githubReviewEvents[submitted.Event], Body: req.Body,
+	if err := github.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: githubReviewEvents[submitted.Event], Body: body,
 		Comments: req.Comments}, &review); err != nil {
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) && answer.Status >= 400 && answer.Status < 500 {
 			submitted.AttemptedAt = nil
-			if clearErr := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if clearErr := store.TransactScoped(ctx, s.pool, "clear a refused review post attempt", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
 				return s.records.SetSubmittedReviewAttempt(ctx, tx, *submitted)
 			}); clearErr != nil {
 				return githubReview{}, errors.Join(err, clearErr)
@@ -463,15 +493,36 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		}
 		return githubReview{}, err
 	}
-	if !matches(review, submitted, req, author) {
+	if !matches(review, submitted, body, author) {
 		return githubReview{}, fmt.Errorf("GitHub answered the review of %s#%d with a missing id or different author, head, event or body", submitted.Repo, submitted.Number)
 	}
 	return review, nil
 }
 
-func matches(review githubReview, submitted *record.SubmittedReview, req ReviewSubmitRequest, author string) bool {
+func matches(review githubReview, submitted *record.SubmittedReview, body, author string) bool {
 	return review.ID != 0 && strings.EqualFold(review.User.Login, author) && review.CommitID == submitted.Head &&
-		strings.EqualFold(review.State, githubReviewStates[submitted.Event]) && review.Body == req.Body
+		strings.EqualFold(review.State, githubReviewStates[submitted.Event]) && review.Body == body
+}
+
+func reviewPostBody(submitted record.SubmittedReview, body string) string {
+	var entry string
+	if submitted.Entry > 0 {
+		entry = strconv.FormatInt(submitted.Entry, 10)
+	}
+	encoded, err := json.Marshal(struct {
+		Session string `json:"session"`
+		Phase   string `json:"phase"`
+		Head    string `json:"head"`
+		Entry   string `json:"entry,omitempty"`
+	}{submitted.Session, "review", submitted.Head, entry})
+	if err != nil {
+		panic(fmt.Sprintf("api: encode a review's Legion footer: %v", err))
+	}
+	footer := "<!-- legion: " + string(encoded) + " -->"
+	if body == "" {
+		return footer
+	}
+	return body + "\n\n" + footer
 }
 
 func sameReviewComments(got, want []ReviewComment) bool {
@@ -496,17 +547,4 @@ func sameReviewComments(got, want []ReviewComment) bool {
 		counts[comment]--
 	}
 	return true
-}
-
-type submissionRecorder struct {
-	records    record.Store
-	submitted  record.SubmittedReview
-	assignment *record.ReviewAssignment
-}
-
-func (h submissionRecorder) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	if err := h.records.PutSubmittedReview(ctx, tx, h.submitted); err != nil || h.assignment == nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, h.records.CompleteReviewAssignment(ctx, tx, *h.assignment)
 }

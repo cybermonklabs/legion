@@ -12,10 +12,9 @@ import (
 
 func TestRepositoryScopedBranchChecksKeepTheirOwnSubjects(t *testing.T) {
 	t.Parallel()
-	source := Merge{Number: 9, Repo: cwLinkedRepo, Head: cwOtherHead, SHA: cwEarlierSHA, Base: "source-release", MergedAt: cwEntered.Add(-time.Hour)}
 	for _, tc := range []struct {
 		name, repo, head, answer, reason string
-		merged                           bool
+		merged, unconfirmed              bool
 		want                             CloseWait
 	}{
 		{name: "an open matching part at the source merge head", repo: cwLinkedRepo, head: cwOtherHead,
@@ -32,9 +31,13 @@ func TestRepositoryScopedBranchChecksKeepTheirOwnSubjects(t *testing.T) {
 			merged: true, answer: dispatch.PassStandsYes, want: CloseWait{Unread: true}},
 		{name: "a final matching subject under its old repository name", repo: "acme/old-infra", head: cwPartHead,
 			merged: true, answer: dispatch.PassStandsYes},
+		{name: "a matching part waits when the selected source merge head is unconfirmed", repo: cwLinkedRepo, head: cwPartHead,
+			merged: true, unconfirmed: true, answer: dispatch.PassStandsYes, want: CloseWait{Unread: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			source := Merge{Number: 9, Repo: cwLinkedRepo, Head: cwOtherHead, HeadConfirmed: !tc.unconfirmed,
+				SHA: cwEarlierSHA, Base: "source-release", MergedAt: cwEntered.Add(-time.Hour)}
 			subject := cwSubject(tc.head, 8, tc.merged, tc.answer, tc.reason, "part-result")
 			subject.Basis.Repo = tc.repo
 			check := cwPart("source-part", subject)

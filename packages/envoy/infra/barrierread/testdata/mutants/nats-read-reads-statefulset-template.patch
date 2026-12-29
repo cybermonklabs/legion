@@ -3,7 +3,7 @@
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/lagging-generation
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -100,6 +100,7 @@
+@@ -99,6 +99,7 @@
  	ObservedGeneration int64
  	Replicas           int
  	UpdateRevision     string
@@ -11,9 +11,9 @@
  }
  
  // ControllerRevision is the annotations of the pod template a revision of the StatefulSet holds.
-@@ -366,20 +367,11 @@
- // after the auth service's rollout ended. A pod of the update revision was made from that
- // template, so it started after a render with that digest applied.
+@@ -344,20 +345,11 @@
+ }
+ 
  func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool, rolloutEnded time.Time) error {
 -	if sts.ObservedGeneration != sts.Generation {
 -		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
@@ -35,7 +35,7 @@
  			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
 --- a/packages/envoy/infra/barrierread/source.go
 +++ b/packages/envoy/infra/barrierread/source.go
-@@ -116,7 +116,8 @@
+@@ -104,7 +104,8 @@
  	var sts struct {
  		Metadata kubeMeta `json:"metadata"`
  		Spec     struct {
@@ -45,7 +45,7 @@
  		} `json:"spec"`
  		Status struct {
  			ObservedGeneration int64  `json:"observedGeneration"`
-@@ -131,7 +132,7 @@
+@@ -119,7 +120,7 @@
  		replicas = *sts.Spec.Replicas
  	}
  	return StatefulSet{Generation: sts.Metadata.Generation, ObservedGeneration: sts.Status.ObservedGeneration, Replicas: replicas,

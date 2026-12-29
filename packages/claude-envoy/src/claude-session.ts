@@ -38,6 +38,15 @@ export function claudeSessionId(environment: ClaudeSessionEnvironment): string {
   )
 }
 
+export function transcriptSessionId(
+  sessionId: string,
+  environment: ClaudeSessionEnvironment,
+): string {
+  return sessionId === configuredValue(environment.ENVOY_SESSION_ID)
+    ? claudeSessionId({ CLAUDE_CODE_SESSION_ID: environment.CLAUDE_CODE_SESSION_ID })
+    : sessionId
+}
+
 export function claudeProjectDirectory(
   environment: ClaudeSessionEnvironment,
   fallback: string,

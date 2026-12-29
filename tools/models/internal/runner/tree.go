@@ -174,18 +174,26 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	if opts.test != nil {
 		test := *opts.test
 		modules := []string{test.Module}
-		if manifest.RegularFile(filepath.Join(s.Root, "tools/go.mod")) {
-			modules = append(modules, "tools")
-			paths = append(paths, "tools/go.mod", "tools/go.sum", "tools/models")
+		tools, err := manifest.ToolsModule(s.Root)
+		if err != nil {
+			return "", err
 		}
-		var err error
+		if tools != "" {
+			modules = append(modules, tools)
+			paths = append(paths, "tools/models")
+		}
 		workspace, err = manifest.Workspace(ctx, s.Root, modules...)
 		if err != nil {
 			return "", err
 		}
 		opts.workspace = &workspace
+		pins, err := workspace.ModulePins()
+		if err != nil {
+			return "", err
+		}
+		paths = append(paths, pins...)
 		for _, directory := range workspace.Directories[1:] {
-			if directory != "tools" || test.Module == "tools" {
+			if directory != "." && directory != tools {
 				paths = append(paths, directory)
 			}
 		}
@@ -197,7 +205,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			}
 			paths = append(paths, inputs...)
 		}
-		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
+		paths = append(paths, filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
 		packages, err := s.Packages(ctx, test)
 		if ctx.Err() != nil {

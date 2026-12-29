@@ -35,7 +35,7 @@ func newRunDocumentRig(t *testing.T, project string) runDocumentRig {
 func (r runDocumentRig) intoRun(t *testing.T, what string) []string {
 	t.Helper()
 	ctx := context.Background()
-	edges, err := refs.Edges(ctx, r.database.Pool, runDocumentAuthor, refs.Query{Direction: "in", Kind: graphstore.KindInteraction, ID: r.run})
+	edges, err := refs.Edges(ctx, r.database.Pool, recordedReader(t, r.database.Pool, runDocumentAuthor), refs.Query{Direction: "in", Kind: graphstore.KindInteraction, ID: r.run})
 	if err != nil {
 		t.Fatalf("%s: read alice's ?to= of her run: %v", what, err)
 	}

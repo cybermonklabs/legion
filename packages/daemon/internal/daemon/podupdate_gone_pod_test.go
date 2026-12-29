@@ -3,10 +3,8 @@ package daemon
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -152,7 +150,7 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	}
 }
 
-func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
+func TestAnUnansweredRoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -172,19 +170,36 @@ func TestARoundOverAGonePodThatLostWorkWritesOnce(t *testing.T) {
 		t.Fatalf("the implementer's claim records round %q after the five sweeps, want %s: its machine is relaunching and has not taken the end",
 			round, podUpdateRound)
 	}
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times over five sweeps, want once for the pod that went: %q", len(messages), messages)
-	}
-	if !strings.Contains(messages[0], string(claim.RoleImplementer)) || strings.Contains(messages[0], string(claim.RoleTester)) {
-		t.Errorf("the message does not name the implementer alone, the one member that had not answered: %s", messages[0])
-	}
+	rig.wantRoundGone(podNotThereOverLine, podUpdateRound, podUpdatePod, claim.RoleImplementer)
 
 	release()
 	rig.awaitPosted(claim.RoleImplementer)
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
 		t.Errorf("the implementer is in round %q once its machine took what was posted to it, want none", c.UpdateRound)
 	}
+}
+
+func (r *podUpdateRig) wantRoundGone(line, round, pod string, unanswered ...claim.Role) map[string]any {
+	r.t.Helper()
+	if len(unanswered) > 0 {
+		ended, _ := r.wantReportedPodDeparture(line, round, pod, unanswered...)
+		return ended
+	}
+	ended := r.wantGoneRoundLog(line, round, pod)
+	if messages := r.messages(); len(messages) != 0 {
+		r.t.Fatalf("the issue received an unexpected message after pod disappearance: %q", messages)
+	}
+	return ended
+}
+
+func (r *podUpdateRig) wantGoneRoundLog(line, round, pod string, unanswered ...claim.Role) map[string]any {
+	r.t.Helper()
+	ended := loggedLines(r.t, r.logs.String(), line)
+	if len(ended) != 1 || ended[0]["round"] != round || ended[0]["pod"] != pod {
+		r.t.Fatalf("round ends = %+v, want one for %s of pod %s", ended, round, pod)
+	}
+	wantField(r.t, ended[0], "unansweredMembers", unanswered...)
+	return ended[0]
 }
 
 func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
@@ -270,6 +285,7 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 	}
 	r.conns.Register(token, fake.NewConn())
 	r.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
+	r.podAwaited = true
 	return token
 }
 
@@ -312,8 +328,6 @@ var podUpdateEndLines = []string{
 	podUpdateReplacedLine,
 	podWentOverLine,
 	podNotThereOverLine,
-	podWentLostLine,
-	podWentNoWorkerLine,
 }
 
 func (r *podUpdateRig) endsLogged(round string) int {
@@ -351,11 +365,7 @@ func (r *podUpdateRig) holdRelaunch(role claim.Role, displaced bool, pod string)
 	r.sup.post(token, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Detail: "the process ended with its pod", Displaced: displaced,
 	}})
-	select {
-	case <-holding:
-	case <-time.After(10 * time.Second):
-		r.t.Fatalf("the %s's relaunch did not reach Resume", role)
-	}
+	testwait.Receive(r.t, "the "+string(role)+"'s relaunch to reach Resume", holding)
 	return func() {
 		r.t.Helper()
 		let()
@@ -372,11 +382,7 @@ func (r *podUpdateRig) awaitPostedOf(token claim.Token, who string) {
 	r.t.Helper()
 	done := make(chan struct{})
 	r.sup.drained(token, done)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		r.t.Fatalf("%s did not decide what was posted to it", who)
-	}
+	testwait.Receive(r.t, who+" to decide what was posted to it", done)
 }
 
 type podReplacedThen struct {

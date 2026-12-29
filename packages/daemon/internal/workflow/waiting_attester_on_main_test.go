@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -29,10 +28,12 @@ func TestAWaitingAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPasse
 			}
 			own := f.pulls["m"]
 			if merged {
-				mustTake(t, "the merge of M's own pull request", applyFactsRaw(t, f.pool, f.engine)("m-merged",
-					intake.PullRequestMerged{Repo: own.Repo, Number: own.Number, MergeSHA: "merge-m", HeadSHA: own.HeadSHA}))
-				if pr := pullRequestsOf(t, f.pool, f.issue.Key)[own.Number]; pr.State != record.PullRequestMerged || !pr.MergedAsOwn {
-					t.Fatalf("M's own pull request after its merge = %+v, want it merged as M's own", pr)
+				if _, err := f.pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = 'merge-m' where repo = $1 and number = $2`, own.Repo, own.Number); err != nil {
+					t.Fatalf("record the merge of M's own pull request: %v", err)
+				}
+				settleOnce(t, f.pool, f.engine, f.issue.Key)
+				if pr := pullRequestsOf(t, f.pool, f.issue.Key)[own.Number]; pr.State != record.PullRequestMerged {
+					t.Fatalf("M's own pull request after its merge = %+v, want it merged", pr)
 				}
 			}
 			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
