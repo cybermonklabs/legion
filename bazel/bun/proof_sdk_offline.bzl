@@ -1,9 +1,9 @@
 _RUN_FETCH = """\
 set -euo pipefail
-work=$(mktemp -d "${TMPDIR:-/tmp}/proof-sdk-offline.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf -- "$work"' EXIT
 status=0
-timeout --verbose --signal=KILL 300s /bin/bash -c "$1" proof-sdk-offline "$work" "${@:2}" || status=$?
+printf 'Offline SDK cache: starting timed work at %ss\\n' "$SECONDS" >&2
+timeout --verbose --signal=KILL 300s /bin/bash -c "$1" proof-sdk-offline "${@:2}" || status=$?
+printf 'Offline SDK cache: finished timed work at %ss (exit %s)\\n' "$SECONDS" "$status" >&2
 if [ "$status" != 0 ]; then
   printf 'offline SDK cache fetch failed (exit %s)\\n' "$status" >&2
   exit "$status"
@@ -13,21 +13,40 @@ fi
 _FETCH = """\
 set -euo pipefail
 umask 022
-work=$1
-out=$PWD/$2
-bun=$PWD/$3
-script=$PWD/$4
-proxy=$PWD/$5
-tar=$PWD/$6
-zstd=$PWD/$7
-shift 7
+work=$(mktemp -d "${TMPDIR:-/tmp}/proof-sdk-offline.XXXXXX")
+cleanup() {
+  local fetch_status=$? cleanup_status=0
+  printf 'Offline SDK cache: starting scratch cleanup at %ss (fetch exit %s)\\n' "$SECONDS" "$fetch_status" >&2
+  if ! rm -rf -- "$work" 2>/dev/null; then
+    printf 'Offline SDK cache: retrying scratch cleanup with write permissions at %ss\\n' "$SECONDS" >&2
+    chmod -R u+w "$work" 2>/dev/null || true
+    rm -rf -- "$work" || cleanup_status=$?
+  fi
+  printf 'Offline SDK cache: finished scratch cleanup at %ss (cleanup exit %s)\\n' "$SECONDS" "$cleanup_status" >&2
+  if [ "$fetch_status" != 0 ]; then
+    exit "$fetch_status"
+  fi
+  exit "$cleanup_status"
+}
+trap cleanup EXIT
+out=$PWD/$1
+bun=$PWD/$2
+script=$PWD/$3
+proxy=$PWD/$4
+tar=$PWD/$5
+zstd=$PWD/$6
+shift 6
+printf 'Offline SDK cache: staging install inputs at %ss\\n' "$SECONDS" >&2
 mkdir -p "$work/bin" "$work/home" "$work/project" "$work/tmp"
 cp --parents -- "$@" "$work/project"
 ln -s "$bun" "$work/bin/bun"
 cd "$work/project"
+printf 'Offline SDK cache: starting fetch at %ss\\n' "$SECONDS" >&2
 PATH="$work/bin:$PATH" HOME="$work/home" XDG_CONFIG_HOME="$work/home" XDG_CACHE_HOME="$work/home" \\
   TMPDIR="$work/tmp" DO_NOT_TRACK=1 CI_FAULT_PROXY="$proxy" bash "$script" fetch "$work/result"
+printf 'Offline SDK cache: starting archive at %ss\\n' "$SECONDS" >&2
 "$tar" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$work/result" -cf - . | "$zstd" -q -1 --single-thread -c > "$out"
+printf 'Offline SDK cache: finished archive at %ss (%s bytes)\\n' "$SECONDS" "$(stat -c %s "$out")" >&2
 """
 
 def _proof_sdk_offline_archive_impl(ctx):

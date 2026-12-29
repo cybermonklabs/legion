@@ -81,7 +81,7 @@ func varyingAndKinds(ctx context.Context, log io.Writer, first, second string, m
 	cells := &varyingCells{}
 	return cells, []step{
 		{"varying", func() ([]finding, error) {
-			varying, problem, err := varyingColumns(ctx, first, second)
+			varying, problem, err := varyingColumns(ctx, first, second, readPlacedTables)
 			if err != nil {
 				return nil, err
 			}

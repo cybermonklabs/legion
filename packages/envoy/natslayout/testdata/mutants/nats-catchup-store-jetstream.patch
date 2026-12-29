@@ -9,7 +9,7 @@
 @@ -219,7 +219,11 @@
  		b.add(Account{Name: account, Why: why(account), JetStream: &JetStream{Streams: streams}})
  	}
- 	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
+ 	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, BrokerWakeAccount} {
 -		b.add(Account{Name: account, Why: why(account)})
 +		a := Account{Name: account, Why: why(account)}
 +		if account == CatchupStoreAccount {
