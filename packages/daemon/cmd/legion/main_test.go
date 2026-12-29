@@ -196,6 +196,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
 	}
+	if os.Getenv("TEST_GH_RELAY_LOCK_PATH") == "" {
+		testwait.SkipChildTests("TestTheCacheLockHolder")
+	}
 	os.Exit(testpg.Main("legion_cmd_test", func() int { return runWithoutTheOperatorsJJConfig(m) }))
 }
 

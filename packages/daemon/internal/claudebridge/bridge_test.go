@@ -84,6 +84,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
 	}
+	if os.Getenv(e6ScriptEnv) == "" {
+		testwait.SkipChildTests("TestE6ScratchClaudeCode")
+	}
 	os.Exit(testwait.Run(m))
 }
 

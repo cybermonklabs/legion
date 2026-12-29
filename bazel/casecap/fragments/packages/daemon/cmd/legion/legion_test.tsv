@@ -473,7 +473,6 @@
 ["TestTheCacheIncludesHeadersAndEOFTrailersInItsAnswerBound"]	300
 ["TestTheCacheKeepsDifferentAuthoritiesAndAmbiguousCredentialsApart"]	300
 ["TestTheCacheKeepsItsMetadataGuardWithinTheAnswerBound"]	300
-["TestTheCacheLockHolder"]	300
 ["TestTheCacheLockPermitsRelayShutdown"]	300
 ["TestTheCacheLockWaitEndsWithItsRequest"]	300
 ["TestTheCacheMarksAWriteBeforeCreatingItsTemporaries"]	300

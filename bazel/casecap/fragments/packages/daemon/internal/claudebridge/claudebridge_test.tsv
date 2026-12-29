@@ -49,7 +49,6 @@
 ["TestConfigure"]	300
 ["TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken"]	300
 ["TestE6AResultOfAnotherTurnBeforeTheTake"]	300
-["TestE6ScratchClaudeCode"]	300
 ["TestEnvoyDeliveriesBecomeUserTurns"]	300
 ["TestInterruptedResultNeverReportsCompleted"]	300
 ["TestNativeBackgroundResultBeforeQueuedLifecycle"]	300
