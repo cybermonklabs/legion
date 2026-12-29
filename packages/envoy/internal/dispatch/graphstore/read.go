@@ -255,6 +255,32 @@ func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, er
 	return nodes, nil
 }
 
+// StandsUnder reports whether the node kind/id is the node aboveKind/aboveID or stands beneath it
+// by a chain of current part_of tuples. It walks up from kind/id, so it reads one tuple per level of
+// that node's own chain, and a cycle already stored ends the walk.
+func StandsUnder(ctx context.Context, q store.Queryer, kind, id, aboveKind, aboveID string) (bool, error) {
+	var beneath bool
+	err := q.QueryRow(ctx, standsUnderStatement, kind, id, aboveKind, aboveID).Scan(&beneath)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s/%s stands under %s/%s: %w", kind, id, aboveKind, aboveID, err)
+	}
+	return beneath, nil
+}
+
+var standsUnderStatement = `
+		with recursive walked (node_kind, node_id) as (
+			select $1::text, $2::text
+			union
+			select placed.to_kind, placed.to_id
+			from walked
+			cross join lateral (
+				` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
+	`t.from_kind = walked.node_kind and t.from_id = walked.node_id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+			) placed
+			where placed.asserted
+		)
+		select exists (select 1 from walked where node_kind = $3 and node_id = $4)`
+
 var nodesBeneathStatement = `
 		with recursive walked (node_kind, node_id) as (
 			select $1::text, $2::text

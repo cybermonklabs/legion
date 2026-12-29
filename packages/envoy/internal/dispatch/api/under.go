@@ -200,16 +200,16 @@ func underNodeNames(items []string, kinds []string) string {
 
 func askUnderRefused(issue string) error {
 	return errorf(apicode.UnderInput,
-		"under names no node an ask of %[1]s can stand under: name the issue itself, dispatch://%[1]s, or by its "+
-			"dispatch:// address %[2]s of %[1]s that you can read, and not a deleted ask, comment or message",
+		"under names no node an ask of %[1]s can stand under: give the issue itself, dispatch://%[1]s, or the "+
+			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask, comment or message does not count",
 		issue, underNodeNames([]string{"an ask", "a comment", "a message"}, underNodeKinds))
 }
 
 func commentUnderRefused(issue string) error {
 	return errorf(apicode.UnderInput,
-		"under names no node a comment of %[1]s can stand under: name the issue itself, dispatch://%[1]s, or by its "+
-			"dispatch:// address %[2]s of %[1]s that you can read, and not a deleted ask or comment; under an ask or a comment, "+
-			"the comment is a reply to it",
+		"under names no node a comment of %[1]s can stand under: give the issue itself, dispatch://%[1]s, or the "+
+			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask or comment does not count, and under "+
+			"an ask or a comment the comment is a reply to it",
 		issue, underNodeNames([]string{"an ask", "a comment"}, underNodeKinds))
 }
 

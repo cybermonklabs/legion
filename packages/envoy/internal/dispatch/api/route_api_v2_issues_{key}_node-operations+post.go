@@ -36,7 +36,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"node and its current_revision. One exception: a text or set by a credential without approve that names no " +
 			"revision, where no earlier op of the write named that node's, is 409 NODE_CHANGED the same way when it would " +
 			"replace the text, a field or the serves a person last wrote with approve: read the node and send its revision. " +
-			"A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
+			"A move under the node itself, or under any node that stands beneath it, ask and comment included, is 409 " +
+			"NODE_UNDER_ITSELF. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op. No event is appended and no delivery is sent.",
@@ -66,6 +67,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.NodeCheckFieldInvalid, Code: apicode.InvalidAttributeValue},
 			{Condition: apicode.NodeCheckControlMissing, Code: apicode.NegativeControlRequired},
 			{Condition: apicode.RequirementChecksStranded, Code: apicode.RequirementHasChecks},
+			{Condition: apicode.NodeUnderItsOwnTree, Code: apicode.NodeUnderItself},
 		},
 	}
 })

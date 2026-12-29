@@ -789,3 +789,194 @@ func TestUnderARemovedLensRiskOrConstraintIsRefusedWhereARejectedRequirementOrCh
 		}
 	}
 }
+
+func postUnderOnRig(t *testing.T, rig nodeOperationsRig, kind, under string) *httptest.ResponseRecorder {
+	t.Helper()
+	if kind == graphstore.KindAsk {
+		return sessionRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/asks", map[string]any{
+			"question": "Why this one?", "under": under, "actor": sessionActor(),
+		})
+	}
+	return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/comments", map[string]any{
+		"body": "Because of the reason above.", "under": under,
+	}, "alice")
+}
+
+func commentUnderOnRig(t *testing.T, rig nodeOperationsRig, under string) string {
+	t.Helper()
+	response := postUnderOnRig(t, rig, graphstore.KindComment, under)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("a comment under %s: status=%d body=%s, want 201", under, response.Code, response.Body.String())
+	}
+	return "dispatch://" + rig.issue + "/comment/" + decodeBody[writtenUnder](t, response).ID
+}
+
+func addressedNode(address string) placedUnder {
+	rest := strings.TrimPrefix(address, "dispatch://")
+	index := strings.LastIndex(rest, "/")
+	if index < 0 {
+		return placedUnder{Kind: graphstore.KindIssue, ID: rest}
+	}
+	head, id := rest[:index], rest[index+1:]
+	if slash := strings.LastIndex(head, "/"); slash >= 0 {
+		head = head[slash+1:]
+	}
+	return placedUnder{Kind: head, ID: id}
+}
+
+func TestAnAskAndACommentStandUnderARequirementOrCheckThatIsAcceptedProposedOrRejected(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	accepted := rig.requirement("bob", source)
+	proposed := rig.requirement(nodeOperationsAgent, source)
+	rejected := rig.requirement("bob", source)
+	acceptedCheck := rig.check("bob", accepted.Address)
+	proposedCheck := rig.check(nodeOperationsAgent, accepted.Address)
+	rejectedCheck := rig.check("bob", accepted.Address)
+	gone := rig.write("bob rejects a requirement and a check", "bob", nodeOp("delete", rejected), nodeOp("delete", rejectedCheck))
+	for _, node := range []struct {
+		name  string
+		node  nodeOperationAnswer
+		state string
+	}{
+		{"an accepted requirement", accepted, graphstore.StateSettled},
+		{"a proposed requirement", proposed, graphstore.StateProposed},
+		{"a rejected requirement", gone[0], graphstore.StateGone},
+		{"an accepted check", acceptedCheck, graphstore.StateSettled},
+		{"a proposed check", proposedCheck, graphstore.StateProposed},
+		{"a rejected check", gone[1], graphstore.StateGone},
+	} {
+		if node.node.State != node.state {
+			t.Fatalf("%s is %s, want %s", node.name, node.node.State, node.state)
+		}
+		for _, kind := range []string{graphstore.KindAsk, graphstore.KindComment} {
+			response := postUnderOnRig(t, rig, kind, node.node.Address)
+			if response.Code != http.StatusCreated {
+				t.Errorf("a %s under %s: status=%d body=%s, want 201", kind, node.name, response.Code, response.Body.String())
+				continue
+			}
+			written := decodeBody[writtenUnder](t, response)
+			if written.Under == nil || *written.Under != node.node.Address {
+				t.Errorf("a %s under %s answers under %v, want %s", kind, node.name, deref(written.Under), node.node.Address)
+			}
+			if placed := currentPartOf(t, rig.database, kind, written.ID); !slices.Equal(placed, []placedUnder{addressedNode(node.node.Address)}) {
+				t.Errorf("a %s under %s stands by part_of under %v, want %s", kind, node.name, placed, node.node.Address)
+			}
+		}
+	}
+}
+
+func TestUnderARequirementOrCheckOfAnotherIssueOrTakenOffItsIssueIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	other := createInteractionIssue(t, rig.handler, "TREE", "Another tree", "The lazy dog sleeps.\n")
+	otherSource := "dispatch://" + other.Key + "/message/" + rig.item("message", "/api/v1/issues/"+other.Key+"/messages", map[string]any{"body": "Another rule."}, "alice")
+	created := rig.sendTo(other.Key, "bob", map[string]any{"op": "create", "kind": "requirement", "text": "Another rule holds.", "under": otherSource})
+	if created.Code != http.StatusOK {
+		t.Fatalf("create a requirement of %s: status=%d body=%s", other.Key, created.Code, created.Body.String())
+	}
+	elsewhere := decodeBody[nodeOperationsAnswer](t, created).Nodes[0].Address
+	partOf := `select count(*) from graph_tuples where kind = 'part_of' and from_kind in ('ask', 'comment')`
+	before := countRows(t, rig.database, partOf)
+	for _, target := range []struct{ name, under string }{
+		{"a requirement of another issue", elsewhere},
+		{"a requirement whose of_issue was taken back", "dispatch://requirement/" + seedUnderNode(t, rig.database, rig.issue, graphstore.KindRequirement, "TREE", "project", graphstore.StateSettled, nil, true, false)},
+		{"a check whose of_issue was taken back", "dispatch://check/" + seedUnderNode(t, rig.database, rig.issue, graphstore.KindCheck, "TREE", "project", graphstore.StateSettled, nil, true, false)},
+	} {
+		for _, kind := range []string{graphstore.KindAsk, graphstore.KindComment} {
+			response := postUnderOnRig(t, rig, kind, target.under)
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"UNDER_INPUT"`) {
+				t.Errorf("a %s under %s: status=%d body=%s, want 400 UNDER_INPUT", kind, target.name, response.Code, response.Body.String())
+			}
+		}
+	}
+	if after := countRows(t, rig.database, partOf); after != before {
+		t.Errorf("the refusals left %d part_of rows from asks and comments, and %d were there before", after, before)
+	}
+}
+
+func TestAMoveUnderTheNodeItselfOrAPostWrittenUnderItIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	post := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	requirement := rig.requirement("bob", post)
+	reason := commentUnderOnRig(t, rig, requirement.Address)
+	for _, move := range []struct{ name, under string }{
+		{"under itself", requirement.Address},
+		{"under a person's comment written under it", reason},
+	} {
+		rig.refused("an agent moves the requirement "+move.name, rig.send(nodeOperationsAgent, nodeOp("move", requirement, "under", move.under)),
+			http.StatusConflict, "NODE_UNDER_ITSELF")
+	}
+	if placed := currentPartOf(t, rig.database, graphstore.KindRequirement, addressedNode(requirement.Address).ID); !slices.Equal(placed, []placedUnder{addressedNode(post)}) {
+		t.Errorf("after the refused moves, the requirement stands under %v, want %s", placed, post)
+	}
+}
+
+func TestAMoveUnderANodeFarBeneathItIsRefusedAndOneBesideItIsNot(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	post := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	top := rig.requirement("bob", post)
+	under, deepest := top.Address, top
+	for range 20 {
+		reason := commentUnderOnRig(t, rig, under)
+		deepest = rig.requirement("bob", reason)
+		under = commentUnderOnRig(t, rig, deepest.Address)
+	}
+	rig.refused("move the top requirement under a comment 60 levels beneath it", rig.send("bob", nodeOp("move", top, "under", under)),
+		http.StatusConflict, "NODE_UNDER_ITSELF")
+	if placed := currentPartOf(t, rig.database, graphstore.KindRequirement, addressedNode(top.Address).ID); !slices.Equal(placed, []placedUnder{addressedNode(post)}) {
+		t.Errorf("after the refused move, the top requirement stands under %v, want %s", placed, post)
+	}
+	moved := rig.write("move the deepest requirement up beside the top one", "bob", nodeOp("move", deepest, "under", post))
+	if len(moved) != 1 || moved[0].Address != deepest.Address {
+		t.Errorf("the move beside the top answers %+v, want %s", moved, deepest.Address)
+	}
+}
+
+func TestTwoMovesThatTogetherWouldCloseALoopTakeTheIssueInTurn(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	ctx := context.Background()
+	post := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	upper := rig.requirement("bob", post)
+	upperReason := commentUnderOnRig(t, rig, upper.Address)
+	lower := rig.requirement("bob", post)
+	lowerReason := commentUnderOnRig(t, rig, lower.Address)
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(rig.issue)); err != nil {
+		t.Fatalf("hold the issue: %v", err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 2)
+	go func() { answered <- rig.send(nodeOperationsAgent, nodeOp("move", upper, "under", lowerReason)) }()
+	go func() { answered <- rig.send(nodeOperationsAgent, nodeOp("move", lower, "under", upperReason)) }()
+	awaitLockWaiters(t, rig.database, 2)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the moves go: %v", err)
+	}
+	var moved, refused int
+	for _, response := range []*httptest.ResponseRecorder{awaitAnswer(t, answered, "a move"), awaitAnswer(t, answered, "the other move")} {
+		switch {
+		case response.Code == http.StatusOK:
+			moved++
+		case response.Code == http.StatusConflict && strings.Contains(response.Body.String(), `"code":"NODE_UNDER_ITSELF"`):
+			refused++
+		default:
+			t.Errorf("a move answers status=%d body=%s, want 200 or 409 NODE_UNDER_ITSELF", response.Code, response.Body.String())
+		}
+	}
+	if moved != 1 || refused != 1 {
+		t.Errorf("of two moves that close a loop together, %d moved and %d were refused, want one of each", moved, refused)
+	}
+	upperPlace := currentPartOf(t, rig.database, graphstore.KindRequirement, addressedNode(upper.Address).ID)
+	lowerPlace := currentPartOf(t, rig.database, graphstore.KindRequirement, addressedNode(lower.Address).ID)
+	if slices.Equal(upperPlace, []placedUnder{addressedNode(lowerReason)}) && slices.Equal(lowerPlace, []placedUnder{addressedNode(upperReason)}) {
+		t.Errorf("the requirements stand in a loop: %v and %v", upperPlace, lowerPlace)
+	}
+}

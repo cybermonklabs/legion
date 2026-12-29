@@ -59,6 +59,7 @@ var (
 	NodeChanged          = v2Only("NODE_CHANGED", http.StatusConflict)
 	NodeNotSettled       = v2Only("NODE_NOT_SETTLED", http.StatusConflict)
 	NodeNotGone          = v2Only("NODE_NOT_GONE", http.StatusConflict)
+	NodeUnderItself      = v2Only("NODE_UNDER_ITSELF", http.StatusConflict)
 	DeleteNotPermitted   = v2Only("DELETE_NOT_PERMITTED", http.StatusForbidden)
 	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict)
 )
