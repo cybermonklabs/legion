@@ -20,17 +20,17 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
 
 - Session mail's host side (`openSessionMailHost` in `src/host/session-mail-host.ts`): what the native library calls, over a session's durable host records.
   "Session mail host" below has the rules that a plugin keeps.
-  It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and a harness supplies only the mechanics that `SessionMailHarness` names.
-  Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record.
+  It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and the plugin's harness supplies only the mechanics that `SessionMailHarness` names.
+  Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record, also after a restart.
   An append that got no answer is looked for in the store by its record id before it is tried again, since an older build applies each copy of a record and could so follow an ended topic again.
   Mail of a session that this one replaced is read as that session's own, and a line says that it may be a repeat, except where this process ended that session itself.
   A command in such mail does not run, since Dispatch lets no session take an attempt of another: the host answers in its own session's name, as a follow-up without an outcome.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
   That line has the id of each of them, so a kill before the write shows none twice.
-  At a start the library gets the last time that Envoy confirmed the session's list.
+  At a start the library gets back the saved list and the changes that have no answer yet.
+  It also gets the last time that Envoy confirmed the session's list.
   Without one it gets the time at which the host noticed that its record was lost, or else that of the first connection: either can be too early, and never too late.
   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
-  The path controller sends its notices through `tellPath` on this same open host.
   The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
   The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
   The controller tells a silence only while no transport runs, so it also ends what the library told: a library that has stopped tells no end.
@@ -368,6 +368,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 ## Session mail host
 
 A plugin that opens `openSessionMailHost` keeps these rules, which the types do not show.
+
+- The plugin routes the path controller's notices to `tellPath` on the same open host that the library calls.
 
 - `identity` is saved with each line and message, so that the plugin's store finds it after a crash.
 
