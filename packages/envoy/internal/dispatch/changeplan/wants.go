@@ -3,7 +3,6 @@ package changeplan
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"github.com/sjawhar/envoy/agentloop"
 )
@@ -22,7 +21,7 @@ type Wants struct {
 // ReadWants reads what request asks Dispatch to write, with the one typed decision that Plan makes
 // first, and reads nothing else.
 func ReadWants(ctx context.Context, decide Decide, request Request) (Wants, error) {
-	p := &planner{ctx: ctx, source: decideOnly{decide}, request: request, typed: request.Words, said: request.Words,
+	p := &planner{ctx: ctx, source: decideOnly{decide: decide}, request: request, typed: request.Words, said: request.Words,
 		issues: map[string]*Issue{}}
 	asked, err := p.intent()
 	if err != nil {
@@ -31,26 +30,11 @@ func ReadWants(ctx context.Context, decide Decide, request Request) (Wants, erro
 	return Wants{Create: asked.create, Change: len(asked.fields) != 0 || asked.beyond}, nil
 }
 
-var errOnlyDecides = errors.New("changeplan: reading what a request wants makes no read")
-
-type decideOnly struct{ decide Decide }
+type decideOnly struct {
+	Source
+	decide Decide
+}
 
 func (d decideOnly) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	return d.decide(ctx, state, questions)
 }
-
-func (decideOnly) Issue(context.Context, string) (Issue, bool, error) {
-	return Issue{}, false, errOnlyDecides
-}
-func (decideOnly) Issues(context.Context, Filter) ([]Issue, int, error) {
-	return nil, 0, errOnlyDecides
-}
-func (decideOnly) Labels(context.Context, string) ([]string, error) { return nil, errOnlyDecides }
-func (decideOnly) Closest(context.Context, string, string) ([]string, error) {
-	return nil, errOnlyDecides
-}
-func (decideOnly) Text(context.Context, string) (string, error)          { return "", errOnlyDecides }
-func (decideOnly) People(context.Context) ([]Person, error)              { return nil, errOnlyDecides }
-func (decideOnly) Projects(context.Context) ([]string, error)            { return nil, errOnlyDecides }
-func (decideOnly) Write(context.Context, string, string) (string, error) { return "", errOnlyDecides }
-func (decideOnly) Note(context.Context, string) error                    { return errOnlyDecides }
