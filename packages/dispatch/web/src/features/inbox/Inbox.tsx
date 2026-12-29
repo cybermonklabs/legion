@@ -15,13 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import {
-  askThreadQuery,
-  inboxQuery,
-  inboxRowSnapshotAt,
-  usersQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { askThreadQuery, inboxQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -35,6 +29,7 @@ import {
   firstFocusableIn,
   focusLost,
   focusOwnStop,
+  ownStopOf,
   pressMadeIn,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -50,6 +45,7 @@ import { PriorityControl } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import { PeoplePicker } from "../../components/PeoplePicker";
 import { pillClassName } from "../../components/Pill";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
@@ -62,30 +58,25 @@ import {
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
   loadWholePage,
   useAddressNavigate,
   useNavigationState,
+  usePageAddress,
 } from "../../lib/page-address";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  borderDefault,
   dangerText,
   focusVisibleRing,
-  linkHoverText,
-  linkText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
-import { AskHandOn } from "../ask-body/AskHandOn";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { declineRefusal } from "../ask-body/DeclineControl";
-import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issueFieldWrite } from "../issue/issue-field-writes";
@@ -128,7 +119,7 @@ import {
   roveFocus,
   roveIndex,
 } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import {
   defineSelectionKey,
@@ -148,6 +139,7 @@ import {
 } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { AskOwnerLink, InboxOwnerLink } from "./AskOwnerLink";
+import { AskShortRow } from "./AskShortRow";
 import {
   AskAssignWritesContext,
   AskAssignWritesProvider,
@@ -155,12 +147,11 @@ import {
   useAskAssign,
 } from "./AssignToMe";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
-import { answerFailure, clarificationFailure } from "./answer-failure";
 import { focusAnswerField } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
-import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
+import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
@@ -183,7 +174,7 @@ import {
 } from "./dismissed-window";
 import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
-import { inboxEntryState } from "./entry-state";
+import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
 import {
   ALL_GROUP_KEY,
   DIMENSION_LABELS,
@@ -199,7 +190,7 @@ import {
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { useInboxOpenTiming } from "./inbox-open-timing";
-import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
+import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import { changeEndAfterKeep } from "./keep-start";
@@ -239,6 +230,12 @@ import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
+import {
+  type InboxNarrowing,
+  narrowingOf,
+  useRememberedView,
+  withRemembered,
+} from "./remembered-view";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
@@ -272,7 +269,6 @@ import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./Thread
 import { ThreadRowCard } from "./ThreadRowCard";
 import {
   type InboxRowProps,
-  RowWriteNote,
   type ShortRowProps,
   shortRowMark,
   shortRowMarks,
@@ -280,7 +276,7 @@ import {
 } from "./ThreadShortRow";
 import { InboxItemFocusContext } from "./useAnswerFormFocus";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
-import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
+import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxHandOff } from "./useInboxHandOff";
@@ -439,178 +435,6 @@ const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = 'input[type="checkbox"]';
-
-/** An open question on the Inbox page: its first line, how long it has waited, and the issue or
- *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
- *  follow the issue or document. */
-function AskShortRow({
-  age,
-  ask,
-  group: groupKey,
-  marked,
-  onMark,
-  onRelease,
-  onSelect,
-  ordinal,
-  phone,
-  row,
-  section,
-  selected,
-  viewer,
-}: InboxRowProps &
-  ShortRowProps & {
-    age: string | undefined;
-    ask: InboxRow;
-    /** The signed-in person's lowercase email; "Assign to me" writes it. */
-    viewer: string;
-  }): ReactNode {
-  const { name, reads, questionTitle } = useControlName(ask, ordinal);
-  const snoozes = useInboxWrites(AskSnoozeContext);
-  const snooze = useAskSnooze(ask.id);
-  const assign = useAskAssign(ask.id);
-  const handOns = useInboxWrites(AskHandOnWritesContext);
-  const handOn = handOns.of(ask);
-  const answers = useInboxWrites(AskAnswerWritesContext);
-  const answer = answers.of(ask.id);
-  const decline = useInboxWrites(AskDeclineWritesContext).of(ask.id);
-  const declineHeld = useHeldDecline(ask.id);
-  const declineOut = useDeclineOut(ask.id);
-  const clarifications = useInboxWrites(AskClarificationWritesContext);
-  const clarification = clarifications.of(ask.id);
-  // Dispatch's refusal of a head's or a card's own Retry of a kept write of this ask, which the
-  // Inbox holds with the ask (`AskRetryRefusals`): the row says it as it says a refused press of
-  // the same kind, while the column shows another question. The answer's line says the
-  // Approve's too, held under its own subject (`approval:<ask id>`).
-  const snoozeRefused = useHeldRefusalOf(snoozes.retries, ask.id);
-  const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
-  const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
-  const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
-  // The question's words, one preview at both widths: on a phone its first two lines under the
-  // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
-  // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
-  // span's type, since `.dispatch-markdown` takes its size and its line from the element around
-  // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
-  const question = (
-    <MarkdownPreview
-      taskComments={WHOLE_TEXT}
-      className={phone ? "" : "inline"}
-      fullTitle={questionTitle ?? false}
-      lines={phone ? 2 : 1}
-      markdown={ask.question}
-      source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
-      surface="inbox-ask-row"
-      tree={ask.question_tree}
-      wholeText
-    />
-  );
-  const after = (
-    <>
-      {/* The column's head draws the Snooze and the Assign to me of the question the column
-          shows, and a short row draws neither of its own. A snooze or an Assign to me of this
-          ask can be out or failed while the column shows another question: the reader moved the
-          selection after pressing it in the head. The row draws the control then, so its
-          `Snoozing…` or `Assigning…`, its refusal and its Retry stay on the row they are
-          about. The row draws the Snooze too while the Inbox holds Dispatch's refusal of the
-          head's own Retry of a kept snooze of this ask. The row is the one alert only when the
-          hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
-          A remounted head may announce instead. Later row and head displays are plain text. */}
-      {selected || !(snooze.pending || snooze.failed || snoozeRefused !== undefined) ? null : (
-        <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
-          <SnoozeControl
-            askId={ask.id}
-            label={name}
-            snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
-          />
-        </div>
-      )}
-      {selected || ask.issue_key === null || !(assign.pending || assign.failed) ? null : (
-        <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
-          <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
-        </div>
-      )}
-      {/* The same for the column's card, which draws the hand-on, the answer, the decline and
-          the question back of the question the column shows: each can be out or failed while
-          the column shows another question. The row draws the hand-on control then, with its
-          `Handing on…`, its refusal and its Retry, and a line for an answer, a decline or a
-          question back, which says it is out or why it failed. That Retry is the card's, once
-          the column shows the question again. So does a refusal the Inbox holds of the card's
-          own Retry of a kept hand-on, answer, question back, or the head's of a kept Approve:
-          the row says it as it says a refused press of the same kind. It is the one alert only when
-          the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
-          A remounted card or head may announce instead. Later row, card and head displays are plain
-          text. */}
-      {selected || !(handOn.pending || handOn.failed || handOnRefused !== undefined) ? null : (
-        <div className="pl-6">
-          <AskHandOn ask={ask} assignee={ask.issue?.assignee ?? null} />
-        </div>
-      )}
-      {selected ? null : (
-        <>
-          <RowWriteNote
-            held={answerRefused}
-            out={answer.isPending ? "Answering…" : undefined}
-            refusal={
-              answer.error === null
-                ? undefined
-                : answerFailure({ error: answer.error, method: answer.method }).message
-            }
-          />
-          <RowWriteNote
-            out={decline.isPending || declineOut !== undefined ? "Declining…" : undefined}
-            refusal={declineHeld === undefined ? undefined : declineRefusal(declineHeld.refusal)}
-          />
-          <RowWriteNote
-            held={clarificationRefused}
-            out={clarification.isPending ? "Asking back…" : undefined}
-            refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
-          />
-        </>
-      )}
-    </>
-  );
-  return (
-    <ShortRowFrame
-      age="compact"
-      ageWords={age}
-      {...shortRowMarks(row)}
-      group={groupKey}
-      onRelease={onRelease}
-      onSelect={onSelect}
-      section={section}
-      selected={selected}
-    >
-      {(part) => {
-        switch (part) {
-          case "after":
-            return after;
-          case "check":
-            return (
-              <>
-                {reads}
-                <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} pressSquare />
-              </>
-            );
-          case "owner":
-            return <InboxOwnerLink ask={ask} rowOwner sizedByKey />;
-          case "text":
-            return phone ? question : null;
-          case "title":
-            return phone ? (
-              <AgentName
-                actor={ask.author}
-                className="min-w-0 grow truncate text-sm font-semibold"
-                kind="static"
-              />
-            ) : (
-              <span className="min-w-0 grow truncate text-sm">{question}</span>
-            );
-          default:
-            return shortRowMark(row, part);
-        }
-      }}
-    </ShortRowFrame>
-  );
-}
 
 /**
  * An ask the reader answered or replied to, as a row of Done: the Inbox's short row
@@ -1051,12 +875,16 @@ function heldRow(
   return movedBand ? { ...seen, row: listed } : undefined;
 }
 
+const NOTHING_MATCHES_FILTERS = "Nothing matches these filters";
+
 /** What the Inbox says when no band has a row. Done with a page still to read says only that
  *  nothing in what it has loaded matches, whatever narrowed it: **Show more** stands under the
  *  line, and a match can be on the page behind it. Then typed text comes first: a reader who has
  *  narrowed the list is told why it is empty before anything else is, whatever view, filter or
  *  agent the address also carries. It answers on the words the box searches by rather than on a
  *  non-empty `q`, so an address carrying only spaces narrows nothing and says nothing about it.
+ *  A field filter, or an assignee filter on anyone but the reader, comes next, in the words the
+ *  app's other lists use for a filtered list, with **Clear filters** under it.
  *  Done is about one thing only, so it says that and nothing else. An agent filter's
  *  line is about that agent's asks alone, naming it in plain text (`useAgentText`): the empty
  *  state is a message, not a byline. Otherwise the credential requests above the bands wait on
@@ -1064,15 +892,16 @@ function heldRow(
  *  come back with none waiting: while the list loads, or after it fails, the Inbox cannot say that
  *  nothing needs them. An expired request waits on nobody (`awaitsDecision`), so a list holding
  *  only expired ones still lets it say so, above which the section lists them for dismissal. The
- *  three filtered lines differ because only the reader's own list is about them: a cleared filter
- *  is about everyone, and any other selection is about whoever it names. Nothing is drawn under
- *  the line: the Inbox view lists every thread the reader has not dismissed, read or not, so no
- *  thread waits anywhere else for a line to point at. */
+ *  two assignee lines left differ because only the reader's own list is about them: a cleared
+ *  filter is about everyone. Nothing is drawn under the line: the Inbox view lists every thread
+ *  the reader has not dismissed, read or not, so no thread waits anywhere else for a line to
+ *  point at. */
 function emptyStateMessage({
   agent,
   agentTitle,
   answeredBy,
   credentials,
+  fields,
   more,
   selection,
   show,
@@ -1084,6 +913,7 @@ function emptyStateMessage({
   /** Done's **Answered by**, as `?answered_by=` reads: empty is no narrowing. */
   answeredBy: readonly InboxAnsweredBy[];
   credentials: CredentialRequests;
+  fields: boolean;
   /** Whether Done has another page to read (`InboxThreadRows.showMore`). */
   more: boolean;
   /** Who the list is filtered to, as `?assignee=` reads: empty is the cleared filter. */
@@ -1096,18 +926,20 @@ function emptyStateMessage({
   if (show === "done" && more) return DONE_WORDS.emptyLoaded;
   if (words.length > 0) return "Nothing matches this text";
   if (show === "done") {
-    // Every answered ask is the reader's own record, and every thread too, so only a choice of
-    // Answered by, or a selection that leaves the reader out, can narrow Done to nothing.
-    return answeredBy.length > 0 || (selection.length > 0 && !selection.includes(viewer))
-      ? "Nothing matches this filter"
+    // Every answered ask is the reader's own record, and every thread too, so only a field, a
+    // choice of Answered by, or a selection that leaves the reader out can narrow Done to nothing.
+    return fields || answeredBy.length > 0 || (selection.length > 0 && !selection.includes(viewer))
+      ? NOTHING_MATCHES_FILTERS
       : DONE_WORDS.empty;
+  }
+  if (fields || (selection.length > 0 && !isOwnList(selection, viewer))) {
+    return NOTHING_MATCHES_FILTERS;
   }
   if (agent !== undefined) return `No open asks from ${agentTitle}`;
   if (credentials.status !== "listed" || credentials.requests.some(awaitsDecision)) {
     return undefined;
   }
-  if (isOwnList(selection, viewer)) return "Nothing needs you";
-  return selection.length === 0 ? "Nothing needs anyone" : "Nothing matches this filter";
+  return selection.length === 0 ? "Nothing needs anyone" : "Nothing needs you";
 }
 
 /** What the list says where the reader's thread read was refused (`InboxThreadRows.refused`). */
@@ -1250,7 +1082,7 @@ export function Inbox({
  * The page's Inbox and the drawer's hold their own. The writes' own steps re-render this
  * component alone: what it draws re-renders only when the writes it provides change.
  */
-function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
+export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
   const handOns = useAskHandOnWrites();
   const answers = useOutstandingAnswerWrites();
   const declines = useOutstandingAnswerWrites();
@@ -1291,10 +1123,47 @@ function InboxBody({
   readonly onCompose: (opener?: HTMLElement) => void;
 }): ReactNode {
   const [addressRoute, goToRoute] = useInboxRoute();
+  const { pathname, search } = usePageAddress();
   const entryState = useNavigationState();
   const navigate = useAddressNavigate();
   const queryClient = useQueryClient();
-  const filter = filterOverride ?? addressRoute;
+  const whoAmI = useQuery(whoAmIQuery());
+  const viewer = whoAmI.data?.login;
+  const [rememberedView, rememberView] = useRememberedView();
+  const savedEntry = inboxEntryState(entryState);
+  const savedBy = savedEntry.inboxRememberedFor;
+  const oldView =
+    pathname === "/" &&
+    viewer !== undefined &&
+    ((savedBy !== undefined && savedBy !== viewer) ||
+      (savedEntry.inboxDefaultPickFor !== undefined && savedEntry.inboxDefaultPickFor !== viewer));
+  const explicitSearch = oldView
+    ? inboxSignInAddress(pathname, search, entryState).slice(1)
+    : search;
+  const route = oldView ? parseInboxSearch(explicitSearch) : addressRoute;
+  const addressWithView =
+    pathname === "/" ? withRemembered(route, rememberedView, explicitSearch) : route;
+  const filter = filterOverride ?? addressWithView;
+  const restoredPath =
+    filterOverride === undefined && (oldView || addressWithView !== route)
+      ? buildInboxPath(addressWithView)
+      : undefined;
+  const restoredFor = addressWithView !== route ? viewer : undefined;
+  useEffect(() => {
+    if (restoredPath === undefined) return;
+    const state = inboxEntryState(entryState);
+    delete state.inboxRememberedFor;
+    delete state.inboxRememberedFields;
+    if (oldView) {
+      delete state.inboxDefaultPick;
+      delete state.inboxDefaultPickFor;
+    }
+    if (restoredFor !== undefined) {
+      state.inboxRememberedFor = restoredFor;
+      state.inboxRememberedFields = changedInboxViewFields(explicitSearch, restoredPath.slice(1));
+    }
+    navigate(restoredPath, { state });
+  }, [entryState, explicitSearch, navigate, oldView, restoredFor, restoredPath]);
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
@@ -1333,7 +1202,6 @@ function InboxBody({
   // One inbox query, which only this page and its drawer read; the list below is a client-side
   // partition of it, so an answered row leaves every list of it at once.
   const inbox = useQuery(inboxQuery());
-  const whoAmI = useQuery(whoAmIQuery());
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -1373,6 +1241,11 @@ function InboxBody({
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
    *  shown (`barStop`, `useLastMarkedPlace`). */
   const listScroller = useRef<HTMLElement>(null);
+  const clearPressed = useRef(false);
+  const clearHandOff = useFocusHandOff(
+    () => (listScroller.current === null ? null : ownStopOf(listScroller.current)),
+    clearPressed
+  );
   const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
   /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
    *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
@@ -1390,10 +1263,7 @@ function InboxBody({
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
   const credentials = useCredentialRequests();
-  const viewer = whoAmI.data?.login;
-  // Who the list is for: what `?assignee=` carries, and the reader alone when it carries
-  // nothing. The address is the whole memory - a filter the reader can link, and nothing kept
-  // behind their back.
+  // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
@@ -1414,11 +1284,7 @@ function InboxBody({
   // Escape is a panel's while one stands open, never the selection's. A field's popover stands
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
-  // Every Inbox reader draws the assignee control and few open it, so the people are fetched on
-  // its first open and kept from then on: a reader who never filters costs no `/api/v1/users`.
-  const [peopleWanted, setPeopleWanted] = useState(false);
-  const people = useQuery({ ...usersQuery(), enabled: peopleWanted });
-  const changeFilter = (next: InboxRoute) => {
+  const changeFilter = (next: InboxRoute, remembered = false) => {
     if (onFilterChange) {
       onFilterChange(next);
     } else {
@@ -1427,8 +1293,33 @@ function InboxBody({
       // rule every address-backed filter here holds to (`lib/page-address.ts`). A rewrite that
       // keeps the row the address names keeps what its history entry says of it too: who picked
       // the row, and whether opening it pushed over the list (`pane-selection.ts`).
-      goToRoute(next, next.item === filter.item ? entryState : undefined);
+      const current = next.item === filter.item ? entryState : undefined;
+      const owner = remembered ? viewer : savedBy;
+      const fields = owner === savedBy ? (savedEntry.inboxRememberedFields ?? []) : [];
+      const changed = remembered
+        ? changedInboxViewFields(
+            buildInboxPath(narrowingOf(filter)).slice(1),
+            buildInboxPath(narrowingOf(next)).slice(1)
+          )
+        : [];
+      const state =
+        owner === undefined
+          ? current
+          : {
+              ...inboxEntryState(current),
+              inboxRememberedFor: owner,
+              inboxRememberedFields: [...new Set([...fields, ...changed])],
+            };
+      goToRoute(next, state);
     }
+  };
+  const keepingShownView = (next: InboxRoute, saved: InboxNarrowing = rememberedView) => {
+    const bare = { ...next, item: undefined };
+    return withRemembered(bare, saved) === bare ? next : { ...next, show: "inbox" as const };
+  };
+  const changeView = (next: InboxRoute, saved: InboxNarrowing) => {
+    rememberView(saved);
+    changeFilter(keepingShownView(next, narrowingOf({ ...rememberedView, ...saved })), true);
   };
   /** The Done control's press: into Done, or back to the Inbox from it. The row the address
    *  names is the other view's, so it goes, and so does a section switch Done draws none of,
@@ -1455,7 +1346,7 @@ function InboxBody({
     // other narrowing does: to the host that owns the filter, or to the address, replacing
     // rather than pushing - a reader typing a word would otherwise have to walk Back through
     // every letter of it.
-    changeFilter({ ...filter, q: next === "" ? undefined : next });
+    changeFilter(keepingShownView({ ...filter, q: next === "" ? undefined : next }));
   };
   const pageSearch: SearchBoxProps = {
     hint: phonePage || tightHead ? undefined : "f",
@@ -2087,9 +1978,10 @@ function InboxBody({
           (row.kind === "thread"
             ? threadReplyWritten(queryClient, row.thread)
             : askReplyWritten(row.answered.id)))),
-    rowsReady: !threadRowsPending,
+    rowsReady: restoredPath === undefined && !threadRowsPending,
     snoozeRefused,
     snoozing,
+    viewer,
   });
   const ownSend = useInboxOwnSend({
     inInbox,
@@ -3969,15 +3861,21 @@ function InboxBody({
   // that owns the filter (the drawer) is told of the move instead, as it is of every other
   // chip's removal.
   const clearAgent = () => {
-    const next: InboxRoute = { assignees: filter.assignees, item: filter.item, q: filter.q };
+    const next = keepingShownView({
+      assignees: filter.assignees,
+      item: filter.item,
+      q: filter.q,
+    });
     if (onFilterChange) onFilterChange(next);
     else {
       navigate(buildInboxPath(next), {
         replace: false,
-        state:
-          inboxEntryState(entryState).inboxDefaultPick === true
-            ? { inboxDefaultPick: true }
-            : undefined,
+        state: {
+          inboxDefaultPick: savedEntry.inboxDefaultPick,
+          inboxDefaultPickFor: savedEntry.inboxDefaultPickFor,
+          inboxRememberedFor: next.assignees === undefined ? undefined : savedBy,
+          inboxRememberedFields: savedEntry.inboxRememberedFields,
+        },
       });
     }
   };
@@ -3998,13 +3896,19 @@ function InboxBody({
         };
 
   const chooseField = (field: InboxFilterField, chosen: readonly string[]) => {
-    const next: InboxFilters = { ...filters };
-    if (chosen.length === 0) delete next[field];
-    else next[field] = chosen;
-    changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next });
+    const filtersFor = (source: InboxFilters | undefined): InboxFilters | undefined => {
+      const next = { ...source };
+      if (chosen.length === 0) delete next[field];
+      else next[field] = chosen;
+      return Object.keys(next).length === 0 ? undefined : next;
+    };
+    changeView(
+      { ...filter, filters: filtersFor(filters) },
+      { filters: filtersFor(rememberedView.filters) }
+    );
   };
-  const chooseAssignees = (next: readonly string[] | undefined) =>
-    changeFilter({ ...filter, assignees: next });
+  const chooseAssignees = (assignees: readonly string[] | undefined) =>
+    changeView({ ...filter, assignees }, { assignees });
   /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
   const chooseAnsweredBy = (next: readonly string[]) => {
     const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
@@ -4041,19 +3945,13 @@ function InboxBody({
     // A login equal to either reserved word would be a row that means the filter rather than
     // the person, so neither is offered among the people.
     const reservedLogins: readonly string[] = [UNASSIGNED_FILTER_VALUE, EVERYONE_FILTER_VALUE];
-    const listedPeople = [
-      UNASSIGNED_FILTER_VALUE,
-      ...(people.data ?? [])
-        .map((person) => person.login)
-        .filter((login) => !reservedLogins.includes(login)),
-    ];
-    // A selected value the list does not hold - a person who has not signed in, or anyone at all
-    // while the request is out or refused - is still a row, so a filter read from the address
-    // always shows what it is filtering by and the reader can switch it off.
-    const assigneeOptions = [
-      ...listedPeople,
-      ...selection.filter((value) => !listedPeople.includes(value)),
-    ];
+    const assigneeRows = (logins: readonly string[]) => {
+      const listed = [
+        UNASSIGNED_FILTER_VALUE,
+        ...logins.filter((login) => !reservedLogins.includes(login)),
+      ];
+      return [...listed, ...selection.filter((value) => !listed.includes(value))];
+    };
     const assigneeCounts = filterCounts(
       candidates,
       "assignee",
@@ -4104,16 +4002,11 @@ function InboxBody({
             naming a default assignee leaves nothing: it reads 0 and lists nothing, which is
             what the filter saying so is for. A person's count counts asks and threads, so it is
             drawn only once the thread read has answered, as every field's above is. */}
-        <MultiSelect
-          emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
-          error={people.isError ? "Could not load the people list." : null}
+        <PeoplePicker
+          {...filterPanel("assignee")}
+          emptyMessage="No matching person."
           label="Assignee"
           onChange={chooseAssignees}
-          onOpenChange={(open) => {
-            if (open) setPeopleWanted(true);
-            filterPanel("assignee").onOpenChange(open);
-          }}
-          open={filterPanel("assignee").open}
           optionDetail={(value) => {
             const you = value === viewer;
             if (!allCounted) return you ? "you" : undefined;
@@ -4125,13 +4018,12 @@ function InboxBody({
             return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
           }}
           optionLabel={(value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value)}
-          options={assigneeOptions}
-          searchLabel="Search people"
+          rows={assigneeRows}
           selected={selection}
           triggerAriaLabel="Filter by assignee"
         >
           {assigneeTriggerText(selection, viewer)}
-        </MultiSelect>
+        </PeoplePicker>
         {/* Done's **Answered by** (R2): the answered asks an agent answered through an
             approve-scoped token of the reader's, and the rest. Either choice keeps answered asks
             alone; a dismissed thread has no answer anyone made. */}
@@ -4212,13 +4104,16 @@ function InboxBody({
     chips.length === 0
       ? undefined
       : () =>
-          changeFilter({
-            ...filter,
-            agent: undefined,
-            answeredBy: undefined,
-            assignees: undefined,
-            filters: undefined,
-          });
+          changeView(
+            {
+              ...filter,
+              agent: undefined,
+              answeredBy: undefined,
+              assignees: undefined,
+              filters: undefined,
+            },
+            { assignees: undefined, filters: undefined }
+          );
 
   // The switch's Blocked on you: the asks waiting on the reader plus the credential requests they
   // may decide, with the oldest one's age in its accessible name and its tooltip. Choosing it
@@ -4251,7 +4146,15 @@ function InboxBody({
                     q: undefined,
                     section: "needs-you",
                   }
-                : { ...filter, section: undefined }
+                : keepingShownView({
+                    ...filter,
+                    assignees: filter.assignees ?? rememberedView.assignees,
+                    filters: filter.filters ?? rememberedView.filters,
+                    section: undefined,
+                  }),
+              !chosen &&
+                ((filter.assignees === undefined && rememberedView.assignees !== undefined) ||
+                  (filter.filters === undefined && rememberedView.filters !== undefined))
             );
           },
           parts: [
@@ -4301,7 +4204,12 @@ function InboxBody({
         label: "Sort by",
         onChange: (next) => {
           const picked = pick(INBOX_SORTS, next);
-          if (picked !== undefined) changeFilter({ ...filter, sort: picked });
+          if (picked !== undefined) {
+            changeView(
+              { ...filter, sort: picked === "newest" ? undefined : picked },
+              { sort: picked }
+            );
+          }
         },
         options: menuOptions(INBOX_SORTS, SORT_LABELS),
         value: sort,
@@ -4311,7 +4219,12 @@ function InboxBody({
         label: "Group by",
         onChange: (next) => {
           const picked = pick(INBOX_GROUP_BYS, next);
-          if (picked !== undefined) changeFilter({ ...filter, group: picked });
+          if (picked !== undefined) {
+            changeView(
+              { ...filter, group: picked === "priority" ? undefined : picked },
+              { group: picked }
+            );
+          }
         },
         options: menuOptions(INBOX_GROUP_BYS, GROUP_LABELS),
         value: groupBy,
@@ -4841,14 +4754,13 @@ function InboxBody({
   // the reads have loaded is drawn: a match can be on the page behind it.
   const doneShowMore =
     threads.showMore === undefined ? null : (
-      <button
-        className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
+      <Button
         data-inbox-show-more="done"
-        {...heldPress(threads.showingMore, threads.showMore)}
-        type="button"
+        onClick={heldPress(threads.showingMore, threads.showMore).onClick}
+        pending={threads.showingMore}
       >
         {threads.showingMore ? "Loading…" : "Show more"}
-      </button>
+      </Button>
     );
 
   if (shown.length === 0 && held.length === 0) {
@@ -4857,6 +4769,7 @@ function InboxBody({
       agentTitle,
       answeredBy: answeredByChosen,
       credentials,
+      fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
       more: threads.showMore !== undefined,
       selection,
       show,
@@ -4898,6 +4811,19 @@ function InboxBody({
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
+            action={
+              emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
+                <Button
+                  onClick={() => {
+                    clearPressed.current = true;
+                    clearFilters();
+                  }}
+                  ref={clearHandOff}
+                >
+                  Clear filters
+                </Button>
+              ) : undefined
+            }
             elementTiming="inbox-content"
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}

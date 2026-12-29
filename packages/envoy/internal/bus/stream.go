@@ -111,15 +111,16 @@ const (
 	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
 	// narrower than KVWrite (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
-	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
-	// present exactly while Dispatch's database holds the project private and deleted once it is
-	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
-	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
-	// alone, to hold each session to the projects its token names. The topology provisioner creates
-	// the bucket and Dispatch alone writes its keys. It is not a copied bucket (CopiedBuckets) and
-	// no static listener grant reaches it (ListenerBuckets). The auth service grants its calls to
-	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
-	// unsynced bucket is absent; thereafter either is a failed read.
+	// PrivateProjectsBucket holds one key for each Dispatch project that is private or turns
+	// private, the project's key, beside the writer's completion marker (PrivateProjectsSyncedKey).
+	// Each project key's value is the revision and the state of the switch it stands for in
+	// Dispatch's database, which only Dispatch reads: a listener reads the keys alone, to hold each
+	// session to the projects its token names. A key leaves only when a person makes its project
+	// public or cancels its switch, never because the database does not call the project private.
+	// The topology provisioner creates the bucket and Dispatch alone writes its keys. It is not a
+	// copied bucket (CopiedBuckets) and no static listener grant reaches it (ListenerBuckets). The
+	// auth service grants its calls to Dispatch and the listeners. Before a listener first sees a
+	// synced listing, a missing or unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
 	// RoleSuccessionBucket its succession records. No program of this module opens either; the
@@ -1027,7 +1028,10 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 9
+// streamConfigGeneration is stamped on the stream by every write of this build. From this
+// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
+// generation drops, so such a writer leaves the stream alone (newerBuild).
+const streamConfigGeneration = 10
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -1055,7 +1059,9 @@ func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error)
 	return c.connectedVersion
 }
 
-func withConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+// WithConnectedVersion supplies a test's stand-in for the connected server's version.
+// No program sets it.
+func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.connectedVersion = read })
 }
 
@@ -1298,11 +1304,11 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	ctx = withReadLimit(ctx)
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
-	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
-	readStream := func() (*nats.StreamInfo, error) {
-		info, err := readAgain(ctx, logger, read, limits, streamInfo)
+	streamInfo := func() (servedStream, error) { return readServedStream(js, Stream) }
+	readStream := func() (servedStream, error) {
+		served, err := readAgain(ctx, logger, read, limits, streamInfo)
 		eventline.APIError("ensureStreamWithConfig", "STREAM.INFO", err)
-		return info, err
+		return served, err
 	}
 	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
 		if !cfg.AllowMsgTTL {
@@ -1316,7 +1322,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 		return nil
 	}
-	info, err := readStream()
+	served, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
 		created.Metadata = stampGeneration(cfg.Metadata)
@@ -1342,7 +1348,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			return nil, refusedSettings(err, nil, &created)
 		}
-		info, err = awaitApplied(ctx, logger, "the stream",
+		served, err = awaitApplied(ctx, logger, "the stream",
 			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
 	if unanswered(err) || ctx.Err() != nil {
@@ -1351,6 +1357,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	if err != nil {
 		return nil, err
 	}
+	info := served.info
 	if err := checkMessageTTL(info, false); err != nil {
 		return nil, err
 	}
@@ -1393,7 +1400,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
 		return reconciled, true
 	}
-	update, err := updateStream(ctx, logger, js, info, reconcile, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, served.settings, reconcile, func(again *nats.StreamInfo) bool {
 		reconciled, write := reconcile(again)
 		return write && reflect.DeepEqual(reconciled, again.Config)
 	})
@@ -1430,7 +1437,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if err != nil {
 			return nil, fmt.Errorf("%s=true: read back %s: %w", NotificationsAllowMsgTTLEnvVar, Stream, err)
 		}
-		if err := checkMessageTTL(applied, true); err != nil {
+		if err := checkMessageTTL(applied.info, true); err != nil {
 			return nil, err
 		}
 	}
@@ -1567,6 +1574,7 @@ func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.Je
 	ctx = withReadLimit(ctx)
 	read := Stream + " STREAM.INFO"
 	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	eventline.APIError("readOperatorMadeStream", "STREAM.INFO", err)
 	switch {
 	case unanswered(err) || ctx.Err() != nil:
 		return nil, namedRequest(read, err)
@@ -1689,8 +1697,24 @@ type streamUpdate struct {
 	declined bool
 }
 
-func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
+// updateStream keeps the settings the legacy configuration drops (servedSettings) only on Stream:
+// a bucket's stream holds none of them, so its update and read stay nats.go's calls.
+func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, settings servedSettings, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
+	keeps := name == Stream
+	send := func(update *nats.StreamConfig) (*nats.StreamInfo, error) {
+		if keeps {
+			return updateServedStream(js, update, settings)
+		}
+		return js.UpdateStream(update)
+	}
+	read := func() (servedStream, error) {
+		if keeps {
+			return readServedStream(js, name)
+		}
+		again, err := js.StreamInfo(name)
+		return servedStream{info: again}, err
+	}
 	result := streamUpdate{from: info}
 	for overlaps := 0; ; {
 		update, write := change(result.from)
@@ -1699,7 +1723,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, nil
 		}
 		result.sent = update
-		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
+		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return send(&update) })
 		eventline.APIError("updateStream", "STREAM.UPDATE", err)
 		switch {
 		case !answered:
@@ -1711,10 +1735,10 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		}
 		limit := readLimitOf(ctx)
 		awaitReconnect(ctx, limit.clock, err)
-		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
+		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
 		eventline.APIError("updateStream", "STREAM.INFO", readErr)
 		switch {
-		case readErr == nil && holds(again):
+		case readErr == nil && holds(again.info):
 			return result, nil
 		case readErr != nil:
 			return result, fmt.Errorf("%w, and the read after it: %w", err, readErr)
@@ -1724,7 +1748,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
 			return result, fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended)
 		}
-		result.from = again
+		result.from, settings = again.info, again.settings
 	}
 }
 

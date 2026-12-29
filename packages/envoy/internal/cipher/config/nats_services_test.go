@@ -116,7 +116,9 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	listener, daemon := "listener/dev-stack/*="+listenerAccount, "daemon/-/-="+daemonAccount
 	measure, dispatch := "measure/-/*=google:"+measureAccount, "dispatch/example-dispatch/*=system:serviceaccount:dispatch:dispatch"
 	webhook := "webhook-listener/example-webhook/*=" + webhookListenerAccount
-	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook, noIssuers)
+	broker := "broker-wake/-/*=system:serviceaccount:example-ns:broker"
+	otherBroker := "broker-wake/-/*=system:serviceaccount:example-ns:other-broker"
+	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker, noIssuers)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
 		{Kind: NATSListener, MachineID: "dev-stack", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
@@ -124,6 +126,8 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 		{Kind: NATSMeasure, Account: identity.Account{Kind: google.Kind, Address: measureAccount}, AllProjects: true, Text: measure},
 		{Kind: NATSDispatch, MachineID: "example-dispatch", Account: inCluster("system:serviceaccount:dispatch:dispatch"), AllProjects: true, Text: dispatch},
 		{Kind: NATSWebhookListener, MachineID: "example-webhook", Account: inCluster(webhookListenerAccount), AllProjects: true, Text: webhook},
+		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:broker"), AllProjects: true, Text: broker},
+		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:other-broker"), AllProjects: true, Text: otherBroker},
 	}, services)
 	none, err := ParseNATSServices("  ", noIssuers)
 	require.NoError(t, err)
@@ -188,6 +192,13 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 		"a machine id whose durable name is too long": "listener/" + strings.Repeat("a", 250) + "/*=" + listenerAccount,
 		"an edge machine id holding the escape":       "edge-listener/a%2Eb/PRIV=" + edgeAccount,
 		"a scope that is neither":                     "daemon/-/PROJ=" + daemonAccount,
+		"a broker wake with a machine id":             "broker-wake/host-a/*=" + daemonAccount,
+		"a broker wake with an empty machine id":      "broker-wake//*=" + daemonAccount,
+		"a broker wake with exchange scope":           "broker-wake/-/-=" + daemonAccount,
+		"a broker wake with project scope":            "broker-wake/-/PROJ=" + daemonAccount,
+		"a broker wake with empty scope":              "broker-wake/-/=" + daemonAccount,
+		"a broker wake with too few parts":            "broker-wake/-=" + daemonAccount,
+		"a broker wake with too many parts":           "broker-wake/-/*/extra=" + daemonAccount,
 		"no account":                                  "daemon/-/-",
 		"too few parts":                               "daemon/-=" + daemonAccount,
 		"an account of neither form":                  "daemon/-/-=example-daemon",

@@ -4,9 +4,11 @@ import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamDeliveredMessage,
+  type AgentStreamSubagentState,
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
@@ -20,7 +22,12 @@ import { threadIdShape } from "./codex-thread-id"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
-  | { readonly kind: "turn-ended"; readonly turnId: string | undefined; readonly at: number }
+  | {
+      readonly kind: "turn-ended"
+      readonly turnId: string | undefined
+      readonly outcome: Exclude<AgentStreamSubagentState, "running">
+      readonly at: number
+    }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
   | {
       readonly kind: "settings"
@@ -49,6 +56,7 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly origin: string
       readonly content?: string
+      readonly notice?: string
       readonly card?: true
       readonly paths?: readonly string[]
       readonly take?: TakenMessage
@@ -69,6 +77,50 @@ export type CodexTranscriptEvent =
       readonly callId: string
       readonly output: string
       readonly at: number
+    }
+  | {
+      readonly kind: "subagent"
+      readonly item: CodexSubagentItem
+      readonly startedAt: number | undefined
+      readonly endedAt: number | undefined
+      readonly at: number
+    }
+
+export type CodexAgentStatus =
+  | "pending_init"
+  | "running"
+  | "interrupted"
+  | "shutdown"
+  | "not_found"
+  | "completed"
+  | "errored"
+
+export interface CodexSpawnedAgent {
+  readonly id: string
+  readonly nickname: string | undefined
+  readonly role: string | undefined
+}
+
+export type CodexSubagentItem =
+  | {
+      readonly type: "tool-call"
+      readonly tool: string | undefined
+      readonly failed: boolean
+      readonly prompt: string | undefined
+      readonly receivers: readonly CodexSpawnedAgent[]
+      readonly states: readonly { readonly id: string; readonly status: CodexAgentStatus }[]
+    }
+  | {
+      readonly type: "activity"
+      readonly id: string
+      readonly call: string | undefined
+      readonly path: string | undefined
+      readonly activity: string | undefined
+    }
+  | {
+      readonly type: "result"
+      readonly path: string
+      readonly status: CodexAgentStatus
     }
 
 export interface CodexLocalAttachment {
@@ -120,7 +172,7 @@ function outputText(output: unknown): string {
   return contentText(output)
 }
 
-const UNDATED_LINE_AT = 0
+export const UNDATED_LINE_AT = 0
 
 function lineTime(line: Json): number {
   const stamp = text(line["timestamp"])
@@ -238,6 +290,20 @@ function legacyContextOrigin(words: string): string | undefined {
     return "Codex context"
   }
   return undefined
+}
+
+const NOTICE_KIND = "multi_agent.subagent_notification"
+const NOTICE_OPEN = "<subagent_notification>"
+const NOTICE_CLOSE = "</subagent_notification>"
+
+function noticeBody(role: string, kind: string | undefined, words: string): string | undefined {
+  if (role !== "user" || kind !== NOTICE_KIND) return undefined
+  const trimmed = words.trim()
+  return trimmed.startsWith(NOTICE_OPEN) &&
+    trimmed.endsWith(NOTICE_CLOSE) &&
+    trimmed.length >= NOTICE_OPEN.length + NOTICE_CLOSE.length
+    ? trimmed.slice(NOTICE_OPEN.length, trimmed.length - NOTICE_CLOSE.length)
+    : undefined
 }
 
 function agentOrigin(author: unknown): string {
@@ -563,7 +629,17 @@ function contextEvents(
       kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
-    return [{ at, content: words, id: itemId, kind: "event", origin }]
+    const notice = noticeBody(role, kind, words)
+    return [
+      {
+        at,
+        content: words,
+        id: itemId,
+        kind: "event",
+        origin,
+        ...(notice !== undefined && { notice }),
+      },
+    ]
   })
   const carried =
     named.length === 0
@@ -571,6 +647,82 @@ function contextEvents(
       : shown.map((item) => (item.kind === "event" ? { ...item, paths: named } : item))
   const rows = carried.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
   return rows.length === carried.length ? rows : [{ at, items: carried, kind: "attachment-notes" }]
+}
+
+const UNIT_AGENT_STATUSES: readonly CodexAgentStatus[] = [
+  "pending_init",
+  "running",
+  "interrupted",
+  "shutdown",
+  "not_found",
+]
+
+export function codexAgentStatus(value: unknown): CodexAgentStatus | undefined {
+  if (typeof value === "string") return UNIT_AGENT_STATUSES.find((status) => status === value)
+  const ended = record(value)
+  if (ended === undefined) return undefined
+  if ("completed" in ended) return "completed"
+  if ("errored" in ended) return "errored"
+  return undefined
+}
+
+function agentId(value: unknown): string | undefined {
+  const id = text(value)
+  return id === undefined || id.trim() === "" ? undefined : id
+}
+
+function subagentItem(item: Json): CodexSubagentItem | undefined {
+  if (item["type"] === "SubAgentActivity") {
+    const id = agentId(item["agent_thread_id"])
+    if (id === undefined) return undefined
+    return {
+      activity: text(item["kind"]),
+      call: text(item["id"]),
+      id,
+      path: text(item["agent_path"]),
+      type: "activity",
+    }
+  }
+  const receivers = Array.isArray(item["receiver_agents"]) ? item["receiver_agents"] : []
+  return {
+    failed: item["status"] === "failed",
+    prompt: text(item["prompt"]),
+    receivers: receivers.flatMap((value): CodexSpawnedAgent[] => {
+      const agent = record(value)
+      const id = agentId(agent?.["thread_id"])
+      if (id === undefined) return []
+      return [{ id, nickname: text(agent?.["agent_nickname"]), role: text(agent?.["agent_role"]) }]
+    }),
+    states: Object.entries(record(item["agents_states"]) ?? {}).flatMap(([id, value]) => {
+      const status = codexAgentStatus(value)
+      return status === undefined ? [] : [{ id, status }]
+    }),
+    tool: text(item["tool"]),
+    type: "tool-call",
+  }
+}
+
+const AGENT_RESULTS: readonly (readonly [string, "prefix" | "whole", CodexAgentStatus])[] = [
+  ["Agent errored: ", "prefix", "errored"],
+  ["Agent interrupted by Guardian: ", "prefix", "interrupted"],
+  ["Agent shut down.", "whole", "shutdown"],
+]
+
+function agentResult(payload: Json, words: string): CodexSubagentItem | undefined {
+  const path = text(payload["author"])
+  const recipient = text(payload["recipient"])
+  if (path === undefined || recipient === undefined) return undefined
+  const head = `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${path}\nPayload:\n`
+  if (!words.startsWith(head)) return undefined
+  const said = words.slice(head.length)
+  const found = AGENT_RESULTS.find(([opening, match]) =>
+    match === "prefix" ? said.startsWith(opening) : said === opening,
+  )
+  return found === undefined ? undefined : { path, status: found[2], type: "result" }
+}
+
+function millis(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
 export function transcriptReader(
@@ -609,10 +761,23 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
-        return [{ at, kind: "turn-ended", turnId: text(payload["turn_id"]) }]
+        const outcome =
+          kind === "turn_aborted"
+            ? "incomplete"
+            : record(payload["error"]) === undefined
+              ? "completed"
+              : "failed"
+        return [{ at, kind: "turn-ended", outcome, turnId: text(payload["turn_id"]) }]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
+        if (item?.["type"] === "CollabAgentToolCall" || item?.["type"] === "SubAgentActivity") {
+          const decoded = subagentItem(item)
+          if (decoded === undefined) return []
+          const startedAt = millis(payload["started_at_ms"])
+          const endedAt = millis(payload["completed_at_ms"])
+          return [{ at, endedAt, item: decoded, kind: "subagent", startedAt }]
+        }
         if (item?.["type"] !== "UserMessage") return []
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
@@ -665,7 +830,14 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         return [{ at, id: id(), kind: "assistant", text: words }]
       }
       if (kind === "agent_message") {
-        return event(agentOrigin(payload["author"]), contentText(payload["content"]))
+        const words = contentText(payload["content"])
+        const shown = event(agentOrigin(payload["author"]), words)
+        const result = agentResult(payload, words)
+        if (result === undefined) return shown
+        return [
+          ...shown,
+          { at, endedAt: undefined, item: result, kind: "subagent", startedAt: undefined },
+        ]
       }
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
         return event("Codex compaction")
@@ -772,6 +944,7 @@ export function followTranscript(
     readonly pollMs?: number
     readonly warn?: (text: string) => void
     readonly name?: string
+    readonly caughtUp?: () => void
   } = {},
 ): TranscriptFollower {
   const pollMs = options.pollMs ?? TRANSCRIPT_POLL_MS
@@ -783,9 +956,22 @@ export function followTranscript(
   let again = false
   let opened: HeldFile | undefined
   let lastLine: Uint8Array | undefined
+  let caughtUp = options.caughtUp
+  const firstReadEnded = (): void => {
+    const ended = caughtUp
+    caughtUp = undefined
+    ended?.()
+  }
   const release = (): void => {
     letGo(opened)
     opened = undefined
+  }
+  let refused: string | undefined
+  const refuse = (error: unknown): undefined => {
+    const reason = messageFor(error)
+    if (hasErrnoCode(error, "ENOENT") || reason === refused) return
+    refused = reason
+    options.warn?.(`could not open the ${options.name ?? "Codex"} transcript ${path}: ${reason}`)
   }
   const restart = (at: number): void => {
     offset = at
@@ -846,7 +1032,8 @@ export function followTranscript(
       do {
         again = false
         const through = requested
-        const fresh = await open(path, "r").catch(() => undefined)
+        const fresh = await open(path, "r").catch(refuse)
+        if (fresh !== undefined) refused = undefined
         let file: Stats | undefined
         if (fresh !== undefined) {
           let moved: { readonly at: number; readonly file: Stats } | undefined
@@ -875,6 +1062,7 @@ export function followTranscript(
         if (opened === undefined) return
         const { handle } = opened
         await handOver(handle, file ?? (await handle.stat()))
+        firstReadEnded()
         finishRead(through)
         if (watcher === undefined && !stopped) {
           try {
@@ -890,6 +1078,7 @@ export function followTranscript(
     } finally {
       reading = false
       if (stopped) release()
+      firstReadEnded()
     }
   }
 

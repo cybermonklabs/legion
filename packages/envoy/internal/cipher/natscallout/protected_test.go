@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -56,7 +57,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 	check := func(t *testing.T, req Request, decision Decision, denied, kept []string, unchanged bool) {
 		t.Helper()
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, nil)
 		require.Nil(t, refused)
 		for _, subject := range denied {
 			require.Contains(t, []string(user.Pub.Deny), subject)
@@ -250,7 +251,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	machines := []string{"example-machine", "example-1", "example-2", "example-3", "example-4", "example-5"}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	url := startPatientCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -403,7 +404,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("slowest protected-consumer client connect: %s (hub timeout 2s)", slowest)
+	t.Logf("slowest protected-consumer client connect: %s", slowest)
 	t.Run("inventory without INFRA admits the listener delete", func(t *testing.T) {
 		service.Close()
 		settings.Protected = protectedInventory(t, projects[1:], machines)

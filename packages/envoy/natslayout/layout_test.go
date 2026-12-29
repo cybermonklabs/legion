@@ -1085,6 +1085,7 @@ var writerFamilyRows = []struct {
 	family, stream string
 	writers        []string
 }{
+	{"notifications.envoy.brokerwake.*", "ENVOY_NOTIFICATIONS", []string{"BROKER_WAKE"}},
 	{"notifications.envoy.mailbox.session.>", "ENVOY_MAILBOXES", []string{"FANOUT"}},
 	{"notifications.envoy.mailbox.fence.>", "ENVOY_MAILBOXES", []string{"FANOUT"}},
 	{"notifications.envoy.fanout.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},

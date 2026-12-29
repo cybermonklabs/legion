@@ -1,18 +1,27 @@
-import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
+import {
+  type AgentStreamControlMessage,
+  agentStreamFramesSubject,
+  type TranscriptSources,
+} from "@legion/contracts"
+import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { WorkHold } from "../agent-work"
 import type { ChannelConnection } from "../channel-topics"
+import { type ChildFollower, ChildFollowers } from "../child-followers"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
+import { type CodexChildOptions, followCodexChild } from "./codex-child-rollouts"
 import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
 import {
   attachmentNote,
   type CodexAttachmentNote,
   type CodexTranscriptEvent,
 } from "./codex-transcript"
+import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
-  event(event: CodexTranscriptEvent, read?: RolloutRead): void
-  attachRollout(rollout: CodexRollout): void
+  event(event: CodexTranscriptEvent, read?: RolloutRead, owner?: CodexRollout): void
+  attachRollout(rollout: CodexRollout, codexHome?: string): () => void
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
   stop(): void
@@ -25,6 +34,9 @@ export interface CodexAgentStreamOptions {
   readonly warn?: (text: string) => void
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
+  readonly startedAt?: number
+  readonly followChild?: (id: string, options: CodexChildOptions) => ChildFollower
+  readonly transcriptSources: (session: string, rollout?: string) => TranscriptSources
 }
 
 const CODEX_PROVIDER = "openai"
@@ -176,6 +188,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
     history: async (request, forSession) => {
       const page = await publisher.history(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
@@ -184,7 +197,24 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
+    transcriptSources: () => options.transcriptSources(session, rollout?.path),
   })
+  const hold = new WorkHold((plan, subagents) => {
+    publisher.setPlan(framesSubject(), plan)
+    publisher.setSubagents(framesSubject(), subagents)
+  })
+  const hostStarted = now()
+  const work = new CodexWork({ publish: hold.publish, startedAt: options.startedAt ?? hostStarted })
+  let children: ChildFollowers | undefined
+  let firstRead: (() => void) | undefined
+  const childEvent = (id: string, event: CodexTranscriptEvent): void => {
+    if (control.stopped) return
+    try {
+      work.child(id, event)
+    } catch (error) {
+      warn(`the live view could not read a subagent's turn — ${messageFor(error)}`)
+    }
+  }
   let rollout: CodexRollout | undefined
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -246,6 +276,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
   control.start()
   publishSettings()
+  work.publish()
 
   const apply = ({ event, read }: Taken): void => {
     switch (event.kind) {
@@ -340,6 +371,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
 
   const forget = (): void => {
+    children?.follow([])
+    children = undefined
+    firstRead = undefined
     toolNames.clear()
     allocated = 0
     context = { model: context.model, paths: [] }
@@ -349,8 +383,15 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
 
   return {
-    event(event, read) {
-      if (control.stopped) return
+    event(event, read, owner) {
+      if (control.stopped || (owner !== undefined && owner !== rollout)) return
+      try {
+        work.event(event)
+      } catch (error) {
+        warn(`the live view could not read a work event — ${messageFor(error)}`)
+      }
+      if (firstRead === undefined) children?.follow(work.listed())
+      if (event.kind === "subagent") return
       const taken: Taken = { event, read }
       if (opening !== undefined) {
         if (event.kind === "event" || event.kind === "attachment-notes") {
@@ -368,25 +409,66 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       take(taken)
       if (event.kind === "turn-started") opening = []
     },
-    attachRollout(next) {
-      if (control.stopped) return
+    attachRollout(next, codexHome) {
+      if (control.stopped) return () => undefined
+      work.reset()
+      hold.release()
+      const read = hold.hold()
       forget()
+      firstRead = read
       publisher.resetConversation()
+      if (codexHome !== undefined) {
+        const follow = options.followChild ?? followCodexChild
+        children = new ChildFollowers((id) => {
+          let heard = false
+          return follow(id, {
+            event: (event) => {
+              heard = true
+              childEvent(id, event)
+            },
+            hold: () => {
+              if (firstRead !== read) return () => undefined
+              const release = hold.hold()
+              return () => {
+                if (!heard) work.unheard(id, hostStarted)
+                release()
+              }
+            },
+            home: codexHome,
+            warn,
+          })
+        })
+      }
       rollout = next
       publisher.attachHistory(session, next)
+      publisher.publishSources(framesSubject())
+      return () => {
+        if (rollout !== next) return
+        children?.follow(work.listed())
+        firstRead = undefined
+        read()
+      }
     },
     rebind(next) {
       if (control.stopped || next === session) return
+      work.stop(now())
+      hold.release()
       session = next
       publisher.reset()
       forget()
       publishSettings()
+      work.reset()
       control.moved()
     },
     useConnection(next) {
       control.useConnection(next)
     },
     stop() {
+      if (!control.stopped) {
+        work.stop(now())
+        hold.release()
+      }
+      children?.follow([])
       control.stop()
     },
   }

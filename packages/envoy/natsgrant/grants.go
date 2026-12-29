@@ -21,6 +21,7 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		"Daemon()":            Daemon(),
 		"Measure()":           Measure(),
 		"IntakeReceiver()":    IntakeReceiver(),
+		"BrokerWake()":        BrokerWake(),
 		"JSRead()":            JSRead(),
 		"StepDown()":          StepDown(),
 		"OSSVFind()":          OSSVFind(),
@@ -68,8 +69,8 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 			grants["DaemonGenerationGrant("+list+", "+daemonAccount+", "+connection+")"] = grant
 		}
 	}
-	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
-		grants["Operator("+string(phase)+")"] = Operator(phase)
+	for _, phase := range OperatorPhases() {
+		grants[operatorBuilder(phase)] = Operator(phase)
 	}
 	for _, id := range machineIDs {
 		edge, err := Edge(id, projects)
