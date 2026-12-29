@@ -314,7 +314,7 @@ func TestWordsThatSpeakOfWhatIsLeftOutAreLeftOut(t *testing.T) {
 			yes:    yesTo("op:comment", "only:comment", "op:send", "pick:send:session-review-18", "on:send:session-review-18:DEMO-18"),
 			scores: map[string]float64{"pick:comment:DEMO-18": 0.4, "gone:send:session-review-18:L1": 1}},
 			"comment on DEMO-18 that the tests wait and tell its reviewer to read my comment", "I found nothing to change on DEMO-18. What should be different?",
-			"Left out: the message to Reviewer of DEMO-18, since its words speak of what is left out: the comment on DEMO-18, since I was not sure that you asked for it", ""},
+			"Left out: the message to Reviewer of DEMO-18, since its words speak of what is left out: the comment on DEMO-18", ""},
 		"a message that reports what the bar cannot do": {scripted{issues: board(demo("DEMO-9", nil)), agents: map[string][]Agent{"": {triage}},
 			yes:    yesTo("beyond", "op:send", "pick:send:session-triage-01"),
 			scores: map[string]float64{"gone:send:session-triage-01:L1": 1}},

@@ -897,7 +897,12 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 	var lines []string
 	for n, line := range slices.Concat(p.gone, p.shutLines(), p.unplanned(asked)) {
 		name := "L" + strconv.Itoa(n+1)
+		// The judgment reads what the plan leaves out, not why the bar left it out: a reason such
+		// as "since I was not sure that you asked for it" is for the person.
 		left[name] = line
+		if what, _, cut := strings.Cut(line, ", since "); cut {
+			left[name] = what
+		}
 		if !p.nothingFound[line] {
 			lines = append(lines, name)
 		}

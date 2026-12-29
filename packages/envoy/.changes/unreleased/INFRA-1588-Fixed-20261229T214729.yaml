@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar no longer holds back words for a left-out part they do not speak of, and its Left out lines read plainly."
+time: 2026-12-29T21:47:29Z
+custom:
+  Issue: INFRA-1588
