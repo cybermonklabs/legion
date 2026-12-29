@@ -358,7 +358,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -682,22 +682,24 @@ type request struct {
 }
 
 type child struct {
-	generation uint64
-	taskScope  bool
-	pid        int
-	agent      string
-	process    *os.Process
-	dir        string
-	status     *os.File
-	output     []io.Writer
-	proxy      *sessionproxy.Proxy
-	keeper     *claudeKeeper
-	stopBy     time.Time
-	user       *os.File
-	userMu     sync.Mutex
-	unheld     bool
-	unproven   chan struct{}
-	done       chan struct{}
+	generation   uint64
+	taskScope    bool
+	pid          int
+	agent        string
+	agentRun     *shimwire.LauncherAgent
+	agentSecrets *shimwire.AgentSecretsHello
+	process      *os.Process
+	dir          string
+	status       *os.File
+	output       []io.Writer
+	proxy        *sessionproxy.Proxy
+	keeper       *claudeKeeper
+	stopBy       time.Time
+	user         *os.File
+	userMu       sync.Mutex
+	unheld       bool
+	unproven     chan struct{}
+	done         chan struct{}
 }
 
 func (c *child) sweep() error {
@@ -769,6 +771,7 @@ type manager struct {
 	volumeTrimRuns     bool
 	acknowledged       chan struct{}
 	applied            bool
+	agentRuns          bool
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, ack shimwire.LauncherHelloAck) {
@@ -777,6 +780,7 @@ func (m *manager) applyAck(writer *shimwire.Writer, ack shimwire.LauncherHelloAc
 	m.writer = writer
 	m.volumeTrimSettings = ack.VolumeTrim
 	m.volumeTrimRuns = ack.VolumeTrim != nil && len(refusedTrimSettings(*ack.VolumeTrim)) == 0
+	m.agentRuns = ack.AgentRuns
 	if !m.applied {
 		m.applied = true
 		close(m.acknowledged)
@@ -819,7 +823,8 @@ func (m *manager) state() error {
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
 	if m.child != nil {
-		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid}
+		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid,
+			Agent: m.child.agentRun, AgentSecrets: m.child.agentSecrets}
 	}
 	writer := m.writer
 	m.mu.Unlock()

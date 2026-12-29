@@ -77,13 +77,15 @@ const (
 	KindProgram Kind = "program"
 )
 
-// Turn is the open turn. Message is the ID that Envoy gave the message that the turn was started
-// for, and is empty for a turn without one. Stopped says that a person stopped the turn. Busy has the
-// messages that the launcher answered busy for during the turn, and Saved the keys of the reports
-// and waits that the agent saved during it.
+// Turn is the open turn. Conversation and Run are the ones that the agent had when it started.
+// Message is the ID that Envoy gave the message that the turn was started for, and is empty for a
+// turn without one. Stopped says that a person stopped the turn. Busy has the messages that the
+// launcher answered busy for during the turn, and Saved the keys of the reports and waits that the
+// agent saved during it.
 type Turn struct {
 	ID           string    `json:"id"`
 	Conversation string    `json:"conversation"`
+	Run          string    `json:"run,omitempty"`
 	Started      time.Time `json:"started"`
 	Kind         Kind      `json:"kind"`
 	Message      string    `json:"message,omitempty"`
@@ -112,12 +114,16 @@ type Ending struct {
 	NextTry time.Time              `json:"next_try,omitzero"`
 }
 
-// End is the recorded end of a turn. Number counts the ends of this agent from 1. Launch is the one
-// that the agent had when the turn ended, and is zero when it had none. Saved has the keys of the
-// reports and waits of the turn. Confirmed says that the daemon has confirmed the end.
+// End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
+// agent has another conversation or run now. Number counts the ends of that conversation from 1.
+// Launch is the one that the agent had when the turn ended, and is zero when it had none. Saved has
+// the keys of the reports and waits of the turn. Confirmed says that the daemon has confirmed the
+// end.
 type End struct {
-	Turn   string `json:"turn"`
-	Number uint64 `json:"number"`
+	Turn         string `json:"turn"`
+	Number       uint64 `json:"number"`
+	Conversation string `json:"conversation"`
+	Run          string `json:"run,omitempty"`
 	Ending
 	At        time.Time `json:"at"`
 	Launch    Launch    `json:"launch,omitzero"`
@@ -223,16 +229,21 @@ func (j *Journal) ClearLaunch() error { return j.SetLaunch(Launch{}) }
 
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
-// runs go, except those of the launch that the agent still has. An open turn stays open: the caller
-// reads it first, and ends it as interrupted.
+// runs go, except those of the launch that the agent still has and the newest end of the present
+// conversation, which the launcher needs to know whether it owes a turn. An open turn stays open:
+// the caller reads it first, and ends it as interrupted.
 func (j *Journal) NewRun(run string) error {
 	return j.change(func(s *state, now time.Time) error {
 		if s.Run == run {
 			return nil
 		}
 		s.Run = run
+		newest := s.Ended[s.Conversation.ID]
 		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
-			return end.Confirmed && (s.Launch == Launch{} || end.Launch != s.Launch)
+			if !end.Confirmed || (s.Launch != Launch{} && end.Launch == s.Launch) {
+				return false
+			}
+			return end.Conversation != s.Conversation.ID || end.Number != newest
 		})
 		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return m.old(now) })
 		return nil
@@ -268,7 +279,7 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		case s.Conversation == Conversation{}:
 			return ErrNoConversation
 		}
-		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Started: now, Kind: kind, Message: message}
+		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
 		for id, m := range s.Messages {
 			m.Stopped = false
@@ -367,6 +378,9 @@ func (j *Journal) Stop(turn string) error {
 // stopped, whatever reason the caller gives. A turn that completed or was stopped clears the count
 // of failed tries, a failed one adds to it, and an interrupted one leaves it.
 //
+// Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
+// because the line to the daemon refuses them there.
+//
 // After a turn that saved a report or a wait there is no new try. When ending asks for one, EndTurn
 // records the end without it, and returns that end with ErrNoNewTry.
 func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
@@ -381,7 +395,7 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 			ending.Reason = launcherwire.EndReasonStopped
 		}
 		if ending.Reason != launcherwire.EndReasonFailed {
-			ending.NextTry = time.Time{}
+			ending.Error, ending.NextTry = TurnError{}, time.Time{}
 		}
 		if !ending.NextTry.IsZero() && len(open.Saved) > 0 {
 			ending.NextTry = time.Time{}
@@ -393,8 +407,10 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 		case launcherwire.EndReasonFailed:
 			s.Retry = Retry{Failures: s.Retry.Failures + 1, Kind: open.Kind, Due: ending.NextTry}
 		}
-		s.Ended++
-		end = End{Turn: turn, Number: s.Ended, Ending: ending, At: now, Launch: s.Launch, Saved: open.Saved}
+		number := s.Ended[open.Conversation] + 1
+		s.Ended[open.Conversation] = number
+		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
+			At: now, Launch: s.Launch, Saved: open.Saved}
 		s.Ends = append(s.Ends, end)
 		s.Open = nil
 		return nil
@@ -406,8 +422,9 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 }
 
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal
-// keeps the newest 1,000 confirmed ends. It returns ErrUnknownTurn for a turn that has not ended, and
-// for one whose confirmed end it has dropped.
+// keeps the newest 1,000 confirmed ends, and the newest end of the present conversation beside them.
+// It returns ErrUnknownTurn for a turn that has not ended, and for one whose confirmed end it has
+// dropped.
 func (j *Journal) Confirm(turn string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		i := slices.IndexFunc(s.Ends, func(end End) bool { return end.Turn == turn })
@@ -421,8 +438,9 @@ func (j *Journal) Confirm(turn string) error {
 				surplus++
 			}
 		}
+		newest := s.Ended[s.Conversation.ID]
 		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
-			if !end.Confirmed || surplus <= 0 {
+			if !end.Confirmed || surplus <= 0 || (end.Conversation == s.Conversation.ID && end.Number == newest) {
 				return false
 			}
 			surplus--
@@ -440,29 +458,41 @@ func (j *Journal) Unconfirmed() []End {
 	return slices.DeleteFunc(copied(j.state.Ends), func(end End) bool { return end.Confirmed })
 }
 
-// LastEnd gives the end of the newest turn that ended, or false when there is none or the journal
-// has dropped it.
+// LastEnd gives the end of the newest turn of the present conversation, or false when that
+// conversation has no end or the journal has dropped the newest one.
 func (j *Journal) LastEnd() (End, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	last := len(j.state.Ends) - 1
-	if last < 0 || j.state.Ends[last].Number != j.state.Ended {
-		return End{}, false
+	conversation := j.state.Conversation.ID
+	for _, end := range slices.Backward(j.state.Ends) {
+		if end.Conversation != conversation {
+			continue
+		}
+		if end.Number != j.state.Ended[conversation] {
+			break
+		}
+		return copied([]End{end})[0], true
 	}
-	return copied(j.state.Ends[last:])[0], true
+	return End{}, false
 }
 
-// EndsAfter gives all ends after the end of turn, oldest first. known is false when the journal does
-// not have the end of turn, or has dropped a later one: the gap of the launcher's contract.
+// EndsAfter gives the ends of the present conversation after the end of turn, oldest first. known is
+// false when the journal does not have the end of turn, when that end is one of an earlier
+// conversation, or when the journal has dropped a later end: the gap of the launcher's contract.
 func (j *Journal) EndsAfter(turn string) (later []End, known bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	conversation := j.state.Conversation.ID
 	i := slices.IndexFunc(j.state.Ends, func(end End) bool { return end.Turn == turn })
-	if i < 0 {
+	if i < 0 || j.state.Ends[i].Conversation != conversation {
 		return nil, false
 	}
-	later = j.state.Ends[i+1:]
-	if j.state.Ended-j.state.Ends[i].Number != uint64(len(later)) {
+	for _, end := range j.state.Ends[i+1:] {
+		if end.Conversation == conversation {
+			later = append(later, end)
+		}
+	}
+	if j.state.Ended[conversation]-j.state.Ends[i].Number != uint64(len(later)) {
 		return nil, false
 	}
 	return copied(later), true
@@ -497,6 +527,10 @@ func copied(ends []End) []End {
 	ends = slices.Clone(ends)
 	for i := range ends {
 		ends[i].Saved = slices.Clone(ends[i].Saved)
+		if retryable := ends[i].Error.Retryable; retryable != nil {
+			value := *retryable
+			ends[i].Error.Retryable = &value
+		}
 	}
 	return ends
 }
