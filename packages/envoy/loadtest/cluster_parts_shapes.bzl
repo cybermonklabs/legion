@@ -111,5 +111,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "requests-shape",
     "requests-derive",
     "fleet-shape",
+    "fleet-marked",
+    "rollout-marked",
     "end-run",
 ]
