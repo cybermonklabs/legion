@@ -9,6 +9,7 @@ import { ChevronIcon } from "../../components/DisclosureToggle";
 import { dsGhostControl } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { StripMeasure } from "../../components/strip-text";
 import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
@@ -287,7 +288,16 @@ export function AskRecipients({
           onClick={() => setOpened((shown) => !shown)}
           type="button"
         >
-          {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
+          <span className="grid tabular-nums *:col-start-1 *:row-start-1">
+            <span className="whitespace-nowrap">
+              {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
+            </span>
+            <StripMeasure className="whitespace-nowrap" text="Recipients" />
+            <StripMeasure
+              className="whitespace-nowrap"
+              text={reachLabel({ count, unknownRoute })}
+            />
+          </span>
           <ChevronIcon expanded={opened} />
         </button>
       ) : (
