@@ -138,7 +138,7 @@ function describe(
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
     case "issue.eligibility_changed":
       return event.payload.eligible
-        ? "marked the issue ready to start"
+        ? "recorded that all blockers are met"
         : `marked the issue as waiting on ${event.payload.unmet_blockers.join(", ") || "its blockers"}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;

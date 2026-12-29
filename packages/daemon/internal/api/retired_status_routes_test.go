@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,15 +30,37 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 		t.Fatalf("the unknown route already names ROUTE_REMOVED, so this test cannot tell the two apart: %s", unknown.Body)
 	}
 	for _, retired := range []struct {
-		path  string
-		body  map[string]any
-		names string
+		path     string
+		body     map[string]any
+		names    string
+		commands map[string]string
 	}{
 		// Each body is one the route took before its retirement: a live grant of the role the route
 		// asked for, on an issue of this project, so a route still served would write.
-		{"/legion/v1/issues/status", map[string]any{"grantId": controller.GrantID, "issue": "LEGION-209", "status": "todo", "expectedSequence": 4}, "dispatch issue-update"},
-		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, "dispatch issue-update --issue <child> --status todo"},
-		{"/legion/v1/children/rerun", map[string]any{"grantId": architect, "issue": "LEGION-209"}, "escalate"},
+		{"/legion/v1/issues/status", map[string]any{"grantId": controller.GrantID, "issue": "LEGION-209", "status": "todo", "expectedSequence": 4}, "dispatch issue-update", nil},
+		{
+			"/legion/v1/waves/release",
+			map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}},
+			"dispatch issue-update --issue <child> --status todo",
+			map[string]string{
+				"managingParentBeforeFirstStart":         "dispatch issue-update --issue <child> --status todo",
+				"managingParentResumingOwnPark":          "dispatch issue-update --issue <child> --status todo",
+				"managingParentResumingOtherPark":        "escalate",
+				"managingParentResumingAfterReparenting": "escalate",
+				"personOrController":                     "dispatch issue-update --issue <child> --status todo",
+			},
+		},
+		{
+			"/legion/v1/children/rerun",
+			map[string]any{"grantId": architect, "issue": "LEGION-209"},
+			"escalate",
+			map[string]string{
+				"managingParentResumingOwnPark":          "dispatch issue-update --issue <child> --status todo",
+				"managingParentResumingOtherPark":        "escalate",
+				"managingParentResumingAfterReparenting": "escalate",
+				"personOrController":                     "dispatch issue-update --issue <child> --status todo",
+			},
+		},
 	} {
 		t.Run(retired.path, func(t *testing.T) {
 			response := h.request(http.MethodPost, retired.path, retired.body, nil)
@@ -48,8 +71,9 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 			// \u003e, and the released client parses the body before showing it, so the operator
 			// reads the decoded text. Matching the raw bytes would test the wire and not the screen.
 			var failure struct {
-				Code  string `json:"code"`
-				Error string `json:"error"`
+				Code                string            `json:"code"`
+				Error               string            `json:"error"`
+				ReplacementCommands map[string]string `json:"replacementCommands"`
 			}
 			if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
 				t.Fatalf("POST %s answered a body that is not a failure: %v: %s", retired.path, err, response.Body)
@@ -61,6 +85,14 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 			// learn where the operation went.
 			if !strings.Contains(failure.Error, retired.names) {
 				t.Errorf("POST %s does not name %q, so its operator is told nothing to do instead: %s", retired.path, retired.names, failure.Error)
+			}
+			if !maps.Equal(failure.ReplacementCommands, retired.commands) {
+				t.Errorf("POST %s replacement commands = %v, want %v", retired.path, failure.ReplacementCommands, retired.commands)
+			}
+			for _, command := range retired.commands {
+				if !strings.Contains(failure.Error, "`"+command+"`") {
+					t.Errorf("POST %s does not show command %q to released callers: %s", retired.path, command, failure.Error)
+				}
 			}
 			if len(statuses.writes) != 0 {
 				t.Errorf("POST %s wrote Dispatch %+v, want no write", retired.path, statuses.writes)

@@ -42,9 +42,11 @@ import {
 } from "../api/queries";
 import { refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
+import { activityDescription } from "../features/activity/activity-model";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+import { eventDescription } from "../features/issue/event-description";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   askQuery,
@@ -426,6 +428,45 @@ function event(
     ...overrides,
   } as DispatchEvent;
 }
+
+test.each([
+  [true, [], "All blockers are met", "recorded that all blockers are met"],
+  [false, ["CORE-2"], "Waiting on CORE-2", "marked the issue as waiting on CORE-2"],
+] as const)(
+  "eligibility %s describes blockers in the issue log and activity feed",
+  (eligible, blockers, issueLine, activityLine) => {
+    const change = event("issue.eligibility_changed", {
+      eligible,
+      key: "CORE-1",
+      unmet_blockers: blockers,
+    });
+    expect(eventDescription(change)).toEqual([issueLine]);
+    expect(activityDescription(change)).toEqual([activityLine]);
+  }
+);
+
+test("an eligibility change leaves the document question map fresh", () => {
+  const change = event("issue.eligibility_changed", {
+    eligible: false,
+    key: "CORE-1",
+    unmet_blockers: ["CORE-2"],
+  });
+  const ask = event("ask.opened", {
+    block_artifact: { id: "artifact-1" },
+    block_id: "task",
+    id: "ask-1",
+  });
+  const queries = new QueryClient();
+  const key = ["references", "questions", "artifact", "artifact-1"];
+  const map = { document: "artifact-1", questions: [] };
+  queries.setQueryData(key, map);
+  refreshQueries(queries, eventRefreshTargets(ask, "alice"));
+  expect(queries.getQueryState(key)?.isInvalidated).toBe(true);
+
+  queries.setQueryData(key, map);
+  refreshQueries(queries, eventRefreshTargets(change, "alice"));
+  expect(queries.getQueryState(key)?.isInvalidated).toBe(false);
+});
 
 function issue(fields: Record<string, unknown> = {}): Record<string, unknown> {
   return {

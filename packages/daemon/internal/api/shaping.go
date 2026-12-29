@@ -117,7 +117,7 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		return observedFor(observed, restore, strip), took
 	case AnswerRefusal:
 		switch refusal := body.(type) {
-		case claim.Refusal, Failure:
+		case claim.Refusal, Failure, childStartRouteFailure:
 			return body, took
 		case PauseFailure:
 			return refusal, took
