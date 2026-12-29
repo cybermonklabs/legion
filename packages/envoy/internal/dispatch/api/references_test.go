@@ -590,7 +590,7 @@ func referencesBudgetCase(t *testing.T, database *store.Store) bool {
 	}
 
 	recorded := &recordingTx{Tx: tx}
-	if err := setStatementBudget(ctx, recorded, 900*time.Microsecond); !errors.Is(err, errClosureBudgetSpent) || !closureBoundHit(err) {
+	if err := setStatementBudget(ctx, recorded, 900*time.Microsecond); !errors.Is(err, errClosureBudgetSpent) || !closureBoundHit(ctx, err) {
 		t.Errorf("with 0.9 ms left the budget answered %v, want the bound's error, %q, which closureBoundHit reads as the bound", err, errClosureBudgetSpent)
 	}
 	if len(recorded.statements) > 0 {
@@ -604,7 +604,7 @@ func referencesBudgetCase(t *testing.T, database *store.Store) bool {
 		t.Fatalf("with 1 ms left the budget answered %v, want the timeout set", err)
 	}
 	value, err := setting()
-	if closureBoundHit(err) {
+	if closureBoundHit(ctx, err) {
 		return false
 	}
 	if err != nil || value != "1ms" {
