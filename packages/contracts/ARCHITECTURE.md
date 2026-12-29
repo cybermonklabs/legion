@@ -21,7 +21,7 @@ The side that defines a shape holds its source; the other side is generated from
 
 - Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
 
-- `fixtures/envoy-native/role-mail-runs.json` holds fault runs for role mail that a client library in either language can play on a runner of its own: the scripts, the faults, how the role service and the host behave, and, in `statements`, what each runner's judge refuses.
+- `fixtures/envoy-native/role-mail-runs.json` holds fault runs for role mail that a client library in either language can play on a runner of its own: the scripts, the faults, how the role service and the host behave, in `statements` what each runner's judge refuses, and in `words` how a runner makes every order of the host's words.
   A runner judges its library from outside alone, so one file serves both languages.
   Go's runner is `packages/envoy/internal/rolemailruns`.
 
