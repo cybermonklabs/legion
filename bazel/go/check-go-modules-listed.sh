@@ -3,26 +3,16 @@ set -euo pipefail
 
 declare -A place=()
 status=0
-kind=
 while (($#)); do
-  case $1 in
-    --checked | --unchecked) kind=${1#--} ;;
-    --)
-      shift
-      break
-      ;;
-    *)
-      if [[ -z $kind ]]; then
-        printf 'check-go-modules-listed: %s comes before --checked or --unchecked\n' "$1" >&2
-        exit 2
-      fi
-      if [[ -n ${place[$1]:-} ]]; then
-        printf '%s: listed as %s and as %s\n' "$1" "${place[$1]}" "$kind" >&2
-        status=1
-      fi
-      place[$1]=$kind
-      ;;
-  esac
+  if [[ $1 == -- ]]; then
+    shift
+    break
+  fi
+  if [[ -n ${place[$1]:-} ]]; then
+    printf '%s: listed twice in TIDY_MODULES_OUTSIDE_WORK\n' "$1" >&2
+    status=1
+  fi
+  place[$1]=tidy
   shift
 done
 
@@ -31,14 +21,14 @@ mapfile -d '' -t uses < "$TEST_TMPDIR/workspace-uses"
 for dir in "${uses[@]}"; do
   dir=${dir#./}
   if [[ -n ${place[$dir]:-} ]]; then
-    printf '%s: a module of go.work, also listed as %s\n' "$dir" "${place[$dir]}" >&2
+    printf '%s: a module of go.work, also listed in TIDY_MODULES_OUTSIDE_WORK\n' "$dir" >&2
     status=1
   fi
   place[$dir]=go.work
 done
 
 declare -A found=()
-in_work=0 checked=0 unchecked=0 testdata=0
+in_work=0 tidy=0 untidy=0 testdata=0
 for path in "$@"; do
   [[ $path == go.mod || $path == */go.mod ]] || continue
   if [[ /$path == */testdata/* ]]; then
@@ -48,32 +38,30 @@ for path in "$@"; do
   dir=.
   [[ $path == go.mod ]] || dir=${path%/go.mod}
   found[$dir]=1
-  listed=${place[$dir]:-}
-  if [[ $listed == go.work ]]; then
+  if [[ ${place[$dir]:-} == go.work ]]; then
     in_work=$((in_work + 1))
     continue
   fi
-  local_replaces=$(go mod edit -json "$path" | jq '[.Replace // [] | .[] | select(.New.Version == null)] | length')
-  if ((local_replaces > 0)); then
-    class=checked
-    why="its go.mod replaces $local_replaces module(s) with a local directory, so it belongs in _TIDY_MODULES_OUTSIDE_WORK (bazel/go/BUILD.bazel), which //bazel/go:check_go_work_sum holds to GOWORK=off go mod tidy"
+  go mod edit -json "$path" |
+    jq -r '.Replace // [] | .[] | select(.New.Version == null) | "replace \(.Old.Path)\(if .Old.Version then " " + .Old.Version else "" end) => \(.New.Path)"' \
+      > "$TEST_TMPDIR/local-replaces"
+  mapfile -t local_replaces < "$TEST_TMPDIR/local-replaces"
+  if ((${#local_replaces[@]})); then
+    tidy=$((tidy + 1))
+    printf -v from '%s; ' "${local_replaces[@]}"
+    printf '%s: held to tidy, from: %s\n' "$path" "${from%; }"
+    if [[ ${place[$dir]:-} != tidy ]]; then
+      printf '%s: replaces a module with a local directory, so its directory must be in TIDY_MODULES_OUTSIDE_WORK (bazel/go/tidy_modules.bzl), which //bazel/go:check_go_work_sum holds to GOWORK=off go mod tidy\n' "$path" >&2
+      status=1
+    fi
   else
-    class=unchecked
-    why="its go.mod replaces no module with a local directory, so it belongs in the --unchecked arguments of //bazel/go:check_go_modules_listed"
+    untidy=$((untidy + 1))
+    printf '%s: not held to tidy, from: no replace with a local directory\n' "$path"
+    if [[ ${place[$dir]:-} == tidy ]]; then
+      printf '%s: its directory is in TIDY_MODULES_OUTSIDE_WORK, but it replaces no module with a local directory\n' "$path" >&2
+      status=1
+    fi
   fi
-  if [[ -z $listed ]]; then
-    printf '%s: a module outside go.work that no list names; %s\n' "$path" "$why" >&2
-    status=1
-    continue
-  fi
-  if [[ $listed != "$class" ]]; then
-    printf '%s: listed as %s; %s\n' "$path" "$listed" "$why" >&2
-    status=1
-  fi
-  case $listed in
-    checked) checked=$((checked + 1)) ;;
-    unchecked) unchecked=$((unchecked + 1)) ;;
-  esac
 done
 if ((${#found[@]} == 0)); then
   echo 'check-go-modules-listed: no go.mod outside a testdata directory was found, so nothing was compared' >&2
@@ -81,10 +69,10 @@ if ((${#found[@]} == 0)); then
 fi
 for dir in "${!place[@]}"; do
   if [[ -z ${found[$dir]:-} ]]; then
-    printf '%s: listed as %s, but the tree has no %s/go.mod\n' "$dir" "${place[$dir]}" "$dir" >&2
+    printf '%s: a module of %s, but the tree has no %s/go.mod\n' "$dir" "${place[$dir]/tidy/TIDY_MODULES_OUTSIDE_WORK}" "$dir" >&2
     status=1
   fi
 done
-printf 'go.mod files: %d in go.work, %d checked, %d unchecked, %d under testdata\n' \
-  "$in_work" "$checked" "$unchecked" "$testdata"
+printf 'go.mod files: %d in go.work, %d held to tidy, %d not held to tidy, %d under testdata\n' \
+  "$in_work" "$tidy" "$untidy" "$testdata"
 exit "$status"

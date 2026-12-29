@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -12,10 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func (r *versionNewsLive) awaitPhase(key string, want phase.Phase) {
@@ -307,13 +310,11 @@ func (r *versionNewsLive) a6() {
 	merger := r.claimant(root, claim.RoleMerger)
 	reviewer := r.claimant(child, claim.RoleReviewer)
 	r.openTree(tree)
-	r.publishMerged(root)
+	r.recordMerged(root)
+	r.awaitPhase(root.key, phase.Verifying)
 	r.await("the merge of "+root.key+"'s pull request recorded", versionNewsWait, func() (bool, string) {
-		issue := r.stateIssue(root.key)
-		if issue.PullRequest == nil {
-			return false, "no pull request in the state"
-		}
-		return issue.PullRequest.State == string(record.PullRequestMerged), "pull request " + issue.PullRequest.State + " in phase " + string(issue.Phase)
+		state := r.storedPullRequestState(root)
+		return state == record.PullRequestMerged, "pull request row " + string(state)
 	})
 	r.holdPhase(root.key, phase.Verifying)
 	r.held("GitHub's merge of #%d is recorded and %s waits in verifying for %s", root.pr, root.key, child.key)
@@ -337,23 +338,53 @@ func (r *versionNewsLive) a6() {
 	r.held("%s's request_backward_move was refused %s, and %s stays in verifying", merger.name(), failure.Code, root.key)
 }
 
-func (r *versionNewsLive) publishMerged(member *versionNewsIssue) {
+// recordMerged records GitHub's merge of member's pull request where the all-tree reads a merge.
+// Main's daemon took it from GitHub's pull request event, which a6 published. The all-tree deleted
+// that consumer (4e533335) and the daemon's pull request reads (d7a83bf7): no event or read
+// reaches it, workflowcore.Events.PullRequest has no caller, and GET /legion/v1/state serves no
+// pull request (contract 20261225164057). What the all-tree still reads as a merge is the
+// pull_requests row (record.untold's merged, the backward refusal), and what moves a merging issue
+// on it is the take_merge effect the workflow core emits, which workflow.Engine.TakeMerge carries.
+// So the row is written merged and that door applied, in the seed's exclusive transaction
+// (seedTransact), with the engine the seed builds.
+func (r *versionNewsLive) recordMerged(member *versionNewsIssue) {
 	r.t.Helper()
-	payload, err := json.Marshal(map[string]string{
-		"action": "closed", "kind": "pr", "repo": r.repo, "number": strconv.Itoa(member.pr), "merged": "true",
-		"merge_commit_sha": "merge-" + strings.ToLower(member.key), "head_sha": versionNewsHead(member.key), "base_ref": "main",
-		"head_ref": "legion/" + member.key, "head_repo": r.repo, "title": "Approved version news " + member.key,
-		"url": "https://github.com/" + r.repo + "/pull/" + strconv.Itoa(member.pr), "updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		r.t.Fatal(err)
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	merge := "merge-" + strings.ToLower(member.key)
+	if err := seedTransact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, member.key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v", member.key, err)
+		}
+		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
+			State: record.PullRequestMerged, Issue: member.key, Repo: r.repo, Number: member.pr, Branch: "legion/" + member.key,
+			HeadSHA: versionNewsHead(member.key), MergeSHA: merge, Base: "main", MergedAt: time.Now().UTC(), Failing: []string{},
+		}); err != nil {
+			return err
+		}
+		stored, err := r.records.Plan(ctx, tx, member.key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		task := ""
+		if stored != nil {
+			task, _ = stored.MergingTask()
+		}
+		return engine.TakeMerge(ctx, tx, *issue, task, r.repo, member.pr, true)
+	}); err != nil {
+		r.fail("record the merge of %s's pull request #%d as %s: %v", member.key, member.pr, merge, err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", strings.ReplaceAll(r.repo, "/", "."), member.pr)
-	eventID := r.publish(subject, "github", fmt.Sprintf("pr-%d-merged", member.pr), string(payload))
-	r.await("the daemon's processed_events row of GitHub event "+eventID, versionNewsWait, func() (bool, string) {
-		return r.processed("github", eventID), "not processed"
-	})
-	r.note("published %s: pull request #%d of %s closed merged, taken as %s", subject, member.pr, member.key, eventID)
+	r.note("recorded pull request #%d of %s merged as %s and took the merge through the workflow's TakeMerge", member.pr, member.key, merge)
+}
+
+func (r *versionNewsLive) storedPullRequestState(member *versionNewsIssue) record.PullRequestState {
+	r.t.Helper()
+	var state string
+	if err := r.st.Pool().QueryRow(context.Background(), "select state from pull_requests where issue = $1 and number = $2",
+		member.key, member.pr).Scan(&state); err != nil {
+		r.fail("read the pull request row #%d of %s: %v", member.pr, member.key, err)
+	}
+	return record.PullRequestState(state)
 }
 
 func (r *versionNewsLive) processed(source, eventID string) bool {
