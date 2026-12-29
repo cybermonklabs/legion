@@ -6,22 +6,47 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 )
 
 // ResolveTopics looks once for the pull requests of each topic that is due, and owes each a read.
 func (r *Reader) ResolveTopics(ctx context.Context) {
+	r.resolveTopics(ctx)
+}
+
+// resolveTopics is ResolveTopics, and answers when to look again: after PassInterval for a reader
+// that no write wakes, and for one that Wake wakes, when the first topic falls due by the clock
+// alone, at the latest after IdleInterval.
+func (r *Reader) resolveTopics(ctx context.Context) time.Time {
+	now := r.now()
+	soon := now.Add(PassInterval)
+	next := soon
+	if r.Wake != nil {
+		next = now.Add(IdleInterval)
+	}
+	sooner := func(at time.Time) {
+		if r.Wake != nil && at.Before(next) {
+			next = at
+		}
+	}
 	b, err := r.Bucket()
 	if err != nil {
-		return
+		return soon
 	}
 	topics, err := records(ctx, b, topicKeys, r.log())
 	if err != nil {
 		r.log().Warn("merge state topics not listed", slog.String("error", err.Error()))
-		return
+		return soon
 	}
 	var resolve RepositoryResolver
 	for _, topic := range topics {
-		if !validNumber(topic.Number) || r.NewResolver == nil || !topic.Due(r.now()) {
+		if !validNumber(topic.Number) || r.NewResolver == nil {
+			continue
+		}
+		if !topic.Due(r.now()) {
+			if at, ok := topic.dueAt(now); ok {
+				sooner(at)
+			}
 			continue
 		}
 		if resolve == nil {
@@ -29,7 +54,7 @@ func (r *Reader) ResolveTopics(ctx context.Context) {
 		}
 		cause := resolveTopic(ctx, b, topic, resolve)
 		if ctx.Err() != nil {
-			return
+			return next
 		}
 		if cause == nil {
 			continue
@@ -48,15 +73,21 @@ func (r *Reader) ResolveTopics(ctx context.Context) {
 		})
 		if err != nil {
 			r.log().Warn("merge state topic not written", slog.String("error", err.Error()))
-			return
+			return soon
 		}
+		sooner(r.now().Add(wait))
 	}
+	return next
 }
 
 func (r *Reader) resolveWhile(ctx context.Context) {
 	for ctx.Err() == nil {
-		r.ResolveTopics(ctx)
-		pause(ctx, PassInterval)
+		woken := r.woken()
+		next := r.resolveTopics(ctx)
+		if r.Wake == nil {
+			next = r.now().Add(PassInterval)
+		}
+		r.waitFor(ctx, next, woken)
 	}
 }
 

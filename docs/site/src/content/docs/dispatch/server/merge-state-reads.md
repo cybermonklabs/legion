@@ -27,7 +27,12 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A new holder sends its first query after 10 seconds, because the last holder's final query can still owe a rest that long.
   The log has `merge state hold taken`, and `merge state hold ended` with the `reason`.
 
-- The reader lists the records every 5 seconds (`mergestate.PassInterval`) and claims each due one for 30 seconds (`mergestate.ClaimWait`) with a fresh clock before it asks GitHub.
+- Dispatch's reader waits for a write to the records instead of listing them on a timer (`mergestate.Reader.Wake`, `mergestate.WatchWrites`).
+  A watch of the merge-state bucket wakes it when a write leaves a record that owes a read or waits to confirm one, unclaimed and open; one second later (the writes of one push land within it) the reader lists the records.
+  Without a write it passes again when the first listed record falls due by the clock alone (the unknown-answer ladder, the confirming read a minute after a first conflict, a claim that runs out, a pull request's own wait) or an installation's rest ends, and at the latest after a minute (`mergestate.IdleInterval`), which bounds what a wake that NATS never delivers costs.
+  GitHub sends no event when it finishes computing a merge state, so those clock waits stay.
+  A reader with no `Wake` lists the records every 5 seconds (`mergestate.PassInterval`), as before.
+  The reader claims each due record for 30 seconds (`mergestate.ClaimWait`) with a fresh clock before it asks GitHub.
   The claim keeps a Dispatch that does not take the hold, such as the release before this one while a deploy rolls, off the same pull request.
   It claims for at most 5 seconds: on a slow NATS the query then reads the pull requests claimed so far, at least one, and the others keep their place.
   One GraphQL query reads up to 100 pull requests (`mergestate.QueryChunk`) of one installation of the App, over all of its repositories.
@@ -65,7 +70,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   - When NATS is lost before an answer is written, the claims run out after 30 seconds and their pull requests are asked again.
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.
-  The process that has the hold resolves the topics every 5 seconds beside its queries (`mergestate.Reader.ResolveTopics`), so a slow list holds back no pull request.
+  The process that has the hold resolves the topics beside its queries (`mergestate.Reader.ResolveTopics`), so a slow list holds back no pull request: after a write, when the first topic falls due by the clock, and at the latest after a minute (every 5 seconds for a reader with no `Wake`).
   For each topic that owes a discovery, the reader lists the App's installations and each matching installation's repositories from GitHub (`githubapp.Client.ReadInstallations`, `githubapp.Client.ReadInstallationRepositoriesByID`), once for all the discoveries of one round, past the client's ten-minute caches and leaving them as they were.
   It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes each of them a read unless its record already holds a confirmed conflict.
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).

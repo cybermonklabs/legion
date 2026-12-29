@@ -12,8 +12,13 @@ import (
 )
 
 const (
-	// PassInterval is how old a listing of the records may be, and the longest wait between passes.
+	// PassInterval is how old a listing of the records may be, and the longest wait between passes,
+	// for a reader that no write wakes.
 	PassInterval = 5 * time.Second
+	// IdleInterval is how old a listing of the records may be, and the longest wait between passes,
+	// for a reader that Wake wakes. A write owes the read, so the reader waits for the write; this
+	// bounds what a wake the bus never delivers costs, at a read of the records a minute.
+	IdleInterval = time.Minute
 	// QuerySpacing is the least time between the starts of two queries of one installation: at most
 	// 901 in any hour.
 	QuerySpacing = 4 * time.Second
@@ -39,6 +44,11 @@ type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error
 //
 // Installation answers the App installation that covers a repository, and ErrNoInstalledRepository
 // where none does.
+//
+// Wake answers a channel that is closed once a record is written, as bus.Client.ConnectionChanged
+// does for a connection. Only a write makes a record owe a read that the reader cannot already date,
+// so a reader with Wake waits for the write instead of listing the records every PassInterval. A nil
+// Wake keeps the reader on PassInterval.
 type Reader struct {
 	Bucket       func() (Bucket, error)
 	GitHub       GitHub
@@ -46,6 +56,7 @@ type Reader struct {
 	Log          *slog.Logger
 	NewResolver  func() RepositoryResolver
 	Installation func(ctx context.Context, owner, repo string) (int64, error)
+	Wake         func() <-chan struct{}
 
 	start    time.Time
 	until    func() time.Time
@@ -97,16 +108,13 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 		r.forget()
 		r.sort()
 		if !slices.ContainsFunc(r.recs, func(rec Record) bool { return readable(&rec, now) }) {
-			return soon, well
+			return r.idle(now, time.Time{}), well
 		}
 		found = r.findInstallations(ctx, b, now)
 		pulls, rested = r.pick(now)
 	}
 	if len(pulls) == 0 {
-		if rested.IsZero() || rested.After(soon) {
-			return soon, found
-		}
-		return rested, found
+		return r.idle(now, rested), found
 	}
 	if r.until != nil && r.now().Add(readTimeout).After(r.until()) {
 		return r.now().Add(time.Second), found
@@ -132,6 +140,44 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 		}
 	}
 	return r.now(), found
+}
+
+// idle answers when to pass again when no pull request can be asked now. A reader that no write
+// wakes passes again at the latest after PassInterval, as before Wake. One that Wake wakes passes
+// again when the first listed record falls due by the clock alone, or an installation's rest ends,
+// and at the latest after IdleInterval: every other way for a record to fall due is a write, and the
+// write wakes it.
+func (r *Reader) idle(now, rested time.Time) time.Time {
+	longest := PassInterval
+	if r.Wake != nil {
+		longest = IdleInterval
+	}
+	next := now.Add(longest)
+	if !rested.IsZero() && rested.Before(next) {
+		next = rested
+	}
+	if r.Wake == nil {
+		return next
+	}
+	for i := range r.recs {
+		rec := &r.recs[i]
+		at, ok := rec.dueAt(now)
+		if !validNumber(rec.Number) || !ok {
+			continue
+		}
+		at = later(at, r.tried[rec.PullRequest].next)
+		if in := r.of[rec.repository()]; in != 0 {
+			at = later(at, later(r.rest[in], r.start))
+		} else if !at.After(now) {
+			// Due with no installation known: the lookup stopped at its timeout or has not run on this
+			// listing, and the next listing looks it up.
+			at = now.Add(PassInterval)
+		}
+		if at.Before(next) {
+			next = at
+		}
+	}
+	return next
 }
 
 func (r *Reader) pick(now time.Time) (pulls []PullRequest, rested time.Time) {

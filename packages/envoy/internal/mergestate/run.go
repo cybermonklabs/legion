@@ -13,6 +13,9 @@ const (
 	brokenMost    = 10
 	brokenLongest = 4 * time.Minute
 	brokenRest    = time.Minute
+	// wakeGap is how long a woken reader waits before it lists the records: the writes of one push
+	// or one discovery land within it, so one query asks for all of them.
+	wakeGap = time.Second
 )
 
 const tooManyFailures = "too many failures in a row"
@@ -111,7 +114,10 @@ func (r *Reader) runHeld(ctx context.Context, hold Hold) (reason string) {
 	}
 	topics.Go(func() { r.resolveWhile(held) })
 	for held.Err() == nil && !r.failures.tooMany(r.now()) {
-		pause(held, r.Pass(held).Sub(r.now()))
+		woken := r.woken()
+		if r.waitFor(held, r.Pass(held), woken) {
+			r.listed = time.Time{}
+		}
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -120,6 +126,30 @@ func (r *Reader) runHeld(ctx context.Context, hold Hold) (reason string) {
 		return "lost"
 	}
 	return tooManyFailures
+}
+
+// woken answers the channel that the next write to the records closes, or nil when no write wakes
+// the reader. Taken before a pass, it holds a write made during the pass.
+func (r *Reader) woken() <-chan struct{} {
+	if r.Wake == nil {
+		return nil
+	}
+	return r.Wake()
+}
+
+// waitFor waits until next, a write, or the end of ctx, and answers whether a write ended the wait.
+// After a write it waits wakeGap more, for the rest of the writes that came with it.
+func (r *Reader) waitFor(ctx context.Context, next time.Time, woken <-chan struct{}) bool {
+	timer := time.NewTimer(next.Sub(r.now()))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	case <-woken:
+		pause(ctx, wakeGap)
+		return true
+	}
+	return false
 }
 
 func pause(ctx context.Context, d time.Duration) {

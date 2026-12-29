@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch's merge-state reader is fed by the writes to its records instead of a 5-second timer. A
+  watch of the merge-state bucket wakes it when a write leaves a record that owes a read or waits to
+  confirm one; with no write it passes again when the first record falls due by the clock alone (the
+  unknown-answer ladder, the confirming read after a first conflict, a claim or a wait that runs
+  out), and at the latest after a minute. Topic discovery follows the same wakes. An idle reader
+  now lists the records once a minute instead of 720 times an hour. This change sends GitHub no
+  fewer queries for a record that owes a read: GitHub sends no event when a merge state is computed,
+  so those waits stay.
+time: 2026-12-29T16:59:46Z
+custom:
+  Issue: INFRA-3663
