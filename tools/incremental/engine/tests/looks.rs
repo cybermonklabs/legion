@@ -569,3 +569,47 @@ fn what_the_load_of_the_host_did_not_find_and_a_unit_then_made_ends_the_run_with
         assert_eq!(run_again(), (Ok(()), 0), "{asked}: nothing ran, so nothing is looked at a second time");
     }
 }
+
+/// The load of the host listed the root, and then wrote into it, as Python does with what it compiled. So nobody can tell how
+/// the root was when it was listed. An output that is put back in `made/` does not make the root anew where `made` was there,
+/// and so the run goes on. It does where `made` was not there, and an output that the load read itself counts as made anew
+/// where it can have been another one.
+#[test]
+fn a_directory_that_the_load_changed_itself_is_made_anew_only_by_a_unit_that_changes_it() {
+    let root = || Question::Dir(String::new());
+    let cases = [("made/other", root(), false), ("made/other", file("made/u.out"), true), ("more", root(), true)];
+    for (there, asked, is_early) in cases {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let run = |name: &str| {
+            scratch.write("made/u.out", &scratch.read("in"));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "made/u.out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        runs_then_keeps(&scratch, &mut plugin);
+        std::fs::remove_dir_all(scratch.path("made")).unwrap();
+        scratch.write(there, "");
+        later();
+        let since = (Instant::now(), SystemTime::now());
+        // What the load reads, it reads here. Then it writes.
+        later();
+        scratch.write("__pycache__/pipeline.pyc", "");
+        if is_early && there == "made/other" {
+            scratch.write("made/u.out", "of somebody else");
+        }
+        plugin.loaded = Some((since.0, since.1, vec![asked.clone()]));
+        let mut engine = scratch.engine(&mut plugin);
+        let ends = drive(&mut engine, &[], 1);
+        drop(engine);
+        assert_eq!(scratch.read("made/u.out"), "1");
+        match ends {
+            Ok(ends) => assert!(!is_early && ends["u"] == RESTORED, "{there}, {asked:?}: {ends:?}"),
+            Err(error) => assert!(is_early && error.is_early(), "{there}, {asked:?}: {error}"),
+        }
+        // The next load finds all in its place, and the run ends well.
+        later();
+        plugin.loaded = Some((Instant::now(), SystemTime::now(), vec![asked]));
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ends["u"], KEPT);
+    }
+}

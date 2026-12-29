@@ -8,7 +8,7 @@ use crate::message::{
     Answer, Asked, Asks, Before, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question, Ran,
     Unit, Verdict, Why,
 };
-use crate::place::Search;
+use crate::place::{Search, lexical};
 use crate::plugin::{Event, Plugin, Program};
 use crate::profile;
 use crate::reads::{Places, Reads};
@@ -16,7 +16,7 @@ use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
-use crate::world::{Moment, Since, Stamps, World};
+use crate::world::{Moment, Since, Stamps, World, path_of};
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -39,6 +39,15 @@ const OLDER: usize = 4;
 const PENDING: usize = 256;
 const WAITS: Duration = Duration::from_secs(1);
 const WAITS_TO_ASK: Duration = Duration::from_secs(60);
+
+/// Something that the plug-in read before this pass.
+struct Loaded {
+    question: Question,
+    /// How it was then, or `None` where it can have changed between that read and the start of the pass.
+    was: Option<Answer>,
+    /// How it was at the start of the pass, when no unit had written.
+    first: Option<Answer>,
+}
 
 /// The engine, for one directory in which work is done.
 pub struct Engine<'a> {
@@ -86,7 +95,7 @@ pub struct Engine<'a> {
     load: Option<load::State>,
     /// What the plug-in read before this pass and answers from, each with its answer then, or `None` where that is not
     /// known because it changed since ([`Engine::made_anew`]).
-    loaded: Vec<(Question, Option<Answer>)>,
+    loaded: Vec<Loaded>,
     /// Where each of these asks.
     loaded_at: Places,
     /// The number of the looks with which that was noted, where they were kept.
@@ -388,7 +397,11 @@ impl<'a> Engine<'a> {
     /// Notes how that is now which the plug-in read before this run and answers from ([`Plugin::loaded`]).
     pub fn note_loaded(&mut self) -> Result<()> {
         let Some((then, at, questions)) = self.plugin.as_deref().and_then(Plugin::loaded) else { return Ok(()) };
-        let loaded = self.as_read(then, at, questions)?;
+        let first = |(question, was): (Question, Option<Answer>)| {
+            let first = self.world.answer(&question);
+            Loaded { question, was, first }
+        };
+        let loaded = self.as_read(then, at, questions)?.into_iter().map(first).collect();
         self.set_loaded(loaded);
         self.loaded_with = self.world.looks_number();
         Ok(())
@@ -425,8 +438,8 @@ impl<'a> Engine<'a> {
             return None;
         }
         self.moved();
-        let is_other = |(question, was): &&_| self.is_another(question, was);
-        let others: Vec<Question> = self.loaded.iter().filter(is_other).map(|(question, _)| question.clone()).collect();
+        let others = self.loaded.iter().filter(|read| self.is_made_anew(read));
+        let others: Vec<Question> = others.map(|read| read.question.clone()).collect();
         others.iter().find_map(|question| {
             let unit = self.maker_of(question)?;
             Some(format!("{unit} made {} anew after the load of the project had read it", text(question)))
@@ -441,23 +454,28 @@ impl<'a> Engine<'a> {
             Kept::Path(path, _) => self.world.places().at(path),
             Kept::Text(_) => None,
         });
-        paths.any(|path| {
-            self.loaded_at.at(&path).any(|place| {
-                let (question, was) = &self.loaded[place];
-                self.is_another(question, was)
-            })
-        })
+        paths.any(|path| self.loaded_at.at(&path).any(|place| self.is_made_anew(&self.loaded[place])))
     }
 
-    /// Whether the answer to this question is another one than it was, or can be.
-    fn is_another(&self, question: &Question, was: &Option<Answer>) -> bool {
+    /// Whether a unit of this pass made this another one than it was when the plug-in read it, or can have.
+    ///
+    /// What can have changed before the pass counts as another one where it is in an output: a unit made that. A directory
+    /// above the outputs is another one by a unit only where it is another one than at the start of the pass. A load that
+    /// lists a directory and then keeps what it compiled there changes the directory itself, and each output below it would
+    /// count as made anew.
+    fn is_made_anew(&self, Loaded { question, was, first }: &Loaded) -> bool {
         let now = self.world.answer(question);
-        !was.as_ref().zip(now.as_ref()).is_some_and(|(was, now)| holds(was, now))
+        let is_as = |then: &Option<Answer>| then.as_ref().zip(now.as_ref()).is_some_and(|(then, now)| holds(then, now));
+        let is_in_an_output = || {
+            let place = path_of(question).map(|path| lexical(&self.world.place(path)));
+            place.is_none_or(|place| place.ancestors().any(|place| self.made.contains_key(place)))
+        };
+        !is_as(was) && (is_in_an_output() || !is_as(first))
     }
 
     /// Takes what the plug-in read before this pass.
-    fn set_loaded(&mut self, loaded: Vec<(Question, Option<Answer>)>) {
-        self.loaded_at = Places::of(&self.world, loaded.iter().map(|(question, _)| question));
+    fn set_loaded(&mut self, loaded: Vec<Loaded>) {
+        self.loaded_at = Places::of(&self.world, loaded.iter().map(|read| &read.question));
         self.loaded = loaded;
     }
 
@@ -506,7 +524,11 @@ impl<'a> Engine<'a> {
         );
         self.loaded_with = None;
         let loaded = match read {
-            Ok(read) => read.into_iter().map(|(question, answer)| (question, Some(answer))).collect(),
+            Ok(read) => {
+                let loaded =
+                    |(question, answer): Fact| Loaded { question, was: Some(answer.clone()), first: Some(answer) };
+                read.into_iter().map(loaded).collect()
+            }
             Err(why) => {
                 eprintln!("load: nobody can tell what it read, so not whether a unit makes that anew: {why}");
                 Vec::new()

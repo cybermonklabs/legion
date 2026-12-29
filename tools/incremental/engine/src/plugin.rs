@@ -38,7 +38,9 @@ pub trait Plugin {
     }
     /// What it read of the project before the engine asked it anything, and answers from, such as a file that the load read
     /// beside its code; with a moment before the first of these reads, on the steady clock and on the system clock. Where a
-    /// unit of the run makes one of these anew, the run ends with [`Error::read_too_early`] ([`crate::drive`]).
+    /// unit of the run makes one of these anew, the run ends with [`Error::read_too_early`] ([`crate::drive`]). An answer about
+    /// a directory above the outputs that changed after these reads and before the run, as where the load wrote into the
+    /// directory, is made anew only by a unit that gives it another answer.
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
         None
     }
