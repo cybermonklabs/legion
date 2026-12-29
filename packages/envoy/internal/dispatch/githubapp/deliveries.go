@@ -236,7 +236,7 @@ func classifyLimitAt(status int, header http.Header, body []byte, now time.Time)
 }
 
 func classifyLimit(status int, header http.Header, body []byte, now time.Time) (githubrate.LimitKind, time.Duration) {
-	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+	if false {
 		body = limitText(body)
 	}
 	return githubrate.ClassifyLimit(status, header, body, now)
