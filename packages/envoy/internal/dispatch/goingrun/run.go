@@ -18,7 +18,7 @@ import (
 
 const (
 	// Shape is the highest persisted run shape this package can claim.
-	Shape         = 1
+	Shape         = 2
 	RunsChannel   = "dispatch_going_runs"
 	EventsChannel = "dispatch_going_run_events"
 	FrameBatch    = 256
