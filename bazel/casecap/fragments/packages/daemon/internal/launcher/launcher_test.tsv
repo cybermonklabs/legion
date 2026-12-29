@@ -264,7 +264,6 @@
 ["TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall"]	300
 ["TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies"]	300
 ["TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill"]	300
-["TestControllerPodMemoryGuardLiveSandbox"]	300
 ["TestControllerPodMemoryGuardMeasuresGrowthSinceAKillOnHeldSizesFromTheSizesTheDecisionRead"]	300
 ["TestControllerPodMemoryGuardNamesInItsStoppedLineEachProcessItCouldNotReadAndEndsNone"]	300
 ["TestControllerPodMemoryGuardNeverEndsItsOwnProcessesEvenWhereOneIsTheLargest"]	300
@@ -297,7 +296,6 @@
 ["TestEveryTrimmerPathIsAnAbsoluteCleanPathOfThePodsVolume"]	300
 ["TestGuardReapsAHeldGroupsOrphanPIDOneHelper"]	300
 ["TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands"]	300
-["TestIssuePodMemoryGuardLiveSandbox"]	300
 ["TestIssuePodMemoryGuardSuppressesWarmUpReports"]	300
 ["TestLauncherChild"]	300
 ["TestLauncherPIDOneHelper"]	300

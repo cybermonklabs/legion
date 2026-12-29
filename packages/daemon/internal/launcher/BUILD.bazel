@@ -1,9 +1,16 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 POOL_WSS_TESTS = [
     "TestPoolLauncherServesRolesAfterAdoption",
     "TestPoolLauncherServesRolesAfterAdoptionOverTLS",
+]
+
+# keep
+MEMORY_GUARD_LIVE_TESTS = [
+    "TestControllerPodMemoryGuardLiveSandbox",
+    "TestIssuePodMemoryGuardLiveSandbox",
 ]
 
 go_library(
@@ -205,7 +212,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POOL_WSS_TESTS),
+        anchored(POOL_WSS_TESTS + MEMORY_GUARD_LIVE_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -305,4 +312,40 @@ go_test_part(
         "jj",
         "watchman",
     ],
+)
+
+# keep
+go_test_part(
+    name = "launcher_memoryguard_live_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(MEMORY_GUARD_LIVE_TESTS),
+    ],
+    deadline = 0,
+    env_inherit = [
+        "LEGION_CONTROLLER_LIVE_SCENARIO",
+        "LEGION_CONTROLLER_LIVE_SIZES",
+        "LEGION_ISSUE_LIVE_AGENT_KILLS",
+        "LEGION_ISSUE_LIVE_GROW_CAP_PERCENT",
+        "LEGION_ISSUE_LIVE_SCENARIO",
+        "LEGION_MEMORY_GUARD_LIVE",
+    ],
+    race = "on",
+    tags = [
+        "ci-excluded",
+        "manual",
+        "requires-userns",
+        "x86_64",
+    ],
+)
+
+# keep
+build_test(
+    name = "launcher_memoryguard_live_build_test",
+    size = "small",
+    tags = ["x86_64"],
+    targets = [":launcher_memoryguard_live_test_inner"],
 )
