@@ -280,6 +280,9 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 		scanned, started, probeErr = s.recoverInterior(ctx, interior[0], stream, scan, requests, seen)
 		scanLeft, requestsLeft = scanLeft-scanned, requestsLeft-started
 	}
+	if lostConnection(probeErr) {
+		return probeErr
+	}
 	return errors.Join(probeErr, s.recoverPrefixes(ctx, cursors, stream, scanLeft, requestsLeft, seen, legacy))
 }
 
@@ -307,6 +310,9 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 				if !readCoverage {
 					receipts, coverageErr = s.readReceiptCoverage(ctx)
 					readCoverage = true
+				}
+				if lostConnection(coverageErr) {
+					return coverageErr
 				}
 				if coverageErr != nil {
 					continue

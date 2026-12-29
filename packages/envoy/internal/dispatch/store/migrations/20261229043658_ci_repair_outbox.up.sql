@@ -24,8 +24,9 @@
 -- subject. A pending row stored 71 hours or more before, or under another notification stream
 -- incarnation, is deleted, and the lease of its claim ends 30 minutes after stored_at at the latest;
 -- one of another copy stream incarnation is deleted and its claim released. 'set_aside': the answer
--- does not decode; no pass publishes or deletes the row, and the lease of its claim ends 30 minutes
--- after stored_at at the latest. Every claim write matches the row's claim_gen.
+-- does not decode to a message of the row's message_id; no pass publishes or deletes the row, and
+-- the lease of its claim ends 30 minutes after stored_at at the latest. Every claim write matches
+-- the row's claim_gen.
 --
 -- The release before this one neither reads nor writes the table, so it serves beside this one while
 -- the release rolls (internal/dispatch/store/README.md, "Rolling releases"). Rolling back past this

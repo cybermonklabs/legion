@@ -3,6 +3,7 @@ package lanerepair
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
@@ -240,17 +243,51 @@ func (p *Publisher) Prepare(r Read, f Fields) ([]contracts.RepairInput, error) {
 }
 
 // PublishInputsBodiless publishes inputs, as Prepare answered them, on subject in their order, as
-// PublishIDs does, and answers, for each answer it stored in inputs' order, whether the hub refused
-// its body as past its payload, so the answer was stored without it. inputs itself is left as it
-// was.
+// PublishIDs does, and answers, for each answer it stored in inputs' order, whether the hub holds it
+// without its body, as past its payload. Where the stream already held the message id, as when an
+// earlier publish of the same inputs stored it, the answer is what the stream holds (storedTooLarge):
+// that copy may hold the body where this publish had none, or the reverse. inputs itself is left as
+// it was.
 func (p *Publisher) PublishInputsBodiless(ctx context.Context, subject string, inputs []contracts.RepairInput) ([]bool, error) {
 	published := slices.Clone(inputs)
 	acks, _, err := p.publishPrepared(ctx, subject, published)
 	bodiless := make([]bool, len(acks))
-	for i := range acks {
-		bodiless[i] = published[i].TooLarge && !inputs[i].TooLarge
+	for i, ack := range acks {
+		tooLarge := published[i].TooLarge
+		if ack.Duplicate {
+			kept, readErr := p.storedTooLarge(ctx, subject, ack.Sequence, tooLarge)
+			if readErr != nil {
+				return bodiless[:i], errors.Join(err, readErr)
+			}
+			tooLarge = kept
+		}
+		bodiless[i] = tooLarge && !inputs[i].TooLarge
 	}
 	return bodiless, err
+}
+
+// storedTooLarge answers whether the repair answer the stream holds at seq on subject was stored
+// without its body. Where the stream no longer holds it, it answers published, what the publish that
+// got the duplicate acknowledgement sent, and logs that it could not read the copy.
+func (p *Publisher) storedTooLarge(ctx context.Context, subject string, seq uint64, published bool) (bool, error) {
+	msg, err := p.Bus.NextStoredMessage(ctx, subject, seq)
+	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && msg.Sequence != seq {
+		slog.Warn("dispatch ci repair: the stream no longer holds the copy a duplicate publish names; its body is taken as published",
+			"subject", subject, "seq", seq, "too_large", published)
+		return published, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lanerepair: read the stored copy %d on %s: %w", seq, subject, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &item); err != nil {
+		return false, fmt.Errorf("lanerepair: decode the stored copy %d on %s: %w", seq, subject, err)
+	}
+	answer, err := contracts.DecodeCIRepair([]byte(item.Payload))
+	if err != nil {
+		return false, fmt.Errorf("lanerepair: decode the repair of the stored copy %d on %s: %w", seq, subject, err)
+	}
+	return answer.TooLarge, nil
 }
 
 // publishPrepared publishes inputs on subject in their order and marks each one the hub stored
@@ -271,7 +308,9 @@ func (p *Publisher) publishPrepared(ctx context.Context, subject string, inputs 
 			return acks, ids, nil
 		}
 		in := inputs[next]
-		if again == len(publishWaits) {
+		// Under a lease (bus.WithLockHeld) a call that lost the connection ends the caller's pass at
+		// once: a retry would hold the lease for the waits.
+		if again == len(publishWaits) || errors.Is(err, bus.ErrRequestLostWithConnection) && bus.LockHeld(ctx) {
 			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
 				len(inputs)-next, len(inputs), in.Kind, in.ObjectID, in.Repo, err)
 		}

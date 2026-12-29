@@ -99,7 +99,7 @@ func (s *RepairStep) selectStoredAnswers(ctx context.Context, where string, args
 // stored by a pass that began in the notification stream's current incarnation ($4): any copy the
 // broker took of such a row is in the current incarnation, which remembers its message id.
 const publishableAnswer = `raw_stream = $1 and stream_epoch = $2
-	and stored_at >= now() - $3::bigint * interval '1 microsecond' and notification_epoch = $4`
+	and stored_at > now() - $3::bigint * interval '1 microsecond' and notification_epoch = $4`
 
 type notificationEpochKey struct{}
 
@@ -157,7 +157,7 @@ func (s *RepairStep) storeAnswers(ctx context.Context, d receiptDebt, gen, bound
 	}
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxWriteTimeout)
 	defer cancel()
-	return rows, pgx.BeginFunc(write, s.Pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(write, s.Pool, func(tx pgx.Tx) error {
 		if err := lockRepairKeys(write, tx, []repairKey{k}); err != nil {
 			return err
 		}
@@ -190,6 +190,10 @@ func (s *RepairStep) storeAnswers(ctx context.Context, d receiptDebt, gen, bound
 			CIRepairStoredAnswerLease.Microseconds())
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // publishStored publishes the stored answers rows, whose messages are inputs, on their subject, and
@@ -256,8 +260,8 @@ func (s *RepairStep) publishStored(ctx context.Context, rows []storedAnswer, inp
 // the pending answers of its subject whose retry wait has passed wait again (deferStoredAnswers), the
 // replay tries no other answer of the subject, and it goes on to the next subject's, until
 // outboxFailuresInARow subjects fail in a row. A publish that lost the NATS connection ends the
-// replay: the answers wait for the next pass, as they are. A row whose answer does not decode is set
-// aside (setAsideStoredAnswer).
+// replay: the answers wait for the next pass, as they are. A row whose answer does not decode to a
+// message of the row's message id is set aside (setAsideStoredAnswer).
 func (s *RepairStep) publishOutbox(ctx context.Context) (int64, error) {
 	notifications, err := s.Publisher.Bus.NotificationStreamInfo(ctx)
 	if err != nil {
@@ -292,7 +296,10 @@ func (s *RepairStep) publishOutbox(ctx context.Context) (int64, error) {
 			continue
 		}
 		var in contracts.RepairInput
-		if err := json.Unmarshal(r.answer, &in); err != nil {
+		if err := json.Unmarshal(r.answer, &in); err != nil || contracts.RepairMessageID(in) != r.id {
+			if err == nil {
+				err = fmt.Errorf("the stored answer decodes to message id %q, its row names %q", contracts.RepairMessageID(in), r.id)
+			}
 			errs = errors.Join(errs, s.setAsideStoredAnswer(ctx, r, err))
 			continue
 		}
@@ -333,14 +340,14 @@ func (s *RepairStep) deferStoredAnswers(ctx context.Context, r storedAnswer, cau
 	return err
 }
 
-// setAsideStoredAnswer sets aside r, whose answer does not decode (cause), so no replay selects it
-// again, and ends the lease of its claim 30 minutes after r was stored at the latest
-// (retireStoredAnswer), so a pass reads the object again.
+// setAsideStoredAnswer sets aside r, whose answer does not decode to its message (cause), so no
+// replay selects it again, and ends the lease of its claim 30 minutes after r was stored at the
+// latest (retireStoredAnswer), so a pass reads the object again.
 func (s *RepairStep) setAsideStoredAnswer(ctx context.Context, r storedAnswer, cause error) error {
 	if err := s.retireStoredAnswer(ctx, r, `update ci_repair_outbox set state = 'set_aside' where message_id = $1`, false); err != nil {
 		return err
 	}
-	s.log().Error("dispatch ci loss recovery: a stored answer does not decode and is set aside", "message_id", r.id,
+	s.log().Error("dispatch ci loss recovery: a stored answer does not decode to its row's message and is set aside", "message_id", r.id,
 		"kind", r.key.kind, "repo", r.debt.object.Repo, "object_id", r.key.id, "error", cause)
 	return nil
 }
@@ -360,6 +367,9 @@ func (s *RepairStep) dropStoredAnswers(ctx context.Context, copyStream string, c
 	}
 	var errs error
 	for _, r := range rows {
+		if ctx.Err() != nil {
+			break
+		}
 		other := r.key.stream != copyStream || r.key.epoch != copyEpoch
 		if err := s.retireStoredAnswer(ctx, r, `delete from ci_repair_outbox where message_id = $1`, other); err != nil {
 			errs = errors.Join(errs, err)

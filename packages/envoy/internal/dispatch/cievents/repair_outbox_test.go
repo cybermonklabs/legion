@@ -207,48 +207,58 @@ func TestRefusedStoredAnswersHoldBackNoOtherSubjectPastAReplay(t *testing.T) {
 	}
 }
 
-// A stored answer that does not decode is set aside: no later replay selects it again, and the lease
-// of its claim ends 30 minutes after it was stored at the latest, so run 70000 is read once more
-// once that lease ends. The pass reads run 70000 and stops before the publish; the stored answer is
-// then overwritten with bytes that are no JSON. The next pass logs it at ERROR once and the pass
+// A stored answer that does not decode to its row's message is set aside: no later replay selects it
+// again, and the lease of its claim ends 30 minutes after it was stored at the latest, so run 70000
+// is read once more once that lease ends. The pass reads run 70000 and stops before the publish; the
+// stored answer is then overwritten, with bytes that are no JSON, or with JSON that is no repair
+// answer ({}), whose message id is not the row's. The next pass logs it at ERROR once and the pass
 // after does not log it again; once the lease has ended a pass reads run 70000 again, counted as a
 // reread of a lapsed lease. The control: a replay that keeps an undecodable row in its selection logs
-// it on every pass, and one that leaves the claim's day-long lease reads run 70000 no more that day.
+// it on every pass; one that publishes any JSON publishes the {} row; and one that leaves the claim's
+// day-long lease reads run 70000 no more that day.
 func TestAStoredAnswerThatDoesNotDecodeIsSetAside(t *testing.T) {
 	t.Parallel()
-	rig := newKeyRig(t, 1)
-	var logs bytes.Buffer
-	rig.step.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	rig.step.stopBeforePublish = func() bool { return true }
-	rig.pass(nil)
-	rig.step.stopBeforePublish = nil
-	if n := rig.outboxRows(""); n != 1 {
-		t.Fatalf("the read that stopped before its publish stored %d answers, want 1", n)
-	}
-	rig.exec(`update ci_repair_outbox set answer = convert_to('not json', 'UTF8')`)
-	logged := func() int { return strings.Count(logs.String(), "a stored answer does not decode") }
-	rig.pass(nil)
-	if logged() != 1 || rig.storedAnswers() != 0 || rig.outboxRows(`state = 'set_aside'`) != 1 {
-		t.Fatalf("the pass after the answer was overwritten logged it %d times, published %d answers and set aside %d,"+
-			" want one ERROR line, none published and the answer set aside", logged(), rig.storedAnswers(),
-			rig.outboxRows(`state = 'set_aside'`))
-	}
-	if n := rig.count(`select count(*) from ci_receipt_repairs c join ci_repair_outbox o on c.claim_gen = o.claim_gen
-		where c.claim_until <= o.stored_at + interval '30 minutes' and c.answer_stored_at is null and c.claim_through > 0`); n != 1 {
-		t.Errorf("%d claims of the set-aside answer end within 30 minutes of its store and name no stored answer, want 1", n)
-	}
-	rig.pass(nil)
-	if logged() != 1 {
-		t.Fatalf("the next pass selected the undecodable answer again: %d ERROR lines in all, want 1", logged())
-	}
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
-	rig.pass(nil)
-	if reads, stored := rig.reads("70000"), rig.storedAnswers(); reads != 2 || stored != 1 {
-		t.Errorf("once the claim's lease ended run 70000 was read %d times in all and the broker holds %d answers, want the"+
-			" second read and its answer", reads, stored)
-	}
-	if n := rig.rereads("lease"); n != 1 {
-		t.Errorf("the repair counted %d rereads of a lapsed lease, want 1", n)
+	for _, row := range []struct{ name, answer string }{
+		{"bytes that are no JSON", "not json"},
+		{"JSON that is no answer of the row", "{}"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeyRig(t, 1)
+			var logs bytes.Buffer
+			rig.step.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			rig.step.stopBeforePublish = func() bool { return true }
+			rig.pass(nil)
+			rig.step.stopBeforePublish = nil
+			if n := rig.outboxRows(""); n != 1 {
+				t.Fatalf("the read that stopped before its publish stored %d answers, want 1", n)
+			}
+			rig.exec(`update ci_repair_outbox set answer = convert_to($1, 'UTF8')`, row.answer)
+			logged := func() int { return strings.Count(logs.String(), "a stored answer does not decode") }
+			rig.pass(nil)
+			if logged() != 1 || rig.storedAnswers() != 0 || rig.outboxRows(`state = 'set_aside'`) != 1 {
+				t.Fatalf("the pass after the answer was overwritten logged it %d times, published %d answers and set aside %d,"+
+					" want one ERROR line, none published and the answer set aside", logged(), rig.storedAnswers(),
+					rig.outboxRows(`state = 'set_aside'`))
+			}
+			if n := rig.count(`select count(*) from ci_receipt_repairs c join ci_repair_outbox o on c.claim_gen = o.claim_gen
+				where c.claim_until <= o.stored_at + interval '30 minutes' and c.answer_stored_at is null and c.claim_through > 0`); n != 1 {
+				t.Errorf("%d claims of the set-aside answer end within 30 minutes of its store and name no stored answer, want 1", n)
+			}
+			rig.pass(nil)
+			if logged() != 1 {
+				t.Fatalf("the next pass selected the undecodable answer again: %d ERROR lines in all, want 1", logged())
+			}
+			rig.ageClaims(CIRepairClaimLease + time.Minute)
+			rig.pass(nil)
+			if reads, stored := rig.reads("70000"), rig.storedAnswers(); reads != 2 || stored != 1 {
+				t.Errorf("once the claim's lease ended run 70000 was read %d times in all and the broker holds %d answers, want the"+
+					" second read and its answer", reads, stored)
+			}
+			if n := rig.rereads("lease"); n != 1 {
+				t.Errorf("the repair counted %d rereads of a lapsed lease, want 1", n)
+			}
+		})
 	}
 }
 
@@ -422,10 +432,13 @@ func TestAStoredAnswerLeaseCountsFromItsFirstStore(t *testing.T) {
 	}
 }
 
-// A 404 whose process stopped before its publish costs no second read: its store holds the claim,
-// and the next pass publishes the stored answer, ends reads of receipt-1's version (ci_receipt_ends,
-// not_found) and releases the claim. The control: a store that holds the claim only for a covering
-// answer lets the claim lapse after the plain lease, and the next pass reads run 70000 again.
+// A 404 whose process stopped before its publish costs no second read: its store holds the claim for
+// a day, also while the broker refuses the stored answer's publish, and once the broker takes it a
+// pass publishes the stored answer, ends reads of receipt-1's version (ci_receipt_ends, not_found)
+// and releases the claim. The pass after the plain lease (CIRepairClaimLease) finds the broker
+// refusing every publish, so its replay leaves the 404 stored and its loss scan meets receipt-1
+// still owed. The control: a store that holds the claim only for a covering answer lets the claim
+// lapse after the plain lease, and that pass reads run 70000 again.
 func TestANotFoundAnswerWhoseProcessStoppedBeforeItsPublishIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	rig := newKeyRig(t, 1)
@@ -434,9 +447,21 @@ func TestANotFoundAnswerWhoseProcessStoppedBeforeItsPublishIsNotReadAgain(t *tes
 	rig.pass(nil)
 	rig.step.stopBeforePublish = nil
 	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	refused := 0
+	rig.step.publishRefused = func(string) error {
+		refused++
+		return errors.New("the broker refuses the publish")
+	}
+	rig.pass(nil)
+	rig.step.publishRefused = nil
+	if reads := rig.reads("70000"); reads != 1 || refused == 0 {
+		t.Fatalf("with the plain lease past and the stored 404's publish refused %d times, run 70000 was read %d times in all,"+
+			" want 1 read and the publish refused", refused, reads)
+	}
+	rig.exec(`update ci_repair_outbox set retry_at = clock_timestamp()`)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 1 {
-		t.Fatalf("with the plain lease past, the next pass left run 70000 read %d times in all, want 1", reads)
+		t.Fatalf("once the broker took the stored 404, run 70000 was read %d times in all, want 1", reads)
 	}
 	if n := rig.count(`select count(*) from ci_receipt_ends where object_id = 70000 and ended_reason = 'not_found'
 		and ended_through > 0`); n != 1 || rig.storedAnswers() != 1 {
@@ -509,6 +534,73 @@ func TestAReplayedAnswerTheHubStoresWithoutItsBodyEndsReads(t *testing.T) {
 	}
 	if c := rig.claim(70000, ""); c.through != 0 {
 		t.Errorf("after the replay the claim is %+v, want it released", c)
+	}
+}
+
+// A replayed answer settles by the copy the broker kept, which the replay's own publish need not
+// match where the two publishes meet different payload limits: the broker answers the replay as a
+// duplicate of the message id it holds. Run 70000's answer is past an 8 KiB client's payload, and the
+// pass that reads it stops right after the broker store (stopAfterStore).
+//   - The 8 KiB client stored it without its body; the replay's client sends the body. The replay
+//     ends reads of receipt-1's version (too_large) and releases the claim.
+//   - A client without that limit stored it with its body; the replay's 8 KiB client sends none. The
+//     replay records no end and keeps the claim, and the intake's apply of the stored answer covers
+//     receipt-1.
+//
+// The control: a replay that settles by its own publish keeps the first claim for a day with no end,
+// and records a false too_large end for the second.
+func TestAReplayedAnswerSettlesByTheCopyTheBrokerKept(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		firstCapped bool
+	}{
+		{"stored without its body, replayed with it", true},
+		{"stored with its body, replayed without it", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeyRig(t, 1)
+			rig.github.padded = map[string]int{"70000": 20_000}
+			client := bustest.Client(t, rig.client.Connection().ConnectedUrl(),
+				bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")), bus.WithMaxPayloadCap(8<<10))...)
+			publisher := *rig.step.Publisher
+			publisher.Bus = client
+			capped := NewRepairStep(rig.pool, &publisher, nil)
+			capped.Rereads = rig.step.Rereads
+			first, replay := rig.step, capped
+			if row.firstCapped {
+				first, replay = capped, rig.step
+			}
+			first.stopAfterStore = func() bool { return true }
+			rig.pass(first)
+			first.stopAfterStore = nil
+			if n, stored := rig.outboxRows(""), rig.storedAnswers(); n != 1 || stored != 1 {
+				t.Fatalf("the read that stopped after the broker store left %d stored answers and %d in the broker, want 1 of each",
+					n, stored)
+			}
+			rig.pass(replay)
+			ends := rig.count(`select count(*) from ci_receipt_ends where object_id = 70000 and ended_reason = 'too_large'
+				and ended_through > 0`)
+			c := rig.claim(70000, "")
+			if row.firstCapped && (ends != 1 || c.through != 0) {
+				t.Errorf("the replay of the answer the broker holds without its body left %d too_large ends and the claim %+v,"+
+					" want 1 end and the claim released", ends, c)
+			}
+			if !row.firstCapped && (ends != 0 || c.through == 0) {
+				t.Errorf("the replay of the answer the broker holds with its body left %d too_large ends and the claim %+v,"+
+					" want no end and the claim kept", ends, c)
+			}
+			if n, reads := rig.outboxRows(""), rig.reads("70000"); n != 0 || reads != 1 {
+				t.Errorf("after the replay %d answers stay stored and run 70000 was read %d times, want none and 1", n, reads)
+			}
+			if !row.firstCapped {
+				rig.intake()
+				if n := rig.uncovered("receipt-1"); n != 0 {
+					t.Errorf("after the stored answer with its body applied receipt-1 is uncovered %d times, want 0", n)
+				}
+			}
+		})
 	}
 }
 

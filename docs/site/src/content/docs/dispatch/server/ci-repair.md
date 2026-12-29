@@ -60,7 +60,7 @@ A pass publishes at most 1000 stored answers, those whose publish failed the few
 Where a publish fails, the stored answers of its subject wait 5 minutes, twice as long after each further failure and at most an hour, and the pass goes on with other subjects until 3 subjects fail in a row.
 No pass publishes an answer stored 71 hours or more before, past what the stream's 72-hour duplicate window remembers, or stored before the notification stream was replaced: it deletes the answer, and the claim's lease ends 30 minutes after the store at the latest, so the key is read again.
 An answer stored for a copy stream incarnation that was since replaced is deleted, and its claim released.
-An answer that does not decode is set aside, logged at ERROR, and its claim's lease ends the same way.
+An answer that does not decode to the message its row names is set aside, logged at ERROR, and its claim's lease ends the same way.
 The pass runs under the reconcile lease, so its NATS calls do not wait for a lost connection: it ends at the first call that lost it, and the stored answers wait for the next pass.
 A claim hides no receipt: while it lives, the key's receipts stay owed and in the loss scan, and only a second read of the key waits.
 A read the pass's request budget refuses before it is sent releases its claim and counts as no read.
@@ -144,7 +144,7 @@ The down file then ends the lease of each stored answer's claim 30 minutes after
 
 - `dispatch ci loss recovery: a stored answer is dropped` (WARN): an answer stored too long ago, before the notification stream was replaced, or for a copy stream incarnation that was since replaced (`reason`).
 
-- `dispatch ci loss recovery: a stored answer does not decode and is set aside` (ERROR).
+- `dispatch ci loss recovery: a stored answer does not decode to its row's message and is set aside` (ERROR).
 
 - `dispatch ci loss recovery: a process of the release before serves; the pass waits for it to drain`: the repair pass does nothing until every live Dispatch process repairs receipts by key.
 
