@@ -880,3 +880,22 @@ func (s *Service) socketPause(ctx context.Context, room string, point SocketPaus
 	s.log().Info("dispatch: test hook let a document socket's token step go on", "room", room, "point", string(point),
 		"socket_ended", ctx.Err() != nil)
 }
+
+// HoldFoldsForTest takes every slot in which a load folds a document, so each load waits for one inside its own read
+// transaction. The function it returns gives them back.
+func (p *PgVersioned) HoldFoldsForTest() (release func()) {
+	for range cap(p.foldSlots) {
+		p.foldSlots <- struct{}{}
+	}
+	return sync.OnceFunc(func() {
+		for range cap(p.foldSlots) {
+			<-p.foldSlots
+		}
+	})
+}
+
+// SetWriterWaitForTest sets how long a write waits for its document's previous writer (awaitEarlierWork), and how much of
+// that the session's own idle bound covers.
+func (s *Service) SetWriterWaitForTest(wait, grace time.Duration) {
+	s.writerWait, s.writerGrace = wait, grace
+}
