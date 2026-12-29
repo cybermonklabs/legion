@@ -160,6 +160,26 @@ test("a picture whose read failed is read again when the person asks", async () 
   }
 });
 
+test("a picture whose bytes arrive but do not decode says so in words", async () => {
+  const read = servePieces();
+  Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+    configurable: true,
+    get: () => 0,
+  });
+  try {
+    render(<Harness messages={thread([userImages([shownPng])])} />);
+    const message = screen.getByTestId("agent-message-user");
+    expect(await within(message).findByText("Could not load the image.")).toBeTruthy();
+    expect(within(message).queryByRole("img")).toBeNull();
+  } finally {
+    Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+      configurable: true,
+      get: () => 1,
+    });
+    read.mockRestore();
+  }
+});
+
 test("a picture of a type the view does not draw, or past the shown size, is named by type and size and not read", async () => {
   const read = servePieces();
   try {
