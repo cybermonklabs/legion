@@ -258,8 +258,8 @@ func costTreePathEvent(commit, directory string) string {
 var costRateReadingEvent = []string{"GET /app", "GET /app/installations"}
 
 type costReadEvent struct {
-	issue, body string
-	calls       int
+	issue, body, logged string
+	calls               int
 }
 
 type costBuildEvent struct {
@@ -281,6 +281,7 @@ func (b *costBuildEvent) run(t *testing.T) {
 	b.restart(t)
 	b.steps.during(costStepImportEvent, func() { b.server.sync(t, costProjectEvent, costCommitBeforeEvent) })
 	b.steps.during(costStepSettleEvent, func() { b.deliver(t) })
+	b.loadDocuments(t)
 	b.read(t, costStepProvedEvent, b.proved, "")
 	b.read(t, costStepNoneEvent, b.none, "")
 	b.read(t, costStepProvedAtEvent, b.proved, costReadAtEvent.commit())
@@ -458,15 +459,23 @@ func (b *costBuildEvent) requireStored(t *testing.T, issue string, head costHead
 	})
 }
 
+func (b *costBuildEvent) loadDocuments(t *testing.T) {
+	t.Helper()
+	for _, issue := range append([]string{b.proved, b.none, b.fallback, b.setting}, b.unmarked...) {
+		b.server.process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/verification.md/text", "", http.StatusOK)
+	}
+}
+
 func (b *costBuildEvent) read(t *testing.T, step, issue, at string) {
 	t.Helper()
 	userAgent := fmt.Sprintf("results-rules-cost/%d", len(b.reads))
-	header := asUser(dispatchTestLogin)
+	header := asUser(fmt.Sprintf("caller-not-seen-before-%d", len(b.reads)))
 	header.Set("User-Agent", userAgent)
 	target := "/api/v1/issues/" + issue + "/results"
 	if at != "" {
 		target += "?at=" + at
 	}
+	before := len(b.server.process.Output.String())
 	var answer httpAnswer
 	b.steps.during(step, func() {
 		answer = b.server.process.send(t, http.MethodGet, target, "", header)
@@ -479,7 +488,8 @@ func (b *costBuildEvent) read(t *testing.T, step, issue, at string) {
 	if err != nil {
 		t.Fatalf("the request line of %s holds db_calls %q: %v", step, line["db_calls"], err)
 	}
-	b.reads[step] = costReadEvent{issue: issue, body: string(answer.body), calls: calls}
+	logged := b.server.process.Output.String()[before:]
+	b.reads[step] = costReadEvent{issue: issue, body: string(answer.body), logged: logged, calls: calls}
 }
 
 func (b *costBuildEvent) requireRan(t *testing.T) {
@@ -490,16 +500,18 @@ func (b *costBuildEvent) requireRan(t *testing.T) {
 }
 
 // costStatementsEvent is the most database operations each marked read may make in event serving: as
-// many for three checks as for one.
+// many for three checks as for one. Each head whose CI record the read reads costs two of them for
+// the repeatable-read, read-only transaction cievents.Read opens, so the facts and the receipt debts
+// come from one snapshot: its begin and its commit.
 var costStatementsEvent = map[string]int{
-	costStepProvedEvent:       48,
-	costStepProvedAtEvent:     47,
-	costStepNoneEvent:         10,
-	costStepNoneAtEvent:       8,
-	costStepSettingEvent:      29,
-	costStepFallbackEvent:     23,
-	costStepUnmarkedOneEvent:  24,
-	costStepUnmarkedManyEvent: 24,
+	costStepProvedEvent:       56,
+	costStepProvedAtEvent:     56,
+	costStepNoneEvent:         11,
+	costStepNoneAtEvent:       9,
+	costStepSettingEvent:      34,
+	costStepFallbackEvent:     26,
+	costStepUnmarkedOneEvent:  27,
+	costStepUnmarkedManyEvent: 27,
 }
 
 // In event serving the results read and the check states settler read CI evidence from Dispatch's CI
@@ -516,8 +528,9 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 	t.Run("no marked read makes more database operations than its limit", func(t *testing.T) {
 		head.requireRan(t)
 		for step, most := range costStatementsEvent {
-			if calls := head.reads[step].calls; calls > most {
-				t.Errorf("%s: db_calls are %d, want at most %d", step, calls, most)
+			if read := head.reads[step]; read.calls > most {
+				t.Errorf("%s: db_calls are %d, want at most %d\nthe server logged during the read:\n%s\nthe loopback GitHub answered: %v",
+					step, read.calls, most, read.logged, head.steps.of(step))
 			}
 		}
 	})

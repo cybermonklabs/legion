@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { connect } from "nats";
+import { connect } from "@nats-io/transport-node";
 import { agentStreamControlSubject } from "../../../packages/contracts/src/agent-stream";
 import type { Envelope } from "../../../packages/contracts/src/envelope";
 import { expect, PERSON, type Rig, sleep, until } from "./session-settings-common";
@@ -210,7 +210,7 @@ export class Services {
       timeout: 10_000,
     });
     try {
-      nc.publish(subject, new TextEncoder().encode(JSON.stringify(message)));
+      nc.publish(subject, JSON.stringify(message));
       await nc.flush();
     } finally {
       await nc.close();

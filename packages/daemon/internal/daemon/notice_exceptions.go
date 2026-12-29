@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/subjectforms"
@@ -42,16 +43,6 @@ var noticeReholdDelays = [...]time.Duration{30 * time.Second, pluginHeartbeat, m
 
 var errNoticeException = errors.New("malformed role-lane exception")
 
-type roleLaneException struct {
-	OriginalTopic    string `json:"original_topic"`
-	EventID          string `json:"event_id"`
-	Reason           string `json:"reason"`
-	RecipientSession string `json:"recipient_session"`
-	PayloadSummary   string `json:"payload_summary"`
-	Payload          string `json:"payload"`
-	DedupeKey        string `json:"dedupe_key"`
-}
-
 func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats.Subscription, error) {
 	sub, err := conn.Subscribe(noticeExceptionSubjects, func(msg *nats.Msg) { rehold(msg.Data) })
 	if err != nil {
@@ -75,7 +66,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 	if envelope.Source != "envoy" || strings.TrimSpace(envelope.EventID) == "" {
 		return fmt.Errorf("%w: envelope %q from source %q", errNoticeException, envelope.EventID, envelope.Source)
 	}
-	var exception roleLaneException
+	var exception listenerwire.RoleLaneException
 	if err := json.Unmarshal([]byte(envelope.Payload), &exception); err != nil {
 		return fmt.Errorf("%w: decode exception %s: %w", errNoticeException, envelope.EventID, err)
 	}
@@ -104,8 +95,11 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 }
 
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
-	tree treeSnapshot, architect claim.Token, sentKey string, published error,
+	tree treeSnapshot, architect claim.Token, sentKey string, taken notify.Published, published error,
 ) error {
+	if outcome, over := unreadEnd(taken, published); over {
+		return r.noticeUnread(ctx, row, payload, tree, architect, outcome)
+	}
 	notice, key := payload.Published(row.ID)
 	if first := row.FirstPublish; first != nil {
 		var sent record.Notice
@@ -145,7 +139,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
 			"not delivered: the listener's NATS grant denied the forward to its architect")
 	case errors.Is(published, notify.ErrHolderUnresponsive):
-		return wait.Errorf("the notice for %s waits for its architect %s, whose session the listener reports %s: %w",
+		return wait.Errorf("the notice for %s waits for its architect %s, whose session is %s: %w",
 			row.Issue, architect, notify.StateUnresponsive, published)
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
@@ -179,6 +173,18 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
+}
+
+func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token, outcome string) error {
+	r.log.Info("outbox notice finished with no session told: the decisions it names stay owed",
+		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "outcome", outcome)
+	if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
+		return r.writeSettlement(ctx, tree.root.Key, row.ID, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID)
+			return err
+		})
+	}
+	return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, outcome)
 }
 
 func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, architect claim.Token) error {
@@ -225,7 +231,7 @@ func noReaderNoticeRow(row int64, notice record.Notice) (int64, bool) {
 	return cmp.Or(notice.ResendOf, row), true
 }
 
-const refusedNoReaderOutcome = "not delivered: the listener refused the message itself: "
+const refusedNoReaderOutcome = "not delivered: the message itself is refused: "
 
 func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(context.Context, pgx.Tx) error, error) {
 	recipient := store.NoReaderArchitect
@@ -368,14 +374,15 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			return r.noReaderRecordEnded(ctx, issue, source, notice, store.NoReaderArchitect, mark, "not delivered: its architect stopped with its finished tree")
 		}
 	}
-	if notice.Resends >= len(noticeReholdDelays) {
+	switch {
+	case notice.Resends < 0:
+		r.log.Warn("outbox notice not re-held: it names a negative count of copies sent",
+			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
+		return r.endNotice(ctx, reported, fmt.Sprintf("not delivered: the listener could not forward it (%s), and it names a negative count of copies sent", reason))
+	case notice.Resends >= len(noticeReholdDelays):
 		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
 			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
-			return r.spentKept(ctx, issue, reported.claims, key)
-		}
-		return r.noReaderRecordEnded(ctx, issue, source, notice, store.NoReaderArchitect, mark,
-			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))
+		return r.endNotice(ctx, reported, fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))
 	}
 	due := r.now().Add(noticeReholdDelays[notice.Resends])
 	if copyDueAtOnce(held.Claim, notice.Resends, recipient) {
@@ -469,6 +476,18 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	return nil
 }
 
+func (r *outbox) endNotice(ctx context.Context, reported reportedNotice, outcome string) error {
+	source, _, _, ok := record.ParseOutboxKey(reported.key)
+	if !ok {
+		return fmt.Errorf("end the notice for %s: the key %q of the attempt that ended names no outbox row", reported.issue, reported.key)
+	}
+	key, notice := record.OutboxKey(source), reported.notice
+	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+		return r.spentKept(ctx, reported.issue, reported.claims, key)
+	}
+	return r.noReaderRecordEnded(ctx, reported.issue, source, notice, store.NoReaderArchitect, reholdMark(key, notice.Resends), outcome)
+}
+
 func (r *outbox) issueTree(ctx context.Context, issue string) (root string, lingers bool, err error) {
 	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
@@ -507,7 +526,7 @@ type reportedNotice struct {
 	claims    int64
 }
 
-func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
+func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.RoleLaneException) (reportedNotice, bool, error) {
 	row, createdAt, _, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
 		return reportedNotice{}, false, nil

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -142,10 +141,8 @@ func readsPoolBudget(t *testing.T, binary string) bool {
 
 var budgetReaders sync.Map
 
-func connectionRefusalCause(refused, databaseURL string, budget int) string {
+func connectionRefusalCause(ctx context.Context, refused, databaseURL string, budget int) string {
 	reason := "Postgres refused it a connection for too many clients (SQLSTATE " + pgerrcode.TooManyConnections + "):\n" + refused + "\n"
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	var allowed, open int
 	config, err := store.ConnConfig(databaseURL)
 	var conn *pgx.Conn

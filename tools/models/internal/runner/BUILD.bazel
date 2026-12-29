@@ -112,9 +112,14 @@ go_test(
         ] + MODEL_RUN_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
-    data = glob(["testdata/**"]) + ["//tests/models:manifest.json"],  # keep
+    data = glob(["testdata/**"]) + [
+        "replacements_test.go",
+        "//bazel/go:test2json",
+        "//tests/models:manifest.json",
+    ],  # keep
     deadline = 120,  # keep
     embed = [":runner"],
+    env = {"TEST2JSON_RLOCATION": "$(rlocationpath //bazel/go:test2json)"},  # keep
     shared_inner = True,  # keep
     tools = ["go"],  # keep
     deps = [
@@ -195,6 +200,8 @@ go_test_part(
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/store:all_files",
         "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/marks:all_files",
+        "//packages/envoy/marks/markstore:all_files",
         "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
         "//packages/envoy/modelreplay/roleepoch:tree",

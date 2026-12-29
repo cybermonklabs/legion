@@ -85,7 +85,7 @@ download "fetch main's history" fetch history --filter=tree:0 "$remote" refs/hea
   { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest build a two-build test may run beside this tree" >&2; exit 1; }
 "$git" -C "$work/repo" archive --format=tar "$commit" >"$out/source.tar"
 
-filters=(--filter '!./packages/pi-envoy' --filter '!./packages/pi-legion')
+filters=(--filter '!./packages/pi-envoy' --filter '!./plugins/pi-dispatch' --filter '!./packages/pi-legion')
 if [[ $include_pi_shared != True ]]; then filters+=(--filter '!./packages/pi-shared'); fi
 filters+=(--filter '!./packages/claude-envoy' --filter '!./docs/site')
 download "install the locked Bun packages" install

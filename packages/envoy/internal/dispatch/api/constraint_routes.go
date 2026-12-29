@@ -10,11 +10,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -125,11 +125,11 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	input.Standard = pmdoc.LineFeeds(input.Standard)
-	input.Measurement = pmdoc.LineFeeds(input.Measurement)
-	input.Reference = pmdoc.LineFeeds(input.Reference)
-	input.Value = pmdoc.LineFeeds(input.Value)
-	input.TakenWhere = pmdoc.LineFeeds(input.TakenWhere)
+	input.Standard = lineending.ToLF(input.Standard)
+	input.Measurement = lineending.ToLF(input.Measurement)
+	input.Reference = lineending.ToLF(input.Reference)
+	input.Value = lineending.ToLF(input.Value)
+	input.TakenWhere = lineending.ToLF(input.TakenWhere)
 	if refusal := input.constraintShape(); refusal != "" {
 		writeError(w, r, apicode.ConstraintInput, refusal)
 		return
