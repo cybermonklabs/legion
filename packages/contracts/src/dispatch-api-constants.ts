@@ -485,17 +485,19 @@ export const REFERENCE_TARGETS_MAX = 256;
  * answers its `200` from what its steps stored, each issue as its step's write answered it, and a
  * repeat that takes the key of a call that stopped runs only the steps the point does not hold. A
  * 4xx that stops it part way is stored and never resumed: read `changed`, then send the change
- * under a new key. Where a first answer was a comment or an issue message, eight routes answer its
- * repeat with that post read afresh, under the first answer's status: a comment's edit, resolve,
- * reopen, accept and reject, an issue message's edit, and a session's reply to a comment or a
- * message. Any other stored success is not replayed once it holds a comment or an issue message
- * that is deleted (an object whose own id is the post, such as a related-item hit with its snippet)
- * or a document version a delete renamed: such a repeat is the first answer's status with
- * `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of the five routes above answers a repeat of an
- * answer a delete so ended from what it made, that replay keeps none of the first answer's other
- * members, such as its `advice`. A post named only in a text, a citation, holds no part of it and
- * ends nothing, and a stored refusal is replayed as it was. A write without the header is run as it
- * always was, with no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
+ * under a new key. A repeat of a `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx
+ * reverses the rows that still stand, and is never `409 IDEMPOTENCY_KEY_COMMITTED`. Where a first
+ * answer was a comment or an issue message, eight routes answer its repeat with that post read
+ * afresh, under the first answer's status: a comment's edit, resolve, reopen, accept and reject, an
+ * issue message's edit, and a session's reply to a comment or a message. Any other stored success
+ * is not replayed once it holds a comment or an issue message that is deleted (an object whose own
+ * id is the post, such as a related-item hit with its snippet) or a document version a delete
+ * renamed: such a repeat is the first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where
+ * one of the five routes above answers a repeat of an answer a delete so ended from what it made,
+ * that replay keeps none of the first answer's other members, such as its `advice`. A post named
+ * only in a text, a citation, holds no part of it and ends nothing, and a stored refusal is
+ * replayed as it was. A write without the header is run as it always was, with no replay (the IETF
+ * `Idempotency-Key` draft; Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
@@ -503,8 +505,8 @@ export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
  *  the first request under the key rather than ran again. */
 export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
 
-/** The code of the `409` (with `Retry-After: 1`) for a key whose first request is still running;
- *  nothing was run, and the client asks again under the same key. */
+/** The code of the `409` (with `Retry-After: 1`) for a key that another attempt holds: the outcome
+ *  of the request is not known yet, and the client asks again under the same key. */
 export const IDEMPOTENCY_KEY_IN_FLIGHT = "KEY_IN_FLIGHT";
 
 /** The code of the `409` for a key whose write landed before its answer was lost: Dispatch will

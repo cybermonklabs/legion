@@ -3,108 +3,89 @@
 package daemon
 
 import (
-	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-completion.sh", "First-message completion proof", nil)
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
-	issue := firstMessageIssue(t, r, "Completion proof", false)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
-	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
-	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue, title: "Completion proof", number: 123,
-		home: r.home, profile: r.profile, dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
-	completion.initWorkspace(t.TempDir())
-	completion.serveGitHub()
-	r.githubAPI = completion.github.url
+	issue := firstMessageIssue(t, r, "Completion proof", true)
+	client := firstMessageTaskClient(t, r, r.scratch.base)
+	seedFirstMessageTasks(t, r, client, issue, firstMessageLiveRepository, false)
+	serveFirstMessageGitHub(t, r, issue, firstMessageLiveRepository)
+	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
+	message := "UNASSIGNED-COMPLETION-" + issue
 	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
 	pointFirstMessageModel(t, r, model.url)
-	ownerCall := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
-		"report": completion.report("implement")}, true)
-	defer ownerCall.release()
-	message := "UNASSIGNED-COMPLETION-" + issue
-	testerCall := model.arm(message, map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass",
-		"report": completion.report("test")}, true)
-	defer testerCall.release()
-	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
-	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Prove the first message."})
-	seedFirstMessagePlan(t, r, issue, implementer)
-	if err := r.st.PutDelivery(context.Background(), implementer, supervise.Delivery{ID: "first-message-owner", Task: "Prove the first message.", PlanTask: "p",
-		Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: liveRepo,
-			Number: completion.number, Branch: "legion/" + issue, HeadSHA: completion.head, Base: "main", Failing: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	assertFirstMessageClaimVisible(t, r, implementer)
-	assertNoFirstMessageClaim(t, r, tester)
+	testerCall := model.arm(message, map[string]any{
+		"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass",
+	}, true)
+	t.Cleanup(testerCall.release)
 	r.boot()
-	ownerCall.awaitReached(t, 3*time.Minute)
-	owner, found := r.heldClaim(implementer)
-	if !found || owner.Session == "" {
-		t.Fatal("the implementer has no session")
-	}
+	r.awaitReady(implementer)
+	current, report := firstMessageImplementationReport(t, r, client, issue, firstMessageLiveRepository.head)
+
+	wake := firstMessageLastWake(r, tester, true)
 	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), message, nil, "completion-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
-	firstMessageAwaitInput(t, r, tester, message)
-	testerCall.awaitReached(t, 3*time.Minute)
-	future, found := r.heldClaim(tester)
-	if !found || future.Session == "" {
-		t.Fatal("the tester has no session")
+	firstMessageAwaitWakeAck(t, r, tester, true, wake)
+	assertNoFirstMessageClaim(t, r, tester)
+
+	wrong := report
+	wrong.Session = "ses_future_tester"
+	if answer, err := client.SubmitRunReport(t.Context(), issue, current.ID, wrong); err == nil {
+		t.Fatalf("the wrong session reported the implementer's attempt: %+v", answer)
+	} else {
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden || refusal.Code != "RUN_REPORT_FORBIDDEN" {
+			t.Fatalf("the wrong session's report returned %v, want Dispatch's exact-session refusal", err)
+		}
 	}
-	beforeFacts := firstMessageCompletionFacts(t, r, issue)
-	if beforeFacts != 0 {
-		t.Fatalf("the fixture already has %d completion facts, want none", beforeFacts)
+	snapshot, err := client.WorkflowSnapshot(t.Context(), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreported, found := taskAttemptOf(snapshot, current.ID)
+	if !found || unreported.Report != nil || !unreported.Current {
+		t.Fatalf("the refused attempt changed the implementer's current result: %+v", unreported)
+	}
+	assertNoFirstMessageClaim(t, r, tester)
+
+	receipt := firstMessageMakeChecksReady(t, r, client, issue, firstMessageLiveRepository.head)
+	if receipt.Run != current.ID || receipt.Session != report.Session {
+		t.Fatalf("the legitimate completion wrote %+v instead of the original attempt and session", receipt)
+	}
+	_, testingLaunch := firstMessageTaskAttempt(t, r, client, issue, claim.RoleTester)
+	firstMessageAwaitKeptTaskInput(t, r, tester, message)
+	if held := r.claim(tester); held.Session != testingLaunch.Session || held.Session == report.Session {
+		t.Fatalf("the tester received the message under the wrong session: %+v", held)
+	}
+	testerCall.awaitReached(t, 3*time.Minute)
+	testerCall.input["report"] = report.Body
+	testerCall.input["task_report"] = handoffReportIdentity{
+		Run: current.ID, Launch: int(report.Launch), BindingID: report.BindingID, Phase: "step",
 	}
 	testerCall.release()
 	answer := testerCall.awaitResult(t, 3*time.Minute)
-	if !answer.isError || !strings.Contains(answer.text, "names no completionPhase for this claim") {
-		t.Fatalf("future tester's completion = error %t, %s; want its legion tool's refusal of a record that names no completionPhase for its claim",
-			answer.isError, answer.text)
+	if !answer.isError || !strings.Contains(answer.text, "requires the launch's exact worker session") {
+		t.Fatalf("the real tester's tool answer did not report Dispatch's exact-session refusal: %s", answer.text)
 	}
-	if got := r.issue(issue).Phase; got != phase.Implementing {
-		t.Fatalf("future tester advanced %s to %s", issue, got)
+	snapshot, err = client.WorkflowSnapshot(t.Context(), issue)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := firstMessageCompletionFacts(t, r, issue); got != beforeFacts {
-		t.Fatalf("future tester changed completion facts from %d to %d; want no fact", beforeFacts, got)
+	after, found := taskAttemptOf(snapshot, current.ID)
+	if !found || after.Report == nil || after.Report.ID != receipt.ID || after.Report.Session != report.Session {
+		t.Fatalf("the real tester changed the implementer's receipt %s: %+v", receipt.ID, after.Report)
 	}
-	ownerCall.release()
-	answer = ownerCall.awaitResult(t, 3*time.Minute)
-	if answer.isError {
-		t.Fatalf("the implementer's completion was refused: %s", answer.text)
-	}
-	r.await("the real implementer completion to open testing", 3*time.Minute, func() bool { return r.issue(issue).Phase == phase.Testing })
-	if got := firstMessageCompletionFacts(t, r, issue); got != beforeFacts+1 {
-		t.Fatalf("the implementer's accepted completion left %d facts, want %d", got, beforeFacts+1)
-	}
-}
-
-func firstMessageCompletionFacts(t *testing.T, r *rig, issue string) int {
-	t.Helper()
-	var count int
-	if err := r.st.Pool().QueryRow(testwait.Context(t),
-		"select count(*) from processed_events where source = 'api' and event_id like $1", "handoff:"+issue+":%").Scan(&count); err != nil {
-		t.Fatalf("read completion facts for %s: %v", issue, err)
-	}
-	return count
 }

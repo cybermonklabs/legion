@@ -1,6 +1,8 @@
 ---
 name: plain-words
 description: "Use when sending or publishing an ask, spec, comment, message, pull-request body, commit message, report or status update, or other text a person reads; also when answering a person's question or handing a draft to a reviewer."
+metadata:
+  plugins: pi-envoy pi-dispatch claude-code-dispatch codex-dispatch
 ---
 
 # Write so a reader understands it on the first read
