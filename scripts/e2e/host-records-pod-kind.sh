@@ -4,7 +4,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd -P)
 fail() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 1; }
 refuse() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 2; }
 note() { printf '%s\n' "$*"; }
-case ${1:-} in --help|-h) printf '%s\n' 'usage: host-records-pod-kind.sh [--host pi|claude] --case conformance|handled|upgrade|lost-record|follows|stop|rollback|receipt-time|all [--schedule name] [--base-image image@sha256:digest] --evidence-dir directory'; exit 0 ;; esac
+case ${1:-} in --help|-h) printf '%s\n' 'usage: host-records-pod-kind.sh [--host pi|claude] --case conformance|handled|lost-record|follows|rollback|receipt-time|all [--schedule name] [--base-image image@sha256:digest] --evidence-dir directory'; exit 0 ;; esac
 command -v bun >/dev/null 2>&1 || refuse 'required executable bun is not on PATH'
 selection=$(HOST_RECORDS_PLACEMENT=pod HOST_RECORDS_VALIDATE_ONLY=1 bun "$root/scripts/e2e/host-records-relay.ts" "$@")
 if [ "${HOST_RECORDS_VALIDATE_ONLY:-}" = 1 ]; then printf '%s\n' "$selection"; exit 0; fi
@@ -56,7 +56,6 @@ if [[ ,$selected_hosts, == *,pi,* ]]; then
   docker run --rm --entrypoint /opt/omp/bin/omp "$image" --version >"$evidence/images/omp-version.txt"
   omp_version=$(<"$root/.omp-pin")
   omp_version=${omp_version##*@}
-  omp_version=${omp_version%%-*}
   tr ' /@' '\n' <"$evidence/images/omp-version.txt" | grep -Fqx -e "$omp_version" -e "v$omp_version" || refuse 'the actual worker omp executable differs from .omp-pin'
   docker run --rm --entrypoint cat "$image" /opt/legion/pi-envoy/dist/build-commit >"$evidence/images/pi-envoy-dist-build-commit"
   [ "$(cat "$evidence/images/pi-envoy-dist-build-commit")" = "$head" ] || refuse 'the Pi plugin was built from another commit'
@@ -71,7 +70,6 @@ cleanup() {
     kind_k -n legion get pods -o json | jq '[.items[]|{name:.metadata.name,uid:.metadata.uid,status}]' >"$evidence/pods-at-exit.json" 2>"$evidence/pods-at-exit.error.txt" || status=1
   fi
   kind_sandbox_teardown 0 "$evidence" || status=1
-  if [ -s "$evidence/postgres-container.txt" ]; then docker logs "$pg" >"$evidence/postgres.log" 2>&1 || true; fi
   docker rm -f "$pg" >/dev/null 2>&1 || true
   rm -rf -- "$work"
   printf 'Evidence: %s\n' "$evidence"
@@ -98,12 +96,8 @@ docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g -p 
   -e POSTGRES_PASSWORD=host-records-private \
   ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
   postgres -c max_connections=400 >"$evidence/postgres-container.txt"
-for ((i=0;i<90;i++)); do if docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then break; fi; sleep 1; done
-if ! docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null; then
-  docker inspect --format 'postgres container: {{json .State}}' "$pg" >&2 || true
-  docker logs --tail 100 "$pg" >&2 || true
-  fail 'isolated PostgreSQL did not become ready'
-fi
+for ((i=0;i<90;i++)); do if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi; sleep 1; done
+docker exec "$pg" pg_isready -U postgres >/dev/null || fail 'isolated PostgreSQL did not become ready'
 docker network inspect kind >"$evidence/kind-network.json"
 docker inspect --format '{{json (index .NetworkSettings.Networks "kind")}}' "$pg" >"$evidence/postgres-endpoint.json"
 pg_ip=$(jq -er '.IPAddress | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the isolated PostgreSQL container has no kind-network address'
