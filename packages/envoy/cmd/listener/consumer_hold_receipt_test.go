@@ -109,7 +109,7 @@ func TestTheConsumerHoldSendsNoReceipt(t *testing.T) {
 		}
 		relays := &sessionRelays{cfg: rig.harness.config, logger: rig.harness.config.logger}
 		frame, _ := roleframe.Read(msg.Data)
-		if taken := relays.takeOverFrame(ctx, holder, msg, frame, nil); !taken.handled {
+		if taken := relays.takeOverFrame(ctx, holder, "stream-1", msg, frame, nil); !taken.handled {
 			t.Fatalf("the relay did not copy the frame of %s away though the role's claim names %s", role, next)
 		}
 		awaitAcked(t, rig.consumers, holder, rig.seq)

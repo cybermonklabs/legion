@@ -280,7 +280,7 @@ func TestTheRelaySaysItCopiedARoleMessageOnlyWhereItStoredTheCopy(t *testing.T) 
 			if err != nil {
 				t.Fatalf("read the message's role mark: %v", err)
 			}
-			taken := relays.takeOverFrame(ctx, reader, message, frame, nil)
+			taken := relays.takeOverFrame(ctx, reader, "stream-1", message, frame, nil)
 			if !taken.handled || taken.ended {
 				t.Fatalf("the relay handled the message %t and acknowledged it %t, want it handled and its acknowledgement refused", taken.handled, taken.ended)
 			}

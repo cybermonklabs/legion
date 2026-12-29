@@ -568,7 +568,7 @@ registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_i
 
 registry_inputs(name = "registry_inputs")
 
-registry_head_bazel = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_head_bazel")
+registry_head_bazel = use_repo_rule("//tools/moves/registry:head_bazel.bzl", "registry_head_bazel")
 
 registry_head_bazel(name = "registry_head_bazel")
 
@@ -690,4 +690,19 @@ pmdoc_comparison_proxy(
     name = "pmdoc_comparison_proxy",
     base_state = "@pmdoc_base_modules//:state",
     head_pins = pmdoc_module_pins,
+)
+
+go_module_cache_repository = use_repo_rule("//bazel/go:module_cache.bzl", "go_module_cache_repository")
+
+go_module_cache_repository(
+    name = "legion_release_modules",
+    module = "packages/daemon",
+    module_files = ["@@//:go_work"],
+    packages = [
+        "./cmd/legion",
+        "./cmd/legiond",
+    ],
+    platform_key = "legion",
+    platform_manifest = "//:.github/go-release-targets.json",
+    skeleton = "@@//packages/daemon/cmd/legion:release_import_skeleton",
 )

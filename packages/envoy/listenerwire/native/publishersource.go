@@ -4,17 +4,24 @@ import "strings"
 
 // PublisherSourceTableVersion goes up by one with each change of a row: the shared vectors name the
 // version they were written for.
-const PublisherSourceTableVersion = 1
+const PublisherSourceTableVersion = 6
 
+// ForgedSourceReason identifies a source refused on its first-published subject.
 const ForgedSourceReason = "forged_source"
 
 const senderClaimedSource = "agent"
 
 var publisherSourceLanes = map[string][]string{
-	"dispatch": {"notifications.dispatch.", "envoy.roles.v1.send.dispatch."},
-	"github":   {"notifications.github.", "notifications.ci."},
+	"dispatch":        {"notifications.dispatch.", "envoy.roles.v1.send.dispatch."},
+	"github":          {"notifications.github.", "notifications.ci."},
+	"dispatch-repair": {"notifications.github."},
+	"envoy":           {"notifications.envoy.brokerwake.", "notifications.envoy.notice.", "notifications.github."},
+	"slack":           {"notifications.slack."},
+	"whatsapp":        {"notifications.whatsapp."},
+	"ghostwispr":      {"notifications.ghostwispr."},
 }
 
+// PublisherSourceAllowed reports whether source may appear on originSubject.
 func PublisherSourceAllowed(source, originSubject string) bool {
 	if source == "" || source == senderClaimedSource {
 		return true
