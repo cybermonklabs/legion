@@ -126,6 +126,23 @@ test("rejects non-JSON data, invalid dates and verdict receipts missing their ha
   expect(() => parseEntry({ ...raw, data: { score: Number.NaN } })).toThrow(/JSON/);
 });
 
+test("manual cover cutoffs require valid provenance and a single scope", () => {
+  const cutoff = {
+    ...common,
+    type: "cover_cutoff",
+    kind: "deployments",
+    actor: "manual_cover",
+  };
+  expect(() => parseEntry({ ...cutoff, kind: "graph_items" })).toThrow(/kind/);
+  expect(() => parseEntry({ ...cutoff, actor: "proxy-writer" })).toThrow(/actor/);
+  expect(() => parseEntry({ ...cutoff, at: "2026-12-11T00:01:00+00:00" })).toThrow(/UTC/);
+  expect(() => parseEntry({ ...cutoff, project: "REC-1" })).toThrow(/project/);
+  expect(() => parseEntry({ ...cutoff, retained_projects: ["REC-1"] })).toThrow(/retained_projects/);
+  expect(() => parseEntry({ ...cutoff, project: "REC", retained_projects: ["OTHER"] })).toThrow(
+    /retained_projects/
+  );
+});
+
 test("a registered type validates its own fields without dropping the common identity", () => {
   registerEntryType("fixture_extension", (entry) => {
     if (entry.score !== 3) throw new Error("fixture_extension needs score 3");

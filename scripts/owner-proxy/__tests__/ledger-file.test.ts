@@ -54,6 +54,32 @@ function tempPath(): string {
   return join(mkdtempSync(join(tmpdir(), "owner-proxy-ledger-")), "record.md");
 }
 
+test("a reopened ledger keeps the manual cover's owner and project cutoffs", async () => {
+  const path = tempPath();
+  const ledger = openLedger(path);
+  const owner = newEntry({
+    type: "cover_cutoff",
+    kind: "approvals",
+    actor: "manual_cover",
+    session: "cover-session",
+    at: `${day}T23:59:01Z`,
+    retained_projects: ["REC"],
+  });
+  const project = newEntry({
+    type: "cover_cutoff",
+    kind: "questions",
+    actor: "manual_cover",
+    session: "cover-session",
+    at: `${next}T00:00:01Z`,
+    project: "REC",
+  });
+  await ledger.append(owner);
+  await ledger.append(project);
+  const reopened = openLedger(path);
+  expect(await reopened.readDays()).toEqual([owner, project]);
+  expect(await reopened.openEntries()).toEqual([]);
+});
+
 test("file keeps the arrived day after midnight and returns the latest open state per item revision", async () => {
   const path = tempPath();
   const ledger = openLedger(path);
