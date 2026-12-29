@@ -1422,6 +1422,7 @@ It runs each of the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifes
 No test builds a command inside its deadline, and a patched tree's tests never start an unpatched `calloutd`.
 The `./infra/gcp/` test binary is built with the tag `natslive`, whose tests render the hub with Helm.
 They need the pinned Helm: the script takes the program that `CLUSTERED_HUB_HELM` names, and else fetches it with this checkout's `scripts/fetch-ci-tool.sh`.
+Where that fetch fails, a mutant that names such a test is `UNKNOWN:`, and the package's other mutants still run.
 
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \

@@ -82,7 +82,9 @@ fails. A named test that passes, skips or does not run there is a hole; one with
 package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
 the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
 infra module; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
-ENVOY_TEST_BINARIES manifest.
+ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
+render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
+the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
 
   --skip-database-mutants   choose not to run the requests-* and nats-session-path-* mutants when
                             BROKER_TEST_DATABASE_URL names no database: each is reported
@@ -510,8 +512,8 @@ nats_build() {
 		tags=()
 		if [[ "$package" == ./infra/gcp/ ]]; then
 			tags=(-tags natslive)
-			if [[ -z "${CLUSTERED_HUB_HELM:-}" ]]; then
-				bash "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$NATS_DIR/helm" >>"$log" 2>&1 </dev/null || return 2
+			if [[ -z "${CLUSTERED_HUB_HELM:-}" ]] &&
+				bash "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$NATS_DIR/helm" >>"$log" 2>&1 </dev/null; then
 				export CLUSTERED_HUB_HELM="$NATS_DIR/helm"
 			fi
 		fi

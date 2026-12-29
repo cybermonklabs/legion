@@ -181,7 +181,7 @@ for level in 0 1; do
   done
 done
 
-echo "case: a render whose auth_users ends in anything but one level's name is refused there"
+echo "case: a render whose auth_users holds anything but its users' keys and one level's name is refused there"
 keys='"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ", "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"'
 users_line="    auth_users: [$keys, \"envoy-login-level-1\"]"
 while IFS= read -r changed; do
@@ -198,6 +198,8 @@ $keys, "envoy-login-level-01"
 $keys, "envoy-login-level-"
 $keys, "envoy-login-level-x"
 $keys, envoy-login-level-1
+$keys, "envoy-login-level-9223372036854775808"
+$keys, "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", "envoy-login-level-1"
 EOF
 
 echo "case: a render whose server_metadata line is not one level's alone is refused there"
@@ -217,14 +219,32 @@ server_metadata: {"envoy-login-level": "1", "region": "example"}
 server_metadata: {}
 server_metadata: {"envoy-login-level": "1"
 EOF
-for second in "$metadata" 'server_metadata: {"envoy-login-level": "0"}'; do
-  check "authorization-login-level-1.golden with $second after its server_metadata line is refused at line 22" \
-    "$(refused_at 22 "$metadata" "follows its authorization block")" \
-    "$(varied authorization-login-level-1.golden "$metadata" "$metadata" "$second" | reading)"
-  check "authorization-login-level-1.golden with $second before its server_metadata line is refused at line 22" \
-    "$(refused_at 22 "$second" "follows its authorization block")" \
-    "$(varied authorization-login-level-1.golden "$metadata" "$second" "$metadata" | reading)"
-done
+check "authorization-login-level-1.golden with its server_metadata line twice is refused at line 23" \
+  "$(refused_at 23 "$metadata" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$metadata" "$metadata" "$metadata" | reading)"
+
+echo "case: a render that does not name one level in both places is refused"
+other='server_metadata: {"envoy-login-level": "0"}'
+check "authorization-login-level-1.golden with $other in place of its own is refused at line 22" \
+  "$(refused_at 22 "$other" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$metadata" "$other" | reading)"
+check "authorization-login-level-1.golden with $other after its own is refused at line 23" \
+  "$(refused_at 23 "$other" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$metadata" "$metadata" "$other" | reading)"
+check "authorization-login-level-1.golden without its server_metadata line is refused" \
+  '{"error":{"why":"its auth_users names login level 1, and no server_metadata line does"}}' \
+  "$(varied authorization-login-level-1.golden "$metadata" | reading)"
+check "authorization-login-level-1.golden without its level in auth_users is refused at line 22" \
+  "$(refused_at 22 "$metadata" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$users_line" "    auth_users: [$keys]" | reading)"
+check "authorization-no-callout-before-timeout.golden with a server_metadata line is refused at line 15" \
+  "$(refused_at 15 "$metadata" "follows its authorization block")" \
+  "$(varied authorization-no-callout-before-timeout.golden '}' '}' "$metadata" | reading)"
+largest=9223372036854775807
+check "authorization-login-level-1.golden at level $largest, the largest that natslevel.ParseNumber takes, reads as at level 1" \
+  "$(reading <"${goldens[authorization-login-level-1.golden]}")" \
+  "$(sed "s/envoy-login-level-1\"/envoy-login-level-$largest\"/; s/\"envoy-login-level\": \"1\"/\"envoy-login-level\": \"$largest\"/" \
+    "${goldens[authorization-login-level-1.golden]}" | reading)"
 
 [ "$failed" = 0 ] || exit 1
 echo "PASS: the legacy-subjects gate reads each render it is given and refuses each other line"
