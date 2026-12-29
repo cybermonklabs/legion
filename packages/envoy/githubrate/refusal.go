@@ -55,17 +55,19 @@ var (
 type ruleBody struct {
 	read       bool
 	said       LimitKind
+	nonRate    string
 	topNonRate string
 }
 
 func (b *ruleBody) note(errorType, message string) {
-	said, _ := ruleMessage(message)
+	said, nonRate := ruleMessage(message)
 	if said == NoLimit && errorType == GraphQLRateLimitedType {
 		said = UnclassifiedLimit
 	}
 	if saidRank(said) > saidRank(b.said) {
 		b.said = said
 	}
+	b.nonRate = cmp.Or(b.nonRate, nonRate)
 }
 
 func saidRank(kind LimitKind) int {
@@ -121,7 +123,11 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 		return NoLimit
 	}
 	switch status {
-	case http.StatusTooManyRequests, http.StatusForbidden:
+	case http.StatusTooManyRequests:
+	case http.StatusForbidden:
+		if body.read && body.nonRate != "" && body.said == NoLimit {
+			return NoLimit
+		}
 	case http.StatusUnprocessableEntity:
 		if ruleHeaders(header) == NoLimit && (!body.read || body.said != PrimaryLimit && body.said != SecondaryLimit) {
 			return NoLimit
