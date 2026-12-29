@@ -43,6 +43,7 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		}
 		var leases bootLeases
 		leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
+		leases.jobs[jobCIVerify] = storetest.Leases(t, database.Pool)
 		s := &startupState{
 			database:            database,
 			natsClient:          client,
