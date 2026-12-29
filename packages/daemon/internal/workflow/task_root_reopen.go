@@ -110,7 +110,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		case record.DefectKindDefect:
 			ids = append(ids, defect.ID)
 		case record.DefectKindCheck:
-			if retainedClosedCheck(*issue, defect) {
+			if false && retainedClosedCheck(*issue, defect) {
 				ids = append(ids, defect.ID)
 			}
 		}
