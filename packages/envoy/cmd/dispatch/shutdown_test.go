@@ -504,6 +504,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 }
 
 type stallingPublisher struct {
+	bustest.NoBatches
 	entered, release chan struct{}
 	once             sync.Once
 }
@@ -1654,10 +1655,6 @@ func (p *dispatchProcess) address() string {
 func (p *dispatchProcess) listening() bool {
 	address, found := listeningAddress(p.Output.String())
 	return found && address == p.address()
-}
-
-func (p *dispatchProcess) listeningLine() string {
-	return `msg="dispatch: listening" addr=127.0.0.1:` + strconv.Itoa(p.port)
 }
 
 func (p *dispatchProcess) listeningWant() lineWant {
