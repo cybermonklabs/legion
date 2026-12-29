@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,14 +88,46 @@ const mainIssueSummaryHead = `
 	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 	       i.assignee, i.route, i.updated_at, i.last_seq,
 	       coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = i.key), 0),
+	       issue_unmet_blockers((select jsonb_object_agg(l.target_key, jsonb_build_object(
+	                 'status', t.status,
+	                 'close', (select e.payload #>> '{close,disposition}' from events e
+	                            where t.status = 'done' and e.issue_key = t.key and e.type = 'issue.closed'
+	                              and e.seq <= t.last_seq
+	                            order by e.seq desc limit 1),
+	                 'delegated', t.parent_key = i.key,
+	                 'integrations', (select count(*) from pull_request_heads h
+	                                    left join merge_window_repositories r on r.repo = lower(h.repo)
+	                                   where h.issue_key = t.key
+	                                     and not (h.attribution_complete and h.state = 'merged' and h.merge_commit_sha <> ''
+	                                              and h.base_ref <> '' and r.default_branch is not null
+	                                              and r.default_branch <> h.base_ref)),
+	                 'qualified', (select count(*) from pull_request_heads h
+	                                 left join merge_window_repositories r on r.repo = lower(h.repo)
+	                                where h.issue_key = t.key and h.attribution_complete and h.state = 'merged'
+	                                  and h.merge_commit_sha <> '' and r.default_branch = h.base_ref),
+	                 'owed', greatest((select count(*) from workflow_task_slots s
+	                                    where s.issue_key = t.key and s.merges and not s.cancelled)
+	                                  - (select count(*) from pull_request_heads h
+	                                       left join merge_window_repositories r on r.repo = lower(h.repo)
+	                                      where h.issue_key = t.key and h.attribution_complete and h.state = 'merged'
+	                                        and h.merge_commit_sha <> '' and r.default_branch = h.base_ref), 0)))
+	                 from issue_links l join issues t on t.key = l.target_key
+	                 where l.issue_key = i.key and l.kind = 'blocked_by')),
 	       i.created_by, i.created_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       i.claimed_by, i.claimed_at,
 	       count(a.id) filter (where i.closed_at is null),
 	       i.tasks_done, i.tasks_total, progress.children_done, progress.children_total,
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
-	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
+	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at,
+	       ` + mainListingCancelledCloseSequence + `
 	from issues i`
+
+const mainListingCancelledCloseSequence = `coalesce((select e.seq from events e
+	where i.status = 'done' and e.issue_key = i.key
+	  and e.payload @> '{"close":{"disposition":"cancelled"}}'::jsonb
+	  and e.seq = (select max(c.seq) from events c
+	               where c.issue_key = i.key and c.type = 'issue.closed' and c.seq <= i.last_seq)), 0)`
 
 const mainIssueSummaryTail = `
 	left join asks a on a.issue_key = i.key and a.state = 'open'
@@ -155,6 +189,18 @@ const mainProjectList = `
 func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
+	var cancelledSeq int64
+	if err := fixture.database.Pool.QueryRow(t.Context(), `
+		with closed as (
+			update issues set last_seq = last_seq + 1 where key = $1 and status = 'done'
+			returning key, last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+		select key, last_seq, 'issue.closed', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('key', key, 'status', 'done', 'close', jsonb_build_object('disposition', $2::text)), false, now()
+		from closed returning seq`, fixture.closed, model.IssueCloseCancelled).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
+		t.Fatalf("seed the cancelled close of %s: sequence %d, error %v", fixture.closed, cancelledSeq, err)
+	}
 	filters := []any{"LIST", "", "", nil, []string{}, false, []int16{}, false}
 	for _, listing := range []struct {
 		name     string
@@ -198,6 +244,52 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
+func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const project, priority = "WITNESS", "listing-witness"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice")
+	createTestPriority(t, handler, map[string]any{"id": priority, "title": "Listing witness"}, "alice")
+	blocker := asOfIssue(t, handler, map[string]any{"project": project, "title": "Cancelled prerequisite", "advances": []string{priority}})
+	closeTestIssue(t, handler, blocker.Key)
+	recordCloseDisposition(t, database, blocker.Key, model.IssueCloseCancelled)
+	waiter := asOfIssue(t, handler, map[string]any{
+		"project": project, "title": "Dependent issue", "advances": []string{priority}, "blocked_by": []string{blocker.Key},
+	})
+	var cancelledSeq int64
+	if err := database.Pool.QueryRow(t.Context(), `select max(seq) from events where issue_key = $1 and type = 'issue.closed'`,
+		blocker.Key).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
+		t.Fatalf("read the cancelled close of %s: sequence %d, error %v", blocker.Key, cancelledSeq, err)
+	}
+
+	assertPage := func(t *testing.T, eligible bool, unmet []string) {
+		t.Helper()
+		page := readPriorityPageAnswer(t, handler, "/api/v1/issues?advances="+priority+"&limit=2")
+		if len(page.Issues) != 2 || page.Total != 2 {
+			t.Fatalf("priority page answers %d issues of %d, want 2 of 2", len(page.Issues), page.Total)
+		}
+		closed, found := listedRow(page.Issues, blocker.Key)
+		if !found || closed.CancelledCloseSeq != cancelledSeq {
+			t.Fatalf("%s present=%t with cancelled_close_seq=%d, want %d", blocker.Key, found, closed.CancelledCloseSeq, cancelledSeq)
+		}
+		dependent, found := listedRow(page.Issues, waiter.Key)
+		if !found || dependent.Eligible == nil || *dependent.Eligible != eligible || !slices.Equal(dependent.UnmetBlockers, unmet) ||
+			!slices.Equal(dependent.BlockedBy, []string{blocker.Key}) {
+			t.Fatalf("%s present=%t with eligibility %+v and blocked_by=%v, want eligible=%t, unmet_blockers=%v, blocked_by=[%s]",
+				waiter.Key, found, dependent.IssueEligibility, dependent.BlockedBy, eligible, unmet, blocker.Key)
+		}
+	}
+	t.Run("the done-only rule", func(t *testing.T) { assertPage(t, true, []string{}) })
+	enablePlannedBlockerDelivery(t, database)
+	t.Run("the planned delivery rule", func(t *testing.T) { assertPage(t, false, []string{blocker.Key}) })
+
+	path := "/api/v2/issues/" + blocker.Key + "?exclude=artifacts"
+	read := decodeBody[model.Issue](t, wantStatus(t, path, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
+	if read.CancelledCloseSeq != cancelledSeq {
+		t.Errorf("GET %s answers cancelled_close_seq=%d, want %d", path, read.CancelledCloseSeq, cancelledSeq)
+	}
+}
+
 //go:embed testdata/listing-main-8d354c25-unpaged.sql
 var main8d354c25Listing string
 
@@ -228,6 +320,100 @@ func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	}
 	t.Fatalf("the listing sent a statement that is none of its keys' and no indexed page of one priority from an offset")
 	return speedStatement{}
+}
+
+func frozenSummaryTargets(row *issueSummaryRow, leading ...any) []any {
+	return slices.DeleteFunc(row.targets(leading...), func(target any) bool {
+		return target == &row.unmet || target == &row.issue.CancelledCloseSeq
+	})
+}
+
+func isMainListingText(statement string) bool {
+	switch statement {
+	case main8d354c25Listing, main8d354c25PagedListing, main8d354c25PinnedListing, main8d354c25PinnedPagedListing:
+		return true
+	}
+	return false
+}
+
+func scanMainListing(ctx context.Context, s *server, statement string, arguments []any, paged bool) ([]displaymodel.IssueSummary, int, error) {
+	issues := []displaymodel.IssueSummary{}
+	total, inPage := 0, true
+	err := s.queryListing(ctx, statement, arguments, func(rows pgx.Rows) error {
+		actors := make(actorDecodeCache)
+		var row issueSummaryRow
+		var leading []any
+		if paged {
+			leading = []any{&total, &inPage}
+		}
+		targets := frozenSummaryTargets(&row, leading...)
+		for rows.Next() {
+			row = issueSummaryRow{}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			if !inPage {
+				continue
+			}
+			issue, err := row.resolveWith(actors)
+			if err != nil {
+				return err
+			}
+			issues = append(issues, issue)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	if !paged {
+		total = len(issues)
+	}
+	summaries := make([]*displaymodel.IssueSummary, len(issues))
+	for i := range issues {
+		summaries[i] = &issues[i]
+	}
+	return issues, total, fillHistoricalSummaryFields(ctx, s.deps.Store, summaries)
+}
+
+func fillHistoricalSummaryFields(ctx context.Context, database *store.Store, issues []*displaymodel.IssueSummary) error {
+	if len(issues) == 0 {
+		return nil
+	}
+	keys := make([]string, len(issues))
+	for i, issue := range issues {
+		keys[i] = issue.Key
+	}
+	rows, err := database.Pool.Query(ctx, `select i.key, `+mainListingCancelledCloseSequence+`,
+		array(select l.target_key from issue_links l join issues t on t.key = l.target_key
+		      where l.issue_key = i.key and l.kind = 'blocked_by' and t.status <> 'done' order by l.target_key)
+		from unnest($1::text[]) with ordinality listed(key, position)
+		join issues i on i.key = listed.key order by listed.position`, keys)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	read := 0
+	for ; rows.Next(); read++ {
+		var key string
+		var seq int64
+		var unmet []string
+		if err := rows.Scan(&key, &seq, &unmet); err != nil {
+			return err
+		}
+		if read >= len(issues) || issues[read].Key != key {
+			return fmt.Errorf("the added fields' oracle returned an unexpected key %s at row %d", key, read+1)
+		}
+		issues[read].CancelledCloseSeq = seq
+		issues[read].IssueEligibility = model.NewIssueEligibility(unmet)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if read != len(issues) {
+		return fmt.Errorf("the added fields' oracle read %d of %d issues", read, len(issues))
+	}
+	return nil
 }
 
 func priorityListingArguments(t *testing.T, sent []any) []any {

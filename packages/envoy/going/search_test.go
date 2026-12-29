@@ -71,12 +71,7 @@ func TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget(t *testing.T) {
 	if want := contracts.GoingRequestRuneMax / contracts.GoingHitRuneMax; len(sizes) != 15 || sizes[want-1] != contracts.GoingHitRuneMax || sizes[want] != 0 {
 		t.Errorf("the seed's sizes are %v, want the first %d passages whole and none after: fields spend no budget", sizes, want)
 	}
-	var asked string
-	for _, message := range model.Requests()[0].Messages {
-		if message.Role == "user" {
-			asked += message.Content
-		}
-	}
+	asked := userText(model.Requests()[0])
 	for i := range 15 {
 		if !strings.Contains(asked, fmt.Sprintf("pull requests: #%d (merged)\n", 9000+i)) {
 			t.Errorf("the call does not carry the fields of SEED-%d, though each issue's fields stand apart from the budget", i+1)
@@ -108,12 +103,7 @@ func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 	if len(requests) != 1 {
 		t.Fatalf("the model served %d calls, want 1", len(requests))
 	}
-	var asked string
-	for _, message := range requests[0].Messages {
-		if message.Role == "user" {
-			asked += message.Content
-		}
-	}
+	asked := userText(requests[0])
 	if got := strings.Count(asked, "\n--- item\n"); got != 15 {
 		t.Fatalf("the call was given %d items, want the seed's first 15:\n%s", got, asked)
 	}
@@ -180,12 +170,7 @@ func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 			if len(search.asked) != 1 || len(search.asked[0]) != 1 || search.asked[0][0] != "DEMO-6" {
 				t.Fatalf("the run asked for the named issues %v, want [[DEMO-6]]: DEMO-3 is among the first 15 hits", search.asked)
 			}
-			var asked string
-			for _, message := range model.Requests()[0].Messages {
-				if message.Role == "user" {
-					asked += message.Content
-				}
-			}
+			asked := userText(model.Requests()[0])
 			if got := strings.Count(asked, "\n--- item\n"); got != 15 {
 				t.Fatalf("the call was given %d items, want 15", got)
 			}
@@ -199,8 +184,62 @@ func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 	}
 }
 
+func userText(request goingtest.ReceivedRequest) string {
+	var text strings.Builder
+	for _, message := range request.Messages {
+		if message.Role == "user" {
+			text.WriteString(message.Content)
+		}
+	}
+	return text.String()
+}
+
 func lastNumber(key string) int {
 	var number int
 	fmt.Sscanf(key[strings.LastIndex(key, "-")+1:], "%d", &number)
 	return number
+}
+
+func TestTheModelIsToldThatASearchWasIncomplete(t *testing.T) {
+	t.Parallel()
+	const words = "who owns the broadcast order"
+	given := func(t *testing.T, search *reads) string {
+		t.Helper()
+		model := goingtest.NewModel(t, answer("The closest item says who reviews it."))
+		stream := &answerStream{}
+		if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), search.request(words, stream), stream.emit); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		stream.ended(t)
+		return userText(model.Requests()[0])
+	}
+	const asked = "question: " + words
+	for _, row := range []struct {
+		name  string
+		reads func() *reads
+		want  func(complete string) string
+	}{
+		{"with items", testReads, func(complete string) string {
+			return asked + "\n\n" + going.IncompleteSearch + strings.TrimPrefix(complete, asked)
+		}},
+		{"with no item", func() *reads { return &reads{} }, func(string) string {
+			return asked + "\n\n" + going.IncompleteSearchFoundNone + "\n" + going.BlockNoneGuide
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			search := row.reads()
+			search.incomplete = true
+			got, complete := given(t, search), given(t, row.reads())
+			if want := row.want(complete); got != want {
+				t.Errorf("an incomplete search gives the model:\n%s\nwant:\n%s", got, want)
+			}
+			found, starts := strings.CutPrefix(complete, asked+"\n\n")
+			found, ends := strings.CutSuffix(found, going.BlockNoneGuide)
+			_, listed, _ := strings.Cut(found, ":\n")
+			if !starts || !ends || strings.TrimSpace(listed) == "" || strings.Contains(complete, going.IncompleteSearch) || strings.Contains(complete, going.IncompleteSearchFoundNone) {
+				t.Errorf("a complete search gives the model:\n%s\nwant the question, the heading of the items with text under it, the block guide, and no note of an incomplete search", complete)
+			}
+		})
+	}
 }
