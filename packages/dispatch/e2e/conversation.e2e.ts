@@ -65,6 +65,23 @@ function turn(page: Page, text: string) {
     .filter({ has: page.getByText(text, { exact: true }) });
 }
 
+function focusPlace(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const focused = document.activeElement;
+    if (focused?.closest('[role="tabpanel"]')) return "in the tab";
+    if (focused?.closest('[role="tablist"]')) return "on the tabs";
+    return focused?.tagName ?? "none";
+  });
+}
+
+async function withTheFocusOnTheBody(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement) focused.blur();
+  });
+  expect(await focusPlace(page)).toBe("BODY");
+}
+
 function threadReply(page: Page, root: Locator, text: string) {
   return root
     .getByRole("list", { name: "Replies" })
@@ -806,6 +823,7 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
     await expect(jump).toHaveText("Jump to latest · 2 new");
     await expect(turn(page, "Tail arrives").getByText("New", { exact: true })).toHaveCount(1);
     await expect.poll(async () => (await firstTurn.boundingBox())?.y).toBe(before);
+    await withTheFocusOnTheBody(page);
     await jump.click();
     const tail = turn(page, "Tail arrives");
     await expect(tail).toBeVisible();
@@ -815,19 +833,17 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
       await page.evaluate(() => window.innerHeight)
     );
     await expect(jump).toHaveCount(0);
+    await expect
+      .poll(() => focusPlace(page), { message: "the focus after a press by mouse" })
+      .toBe("in the tab");
 
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(jump).toBeVisible();
+    await withTheFocusOnTheBody(page);
     await jump.press("Enter");
     await expect(jump).toHaveCount(0);
     await expect
-      .poll(
-        () =>
-          page.evaluate(() => {
-            const focused = document.activeElement;
-            return focused?.closest('[role="tabpanel"]') ? "in the tab" : focused?.tagName;
-          }),
-        { message: "the focus after Jump to latest has left the page" }
-      )
+      .poll(() => focusPlace(page), { message: "the focus after a press with Enter" })
       .toBe("in the tab");
 
     const screenshot = testInfo.outputPath("conversation-follow-latest.png");
@@ -836,6 +852,41 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
       contentType: "image/png",
       path: screenshot,
     });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): forty messages seeded one at a time, then the button pressed twice.
+test("Jump to latest keeps the focus in the Conversation after Enter and after a tap, and in WebKit the focus falls to the page body @webkit", async ({
+  browser,
+  browserName,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const jump = page.getByTestId("jump-to-latest");
+
+    await toConversationEnd(page);
+    await withTheFocusOnTheBody(page);
+    await jump.press("Enter");
+    await expect(jump).toHaveCount(0);
+    await expect
+      .poll(() => focusPlace(page), { message: "the focus after a press with Enter" })
+      .toBe(browserName === "webkit" ? "BODY" : "in the tab");
+
+    await page.getByRole("tab", { name: "Conversation" }).focus();
+    await toConversationEnd(page);
+    expect(await focusPlace(page)).toBe("on the tabs");
+    await jump.tap();
+    await expect(jump).toHaveCount(0);
+    await expect
+      .poll(() => focusPlace(page), { message: "the focus after a press by tap" })
+      .toBe(browserName === "webkit" ? "BODY" : "in the tab");
   } finally {
     await alice.close();
   }
