@@ -316,6 +316,11 @@ func TestCheckMaintenanceRollbackKeepsTheAccessBeforeIt(t *testing.T) {
 			if test.joined {
 				apply(relationshipKeys)
 			}
+			// Every run of the runner ends by granting the read role the columns of schema_migrations, and the template
+			// comes from the files alone, so a run that applies nothing goes before the first dump.
+			if applied, err := database.MigrateVersions(t.Context(), directory, []int{}); err != nil || len(applied) != 0 {
+				t.Fatalf("a run without a version applied %v (%v), want none", applied, err)
+			}
 			before := readCheckMaintenanceAccess(t, database.Pool)
 			if before[workflow].private() != test.joined {
 				t.Fatalf("%s before the maintenance migration = %+v, want private=%t", workflow, before[workflow], test.joined)
