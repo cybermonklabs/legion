@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"regexp"
 	"runtime"
@@ -721,7 +722,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err != nil {
 		return err
 	}
-	if err := mp.shiftTimes(ctx); err != nil {
+	if err := mp.shiftTimes(ctx, logger); err != nil {
 		return err
 	}
 	if err := titleCheck.run(ctx, database.Pool, opts.TitleCheckAccept); err != nil {
@@ -1009,58 +1010,79 @@ func populateIssueRankMap(ctx context.Context, tx pgx.Tx, multiple int) error {
 	return nil
 }
 
-func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
-	shift := mp.rec.TimeShiftSeconds
-	names := make([]string, 0, len(mp.meta))
-	for name := range mp.meta {
-		names = append(names, name)
+// shiftTimes moves the times of each table in a transaction of its own, the largest tables first and
+// as many at once as the copy has connections, since one connection takes hours for them all.
+func (mp *copyMultiplier) shiftTimes(ctx context.Context, logger *log.Logger) error {
+	names, err := mp.largestFirst(ctx)
+	if err != nil {
+		return err
 	}
-	slices.Sort(names)
-	for _, table := range names {
-		rule, ok := copyRules[table]
-		if !ok || rule.Table == copyRuleOmit || rule.Table == copyRuleOwed || table == "schema_migrations" {
-			continue
-		}
-		var sets, origins, held []string
-		for _, c := range mp.meta[table].Columns {
-			col := quoteIdent(c.Name)
-			switch out, origin, timed := copyShifted(table, c, col, "$1"); {
-			case timed && rule.OwnTimes:
-				sets = append(sets, col+" = case when "+col+" > $2 then "+col+" else "+out+" end")
-			case timed:
-				sets = append(sets, col+" = "+out)
-			case origin != "":
-				origins = append(origins, col+" = "+out)
-				held = append(held, origin)
-			}
-		}
-		if len(sets) == 0 && len(origins) == 0 {
-			continue
-		}
-		args := []any{shift}
-		if rule.OwnTimes {
-			args = append(args, mp.rec.Clone.RecoveryPoint)
-		}
-		if _, err := mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
-			if table == "delivery_session_groups" {
-				if err := writeCopyGroupWords(ctx, tx); err != nil {
-					return err
-				}
-			}
-			switch {
-			case len(sets) == 0:
-				return shiftTableTimes(ctx, tx, table, origins, strings.Join(held, " or "))
-			case shift >= 1 || shift <= -1:
-				return shiftTableTimes(ctx, tx, table, append(sets, origins...), "", args...)
-			case len(origins) > 0:
-				return shiftTableTimes(ctx, tx, table, origins, "")
-			}
-			return nil
-		}); err != nil {
+	return inParallel(ctx, mp.writeWorkers, names, func(ctx context.Context, table string) error {
+		began := time.Now()
+		shifted, err := mp.shiftTable(ctx, table)
+		if err != nil {
 			return err
 		}
+		if took := time.Since(began); shifted && took >= time.Second {
+			logger.Printf("%s: %s in %s", copyStepShift, table, took.Round(time.Millisecond))
+		}
+		return nil
+	})
+}
+
+func (mp *copyMultiplier) largestFirst(ctx context.Context) ([]string, error) {
+	rows, err := mp.db.Pool.Query(ctx, `select t.name from unnest($1::text[]) t (name) order by (
+		select coalesce(sum(pg_table_size(p.oid)), 0) from (
+			select ('public.' || quote_ident(t.name))::regclass::oid union select relid from pg_partition_tree(('public.' || quote_ident(t.name))::regclass)) p (oid)) desc, t.name`,
+		slices.Sorted(maps.Keys(mp.meta)))
+	if err != nil {
+		return nil, fmt.Errorf("order the tables by size: %w", err)
 	}
-	return nil
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, error) {
+	shift := mp.rec.TimeShiftSeconds
+	rule, ok := copyRules[table]
+	if !ok || rule.Table == copyRuleOmit || rule.Table == copyRuleOwed || table == "schema_migrations" {
+		return false, nil
+	}
+	var sets, origins, held []string
+	for _, c := range mp.meta[table].Columns {
+		col := quoteIdent(c.Name)
+		switch out, origin, timed := copyShifted(table, c, col, "$1"); {
+		case timed && rule.OwnTimes:
+			sets = append(sets, col+" = case when "+col+" > $2 then "+col+" else "+out+" end")
+		case timed:
+			sets = append(sets, col+" = "+out)
+		case origin != "":
+			origins = append(origins, col+" = "+out)
+			held = append(held, origin)
+		}
+	}
+	if len(sets) == 0 && len(origins) == 0 {
+		return false, nil
+	}
+	args := []any{shift}
+	if rule.OwnTimes {
+		args = append(args, mp.rec.Clone.RecoveryPoint)
+	}
+	return mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
+		if table == "delivery_session_groups" {
+			if err := writeCopyGroupWords(ctx, tx); err != nil {
+				return err
+			}
+		}
+		switch {
+		case len(sets) == 0:
+			return shiftTableTimes(ctx, tx, table, origins, strings.Join(held, " or "))
+		case shift >= 1 || shift <= -1:
+			return shiftTableTimes(ctx, tx, table, append(sets, origins...), "", args...)
+		case len(origins) > 0:
+			return shiftTableTimes(ctx, tx, table, origins, "")
+		}
+		return nil
+	})
 }
 
 func copyShifted(table string, c copyColumn, expr, shift string) (out, origin string, timed bool) {

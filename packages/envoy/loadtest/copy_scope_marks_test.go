@@ -36,10 +36,9 @@ func TestEachReplicaKeepsItsCommentScopeMarks(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select id::text from comments where artifact_id = $1`, notes).Scan(&documentComment); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `insert into artifacts (project_key, slug, name, kind, created_by)
-		values ('SCM', 'sealed', 'sealed.md', 'doc', '{"kind":"user","id":"alice"}')`); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("write a document to reserve", func(t *testing.T) {
+		copyTestPost(t, newCopyTestServer(t, database), "/api/v1/projects/SCM/artifacts", `{"name":"sealed.md","content":"# Sealed\n"}`)
+	})
 	if tag, err := database.Pool.Exec(ctx, `update graph_nodes set visibility = 'author' where kind = 'artifact'
 		and id = (select ref_key from artifacts where slug = 'sealed')`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reserve a document's node: %d rows, %v", tag.RowsAffected(), err)

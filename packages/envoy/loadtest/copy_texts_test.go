@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheTextsStepWritesEachReplicasTextsOnce stops a copy at multiple 3 after its maps and runs
-// the texts step over issues, whose second text is an array, and comments, whose texts are plain,
-// with shards of one block, so the comments take several. Each comment that names an issue has one
+// TestTheTextsStepWritesEachReplicasTextsOnce stops a copy at multiple 3 after its first table and
+// runs the texts step again over issues, whose second text is an array, and comments, whose texts
+// are plain, with shards of one block, so the comments take several. Each comment that names an issue has one
 // row for each replica, naming that replica's issue, and the step run again adds none.
 func TestTheTextsStepWritesEachReplicasTextsOnce(t *testing.T) {
 	t.Parallel()
@@ -29,9 +29,9 @@ func TestTheTextsStepWritesEachReplicasTextsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "texts", Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 1, RecoveryPoint: time.Now().UTC(),
+		CopyID: "texts", Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 1, RecoveryPoint: time.Now().UTC(), TextShardBlocks: 1,
 	}); !errors.Is(err, errCopyStopped) {
-		t.Fatalf("the copy ended with %v, want errCopyStopped after its maps", err)
+		t.Fatalf("the copy ended with %v, want errCopyStopped after its texts", err)
 	}
 	meta, err := loadCopyTableMeta(ctx, database.Pool)
 	if err != nil {
@@ -96,7 +96,7 @@ func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 	triggers := func() string {
 		t.Helper()
 		var out string
-		if err := database.Pool.QueryRow(ctx, `select string_agg(tgrelid::regclass || ' ' || tgname || ' ' || tgenabled, e'\n' order by tgrelid, tgname) from pg_trigger where not tgisinternal`).Scan(&out); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select string_agg(tgrelid::regclass || ' ' || tgname || ' ' || tgenabled::text, e'\n' order by tgrelid, tgname) from pg_trigger where not tgisinternal`).Scan(&out); err != nil {
 			t.Fatal(err)
 		}
 		return out
