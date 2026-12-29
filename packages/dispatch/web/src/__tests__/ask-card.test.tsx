@@ -26,6 +26,7 @@ import { AskCard } from "../features/inbox/AskCard";
 import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
+import { PaneItemHeadHost, PaneItemNavContext } from "../features/inbox/pane-item-nav";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
@@ -412,6 +413,62 @@ test("AskCard keeps a blocking urgency in its edge and its name, with no urgency
     expect(within(card).queryByText(/^blocking$/i)).not.toBeInTheDocument();
   } finally {
     view.unmount();
+  }
+});
+
+test("AskCard draws the pane's fixed first line in the pane's column, with Previous, Next and the list button only inside the two-column Inbox", () => {
+  const input = ask({ urgency: "med" });
+  const head = {
+    actions: { openPage: "/CORE-1", snoozes: true },
+    issue: { status: "todo", title: "Core work" },
+    priority: { priority: null, priority_from: null, resolved_priority: null },
+  };
+  const card = <AskCard ask={input} getAskThread={emptyThread(input)} head={head} />;
+  const outside = renderCard(card).view;
+  try {
+    expect(outside.container.querySelector("[data-ask-card-head]")).not.toBeNull();
+    expect(outside.container.querySelector("[data-pane-head-line]")).toBeNull();
+    expect(outside.queryByRole("button", { name: "Next item" })).toBeNull();
+    expect(outside.queryByRole("button", { name: "Hide the list" })).toBeNull();
+  } finally {
+    outside.unmount();
+  }
+  const threadsTab = renderCard(<PaneItemHeadHost>{card}</PaneItemHeadHost>).view;
+  try {
+    expect(threadsTab.container.querySelectorAll("[data-pane-head-line]")).toHaveLength(1);
+    expect(threadsTab.queryByRole("button", { name: "Next item" })).toBeNull();
+    expect(threadsTab.queryByRole("button", { name: "Hide the list" })).toBeNull();
+  } finally {
+    threadsTab.unmount();
+  }
+  const nav = {
+    listHidden: false,
+    next: () => undefined,
+    previous: undefined,
+    toggleList: () => undefined,
+  };
+  const inside = renderCard(
+    <PaneItemHeadHost>
+      <PaneItemNavContext value={nav}>{card}</PaneItemNavContext>
+    </PaneItemHeadHost>
+  ).view;
+  try {
+    const lines = inside.container.querySelectorAll<HTMLElement>("[data-pane-head-line]");
+    expect(lines).toHaveLength(1);
+    const line = within(lines[0] as HTMLElement);
+    expect(line.getByRole("button", { name: "Previous item" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(line.getByRole("button", { name: "Previous item" })).toHaveAccessibleDescription(
+      "No item before this one"
+    );
+    expect(line.getByRole("button", { name: "Next item" })).not.toHaveAttribute("aria-disabled");
+    expect(line.getByRole("button", { name: "Hide the list" })).toBeTruthy();
+    expect(line.getByRole("link", { name: /CORE-1/ })).toBeTruthy();
+    expect(inside.container.querySelectorAll("[data-ask-more]")).toHaveLength(1);
+  } finally {
+    inside.unmount();
   }
 });
 

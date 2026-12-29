@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { type MouseEvent, type ReactNode, useId } from "react";
 
+import { useTooltips } from "../../components/tooltips";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 
 export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-base outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
@@ -44,6 +45,62 @@ export function PhoneBackButton({
       type="button"
     >
       <PhoneShape shape="back" />
+    </button>
+  );
+}
+
+const STEP_REFUSALS = {
+  next: "No item after this one",
+  previous: "No item before this one",
+} as const;
+
+export function ItemStepButtons({
+  className = phoneControl,
+  next,
+  previous,
+}: {
+  className?: string;
+  next: ((event: MouseEvent) => void) | undefined;
+  previous: ((event: MouseEvent) => void) | undefined;
+}): ReactNode {
+  return (
+    <>
+      <ItemStep className={className} go={previous} shape="previous" />
+      <ItemStep className={className} go={next} shape="next" />
+    </>
+  );
+}
+
+function ItemStep({
+  className,
+  go,
+  shape,
+}: {
+  className: string;
+  go: ((event: MouseEvent) => void) | undefined;
+  shape: "next" | "previous";
+}): ReactNode {
+  const tooltips = useTooltips();
+  const reasonId = useId();
+  const refused = go === undefined;
+  const name = shape === "next" ? "Next item" : "Previous item";
+  return (
+    <button
+      aria-describedby={refused ? reasonId : undefined}
+      aria-disabled={refused || undefined}
+      aria-label={name}
+      className={`${className} aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
+      {...{ [shape === "next" ? "data-inbox-next" : "data-inbox-previous"]: "" }}
+      onClick={refused ? undefined : go}
+      title={tooltips ? (refused ? STEP_REFUSALS[shape] : name) : undefined}
+      type="button"
+    >
+      <PhoneShape shape={shape} />
+      {refused ? (
+        <span className="sr-only" id={reasonId}>
+          {STEP_REFUSALS[shape]}
+        </span>
+      ) : null}
     </button>
   );
 }

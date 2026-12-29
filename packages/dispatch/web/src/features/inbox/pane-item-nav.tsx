@@ -1,5 +1,6 @@
 import {
   createContext,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   useContext,
@@ -7,6 +8,8 @@ import {
   useState,
 } from "react";
 
+import { dsGhostControl } from "../../components/design-controls";
+import { useTooltips } from "../../components/tooltips";
 import { dsCardHead } from "../../theme/classes";
 import {
   type DrawnHead,
@@ -15,7 +18,21 @@ import {
   HeadKindPlace,
   HeadRefusalPlace,
 } from "./head-parts";
+import { ItemStepButtons } from "./phone-controls";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+
+export interface PaneItemNav {
+  readonly listHidden: boolean;
+  readonly next: ((event: MouseEvent) => void) | undefined;
+  readonly previous: ((event: MouseEvent) => void) | undefined;
+  readonly toggleList: () => void;
+}
+
+export const PaneItemNavContext = createContext<PaneItemNav | null>(null);
+
+export function usePaneItemNav(): PaneItemNav | null {
+  return useContext(PaneItemNavContext);
+}
 
 const InPaneCardColumn = createContext(false);
 
@@ -29,12 +46,135 @@ export function usePaneItemHead(): boolean {
   return inColumn && !inReadingView;
 }
 
+const ARROWS_STAY_WITH = [
+  "input",
+  "select",
+  "textarea",
+  "[contenteditable]:not([contenteditable=false])",
+  "table",
+  "[aria-haspopup]",
+  ...[
+    "grid",
+    "listbox",
+    "menu",
+    "menubar",
+    "radiogroup",
+    "separator",
+    "slider",
+    "spinbutton",
+    "tablist",
+    "toolbar",
+    "tree",
+    "treegrid",
+  ].map((role) => `[role=${role}]`),
+].join(", ");
+
+export function arrowsStayWith(element: Element | null): boolean {
+  return element?.closest(ARROWS_STAY_WITH) != null;
+}
+
 const WIDE_HEAD_REM = 44;
+const READERS_BLOCKS = "p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, table, figure";
 
 function holdsOneLine(line: HTMLElement): boolean | undefined {
   if (line.clientWidth === 0) return undefined;
   const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
   return line.clientWidth >= WIDE_HEAD_REM * rem;
+}
+
+const KEPT_PLACES = new WeakMap<HTMLElement, { block: Element; scrollTop: number }>();
+
+function readersBlock(scroller: HTMLElement): Element | undefined {
+  const kept = KEPT_PLACES.get(scroller);
+  if (kept?.block.isConnected && Math.abs(scroller.scrollTop - kept.scrollTop) < 1) {
+    return kept.block;
+  }
+  const edge =
+    scroller.querySelector("[data-pane-head-line]")?.getBoundingClientRect().bottom ??
+    scroller.getBoundingClientRect().top;
+  return [...scroller.querySelectorAll(READERS_BLOCKS)].find(
+    (one) => !one.closest("[data-pane-head-line]") && one.getBoundingClientRect().top >= edge
+  );
+}
+
+export function keepThePlaceAcross(scroller: HTMLElement | null, change: () => void): void {
+  if (scroller === null || scroller.scrollTop < 1) {
+    change();
+    return;
+  }
+  const block = readersBlock(scroller);
+  const before = block?.getBoundingClientRect().top ?? 0;
+  change();
+  if (block === undefined || !block.isConnected) return;
+  scroller.scrollTop += block.getBoundingClientRect().top - before;
+  KEPT_PLACES.set(scroller, { block, scrollTop: scroller.scrollTop });
+}
+
+function ListShape({ hidden }: { hidden: boolean }): ReactNode {
+  return (
+    <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 16 16">
+      <rect
+        height="11"
+        rx="1.5"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        width="13"
+        x="1.5"
+        y="2.5"
+      />
+      <path d="M6 2.5v11" stroke="currentColor" strokeWidth="1.25" />
+      <path
+        d={hidden ? "M9.25 6.25 11 8l-1.75 1.75" : "M11 6.25 9.25 8 11 9.75"}
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.25"
+      />
+    </svg>
+  );
+}
+
+function ListToggle({ hidden, onToggle }: { hidden: boolean; onToggle: () => void }): ReactNode {
+  const tooltips = useTooltips();
+  const name = hidden ? "Show the list" : "Hide the list";
+  return (
+    <button
+      aria-label={name}
+      className={dsGhostControl}
+      data-inbox-list-toggle=""
+      onClick={onToggle}
+      title={tooltips ? name : undefined}
+      type="button"
+    >
+      <ListShape hidden={hidden} />
+    </button>
+  );
+}
+
+function HeadSteps({
+  drawn,
+  nav,
+  wide,
+}: {
+  drawn: DrawnHead;
+  nav: PaneItemNav;
+  wide: boolean;
+}): ReactNode {
+  const { kind } = drawn.head;
+  const worded: DrawnHead =
+    kind === undefined
+      ? drawn
+      : { ...drawn, head: { ...drawn.head, kind: { ...kind, compact: false } } };
+  return (
+    <span
+      className={`flex shrink-0 items-center gap-1 ${wide ? "@max-[48rem]/askhead:[&_[data-ask-kind-word]]:sr-only" : "@max-[30rem]/askhead:[&_[data-ask-kind-word]]:sr-only"}`}
+      data-pane-head-steps=""
+    >
+      <HeadKindPlace drawn={worded} />
+      <ItemStepButtons className={dsGhostControl} next={nav.next} previous={nav.previous} />
+      <ListToggle hidden={nav.listHidden} onToggle={nav.toggleList} />
+    </span>
+  );
 }
 
 export function PaneItemHead({
@@ -46,6 +186,7 @@ export function PaneItemHead({
   drawn: DrawnHead;
   frame: RefObject<HTMLDivElement | null>;
 }): ReactNode {
+  const nav = usePaneItemNav();
   const [line, setLine] = useState<HTMLDivElement | null>(null);
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
@@ -76,7 +217,11 @@ export function PaneItemHead({
         >
           {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
           {wide ? <HeadControlsPlace drawn={drawn} /> : null}
-          <HeadKindPlace drawn={drawn} />
+          {nav === null ? (
+            <HeadKindPlace drawn={drawn} />
+          ) : (
+            <HeadSteps drawn={drawn} nav={nav} wide={wide} />
+          )}
           <HeadRefusalPlace drawn={drawn} />
         </div>
       </div>

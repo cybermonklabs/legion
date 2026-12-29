@@ -217,6 +217,12 @@ import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PhoneReadingView } from "./PhoneReadingView";
+import {
+  arrowsStayWith,
+  keepThePlaceAcross,
+  type PaneItemNav,
+  PaneItemNavContext,
+} from "./pane-item-nav";
 import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
@@ -1099,7 +1105,8 @@ function InboxBody({
     }
     navigate(restoredPath, { state });
   }, [entryState, explicitSearch, navigate, oldView, restoredFor, restoredPath]);
-  const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
+  const { columns, listHidden, listWidth, phonePage, setListHidden, setListWidth, tightHead } =
+    useInboxLayout(pane);
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
@@ -2926,6 +2933,18 @@ function InboxBody({
       run: (event) => move(event.key === "ArrowDown" ? 1 : -1, event),
       when: arrowsMove,
     },
+    {
+      effect: "moves the reader",
+      id: "item-arrows",
+      keys: ["ArrowLeft", "ArrowRight"],
+      label: "Previous / next item",
+      palette: false,
+      run: (event) => move(event.key === "ArrowRight" ? 1 : -1, event, undefined, mode === "columns" && !done),
+      when: () =>
+        (mode === "columns" || mode === "reading") &&
+        paneSelection.paneId !== undefined &&
+        !arrowsStayWith(document.activeElement),
+    },
     ...documentScrollKeys.map(
       ({ id, keys, label }): KeyBinding => ({
         effect: "moves the reader",
@@ -4539,6 +4558,25 @@ function InboxBody({
     loaded?: { credentialElementTiming: string | undefined; someLeft: boolean }
   ): ReactNode {
     const readingView = mode === "reading" && subject !== undefined;
+    const listGone = mode === "columns" && listHidden && subject !== undefined;
+    const press = (go: ((event: Event) => void) | undefined, step: "next" | "previous") =>
+      go === undefined
+        ? undefined
+        : (event: { currentTarget: Element; nativeEvent: Event }) => {
+            const kept = listGone && event.currentTarget === document.activeElement;
+            flushSync(() => go(event.nativeEvent));
+            if (kept) {
+              paneRef.current
+                ?.querySelector<HTMLElement>(`[data-pane-head-steps] > [data-inbox-${step}]`)
+                ?.focus({ preventScroll: true });
+            }
+          };
+    const paneNav: PaneItemNav = {
+      listHidden: listGone,
+      next: press(phoneItem.steps.next, "next"),
+      previous: press(phoneItem.steps.previous, "previous"),
+      toggleList: () => keepThePlaceAcross(paneScroller(), () => flushSync(() => setListHidden(!listGone))),
+    };
     const content = (
       // Every thread this list draws - in the column or the reading view, and in a card of the
       // drawer - draws its own Dismiss from here (`DismissControl`).
@@ -4563,12 +4601,16 @@ function InboxBody({
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
-                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
+                style={columns ? { gridTemplateColumns: listGone ? "0px 0px minmax(0, 1fr)" : columnTemplate(listWidth, subject !== undefined) } : undefined}
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
+                {columns ? (
+                  <div className={listGone ? "hidden" : "contents"} data-inbox-list-bar="">
+                    {headerLineOf(loaded === undefined ? undefined : listControls, true)}
+                  </div>
+                ) : null}
                 <div
                   className={columns
                     ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
@@ -4582,19 +4624,19 @@ function InboxBody({
                 </div>
                 {mode === "columns" ? (
                   <>
-                    <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">
+                    <div className={`col-start-1 row-start-3 min-h-0 min-w-0 flex-col ${listGone ? "hidden" : "flex"}`}>
                       {listColumn}
                     </div>
                     {subject === undefined ? null : (
                       <>
-                        <PaneDivider onWidthChange={setListWidth} width={listWidth} />
+                        {listGone ? null : <PaneDivider onWidthChange={setListWidth} width={listWidth} />}
                         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
                         <div
                           className={`col-start-3 flex min-h-0 min-w-0 flex-col pb-[max(0px,calc(var(--inbox-selection-bar-top,0px)-1rem))] ${
                             tightHead
                               ? "row-span-2 row-start-2 [&_[data-inbox-pane-body]>[data-inbox-thread-body]]:pt-0 [&_[data-inbox-thread-body]_[data-inbox-thread]]:mt-0"
                               : "row-start-3"
-                          } ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""}`}
+                          } ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""} ${listGone ? "w-full max-w-[808px] justify-self-center" : ""}`}
                           onBlur={forgetPaneReturn}
                           onFocusCapture={(event) => {
                             if (
@@ -4607,15 +4649,17 @@ function InboxBody({
                           }}
                           ref={holdPane}
                         >
-                          <PhoneReadingView
-                            itemControlsHost={null}
-                            row={subject}
-                            selectionShown={false}
-                            steps={phoneItem.steps}
-                            strip={false}
-                          >
-                            {readingPane}
-                          </PhoneReadingView>
+                          <PaneItemNavContext value={paneNav}>
+                            <PhoneReadingView
+                              itemControlsHost={null}
+                              row={subject}
+                              selectionShown={false}
+                              steps={phoneItem.steps}
+                              strip={false}
+                            >
+                              {readingPane}
+                            </PhoneReadingView>
+                          </PaneItemNavContext>
                         </div>
                       </>
                     )}

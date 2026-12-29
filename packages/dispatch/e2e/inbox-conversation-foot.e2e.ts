@@ -10,7 +10,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { inboxPane, readingView, selectRow } from "./inbox-pane";
+import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -72,8 +72,8 @@ async function seedReplies(key: string, ask: string, count: number): Promise<voi
   }
 }
 
-async function seedApproval(): Promise<Seeded> {
-  await seedProject();
+async function seedApproval(project = true): Promise<Seeded> {
+  if (project) await seedProject();
   const issue = await createIssue({
     project: "FOOT",
     spec: LONG_SPEC,
@@ -117,16 +117,16 @@ async function seedDecision(replies: number): Promise<Seeded> {
   return { card: "article[data-ask-card]", row: ask };
 }
 
-async function seedQuestion(replies: number): Promise<Seeded> {
-  await seedProject();
+async function seedQuestion(replies: number, project = true): Promise<Seeded> {
+  if (project) await seedProject();
   const issue = await createIssue({ project: "FOOT", title: "Lease mirror" });
   const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
   await seedReplies(issue.key, ask.id, replies);
   return { card: "article[data-ask-card]", row: ask.id };
 }
 
-async function seedThread(replies: number): Promise<Seeded> {
-  await seedProject();
+async function seedThread(replies: number, project = true): Promise<Seeded> {
+  if (project) await seedProject();
   await setLiveSessions([THREAD_SESSION]);
   const issue = await createIssue({ project: "FOOT", title: "Lease handover" });
   const root = await createComment(issue.key, {
@@ -481,3 +481,291 @@ for (const config of WINDOWS) {
     await expect(foot(card).locator("[data-ask-request-changes]")).toHaveCount(0);
   });
 }
+
+function headLine(card: Locator): Locator {
+  return card.locator("[data-pane-head-line]");
+}
+
+async function blockUnderHead(card: Locator): Promise<{ text: string; top: number }> {
+  const place = await scroller(card).evaluate((column) => {
+    let block = column.querySelector("[data-test-place]");
+    if (block === null) {
+      const edge =
+        column.querySelector("[data-pane-head-line]")?.getBoundingClientRect().bottom ??
+        column.getBoundingClientRect().top;
+      block =
+        [...column.querySelectorAll("[data-ask-documents] :is(p, h2)")].find(
+          (one) => one.getBoundingClientRect().top >= edge
+        ) ?? null;
+      block?.setAttribute("data-test-place", "");
+    }
+    return block === null
+      ? null
+      : { text: (block.textContent ?? "").slice(0, 60), top: block.getBoundingClientRect().top };
+  });
+  if (place === null) throw new Error("no line of the document under the head");
+  return place;
+}
+
+async function expectPlace(card: Locator, place: { text: string; top: number }, what: string) {
+  const now = await blockUnderHead(card);
+  expect(now.text, `${what}: the same line`).toBe(place.text);
+  expect(Math.abs(now.top - place.top), `${what}: to the pixel`).toBeLessThan(1);
+}
+
+for (const config of WINDOWS.slice(0, 2)) {
+  // SLOW(>=2s): one long approval seeded, then its list hidden and shown in the middle of it.
+  test(`at ${config.width} px the head's list button hides the list and its bar and shows them again, and the reader's line stays to the pixel`, async ({
+    page,
+  }) => {
+    const card = await openItem(page, config, await seedApproval());
+    await readToTheMiddle(page, card);
+    const bar = page.locator("[data-inbox-list-bar]").locator("[data-inbox-head]");
+    const row = page.locator("[data-inbox-row]").first();
+    await expect(bar, "the list's bar").toBeVisible();
+    await expect(row, "the list").toBeVisible();
+    const narrow = (await scroller(card).boundingBox())?.width ?? 0;
+    const place = await blockUnderHead(card);
+
+    await headLine(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
+    await expect(bar, "the bar hides with the list").toBeHidden();
+    await expect(row, "the list hides").toBeHidden();
+    await twoFrames(page);
+    expect(
+      (await scroller(card).boundingBox())?.width ?? 0,
+      "the item takes the list's width"
+    ).toBeGreaterThan(narrow + 100);
+    await expectPlace(card, place, "hiding the list");
+
+    await headLine(card).getByRole("button", { exact: true, name: "Show the list" }).click();
+    await expect(bar, "the bar comes back with the list").toBeVisible();
+    await expect(row).toBeVisible();
+    await twoFrames(page);
+    await expectPlace(card, place, "showing the list");
+  });
+}
+
+// SLOW(>=2s): one long approval seeded, then read in its middle with the list shown and hidden.
+test("at 1440 px the head's first line stays at the top of the pane with the issue, the kind, Previous, Next and the list button, and its second line scrolls with the item", async ({
+  page,
+}) => {
+  const card = await openItem(page, WINDOWS[0] as Config, await seedApproval());
+  await readToTheMiddle(page, card);
+  const column = await boxOf(scroller(card), "the column");
+  const line = await boxOf(headLine(card), "the head's first line");
+  expect(Math.abs(line.top - column.top), "the first line at the top of the pane").toBeLessThan(1);
+  await expect(headLine(card).locator("[data-ask-head-issue]")).toBeVisible();
+  await expect(headLine(card).locator("[data-ask-kind]")).toBeVisible();
+  for (const name of ["Previous item", "Next item", "Hide the list"]) {
+    await expect(headLine(card).getByRole("button", { exact: true, name })).toBeVisible();
+  }
+  const second = card.locator("[data-pane-head-second]");
+  await expect(second.locator("[data-ask-more]"), "More stands in the second line").toBeAttached();
+  expect(
+    (await second.boundingBox())?.y ?? 0,
+    "the second line scrolled away with the item"
+  ).toBeLessThan(column.top - 1);
+
+  await headLine(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
+  await expect(second, "one line holds the head where it fits").toHaveCount(0);
+  await expect(headLine(card).locator("[data-ask-more]")).toBeVisible();
+  const wide = await boxOf(headLine(card), "the head's one line");
+  const widened = await boxOf(scroller(card), "the wide column");
+  expect(Math.abs(wide.top - widened.top)).toBeLessThan(1);
+  expect(Math.round(wide.height), "one 44 px line").toBe(44);
+});
+
+// SLOW(>=2s): an approval, a question and a thread seeded, then each head read with the list shown, hidden and at its widest.
+test("each kind's head names its kind with glyph and word at the top right where its first line has room, and with the glyph alone in the narrowest pane", async ({
+  page,
+}) => {
+  const seeded = [await seedApproval(), await seedQuestion(2, false), await seedThread(2, false)];
+  const words = ["Approval request", "Question", "Comment"];
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(INBOX);
+  await expect(page.locator("[data-inbox-row]"), "three items").toHaveCount(3);
+  const rows = await page
+    .locator("[data-inbox-row]")
+    .evaluateAll((all) => all.map((one) => one.getAttribute("data-inbox-row") ?? ""));
+  const pane = inboxPane(page);
+  const kindOf = async (row: string) => {
+    const at = seeded.findIndex((one) => one.row === row);
+    const line = headLine(pane.locator(seeded[at]?.card ?? "article").first());
+    const kind = line.locator("[data-ask-kind]");
+    await expect(kind, "the kind at the head's top right").toBeVisible();
+    await expect(kind, "the kind's word, shown or for a screen reader").toContainText(
+      words[at] ?? "?"
+    );
+    return {
+      width: (await line.boundingBox())?.width ?? 0,
+      word: (await kind.locator("[data-ask-kind-word]").boundingBox())?.width ?? 0,
+    };
+  };
+  for (const row of rows) {
+    await selectRow(page, row);
+    expect((await kindOf(row)).word, "the word beside the list").toBeGreaterThan(20);
+  }
+
+  await selectRow(page, rows[0] ?? "");
+  await headLine(pane.locator("article").first())
+    .getByRole("button", { exact: true, name: "Hide the list" })
+    .click();
+  for (const [at, row] of rows.entries()) {
+    if (at > 0) {
+      await headLine(pane.locator("article").first())
+        .getByRole("button", { exact: true, name: "Next item" })
+        .click();
+      await expect.poll(() => pane.locator("article").first().isVisible()).toBe(true);
+    }
+    const kind = await kindOf(row);
+    expect(kind.word, "the word with the list hidden").toBeGreaterThan(20);
+    await expect(
+      pane.locator("[data-pane-head-second]"),
+      "one head line holds the controls with the list hidden"
+    ).toHaveCount(0);
+  }
+
+  await headLine(pane.locator("article").first())
+    .getByRole("button", { exact: true, name: "Show the list" })
+    .click();
+  await dragDividerTo(page, 1440);
+  for (const row of rows) {
+    await selectRow(page, row);
+    const kind = await kindOf(row);
+    expect(kind.width, "the narrowest pane").toBeLessThan(30 * 16);
+    expect(kind.word, "the glyph alone in the narrowest pane").toBeLessThanOrEqual(1);
+  }
+});
+
+// SLOW(>=2s): an approval, a question and a thread seeded, then walked with keys and buttons.
+test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the items, each item opens at its start with its line, box and buttons where the last one had them, a draft waits in its item, the arrows stay with a text field, and the focus stays in the pane with the list hidden", async ({
+  page,
+}) => {
+  const approval = await seedApproval();
+  const question = await seedQuestion(2, false);
+  const thread = await seedThread(2, false);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(INBOX);
+  await expect(page.locator("[data-inbox-row]"), "three items").toHaveCount(3);
+  const rows = await page
+    .locator("[data-inbox-row]")
+    .evaluateAll((all) => all.map((one) => one.getAttribute("data-inbox-row") ?? ""));
+  expect(rows, "three items").toHaveLength(3);
+  const pane = inboxPane(page);
+  const selected = () =>
+    page.locator('[data-inbox-selected="true"]').first().getAttribute("data-inbox-row");
+  const item = (row: string) =>
+    pane.locator(
+      row === thread.row ? "article[data-inbox-thread-card]" : `article[data-ask-card="${row}"]`
+    );
+  const place = async (row: string) => {
+    await expect(item(row), "the pane shows the item").toBeVisible();
+    await expect(foot(item(row)).getByRole("textbox").first()).toBeVisible();
+    return item(row).evaluate((card) => {
+      const held = [...card.querySelectorAll<HTMLElement>("[data-held-foot]")].at(-1);
+      const box = held?.querySelector("[data-whole-lines]")?.getBoundingClientRect();
+      const tops = [...(held?.querySelectorAll("[data-held-foot-box] button") ?? [])]
+        .map((button) => button.getBoundingClientRect())
+        .filter((one) => one.height > 0 && box !== undefined && one.top >= box.bottom)
+        .map((one) => one.top);
+      return {
+        box: box?.bottom ?? Number.NaN,
+        buttons: Math.min(...tops),
+        draft: (held?.querySelector("textarea")?.value ?? "") !== "",
+        line: held?.querySelector("[data-foot-line]")?.getBoundingClientRect().bottom ?? Number.NaN,
+        top: card.querySelector("[data-inbox-pane-scroller]")?.scrollTop ?? Number.NaN,
+      };
+    });
+  };
+  const focused = () =>
+    page.evaluate(() => {
+      const at = document.activeElement;
+      if (at === null || at === document.body) return "nothing";
+      if (at.closest('[data-testid="inbox-pane"]') === null) return "outside the pane";
+      return at.getAttribute("aria-label") ?? "in the pane";
+    });
+  await selectRow(page, rows[0] ?? "");
+  const start = await place(rows[0] ?? "");
+  const expectSame = async (row: string, what: string) => {
+    const now = await place(row);
+    expect(now.top, `${what}: the item opens at its start`).toBeLessThan(1);
+    for (const part of now.draft
+      ? (["box", "buttons"] as const)
+      : (["line", "box", "buttons"] as const)) {
+      expect(
+        Math.abs(now[part] - start[part]),
+        `${what}: the ${part} at ${now[part]}, first at ${start[part]}`
+      ).toBeLessThanOrEqual(1);
+    }
+    if (row === approval.row) await readToTheMiddle(page, item(row));
+  };
+  if (rows[0] === approval.row) await readToTheMiddle(page, item(approval.row));
+  for (const [key, at] of [
+    ["j", 1],
+    ["ArrowRight", 2],
+    ["k", 1],
+    ["ArrowLeft", 0],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect.poll(selected, { message: key }).toBe(rows[at]);
+    await expectSame(rows[at] ?? "", key);
+  }
+
+  const at = rows.indexOf(question.row);
+  await selectRow(page, question.row);
+  const draft = foot(item(question.row)).locator("textarea").first();
+  await draft.click();
+  await page.keyboard.type("A draft I will finish later.");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowRight");
+  expect(await selected(), "the arrows move the caret in a text field").toBe(question.row);
+  await draft.blur();
+  const away = at === 0 ? ["ArrowRight", "ArrowLeft"] : ["ArrowLeft", "ArrowRight"];
+  await page.keyboard.press(away[0] ?? "");
+  await expect.poll(selected).not.toBe(question.row);
+  await page.keyboard.press(away[1] ?? "");
+  await expect.poll(selected).toBe(question.row);
+  await expect(foot(item(question.row)).locator("textarea").first(), "the draft waits").toHaveValue(
+    "A draft I will finish later."
+  );
+
+  await selectRow(page, rows[0] ?? "");
+  await headLine(item(rows[0] ?? ""))
+    .getByRole("button", { exact: true, name: "Hide the list" })
+    .click();
+  const previous = headLine(item(rows[0] ?? "")).getByRole("button", {
+    exact: true,
+    name: "Previous item",
+  });
+  await expect(previous, "the first item has no item before it").toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  await expect(previous).toHaveAccessibleDescription("No item before this one");
+  for (const step of [1, 2]) {
+    await headLine(item(rows[step - 1] ?? ""))
+      .getByRole("button", { exact: true, name: "Next item" })
+      .click();
+    await expect.poll(selected, { message: `Next to item ${step + 1}` }).toBe(rows[step]);
+    await expectSame(rows[step] ?? "", `Next to item ${step + 1}, the list hidden`);
+    await expect.poll(focused, { message: "the focus stays on Next" }).toBe("Next item");
+  }
+  const next = headLine(item(rows[2] ?? "")).getByRole("button", {
+    exact: true,
+    name: "Next item",
+  });
+  await expect(next).toHaveAttribute("aria-disabled", "true");
+  await expect(next).toHaveAccessibleDescription("No item after this one");
+  await expect(next, "the refused Next keeps its place in the tab order").toBeFocused();
+  await headLine(item(rows[2] ?? ""))
+    .getByRole("button", { exact: true, name: "Previous item" })
+    .click();
+  await expect.poll(selected).toBe(rows[1]);
+  await expect.poll(focused, { message: "the focus stays on Previous" }).toBe("Previous item");
+  await page.keyboard.press("j");
+  await expect.poll(selected).toBe(rows[2]);
+  await expectSame(rows[2] ?? "", "j with the list hidden");
+  await expect
+    .poll(focused, { message: "j keeps the focus in the pane" })
+    .not.toMatch(/^(nothing|outside the pane)$/);
+});

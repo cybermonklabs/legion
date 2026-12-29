@@ -49,6 +49,8 @@ export interface InboxLayout {
   /** The list's width the reader set beside the pane, kept for their browser. */
   readonly listWidth: number;
   readonly setListWidth: (next: number) => void;
+  readonly listHidden: boolean;
+  readonly setListHidden: (next: boolean) => void;
   /** The page beside the column at its middle widths, below where the shell docks its sidebar,
    *  where the head is drawn tight: 8 px over the columns (`INBOX_TIGHT_HEAD_QUERY`). */
   readonly tightHead: boolean;
@@ -85,10 +87,13 @@ export function useInboxLayout(pane: boolean): InboxLayout {
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   const middle = useMediaQuery(INBOX_TIGHT_HEAD_QUERY);
   const [listWidth, setListWidth] = useListWidth();
+  const [listHidden, setListHidden] = useState(false);
   return {
     columns: pane && !phone,
+    listHidden: pane && !phone && listHidden,
     listWidth,
     phonePage: pane && phone,
+    setListHidden,
     setListWidth,
     tightHead: pane && middle,
   };

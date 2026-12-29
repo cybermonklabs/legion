@@ -16,7 +16,7 @@ import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { keepAnswerVisible, theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
 import { takeSectionPlacement } from "./pane-placement";
-import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
+import { ItemStepButtons, PhoneBackButton } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 
@@ -150,30 +150,7 @@ export function PhoneReadingView({
         };
   const previous = step(steps.previous);
   const next = step(steps.next);
-  const itemControls = (
-    <>
-      <button
-        aria-label="Previous item"
-        className={phoneControl}
-        data-inbox-previous=""
-        disabled={previous === undefined}
-        onClick={previous}
-        type="button"
-      >
-        <PhoneShape shape="previous" />
-      </button>
-      <button
-        aria-label="Next item"
-        className={phoneControl}
-        data-inbox-next=""
-        disabled={next === undefined}
-        onClick={next}
-        type="button"
-      >
-        <PhoneShape shape="next" />
-      </button>
-    </>
-  );
+  const itemControls = <ItemStepButtons next={next} previous={previous} />;
   return (
     <div
       className={

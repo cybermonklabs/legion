@@ -108,7 +108,7 @@ async function seedApproval(): Promise<{ id: string }> {
 }
 
 // SLOW(>=2s): one question seeded, its card read at 1440 with the sidebar shown, then hidden.
-test("the card head names the issue first, then priority, urgency, status and actions, with the kind at its top right, and is one 44 px line once the card is 44 rem wide", async ({
+test("the card head names the issue first, then priority, urgency, status and actions, with the kind, Previous, Next and the list button at its top right, and is one 44 px line once the card is 44 rem wide", async ({
   page,
 }) => {
   const { id } = await seedQuestion();
@@ -118,7 +118,10 @@ test("the card head names the issue first, then priority, urgency, status and ac
   const parts = {
     issue: head.locator("[data-ask-head-issue]"),
     kind: head.locator("[data-ask-kind]"),
+    list: line.getByRole("button", { exact: true, name: "Hide the list" }),
     more: head.locator("[data-ask-more]"),
+    next: line.getByRole("button", { exact: true, name: "Next item" }),
+    previous: line.getByRole("button", { exact: true, name: "Previous item" }),
     priority: head.locator("[data-ask-head-priority]"),
     snooze: head.locator("[data-inbox-snooze]"),
     status: head.locator("[data-ask-head-status]"),
@@ -157,17 +160,36 @@ test("the card head names the issue first, then priority, urgency, status and ac
   const padRight = await line.evaluate((root) =>
     Number.parseFloat(getComputedStyle(root.firstElementChild ?? root).paddingRight)
   );
-  const kind = narrow.boxes.kind;
-  const issue = narrow.boxes.issue;
-  if (kind === undefined || issue === undefined) throw new Error("the head lost a part");
+  const part = (name: keyof typeof parts): Box => {
+    const box = narrow.boxes[name];
+    if (box === undefined) throw new Error(`the head lost ${name}`);
+    return box;
+  };
+  const issue = part("issue");
+  const list = part("list");
   expect(
-    Math.abs(narrow.head.right - padRight - kind.right),
-    "the kind at the right edge"
+    Math.abs(narrow.head.right - padRight - list.right),
+    "the list button at the right edge"
   ).toBeLessThanOrEqual(1);
-  expect(
-    Math.abs(kind.top + kind.height / 2 - (issue.top + issue.height / 2)),
-    "the kind on the issue's line"
-  ).toBeLessThanOrEqual(2);
+  const rightEnd = [
+    ["the kind", part("kind")],
+    ["Previous", part("previous")],
+    ["Next", part("next")],
+    ["the list button", list],
+  ] as const;
+  for (let at = 1; at < rightEnd.length; at++) {
+    const [beforeName, before] = rightEnd[at - 1] ?? rightEnd[0];
+    const [afterName, after] = rightEnd[at] ?? rightEnd[0];
+    expect(after.left, `${afterName} after ${beforeName}`).toBeGreaterThanOrEqual(
+      before.right - 0.5
+    );
+  }
+  for (const [name, box] of rightEnd) {
+    expect(
+      Math.abs(box.top + box.height / 2 - (issue.top + issue.height / 2)),
+      `${name} on the issue's line`
+    ).toBeLessThanOrEqual(2);
+  }
   for (let at = 1; at < order.length - 1; at++) {
     const before = narrow.boxes[order[at] ?? ""];
     const after = narrow.boxes[order[at + 1] ?? ""];
@@ -890,9 +912,22 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
       "aria-expanded",
       "false"
     );
+    const steps =
+      width >= 1024
+        ? card.locator("[data-pane-head-line] [data-pane-head-steps]")
+        : page.locator("[data-inbox-reading-bar]");
+    for (const name of ["Previous item", "Next item"]) {
+      await expect(steps.getByRole("button", { exact: true, name }), name).toBeVisible();
+    }
+    await expect(
+      card.getByRole("button", { exact: true, name: "Hide the list" }),
+      "the list button where the list stands beside the card"
+    ).toHaveCount(width >= 1024 ? 1 : 0);
     named[width] = (
       await card
-        .locator("[data-ask-card-head] button, [data-held-foot] button")
+        .locator(
+          "[data-ask-card-head] button:not([data-pane-head-steps] *), [data-held-foot] button"
+        )
         .evaluateAll((all) =>
           all.map((one) =>
             one.hasAttribute("data-foot-line")
