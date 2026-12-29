@@ -274,6 +274,7 @@ function mergeTranscript(
   const priorRows = indexDrawnRows(previous);
   const holders = new Map<string, string>();
   const observedTakes = new Map<string, StreamPosition>();
+  const carried = new Set<string>();
   let staleAt: number | undefined;
 
   let streamIds: Set<string> | undefined;
@@ -294,9 +295,15 @@ function mergeTranscript(
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
     const slot = byMessage.get(source.id);
     const status =
-      withdrawn || message.stream !== undefined
+      withdrawn || message.stream !== undefined || carried.has(source.id)
         ? {}
-        : sendStatusMarks(source, storedById, sessionId, slot !== undefined, sessionListed);
+        : sendStatusMarks(source, {
+            listed: sessionListed,
+            now: dispatchNow() ?? Date.now(),
+            sessionId,
+            storedById,
+            watched: slot !== undefined,
+          });
     const sourceMarks = withdrawn
       ? { ...marks, withdrawnBody: source.body }
       : { ...marks, ...status };
@@ -408,6 +415,7 @@ function mergeTranscript(
       timeline.push(message);
       continue;
     }
+    carried.add(turn.dispatchMessageId);
     const slot = byMessage.get(turn.dispatchMessageId);
     const source =
       storedById.get(turn.dispatchMessageId) ??

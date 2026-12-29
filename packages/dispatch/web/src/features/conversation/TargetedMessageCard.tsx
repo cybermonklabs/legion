@@ -100,7 +100,7 @@ function deliveryHeadline(
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
   if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
-  if (delivery?.acceptedAs === "user_turn") {
+  if (delivery?.acceptedAs === "user_turn" && delivery.answeredWithError !== true) {
     return { parts: acceptedParts(targetName, delivery.delivery), asking: false };
   }
   if (delivery?.state === "failed") {

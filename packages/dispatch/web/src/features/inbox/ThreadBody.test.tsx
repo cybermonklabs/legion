@@ -288,8 +288,16 @@ test("an Agent row's card draws the message, the session's reply and the compose
   await waitFor(() => expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
 });
 
-function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
+function readReplyAcceptedAsTurn(
+  withdrawnAt?: string,
+  answer?: "the attempt's stored reply" | "a session reply to it"
+): void {
   listed([session]);
+  const answered = message("reply-2", "The build is green.", {
+    author: { id: "planner", kind: "session" },
+    created_at: "2026-10-12T01:02:00Z",
+    in_reply_to: answer === "a session reply to it" ? "reply-1" : "message-1",
+  });
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -307,7 +315,7 @@ function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
               envelope_id: "envelope-1",
               error: null,
               message_id: "reply-1",
-              reply_id: null,
+              reply_id: answer === "the attempt's stored reply" ? answered.id : null,
               session_id: "planner",
               state: "sent",
               ...(withdrawnAt === undefined ? {} : { withdrawn_at: withdrawnAt }),
@@ -315,6 +323,7 @@ function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
           ],
           in_reply_to: "message-1",
         }),
+        ...(answer === undefined ? [] : [answered]),
       ],
     } satisfies MessageRead,
   ]);
@@ -331,6 +340,20 @@ test("a reply the session took as a user turn says so and links the live view", 
   const live = screen.getByRole("link", { name: "Live view" });
   expect(live.getAttribute("href")).toBe("/agents/planner/live");
 });
+
+test.each(["the attempt's stored reply", "a session reply to it"] as const)(
+  "a reply the session took as a user turn and answered with %s says it was accepted, not that it is unconfirmed, and links the live view",
+  async (answer) => {
+    readReplyAcceptedAsTurn(undefined, answer);
+
+    const note = await screen.findByTestId("agent-reply-accepted");
+    expect(note.textContent).toBe("Accepted as a turn of the live conversation.");
+    expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
+      "href",
+      "/agents/planner/live"
+    );
+  }
+);
 
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
