@@ -1,9 +1,7 @@
 package bus
 
 import (
-	"bytes"
 	"errors"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,11 +16,6 @@ import (
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
-	return uri, leaderReadBucketAt(t, uri, bucket)
-}
-
-func leaderReadBucketAt(t *testing.T, uri, bucket string) KeyValue {
-	t.Helper()
 	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -37,41 +30,7 @@ func leaderReadBucketAt(t *testing.T, uri, bucket string) KeyValue {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	return kv
-}
-
-// refusesOther reads over a connection on which the first request to api for "asked", or the first two, go out
-// for "other". The read has to give want after one such answer, and ErrOtherSubject after two.
-func refusesOther[T any](t *testing.T, uri, bucket, api string, want T, read func(kv KeyValue) (T, error)) {
-	t.Helper()
-	for others, fails := range map[int]error{1: nil, 2: ErrOtherSubject} {
-		left := others
-		relay := testnats.StartPublishRewriteRelayOn(t, uri, jsAPI(api, "KV_"+bucket), func(request []byte) ([]byte, error) {
-			if left == 0 || !bytes.Contains(request, []byte("asked")) {
-				return request, nil
-			}
-			left--
-			return bytes.Replace(request, []byte("asked"), []byte("other"), 1), nil
-		})
-		got, err := read(leaderReadBucketAt(t, relay.URL(), bucket))
-		if !errors.Is(err, fails) || err == nil && !reflect.DeepEqual(got, want) {
-			t.Errorf("after %d answers for another subject the read gives %v, %v; want %v, %v", others, got, err, want, fails)
-		}
-	}
-}
-
-func TestTheNewestLeaderReadRefusesAnAnswerForAnotherSubject(t *testing.T) {
-	t.Parallel()
-	const bucket = "kv_leader_two_keys"
-	uri, kv := leaderReadBucket(t, bucket)
-	put(t, kv.Legacy(), "other")
-	refusesOther(t, uri, bucket, "STREAM.MSG.GET", put(t, kv.Legacy(), "asked"), func(kv KeyValue) (uint64, error) {
-		entry, err := kv.NewestFromLeader(testwait.Context(t), "asked")
-		if err != nil {
-			return 0, err
-		}
-		return entry.Revision(), nil
-	})
+	return uri, kv
 }
 
 func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.Duration) *nats.Msg {

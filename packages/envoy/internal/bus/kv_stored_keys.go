@@ -23,7 +23,6 @@ type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
-	Config  jetstream.StreamConfig `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
 }
 
@@ -141,33 +140,16 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	for range 2 {
-		var answer *nats.Msg
-		if kv.owner != nil {
-			answer, err = kv.owner.requestConfirmed(ctx, subject, request)
-		} else {
-			answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
-		}
-		if err != nil {
-			return subjectsPage{}, err
-		}
-		page, err := decodeSubjectsPage(answer.Data)
-		if err != nil || SubjectContainsAll(subjectsPrefix(kv.Bucket())+keys, page.State.Subjects) {
-			return page, err
-		}
+	var answer *nats.Msg
+	if kv.owner != nil {
+		answer, err = kv.owner.requestConfirmed(ctx, subject, request)
+	} else {
+		answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 	}
-	return subjectsPage{}, ErrOtherSubject
-}
-
-// SubjectContainsAll reports whether pattern contains each subject that a page of a stream's subjects lists.
-func SubjectContainsAll(pattern string, listed map[string]uint64) bool {
-	tokens := strings.Split(pattern, ".")
-	for subject := range listed {
-		if !TokensContain(tokens, strings.Split(subject, ".")) {
-			return false
-		}
+	if err != nil {
+		return subjectsPage{}, err
 	}
-	return true
+	return decodeSubjectsPage(answer.Data)
 }
 
 func decodeSubjectsPage(data []byte) (subjectsPage, error) {

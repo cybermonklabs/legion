@@ -35,7 +35,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		return true, nil
 	}
 	storedAt := stored.Time
-	if !roles.ForwardStoredTooLate(resolvedAt, storedAt, listenerSendRequestBudget) || !frameStoredLate(frame, stored) {
+	if !roles.ForwardStoredTooLate(resolvedAt, storedAt, listenerSendRequestBudget) || !frameStoredLate(frame, storedAt) {
 		return false, nil
 	}
 	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
@@ -66,18 +66,13 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 	if holder == p.holder {
 		return p.frame, p.msgID
 	}
-	frame := p.frame
-	frame.DedupeKey = forwarded.DedupeKey
-	return frame, bus.KeyedMsgID(frame, subject)
+	return p.frame, bus.KeyedMsgID(p.frame, subject)
 }
 
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
 	held, stored, read := s.heldCopy(ctx, s.holder, seq)
 	if !read {
 		return held, stored, false, true
-	}
-	if s.vouched != nil && stored.Keep.Since.IsZero() && held.Source == "dispatch" && namesDispatchEvent(held) {
-		return held, stored, false, false
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)
 	if errors.Is(err, errLateFrameKeyConflict) {
@@ -103,15 +98,11 @@ const lateFrameAge = roles.ForwardFenceAge + sendRequestBudget
 
 const streamClockAllowance = time.Minute
 
-func frameStoredLate(frame contracts.Envelope, stored bus.StoredMessage) bool {
+func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 	if frame.KeptAt != nil {
 		return false
 	}
-	sentAt := stored.Keep.Since
-	if sentAt.IsZero() {
-		sentAt = time.UnixMilli(frame.IssuedAt)
-	}
-	return stored.Time.Sub(sentAt) >= lateFrameAge-streamClockAllowance
+	return storedAt.Sub(time.UnixMilli(frame.IssuedAt)) >= lateFrameAge-streamClockAllowance
 }
 
 func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
@@ -135,7 +126,7 @@ var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
 
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, stored bus.StoredMessage, role string) (bool, error) {
-	if !frameStoredLate(frame, stored) {
+	if !frameStoredLate(frame, stored.Time) {
 		return false, nil
 	}
 	seq := stored.Sequence

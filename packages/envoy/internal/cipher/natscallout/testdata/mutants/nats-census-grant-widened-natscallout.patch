@@ -4,7 +4,7 @@
 --- a/packages/envoy/natsgrant/census.go
 +++ b/packages/envoy/natsgrant/census.go
 @@ -26,7 +26,7 @@
- // connection, and reads no other system request or event.
+ // request or event.
  func HoldCensus() Permissions {
  	return built(Permissions{
 -		Publish:   []string{HoldCensusConnz, HoldCensusAccountz, HoldCensusJsz, HoldCensusKick},

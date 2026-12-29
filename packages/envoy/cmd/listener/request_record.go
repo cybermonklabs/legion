@@ -45,7 +45,6 @@ const (
 	outcomeNotInProject            requestOutcome = "not_in_project"
 	outcomeEarlierAttemptInProcess requestOutcome = "earlier_attempt_in_process"
 	outcomeSubjectNotDeployed      requestOutcome = "subject_not_deployed"
-	outcomeRolePassBusy            requestOutcome = "role_pass_busy"
 )
 
 const (
@@ -57,7 +56,6 @@ type requestRecord struct {
 	logger *logging.Logger
 
 	line, route, requestID      string
-	publicationID               string
 	peer, credential, principal string
 	laneKey, lane, role         string
 	source, sourceSession       string
@@ -68,8 +66,6 @@ type requestRecord struct {
 	charge                      *senderCharge
 	refused                     *senderRefusal
 	legionKey                   legionKeyDecision
-	mayBeStored, turned         bool
-	hidesHeld                   bool
 }
 
 type requestRecordKey struct{}
@@ -215,11 +211,7 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 }
 
 func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
-	code := ""
-	if rec.credential == credentialRolePass {
-		code = listenerwire.CodeRoleNotKept
-	}
-	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, code)
+	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept, "")
 }
 
 func (rec *requestRecord) refuseRoleSendNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
@@ -241,20 +233,8 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 	rec.refuseWith(w, http.StatusTooManyRequests, outcomeSenderRateLimited, refusal.answer())
 }
 
-func (rec *requestRecord) tried(err error) {
-	rec.mayBeStored = rec.mayBeStored || mayHaveStored(err) || earlierAttemptInProcess(err) ||
-		errors.Is(err, errStoredCopyUnread) || errors.Is(err, bus.ErrDuplicateWithoutSequence)
-}
-
-func (rec *requestRecord) turns(status int) bool {
-	return rec.mayBeStored && rec.credential == credentialRolePass && (status >= http.StatusMultipleChoices || rec.hidesHeld)
-}
-
 func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	rec.logged = true
-	if status != http.StatusServiceUnavailable && rec.turns(status) {
-		rec.turned, status, outcome = true, http.StatusServiceUnavailable, outcomeBusUnavailable
-	}
 	eventID, source, sourceSession := rec.held, rec.source, rec.sourceSession
 	if rec.item != nil {
 		eventID, source, sourceSession = rec.item.EventID, rec.item.Source, rec.item.SourceSession
@@ -277,9 +257,6 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	}
 	if rec.legionKey.verdict != "" {
 		attrs = append(attrs, slog.String("legion_key_policy", string(rec.legionKey.policy)), slog.String("legion_key_verdict", rec.legionKey.verdict))
-	}
-	if rec.publicationID != "" {
-		attrs = append(attrs, slog.String("publication_id", rec.publicationID))
 	}
 	if rec.holder != "" {
 		attrs = append(attrs, slog.String("holder", rec.holder))

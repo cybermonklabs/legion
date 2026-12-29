@@ -600,7 +600,7 @@
         "origin_project": "ABCDEFGHIJ",
         "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
         "mailbox_stream_id": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
-        "expected_last_subject_sequence": "18446744073709551615"
+        "predecessor": "18446744073709551615"
       },
       "headers": [
         ["Nats-TTL", "never"],
@@ -621,12 +621,13 @@
         [
           "Envoy-Mailbox-Stream-Id",
           "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
-        ]
+        ],
+        ["Envoy-Role-Predecessor", "18446744073709551615"]
       ],
-      "bytes": 4450
+      "bytes": 4496
     },
     {
-      "name": "the first role copy of a role mailbox, which expects no copy before it",
+      "name": "the first role copy of a role mailbox, with no predecessor",
       "writer": "role",
       "input": {
         "origin_subject": "notifications.role.INFRA.legion-infra-architect",
@@ -638,7 +639,7 @@
         "origin_project": "INFRA",
         "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
         "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
-        "expected_last_subject_sequence": "0"
+        "predecessor": "0"
       },
       "headers": [
         ["Nats-TTL", "never"],
@@ -653,9 +654,10 @@
         ],
         ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
         ["Envoy-Origin-Project", "INFRA"],
-        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"]
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Role-Predecessor", "0"]
       ],
-      "bytes": 409
+      "bytes": 436
     }
   ],
   "session_contexts_values": [

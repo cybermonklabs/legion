@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A read of a stream's newest value, or of the subjects that hold one, refuses an answer that names
-  another subject. It asks once more and then fails, so a caller never takes it for its own value or for
-  "not there". This covers `internal/bus`, `presence` and the role service's mailboxes.
-time: 2026-12-28T14:00:00Z
-custom:
-  Issue: INFRA-8535

@@ -105,12 +105,7 @@ type lateWithdrawal struct {
 
 func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message string) lateWithdrawal {
 	t.Helper()
-	return withdrawLateForwardOf(t, rig, rig.mux, keyedRoleMessage(t, role, crashSender, message), a, b, role, message)
-}
-
-func withdrawLateForwardOf(t *testing.T, rig *crashRig, routes *http.ServeMux, body, a, b, role, message string) lateWithdrawal {
-	t.Helper()
-	toB, first := heldLateForwardAnswer(t, rig, routes, body, a, b, role, message, false)
+	body, toB, first := heldLateForwardAnswer(t, rig, a, b, role, message, false)
 	var eventID string
 	var heard relayedFrame
 	if b == "" {
@@ -130,7 +125,7 @@ func withdrawLateForwardOf(t *testing.T, rig *crashRig, routes *http.ServeMux, b
 	return lateWithdrawal{body: body, eventID: eventID, seq: forward.seq, toB: toB, heard: heard}
 }
 
-func heldLateForwardAnswer(t *testing.T, rig *crashRig, routes *http.ServeMux, body, a, b, role, message string, pastWindow bool) (*sessionStandIn, *httptest.ResponseRecorder) {
+func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message string, pastWindow bool) (string, *sessionStandIn, *httptest.ResponseRecorder) {
 	t.Helper()
 	var toB *sessionStandIn
 	if b != "" {
@@ -140,10 +135,11 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, routes *http.ServeMux, b
 	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
 		t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
 	}
+	body := keyedRoleMessage(t, role, crashSender, message)
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	sent := time.Now()
-	go func() { answered <- rig.send(routes, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 	if b == "" {
 		releaseRoleThrough(t, rig.away, rig.harness.registry, a, role, lateForwardProcess)
@@ -159,7 +155,7 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, routes *http.ServeMux, b
 		})
 	}
 	release()
-	return toB, testwait.Receive(t, "the held publish's answer once its forward was released", answered)
+	return body, toB, testwait.Receive(t, "the held publish's answer once its forward was released", answered)
 }
 
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {

@@ -24,15 +24,6 @@ const StepDownUser = "stepdown"
 // separately from the default entry.
 const CaptureReadUser = "capture-read"
 
-// RoleServiceUser is the CONNECT user of the role service, whose one connection holds the
-// natsgrant.RoleService grant.
-const RoleServiceUser = "role-service"
-
-// RoleStorageUser is the CONNECT user of the role service's storage identity. It selects an
-// account's role-storage entry, so that one account can also hold the entry of the role service's
-// other sign-in.
-const RoleStorageUser = "role-storage"
-
 const ClickHouseUser = "clickhouse"
 
 // HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
@@ -45,14 +36,14 @@ const HoldCensusUser = "hold-census"
 const OperatorUserPrefix = "operator-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
-// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser,
-// HoldCensusUser, or OperatorUserPrefix and one account word of lower-case letters, digits and '_'.
-// Every other user is no service's, so the auth service reads no platform token beside it. Which
-// entry a user asks for, and whether a step declares the store account an operator user names, is
-// the auth service's to decide.
+// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser, or
+// OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user
+// is no service's, so the auth service reads no platform token beside it. Which entry a user asks
+// for, and whether a step declares the store account an operator user names, is the auth service's
+// to decide.
 func IsServiceUser(user string) bool {
 	switch user {
-	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, HoldCensusUser:
+	case ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
@@ -77,15 +68,6 @@ func Service(reader TokenReader) (nats.Option, Keeper) {
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, StepDownUser)
-}
-
-// RoleService is the connection credential of the role service.
-func RoleService(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, RoleServiceUser)
-}
-
-func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, RoleStorageUser)
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {

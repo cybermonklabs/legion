@@ -306,8 +306,7 @@ func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		return ctx.Err()
 	}
 	defer guard.letGo()
-	_, err := handOverKeptRole(ctx, cfg, role, cfg.now, guard)
-	return err
+	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
 }
 
 func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {

@@ -46,7 +46,7 @@ const (
 	// names no listener and does not route delivery.
 	InterestBucket = "envoy_interests"
 	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
-	// (internal/store).
+	// (internal/store). The two records under RoleGroupKeys belong beside the claims.
 	RoleClaimBucket = "envoy_roles"
 	// SessionBucket holds each live session's registration, keyed by session id
 	// (internal/session).
@@ -119,15 +119,11 @@ const (
 	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
 	// unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
-	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch,
-	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
-	// RoleGroupKeys. Only the role service opens them; the account layout places the first two each in
-	// an account of its own (natslayout).
+	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
+	// RoleSuccessionBucket its succession records. No program of this module opens either; the
+	// account layout places each in an account of its own (natslayout).
 	RoleLeasesBucket     = "envoy_role_leases"
 	RoleSuccessionBucket = "envoy_role_succession"
-	RoleGroupsBucket     = "envoy_role_groups"
-	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
-	RoleOutcomesBucket = "envoy_role_outcomes"
 )
 
 // The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
@@ -141,10 +137,11 @@ const (
 	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
 )
 
-// The keys in RoleGroupsBucket of the two records that say who serves a role, the listener or the role
-// service (internal/roles, Group). RoleGroupKeys is the subject filter of both. A missing record counts
-// as one that says moving. Without RoleGroupSmall no role at all is served, since only its list says
-// which group a role is in.
+// The keys in RoleClaimBucket of the two records that say who serves a role, the listener or the role
+// service (internal/roles, Group). Nothing in this build writes or reads them. RoleGroupKeys is the
+// subject filter of both and matches no claim: once a record exists, a scan of the claims has to pass
+// over what it matches. A missing record counts as one that says moving. Without RoleGroupSmall no role
+// at all is served, since only its list says which group a role is in.
 const (
 	RoleGroupSmall = "group.small"
 	RoleGroupRest  = "group.rest"
@@ -302,26 +299,23 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
-// The writer hold's stream barriers: the message the held operator stores in the notification
-// stream and the one it stores in the mailbox stream, each to mark where the hold began. Only the
-// held operator publishes them (natsgrant's operatorHeldRows). Every grant built on the listener
+// The writer hold's two stream barriers: the message the held operator stores in the notification
+// stream, and the one it stores in the mailbox stream, each to mark where the hold began. Only the
+// held operator publishes either (natsgrant's operatorHeldRows). Every grant built on the listener
 // grant denies both: Dispatch's through natsgrant.FamilyDeny, each other one from listenerGrant.
-// Each stream of role mail has a barrier of its own (topology.RoleMailStream.HoldBarrier).
 const (
 	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"
 	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
 )
 
-// The protected families of fan-out in the notification stream, each written by fan-out alone: its
-// own lane and its authority records.
+// The protected families of fan-out and of the role service's storage identity in the notification
+// stream, each written by that identity alone: fan-out's own lane and its authority records, and
+// the role service's dead letters, whose r token sets them apart from catch-up's.
 const (
-	FanoutTopicPrefix    = NotificationTopicPrefix + "envoy.fanout."
-	AuthorityTopicPrefix = NotificationTopicPrefix + "envoy.authority."
+	FanoutTopicPrefix      = NotificationTopicPrefix + "envoy.fanout."
+	AuthorityTopicPrefix   = NotificationTopicPrefix + "envoy.authority."
+	RoleDeadLetterSubjects = NotificationTopicPrefix + "envoy.deadletter.r.*.*"
 )
-
-// RoleNoticeSubjects are the notices with which the role service tells a session that its message to
-// a role ended unread: one token for the role's project and one for the session.
-const RoleNoticeSubjects = NotificationTopicPrefix + "envoy.notice.*.*"
 
 // CatchupSessionSubjects are catch-up's subjects of every session, envoy.catchup.v1.<session
 // id>.session.>, which no client but a session's own native user publishes on, and that one only
@@ -621,10 +615,9 @@ func SessionReplySubject(inbox, sessionID string) string {
 // must: an id of * admits every session's replies, and since the entry ends in >, the entry of an
 // id also admits the replies of every id that extends it by a dot (a's entry admits a.b's, and
 // a.b's admits a.b.c's), so no session id may hold a dot. An id such as a* is one plain token and
-// admits nothing extra. Both builders of a session's grant check it first: natsgrant.Session calls
-// natsgrant.SessionToken before it calls SessionReplies, and natsgrant.NativeSession has
-// natsgrant.RoleSession refuse it. The NATS auth service refuses such an id as bad_session_id
-// (natscallout's decideSession).
+// admits nothing extra. The one builder of a session grant checks it first: natsgrant.Session
+// calls natsgrant.SessionToken before it calls SessionReplies, and the NATS auth service refuses
+// such an id as bad_session_id (natscallout's decideSession).
 func SessionReplies(sessionID string) string {
 	return nats.InboxPrefix + "*." + sessionID + ".>"
 }
@@ -710,9 +703,13 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
-// KeptDaemonPrefix begins the role service's kept lane of daemons, under KeptTopicPrefix: the role
-// service's storage identity alone writes it, never a listener.
-const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
+// KeptSessionPrefix and KeptDaemonPrefix begin the role service's kept lanes of a session and of a
+// daemon, under KeptTopicPrefix: the role service's storage identity alone writes them, never a
+// listener.
+const (
+	KeptSessionPrefix = KeptTopicPrefix + "session."
+	KeptDaemonPrefix  = KeptTopicPrefix + "daemon."
+)
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
 // reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return

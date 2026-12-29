@@ -12,7 +12,6 @@ const (
 	LaneMessageIDBrokerWake    LaneMessageIDForm = "brokerwake"
 	LaneMessageIDNoticeKept    LaneMessageIDForm = "notice.kept"
 	LaneMessageIDNoticeCatchup LaneMessageIDForm = "notice.catchup"
-	LaneMessageIDNoticeRole    LaneMessageIDForm = "notice.role"
 )
 
 var laneMessageIDForms = []struct {
@@ -22,7 +21,6 @@ var laneMessageIDForms = []struct {
 	{LaneMessageIDBrokerWake, BrokerWakePrefix},
 	{LaneMessageIDNoticeKept, NoticePrefix},
 	{LaneMessageIDNoticeCatchup, NoticePrefix},
-	{LaneMessageIDNoticeRole, NoticePrefix},
 }
 
 func laneMessageID(form LaneMessageIDForm, nonce string) (string, error) {
@@ -42,10 +40,6 @@ func NoticeKeptMessageID(nonce string) (string, error) {
 
 func NoticeCatchupMessageID(nonce string) (string, error) {
 	return laneMessageID(LaneMessageIDNoticeCatchup, nonce)
-}
-
-func NoticeRoleMessageID(nonce string) (string, error) {
-	return laneMessageID(LaneMessageIDNoticeRole, nonce)
 }
 
 func ParseLaneMessageID(msgID string) (LaneMessageIDForm, string, bool) {

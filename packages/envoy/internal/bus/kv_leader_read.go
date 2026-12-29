@@ -178,15 +178,8 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
-	subject := subjectsPrefix(kv.Bucket()) + key
 	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		for range 2 {
-			message, err := js.GetLastMsg(stream, subject, opt)
-			if err != nil || message.Subject == subject {
-				return message, err
-			}
-		}
-		return nil, ErrOtherSubject
+		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
 	})
 	if err != nil {
 		return nil, err

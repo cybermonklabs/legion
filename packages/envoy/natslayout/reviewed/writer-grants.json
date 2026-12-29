@@ -18,6 +18,19 @@
     "subscribe_deny": []
   },
   {
+    "identity": "role-storage",
+    "publish": [
+      "notifications.envoy.mailbox.role.>",
+      "notifications.envoy.kept.session.>",
+      "notifications.envoy.kept.daemon.>",
+      "notifications.envoy.kept.expired.>",
+      "notifications.envoy.deadletter.r.*.*"
+    ],
+    "subscribe": ["_INBOX_envoy._role_storage_fixture.>"],
+    "publish_deny": [],
+    "subscribe_deny": []
+  },
+  {
     "identity": "role-non-writer",
     "publish": ["_R_.>"],
     "subscribe": ["_INBOX_envoy._role_non_writer_fixture.>"],

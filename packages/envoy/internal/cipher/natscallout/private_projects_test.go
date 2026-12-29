@@ -17,21 +17,19 @@ import (
 func dispatchAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Dispatch(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
-	grant.Publish = append(grant.Publish, "envoy.roles.v1.send.dispatch."+machineID)
-	grant.Subscribe = append(grant.Subscribe, "_INBOX_envoy.dispatch."+machineID+".roles.>")
 	return grant
 }
 
 func listenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Listener(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
-	return joined(grant, natsgrant.RolePassListener())
+	return grant
 }
 
 func webhookListenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.WebhookListener(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
-	return joined(grant, natsgrant.RolePassListener())
+	return grant
 }
 
 var privateProjectsSubjects = []string{
@@ -65,15 +63,15 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 		calls      []string
 		reachesAll bool
 	}{
-		{config.NATSDispatch, natsgrant.Dispatch("m"), dispatchAnswer("m"), append(natsgrant.PrivateProjectsWrite(), "envoy.roles.v1.send.dispatch.m"), true},
-		{config.NATSListener, natsgrant.Listener("m"), listenerAnswer("m"), append(natsgrant.PrivateProjectsRead(), "_INBOX_envoy.role-service.>"), false},
-		{config.NATSWebhookListener, natsgrant.WebhookListener("m"), webhookListenerAnswer("m"), append(natsgrant.PrivateProjectsRead(), "_INBOX_envoy.role-service.>"), false},
+		{config.NATSDispatch, natsgrant.Dispatch("m"), dispatchAnswer("m"), natsgrant.PrivateProjectsWrite(), true},
+		{config.NATSListener, natsgrant.Listener("m"), listenerAnswer("m"), natsgrant.PrivateProjectsRead(), false},
+		{config.NATSWebhookListener, natsgrant.WebhookListener("m"), webhookListenerAnswer("m"), natsgrant.PrivateProjectsRead(), false},
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			t.Parallel()
 			grant := serviceGrant(config.NATSService{Kind: row.kind, MachineID: "m", AllProjects: true})
 			require.Equal(t, row.answer, grant)
-			require.Equal(t, row.calls, grant.Publish[len(row.static.Publish):], "what the answer publishes beside the static grant")
+			require.Equal(t, row.calls, grant.Publish[len(row.static.Publish):], "the answer's last entries are not the bucket's calls")
 			require.Empty(t, reachedPrivateProjectsSubjects(row.static), "the static grant of %s reaches the bucket", row.kind)
 			reached := reachedPrivateProjectsSubjects(grant)
 			if row.reachesAll {
@@ -107,7 +105,6 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 			string(config.NATSWebhookListener): listenerReads,
 			string(config.NATSMeasure):         everyStreamsInfo,
 			string(config.NATSJSRead):          everyStreamsInfo,
-			string(config.NATSRoleStorage):     {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
 			string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")": {"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch"},
 			string(config.NATSTopology): {
 				"$JS.API.STREAM.INFO.KV_envoy_private_projects",

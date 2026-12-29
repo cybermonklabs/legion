@@ -102,11 +102,9 @@ func ConsumerRepairs() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, then the repair claims' calls (ConsumerRepairs), and last the listener's one call to the
-// role service, the read of the successors of a role's holder (native.RoleChainSubject) under its own
-// machine id in the listener's spelling. ListenerHost, WebhookListener and WebhookListenerHost hold
-// these calls too, and Host and Dispatch hold no call of the successors. Edge narrows the selection
-// writes (edgeSelectionWrites), holds no repair-bucket create and takes out the read of the names.
+// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
+// WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
+// holds no repair-bucket create and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -123,7 +121,6 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
-	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
 	return built(grant)
 }
 
@@ -249,9 +246,6 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
 // so it retires no merge-state record.
-//
-// It holds the read of the successors of a role's holder under its own machine id, as Listener holds
-// it under its own.
 //
 // It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
 // session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
@@ -526,11 +520,10 @@ func DispatchReservedDurables() []string {
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
-// refusal), the control store's two leader reads (DispatchControlReads), allows with no deny beside
-// them, so a hub takes them by a reload and no deny digest changes, and last the read of the held
-// roles from the role service (native.RoleHoldersSubject) under its own machine id in the listener's
-// spelling. Subscribe: every session's agent stream frames, the document-room subjects, and every
-// subject under Dispatch's reply prefix (DispatchReplyPrefix).
+// refusal), and last the control store's two leader reads (DispatchControlReads), allows with no
+// deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
+// session's agent stream frames, the document-room subjects, and every subject under Dispatch's
+// reply prefix (DispatchReplyPrefix).
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -626,7 +619,6 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	publish = append(publish, DispatchControlReads()...)
-	publish = append(publish, roleCall(native.RoleHoldersSubject(bus.ListenerSpelling(machineID)))...)
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>"),
@@ -634,17 +626,14 @@ func Dispatch(machineID string) Permissions {
 	})
 }
 
-func liveView(sessionID, replies string) Permissions {
-	return Permissions{
-		Publish:   []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
-		Subscribe: []string{contracts.AgentStreamControlSubject(sessionID)},
-	}
-}
-
 func session(sessionID, replies string) Permissions {
-	grant := liveView(sessionID, replies)
-	grant.Subscribe = append([]string{bus.DeliverSubject(sessionID)}, grant.Subscribe...)
-	return built(grant)
+	return built(Permissions{
+		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
+		Subscribe: []string{
+			bus.DeliverSubject(sessionID),
+			contracts.AgentStreamControlSubject(sessionID),
+		},
+	})
 }
 
 func SessionPattern() Permissions {
@@ -1046,13 +1035,7 @@ func HoldProbe() Permissions {
 
 const systemAccountPrefix = "$SYS"
 
-// NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
-// where p has none. It passes over LoginSubject in exactly the two grants that hold it, RoleStorage
-// and RoleService, with the same lists in the same order, and in no other grant.
 func NamesSystemSubject(p Permissions) (string, bool) {
-	if asksAboutItsLogin(p) {
-		return "", false
-	}
 	for _, entries := range [...][]string{p.Publish, p.Subscribe} {
 		for _, entry := range entries {
 			fields := strings.Fields(entry)

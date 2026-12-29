@@ -103,7 +103,8 @@ func EncodePresence(p Presence) ([]byte, error) {
 	return raw, nil
 }
 
-func (r *recordReader) presence() Presence {
+func DecodePresence(raw []byte) (Presence, error) {
+	r := readRecord("presence", raw, 0)
 	r.keys([]string{"protocol", "session_id", "client_instance_id", "instance_missing", "plugin", "plugin_version", "machine_id", "host", "dir", "title", "capabilities"}, "tmux_place")
 	r.protocol(PresenceProtocol)
 	p := Presence{
@@ -123,12 +124,6 @@ func (r *recordReader) presence() Presence {
 	if r.has("tmux_place") && r.failed() == nil {
 		p.TmuxPlace = decodeTmuxPlace(r.object("tmux_place", r.fields["tmux_place"]))
 	}
-	return p
-}
-
-func DecodePresence(raw []byte) (Presence, error) {
-	r := readRecord("presence", raw, 0)
-	p := r.presence()
 	if err := r.failed(); err != nil {
 		return Presence{}, err
 	}

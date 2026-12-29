@@ -268,30 +268,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, role-service, role-storage, operator or probe")
-}
-
-func TestParseNATSServicesReadsTheRoleServiceKind(t *testing.T) {
-	const account = "system:serviceaccount:example-ns:example-role-service"
-	const raw = "role-service/-/*=" + account
-	services, err := ParseNATSServices(raw+" daemon/-/*="+account, noIssuers)
-	require.NoError(t, err)
-	require.Len(t, services, 2)
-	require.Equal(t, NATSService{Kind: NATSRoleService, Account: inCluster(account), AllProjects: true, Text: raw}, services[0])
-	require.Equal(t, "role-service/"+account, services[0].Name())
-	require.Equal(t, natscred.RoleServiceUser, services[0].User())
-	require.True(t, services[0].HasUser("role-service"))
-	require.False(t, services[0].HasUser(natscred.ServiceUser))
-	require.False(t, services[1].HasUser("role-service"))
-	for entry, why := range map[string]string{
-		"role-service/host-a/*=" + account: "names a machine id, which a role-service's grant does not take",
-		"role-service/-/-=" + account:      "scopes the role service to exchange projects",
-		"role-service/-/PRIV=" + account:   "must be <kind>/<machine id or ->/<scope>=<account>",
-		raw + " " + raw:                    `both entries are asked for by the user "role-service"`,
-	} {
-		_, err := ParseNATSServices(entry, noIssuers)
-		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", entry)
-	}
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -364,25 +341,6 @@ func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
 			_, err := ParseNATSServices(tc.raw, noIssuers)
 			require.ErrorContains(t, err, tc.why)
 		})
-	}
-}
-
-func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
-	const account = "system:serviceaccount:example-ns:example-roles"
-	const storage, other = "role-storage/-/*=" + account, "jsread/-/*=" + account
-	services, err := ParseNATSServices(storage+" "+other, noIssuers)
-	require.NoError(t, err, "one account holds the storage entry beside an entry for the user service")
-	require.Equal(t, NATSService{Kind: NATSRoleStorage, Account: inCluster(account), AllProjects: true, Text: storage}, services[0])
-	require.Equal(t, "role-storage/"+account, services[0].Name())
-	require.Equal(t, []string{natscred.RoleStorageUser}, services[0].Users())
-	for raw, why := range map[string]string{
-		"role-storage/host-a/*=" + account: "names a machine id, which a role-storage's grant does not take",
-		"role-storage/-/-=" + account:      "holds the role service's storage to its exchange projects",
-		"role-storage/-/PRIV=" + account:   "must be <kind>/<machine id or ->/<scope>=<account>",
-		storage + " " + storage:            `both entries are asked for by the user "role-storage"`,
-	} {
-		_, err := ParseNATSServices(raw, noIssuers)
-		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 }
 

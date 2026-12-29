@@ -18,8 +18,6 @@ go_library(
         "frames_generated.go",
         "gap.go",
         "header.go",
-        "heartbeat.go",
-        "heartbeat_generated.go",
         "json.go",
         "lane_message_id.go",
         "leaseread.go",
@@ -34,16 +32,10 @@ go_library(
         "role_calls_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
-        "role_push.go",
-        "role_rules.go",
-        "role_service.go",
-        "role_service_generated.go",
         "roles_generated.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
-        "token_generated.go",
-        "tokenanswer.go",
         "transfer.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire/native",
@@ -63,8 +55,9 @@ go_test(
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
         "frames_vectors_test.go",
-        "heartbeat_vectors_test.go",
         "lane_message_id_vectors_test.go",
+        "marks_encode_refusals_test.go",
+        "marks_fuzz_test.go",
         "marks_vectors_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
@@ -72,14 +65,9 @@ go_test(
         "role_calls_vectors_test.go",
         "role_chain_vectors_test.go",
         "role_lease_read_vectors_test.go",
-        "role_pass_test.go",
-        "role_push_vectors_test.go",
-        "role_rules_test.go",
-        "role_service_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
         "subjects_vectors_test.go",
-        "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
@@ -93,7 +81,6 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/digest.json",  # keep
         "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/heartbeat.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
         "//packages/contracts:fixtures/envoy-native/marks.json",  # keep
@@ -103,13 +90,8 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/role-calls.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/role-push.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/role-service.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
-        "//packages/envoy:docker/Dockerfile",  # keep
-        "//packages/envoy:image_targets.bzl",  # keep
     ],
     deps = [
         ":native",
@@ -137,15 +119,12 @@ filegroup(
     srcs = [
         "envelope_generated.go",
         "frames_generated.go",
-        "heartbeat_generated.go",
         "marks_generated.go",
         "records_generated.go",
         "role_calls_generated.go",
         "role_chain_generated.go",
-        "role_service_generated.go",
         "roles_generated.go",
         "subjects_generated.go",
-        "token_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )

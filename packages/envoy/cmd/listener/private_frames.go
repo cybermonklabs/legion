@@ -110,23 +110,18 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 
 func privateFrameProjects(scope copyScope) ([]string, error) {
 	text := scope.text
-	agent := strings.HasPrefix(scope.subject, contracts.AgentTopicPrefix)
-	var named []string
-	var err error
-	if agent || scope.isForm {
-		named, err = text.RoleProjects()
-	} else {
-		named, err = contracts.SubjectProjects(text.Topic), text.TopicErr
+	if errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) &&
+		(scope.direct && scope.ownSubject() || text.Event == nil && dispatchAnnouncement(scope.subject, text.Topic, text.Data)) {
+		text.EventErr = nil
 	}
+	agent := strings.HasPrefix(scope.subject, contracts.AgentTopicPrefix)
+	projects := unmarkedFrameProjects
+	if agent || scope.isForm {
+		projects = frameprojects.Text.Projects
+	}
+	named, err := projects(text)
 	if err != nil {
 		return nil, err
-	}
-	if !eventOfNoProject(scope) {
-		event, err := text.EventProjects()
-		if err != nil {
-			return nil, err
-		}
-		named = append(named, event...)
 	}
 	if scope.isForm {
 		named = append(named, contracts.SubjectProjects(text.Topic)...)
@@ -140,10 +135,15 @@ func privateFrameProjects(scope copyScope) ([]string, error) {
 	return named, nil
 }
 
-func eventOfNoProject(scope copyScope) bool {
-	text := scope.text
-	return errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) &&
-		(scope.direct && scope.ownSubject() || text.Event == nil && dispatchAnnouncement(scope.subject, text.Topic, text.Data))
+func unmarkedFrameProjects(text frameprojects.Text) ([]string, error) {
+	if text.TopicErr != nil {
+		return nil, text.TopicErr
+	}
+	event, err := text.EventProjects()
+	if err != nil {
+		return nil, err
+	}
+	return append(contracts.SubjectProjects(text.Topic), event...), nil
 }
 
 func dispatchAnnouncement(subject, topic string, data []byte) bool {

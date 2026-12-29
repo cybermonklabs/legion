@@ -18,8 +18,7 @@ type verb struct {
 }
 
 var verbs = []verb{
-	{name: "marks end", usage: marksEndUsage, run: marksEnd},
-	{name: "marks complete", usage: marksCompleteUsage, run: marksComplete},
+	{name: "marks check-read", usage: checkReadUsage, run: checkReadCommand},
 }
 
 // Command runs the envoy-infra fanout verb that args start with, and returns its exit code.

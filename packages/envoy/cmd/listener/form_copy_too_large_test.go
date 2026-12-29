@@ -164,9 +164,7 @@ func TestTheKeptWalkEndsAFormsCopyItCannotForwardAndTellsItsSender(t *testing.T)
 				}
 				frame := item
 				frame.KeptAt, frame.IssuedAt = nil, time.Now().Add(-2*lateFrameAge).UnixMilli()
-				routed := keep
-				routed.Since = time.Time{}
-				if _, err := publish(ctx, subject, frame, msgID, routed); err != nil {
+				if _, err := publish(ctx, subject, frame, msgID, keep); err != nil {
 					return nil, err
 				}
 				return forward(ctx, subject, item, msgID, timeout, keep)

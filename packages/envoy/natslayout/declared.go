@@ -78,9 +78,6 @@ func stores() []store {
 		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
 		{native.MailboxStream, MailboxesAccount, flowReplies},
 	}
-	for n := range topology.RoleMailStreams {
-		rows = append(rows, store{n.Name(), MailboxesAccount, noCalls})
-	}
 	bucket := func(name, account string, clients clientCalls) {
 		rows = append(rows, store{kvStream + name, account, clients})
 	}
@@ -95,8 +92,6 @@ func stores() []store {
 	bucket(bus.PrivateProjectsBucket, CIStateAccount, todaysCalls)
 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies)
 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies)
-	bucket(bus.RoleGroupsBucket, StoreAccount, noCalls)
-	bucket(bus.RoleOutcomesBucket, StoreAccount, noCalls)
 	bucket(native.PresenceBucket, PresenceAccount, flowReplies)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
@@ -105,6 +100,7 @@ func stores() []store {
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.MarksBucket, StoreAccount, noCalls)
+	bucket(native.EndsBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
 	bucket(native.PositionsBucket, StoreAccount, flowReplies)
@@ -167,7 +163,7 @@ var whys = map[string]string{
 		"and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
-	MailboxesAccount:      "The session and role mailbox streams alone, so no consumer creator of another store can aim a delivery at a subject they capture.",
+	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
 	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
@@ -384,15 +380,8 @@ func declare(step Step, in Inputs) (Layout, error) {
 	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
 
-	for _, entry := range natsgrant.RoleStorage().Publish {
-		if stream := calledStream(entry); stream != "" {
-			b.service(holder(stream), RoleAccount, entry, Response{})
-		}
-	}
-	for _, subject := range []string{bus.RoleNoticeSubjects, bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()} {
-		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
-	}
-	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
+	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
 
 	targets := catchupTargets()
 	for _, c := range in.CatchupStorageCalls {
@@ -480,19 +469,6 @@ func clientsStreamCalls(st store) []call {
 	return calls
 }
 
-func calledStream(entry string) string {
-	if flow, ok := strings.CutPrefix(entry, jsFlow); ok {
-		stream, _, _ := strings.Cut(flow, ".")
-		return stream
-	}
-	if key, ok := strings.CutPrefix(entry, kvKeys); ok {
-		bucket, _, _ := strings.Cut(key, ".")
-		return kvStream + bucket
-	}
-	stream, _ := jsNames(entry)
-	return stream
-}
-
 func clientsFamilies() []string {
 	var families []string
 	for _, subject := range bus.StreamCarriedSubjects() {
@@ -519,20 +495,18 @@ func clientsFamilies() []string {
 type writerFamily struct{ account, stream, subject string }
 
 func writerFamilies() []writerFamily {
-	families := []writerFamily{
+	return []writerFamily{
 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
 		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
+		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.KeptSessionPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.RoleDeadLetterSubjects},
 	}
-	for n := range topology.RoleMailStreams {
-		families = append(families, writerFamily{RoleAccount, n.Name(), n.Prefix() + "*.*.*"})
-	}
-	return append(families,
-		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
-		writerFamily{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
-	)
 }
 
 func clientsKeyWrites() []string {
@@ -582,7 +556,6 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
-		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
 	)
@@ -595,7 +568,6 @@ func placements(step Step, storeAccounts []string) []Placement {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}
 	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, ClientsAccount),
-		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
 		place(KindSession, "", ClientsAccount), place(KindStatic, "", ClientsAccount))
 }
 

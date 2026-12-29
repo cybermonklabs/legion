@@ -3,6 +3,8 @@ import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   copyId,
   fanoutMarkerDigest,
+  gapDigest,
+  gapRangeDigest,
   isPublicationDigestHeader,
   PUBLICATION_DIGEST_HEADER,
   type PublicationId,
@@ -16,6 +18,7 @@ import {
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
+  isNativeSessionId,
   isSubjectToken,
   parseSessionMailboxSubject,
 } from "./envoy-native-subjects";
@@ -52,8 +55,6 @@ export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
-/** No frame has this header, `GAP_SEQ_HEADER`, `GAP_FROM_HEADER` or `GAP_THROUGH_HEADER`. The decoder
- *  refuses each by its name, since it passes over an `Envoy-` header that it does not know. */
 export const ROLE_PREDECESSOR_HEADER = "Envoy-Role-Predecessor";
 export const FRAME_HEADER = "Envoy-Frame";
 export const FRAME_REQUEST_HEADER = "Envoy-Frame-Request";
@@ -72,9 +73,11 @@ export const ROLE_COPY_TTL = "never";
 export const FANOUT_MSG_ID_PREFIX = "envoy-fanout:";
 export const ROLE_COPY_MSG_ID_PREFIX = "role-copy:";
 
-export const FRAME_KINDS = ["republished", "catchup"] as const;
+export const FRAME_KINDS = ["republished", "catchup", "role"] as const;
 export type FrameKind = (typeof FRAME_KINDS)[number];
-export const MAILBOX_KINDS = ["session"] as const;
+export const SERVICE_FRAME_KINDS = ["catchup", "role"] as const;
+export type ServiceFrameKind = (typeof SERVICE_FRAME_KINDS)[number];
+export const MAILBOX_KINDS = ["session", "role"] as const;
 export type MailboxKind = (typeof MAILBOX_KINDS)[number];
 export const FRAME_ITEM_TYPES = ["copy", "marker", "gap"] as const;
 export const MARKER_KINDS = ["registration", "rebuild_complete", "gap"] as const;
@@ -85,12 +88,15 @@ export const SESSION_GAP_KINDS = [
   "repository_withheld",
   "context_unknown",
 ] as const;
+export const ROLE_GAP_KINDS = ["expired", "lost", "retention"] as const;
 export const CATCHUP_GAP_KINDS = ["retention", "stream_replaced", "expired", "lost"] as const;
 export const SESSION_FRAME_GAP_KINDS = ["retention", "withheld"] as const;
 export type GapKind =
   | (typeof SESSION_GAP_KINDS)[number]
+  | (typeof ROLE_GAP_KINDS)[number]
   | (typeof CATCHUP_GAP_KINDS)[number]
   | (typeof SESSION_FRAME_GAP_KINDS)[number];
+export const GAP_FORMS = ["scalar", "range"] as const;
 export const FRAME_REFUSAL_REASONS = [
   "missing_header",
   "forbidden_header",
@@ -147,12 +153,13 @@ export function isOriginSubject(value: string): boolean {
   );
 }
 
-function isRoleMailboxSubject(subject: string): boolean {
+function mailboxKindOf(subject: string): MailboxKind | undefined {
+  if (parseSessionMailboxSubject(subject) !== undefined) return "session";
   if (!subject.startsWith(ENVOY_ROLE_MAILBOX_PREFIX) || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
-    return false;
+    return undefined;
   }
   const tokens = subject.slice(ENVOY_ROLE_MAILBOX_PREFIX.length).split(".");
-  return tokens.length === 2 && tokens.every(isSubjectToken);
+  return tokens.length === 2 && tokens.every(isSubjectToken) ? "role" : undefined;
 }
 
 export function formatSequence(seq: bigint): string {
@@ -243,6 +250,11 @@ const SESSION_COPY_ENVOY_BYTES =
   headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
   headerLineBytes(SOURCE_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
   headerLineBytes(SOURCE_SEQ_HEADER, DIGITS_U64);
+const ROLE_COPY_ENVOY_BYTES =
+  headerLineBytes(PUBLICATION_DIGEST_HEADER, DIGEST_HEX_LENGTH) +
+  headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
+  headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
+  headerLineBytes(ROLE_PREDECESSOR_HEADER, DIGITS_U64);
 
 export const FANOUT_COPY_HEADER_BASE_BYTES =
   HEADER_PREAMBLE.length +
@@ -266,9 +278,7 @@ export const ROLE_COPY_HEADER_MAX_BYTES =
   headerLineBytes(NATS_MSG_ID_HEADER, ROLE_COPY_MSG_ID_PREFIX.length + DIGEST_HEX_LENGTH) +
   headerLineBytes(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, DIGITS_U64) +
   headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
-  headerLineBytes(PUBLICATION_DIGEST_HEADER, DIGEST_HEX_LENGTH) +
-  headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
-  headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
+  ROLE_COPY_ENVOY_BYTES +
   LINE_END.length;
 
 function republishLinesBytes(subjectBytes: number): number {
@@ -296,16 +306,42 @@ function sessionContextsLineBytes(ids: number): number {
   );
 }
 
-export const SESSION_SERVICE_FRAME_HEADER_BASE_BYTES =
-  HEADER_PREAMBLE.length +
-  republishLinesBytes(SESSION_MAILBOX_SUBJECT_MAX_BYTES) +
-  headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
-  headerLineBytes(FRAME_HEADER, "catchup".length) +
-  headerLineBytes(FRAME_REQUEST_HEADER, RANDOM_ID_HEX_LENGTH) +
-  SESSION_COPY_ENVOY_BYTES +
+const ROLE_HOLDER_MAX_BYTES = ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
+
+function serviceFrameHeaderMax(
+  kind: ServiceFrameKind,
+  mailboxSubjectBytes: number,
+  copyEnvoyBytes: number
+): number {
+  const request =
+    kind === "catchup"
+      ? RANDOM_ID_HEX_LENGTH
+      : ROLE_HOLDER_MAX_BYTES + 1 + DIGITS_U64 + 1 + DIGITS_U64;
+  return (
+    HEADER_PREAMBLE.length +
+    republishLinesBytes(mailboxSubjectBytes) +
+    headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
+    headerLineBytes(FRAME_HEADER, kind.length) +
+    headerLineBytes(FRAME_REQUEST_HEADER, request) +
+    copyEnvoyBytes +
+    LINE_END.length
+  );
+}
+
+const SESSION_RETENTION_GAP_BYTES =
   headerLineBytes(GAP_KIND_HEADER, "retention".length) +
-  headerLineBytes(GAP_FIRST_SEQ_HEADER, DIGITS_U64) +
-  LINE_END.length;
+  headerLineBytes(GAP_FIRST_SEQ_HEADER, DIGITS_U64);
+
+export const SESSION_SERVICE_FRAME_HEADER_BASE_BYTES = serviceFrameHeaderMax(
+  "catchup",
+  SESSION_MAILBOX_SUBJECT_MAX_BYTES,
+  SESSION_COPY_ENVOY_BYTES + SESSION_RETENTION_GAP_BYTES
+);
+
+export const ROLE_SERVICE_FRAME_HEADER_MAX_BYTES = Math.max(
+  serviceFrameHeaderMax("catchup", SUBJECT_MAX_BYTES, ROLE_COPY_ENVOY_BYTES),
+  serviceFrameHeaderMax("role", SUBJECT_MAX_BYTES, ROLE_COPY_ENVOY_BYTES)
+);
 
 export const SESSION_CONTEXTS_MAX_IDS = Math.floor(
   (JETSTREAM_HEADER_MAX_BYTES -
@@ -344,7 +380,10 @@ export function copyHeaderFits(bytes: number, contextCap: number): boolean {
 
 export function serviceFrameHeaderMaxBytes(contextCap: number): number {
   checkContextCap(contextCap);
-  return SESSION_SERVICE_FRAME_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap);
+  return Math.max(
+    SESSION_SERVICE_FRAME_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap),
+    ROLE_SERVICE_FRAME_HEADER_MAX_BYTES
+  );
 }
 
 export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 82_589 + 4_608;
@@ -440,7 +479,7 @@ export interface RoleCopyInput {
   readonly originProject: string;
   readonly mailboxSubject: string;
   readonly mailboxStreamId: string;
-  readonly expectedLastSubjectSequence: bigint;
+  readonly predecessor: bigint;
 }
 
 function checkCopyCommon(originSubject: string, originProject: string, mailboxStreamId: string) {
@@ -651,33 +690,49 @@ export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders
 
 export function buildRoleCopyHeader(input: RoleCopyInput): NativeHeaders {
   checkCopyCommon(input.originSubject, input.originProject, input.mailboxStreamId);
-  if (!isRoleMailboxSubject(input.mailboxSubject)) {
+  if (mailboxKindOf(input.mailboxSubject) !== "role") {
     throw new TypeError("a role copy goes to a role mailbox");
   }
   const digest = publicationDigest(input.sender, input.publicationId, input.originSubject);
+  const predecessor = formatSequence(input.predecessor);
   return [
     [NATS_TTL_HEADER, ROLE_COPY_TTL],
     [NATS_MSG_ID_HEADER, `${ROLE_COPY_MSG_ID_PREFIX}${digest}`],
-    [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, formatSequence(input.expectedLastSubjectSequence)],
+    [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, predecessor],
     [PUBLICATION_DIGEST_HEADER, digest],
     [ORIGIN_SUBJECT_HEADER, input.originSubject],
     [ORIGIN_PROJECT_HEADER, input.originProject],
     [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
+    [ROLE_PREDECESSOR_HEADER, predecessor],
   ];
 }
 
-export interface FrameCopy {
+interface CopyOrigin {
   readonly publication_digest: string;
   readonly origin_subject: string;
   readonly origin_project: string;
-  readonly source_stream_id: string;
-  readonly source_seq: bigint;
-  readonly session_contexts: readonly string[];
 }
+
+export type FrameCopy =
+  | (CopyOrigin & {
+      readonly source_stream_id: string;
+      readonly source_seq: bigint;
+      readonly session_contexts: readonly string[];
+    })
+  | (CopyOrigin & {
+      readonly source_stream_id?: never;
+      readonly source_seq?: never;
+      readonly session_contexts?: never;
+    });
 
 export interface FrameGap {
   readonly kind: GapKind;
+  readonly form?: (typeof GAP_FORMS)[number];
   readonly first_seq?: bigint;
+  readonly covered_seq?: bigint;
+  readonly from?: bigint;
+  readonly through?: bigint;
+  readonly digest?: string;
   readonly context?: string;
   readonly loss?: string;
 }
@@ -697,17 +752,25 @@ export type FrameItem =
   | { readonly type: "marker"; readonly marker: "rebuild_complete" }
   | { readonly type: "gap"; readonly gap: FrameGap };
 
+export interface RoleFrameRequest {
+  readonly holder: string;
+  readonly holder_generation: bigint;
+  readonly holder_epoch: bigint;
+}
+
 export interface NativeFrame {
   readonly kind: FrameKind;
   readonly mailbox: MailboxKind;
   readonly subject: string;
-  readonly mailbox_session: string;
-  readonly mailbox_context: string;
+  readonly mailbox_session?: string;
+  readonly mailbox_context?: string;
   readonly sequence: bigint;
   readonly stored_at_ns: bigint;
   readonly last_sequence: bigint;
   readonly mailbox_stream_id: string;
   readonly catchup_request_id?: string;
+  readonly role_request?: RoleFrameRequest;
+  readonly role_predecessor?: bigint;
   readonly gap_before?: FrameGap;
   readonly item: FrameItem;
 }
@@ -804,6 +867,18 @@ function requiredValue(map: Map<string, string>, name: string, valid: (value: st
   return value;
 }
 
+function parseRoleRequest(value: string): RoleFrameRequest | undefined {
+  const parts = value.split(".");
+  if (parts.length !== 3) return undefined;
+  const [holder, generation, epoch] = parts as [string, string, string];
+  const holderGeneration = parseSequence(generation);
+  const holderEpoch = parseSequence(epoch);
+  if (!isNativeSessionId(holder) || holderGeneration === undefined || holderEpoch === undefined) {
+    return undefined;
+  }
+  return { holder, holder_generation: holderGeneration, holder_epoch: holderEpoch };
+}
+
 function readSessionContexts(value: string, subject: string): readonly string[] {
   const contexts = parseSessionContextsHeader(value, SESSION_CONTEXTS_MAX_IDS);
   const mailbox = parseSessionMailboxSubject(subject);
@@ -829,7 +904,14 @@ function readWithheld(map: Map<string, string>, sequence: bigint, body: Uint8Arr
   return { type: "gap", gap: { kind: "withheld", first_seq: firstSeq } };
 }
 
-function readItem(map: Map<string, string>, subject: string, gapBefore: boolean): FrameItem {
+function readItem(
+  map: Map<string, string>,
+  mailbox: MailboxKind,
+  subject: string,
+  sequence: bigint,
+  streamId: string,
+  gapBefore: boolean
+): FrameItem {
   const marker = map.get(MARKER_HEADER);
   if (marker === undefined) {
     forbid(
@@ -838,9 +920,15 @@ function readItem(map: Map<string, string>, subject: string, gapBefore: boolean)
         ? [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER, ...LOSS_HEADERS]
         : GAP_HEADERS
     );
-    const digest = requiredValue(map, PUBLICATION_DIGEST_HEADER, isPublicationDigestHeader);
-    const originSubject = requiredValue(map, ORIGIN_SUBJECT_HEADER, isOriginSubject);
-    const originProject = requiredValue(map, ORIGIN_PROJECT_HEADER, isOriginProject);
+    const origin: CopyOrigin = {
+      publication_digest: requiredValue(map, PUBLICATION_DIGEST_HEADER, isPublicationDigestHeader),
+      origin_subject: requiredValue(map, ORIGIN_SUBJECT_HEADER, isOriginSubject),
+      origin_project: requiredValue(map, ORIGIN_PROJECT_HEADER, isOriginProject),
+    };
+    if (mailbox === "role") {
+      forbid(map, [SOURCE_STREAM_ID_HEADER, SOURCE_SEQ_HEADER, SESSION_CONTEXTS_HEADER]);
+      return { type: "copy", copy: origin };
+    }
     const sourceStreamId = requiredValue(map, SOURCE_STREAM_ID_HEADER, isStreamId);
     const sourceSeq = requiredSequence(map, SOURCE_SEQ_HEADER);
     if (sourceSeq < 1n) refuse("invalid_header", SOURCE_SEQ_HEADER);
@@ -848,20 +936,28 @@ function readItem(map: Map<string, string>, subject: string, gapBefore: boolean)
     return {
       type: "copy",
       copy: {
-        publication_digest: digest,
-        origin_subject: originSubject,
-        origin_project: originProject,
+        ...origin,
         source_stream_id: sourceStreamId,
         source_seq: sourceSeq,
         session_contexts: contexts,
       },
     };
   }
-  if (!(MARKER_KINDS as readonly string[]).includes(marker)) {
+  if (
+    !(MARKER_KINDS as readonly string[]).includes(marker) ||
+    (mailbox === "role" && marker !== "gap")
+  ) {
     refuse("invalid_header", MARKER_HEADER);
   }
   forbid(map, marker === "registration" ? REGISTRATION_FORBIDDEN_HEADERS : COPY_ONLY_HEADERS);
-  forbid(map, [PUBLICATION_DIGEST_HEADER]);
+  if (mailbox === "role") {
+    const digest = map.get(PUBLICATION_DIGEST_HEADER);
+    if (digest !== undefined && !isPublicationDigestHeader(digest)) {
+      refuse("invalid_header", PUBLICATION_DIGEST_HEADER);
+    }
+  } else {
+    forbid(map, [PUBLICATION_DIGEST_HEADER]);
+  }
   if (marker === "registration") {
     forbid(map, GAP_HEADERS);
     const sourceStreamId = requiredValue(map, SOURCE_STREAM_ID_HEADER, isStreamId);
@@ -873,16 +969,52 @@ function readItem(map: Map<string, string>, subject: string, gapBefore: boolean)
     forbid(map, GAP_HEADERS);
     return { type: "marker", marker };
   }
-  const kinds: readonly string[] = SESSION_GAP_KINDS;
+  const kinds: readonly string[] = mailbox === "session" ? SESSION_GAP_KINDS : ROLE_GAP_KINDS;
   const kind = requiredValue(map, GAP_KIND_HEADER, (value) => kinds.includes(value)) as GapKind;
-  forbid(map, [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
-  if (kind !== "context_unknown") {
-    forbid(map, LOSS_HEADERS);
-    return { type: "gap", gap: { kind } };
+  if (mailbox === "session") {
+    forbid(map, [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
+    if (kind !== "context_unknown") {
+      forbid(map, LOSS_HEADERS);
+      return { type: "gap", gap: { kind } };
+    }
+    const context = requiredValue(map, GAP_CONTEXT_HEADER, isGapContextHeader);
+    const loss = requiredValue(map, GAP_LOSS_HEADER, isGapLossHeader);
+    return { type: "gap", gap: { kind, context, loss } };
   }
-  const context = requiredValue(map, GAP_CONTEXT_HEADER, isGapContextHeader);
-  const loss = requiredValue(map, GAP_LOSS_HEADER, isGapLossHeader);
-  return { type: "gap", gap: { kind, context, loss } };
+  forbid(map, LOSS_HEADERS);
+  if (kind === "lost") {
+    forbid(map, [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
+    return { type: "gap", gap: scalarGap(kind, subject, streamId, sequence) };
+  }
+  if (kind === "retention" && (map.has(GAP_FROM_HEADER) || map.has(GAP_THROUGH_HEADER))) {
+    forbid(map, [GAP_SEQ_HEADER]);
+    const from = requiredSequence(map, GAP_FROM_HEADER);
+    const through = requiredSequence(map, GAP_THROUGH_HEADER);
+    if (from >= through) refuse("invalid_header", GAP_THROUGH_HEADER);
+    return {
+      type: "gap",
+      gap: {
+        kind,
+        form: "range",
+        from,
+        through,
+        digest: gapRangeDigest(subject, streamId, from, through),
+      },
+    };
+  }
+  forbid(map, [GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
+  const covered = requiredSequence(map, GAP_SEQ_HEADER);
+  if (covered < 1n || covered > sequence) refuse("invalid_header", GAP_SEQ_HEADER);
+  return { type: "gap", gap: scalarGap(kind, subject, streamId, covered) };
+}
+
+function scalarGap(kind: GapKind, subject: string, streamId: string, covered: bigint): FrameGap {
+  return {
+    kind,
+    form: "scalar",
+    covered_seq: covered,
+    digest: gapDigest(subject, streamId, covered),
+  };
 }
 
 function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
@@ -893,8 +1025,8 @@ function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
   if (frame === undefined) {
     kind = "republished";
     forbid(map, [FRAME_REQUEST_HEADER]);
-  } else if (frame === "catchup") {
-    kind = frame;
+  } else if ((SERVICE_FRAME_KINDS as readonly string[]).includes(frame)) {
+    kind = frame as ServiceFrameKind;
     forbid(map, REPUBLISH_KEPT);
   } else {
     refuse("invalid_header", FRAME_HEADER);
@@ -907,8 +1039,14 @@ function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
   if (unknown !== undefined) refuse("forbidden_header", unknown);
 
   const subject = required(map, NATS_SUBJECT_HEADER);
-  const owner = parseSessionMailboxSubject(subject);
-  if (owner === undefined) refuse("invalid_header", NATS_SUBJECT_HEADER);
+  const mailbox = mailboxKindOf(subject);
+  if (
+    mailbox === undefined ||
+    (kind === "republished" && mailbox !== "session") ||
+    (kind === "role" && mailbox !== "role")
+  ) {
+    refuse("invalid_header", NATS_SUBJECT_HEADER);
+  }
   const sequence = requiredSequence(map, NATS_SEQUENCE_HEADER);
   if (sequence < 1n) refuse("invalid_header", NATS_SEQUENCE_HEADER);
   const storedAt = parseNatsTimeStamp(required(map, NATS_TIME_STAMP_HEADER));
@@ -916,31 +1054,48 @@ function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
   const lastSequence = requiredSequence(map, NATS_LAST_SEQUENCE_HEADER);
   if (lastSequence >= sequence) refuse("invalid_header", NATS_LAST_SEQUENCE_HEADER);
   const streamId = requiredValue(map, MAILBOX_STREAM_ID_HEADER, isStreamId);
-  const catchup = kind === "catchup";
-  const catchupRequestId = catchup
-    ? requiredValue(map, FRAME_REQUEST_HEADER, isRandomId)
-    : undefined;
-  forbid(map, [ROLE_PREDECESSOR_HEADER]);
+  let catchupRequestId: string | undefined;
+  let roleRequest: RoleFrameRequest | undefined;
+  if (kind === "catchup") {
+    catchupRequestId = requiredValue(map, FRAME_REQUEST_HEADER, isRandomId);
+  } else if (kind === "role") {
+    roleRequest = parseRoleRequest(required(map, FRAME_REQUEST_HEADER));
+    if (roleRequest === undefined) refuse("invalid_header", FRAME_REQUEST_HEADER);
+  }
+  let rolePredecessor: bigint | undefined;
+  if (mailbox === "role") {
+    rolePredecessor = requiredSequence(map, ROLE_PREDECESSOR_HEADER);
+    if (rolePredecessor >= sequence) refuse("invalid_header", ROLE_PREDECESSOR_HEADER);
+  } else {
+    forbid(map, [ROLE_PREDECESSOR_HEADER]);
+  }
+  const sessionCatchup = kind === "catchup" && mailbox === "session";
   let gapBefore: FrameGap | undefined;
   let item: FrameItem;
-  if (catchup && map.get(GAP_KIND_HEADER) === "withheld") {
+  if (sessionCatchup && map.get(GAP_KIND_HEADER) === "withheld") {
     item = readWithheld(map, sequence, body);
   } else {
-    gapBefore = catchup && !map.has(MARKER_HEADER) ? readGapBefore(map, sequence) : undefined;
+    gapBefore =
+      sessionCatchup && !map.has(MARKER_HEADER) ? readGapBefore(map, sequence) : undefined;
     if (gapBefore === undefined) forbid(map, [GAP_FIRST_SEQ_HEADER]);
-    item = readItem(map, subject, gapBefore !== undefined);
+    item = readItem(map, mailbox, subject, sequence, streamId, gapBefore !== undefined);
   }
+  if (kind === "role" && lastSequence !== rolePredecessor) {
+    refuse("invalid_header", NATS_LAST_SEQUENCE_HEADER);
+  }
+  const owner = mailbox === "session" ? parseSessionMailboxSubject(subject) : undefined;
   return {
     kind,
-    mailbox: "session",
+    mailbox,
     subject,
-    mailbox_session: owner.sid,
-    mailbox_context: owner.ctx,
+    ...(owner === undefined ? {} : { mailbox_session: owner.sid, mailbox_context: owner.ctx }),
     sequence,
     stored_at_ns: storedAt,
     last_sequence: lastSequence,
     mailbox_stream_id: streamId,
     ...(catchupRequestId === undefined ? {} : { catchup_request_id: catchupRequestId }),
+    ...(roleRequest === undefined ? {} : { role_request: roleRequest }),
+    ...(rolePredecessor === undefined ? {} : { role_predecessor: rolePredecessor }),
     ...(gapBefore === undefined ? {} : { gap_before: gapBefore }),
     item,
   };
@@ -966,34 +1121,53 @@ export interface StoredCopy {
   readonly headers: NativeHeaders;
 }
 
-export interface ServiceFrameInput {
-  readonly stored: StoredCopy;
-  readonly readStreamId: string;
-  readonly requestId: string;
-  readonly lastSequence: bigint;
-  readonly retentionGap?: boolean;
-  readonly withheld?: boolean;
-}
+export type ServiceFrameInput =
+  | {
+      readonly kind: "catchup";
+      readonly stored: StoredCopy;
+      readonly readStreamId: string;
+      readonly requestId: string;
+      readonly lastSequence: bigint;
+      readonly retentionGap?: boolean;
+      readonly withheld?: boolean;
+    }
+  | {
+      readonly kind: "role";
+      readonly stored: StoredCopy;
+      readonly readStreamId: string;
+      readonly holder: string;
+      readonly holderGeneration: bigint;
+      readonly holderEpoch: bigint;
+    };
 
 const NO_BODY = new Uint8Array(0);
 
 export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeHeaders> {
   return attempt(() => {
     const stored = headerMap(input.stored.headers);
-    const withheld = input.withheld === true;
+    let lastSequence: bigint;
+    let request: string;
+    if (input.kind === "catchup") {
+      lastSequence = input.lastSequence;
+      request = input.requestId;
+    } else {
+      lastSequence = requiredSequence(stored, ROLE_PREDECESSOR_HEADER);
+      request = `${input.holder}.${formatSequence(input.holderGeneration)}.${formatSequence(input.holderEpoch)}`;
+    }
+    const withheld = input.kind === "catchup" && input.withheld === true;
     const sequence = formatSequence(input.stored.sequence);
     const headers: [string, string][] = [
       [NATS_STREAM_HEADER, ENVOY_MAILBOXES_STREAM],
       [NATS_SUBJECT_HEADER, input.stored.subject],
       [NATS_SEQUENCE_HEADER, sequence],
       [NATS_TIME_STAMP_HEADER, formatNatsTimeStamp(input.stored.storedAtNs)],
-      [NATS_LAST_SEQUENCE_HEADER, formatSequence(input.lastSequence)],
+      [NATS_LAST_SEQUENCE_HEADER, formatSequence(lastSequence)],
       [MAILBOX_STREAM_ID_HEADER, input.readStreamId],
-      [FRAME_HEADER, "catchup"],
-      [FRAME_REQUEST_HEADER, input.requestId],
+      [FRAME_HEADER, input.kind],
+      [FRAME_REQUEST_HEADER, request],
     ];
     if (withheld) {
-      if (parseSessionMailboxSubject(input.stored.subject) === undefined) {
+      if (mailboxKindOf(input.stored.subject) !== "session") {
         refuse("invalid_header", NATS_SUBJECT_HEADER);
       }
       forbid(stored, [MARKER_HEADER]);
@@ -1003,7 +1177,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
         if (value !== undefined) headers.push([name, value]);
       }
     }
-    if (input.retentionGap === true) {
+    if (input.kind === "catchup" && input.retentionGap === true) {
       headers.push([GAP_KIND_HEADER, "retention"], [GAP_FIRST_SEQ_HEADER, sequence]);
     }
     if (withheld) headers.push([GAP_KIND_HEADER, "withheld"], [GAP_FIRST_SEQ_HEADER, sequence]);

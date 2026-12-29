@@ -46,11 +46,10 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `role_calls_generated.go`, `role_chain_generated.go`, `role_service_generated.go`,
-  `token_generated.go`, `marks_generated.go` and `roles_generated.go` (the words and bounds of
-  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`) and
-  `launcherwire/launcher_generated.go` (the launcher's local connection and the saved requests,
-  from `schemas/launcher.schema.json`),
+  `role_calls_generated.go`, `role_chain_generated.go`, `marks_generated.go` and
+  `roles_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
+  `fixtures/envoy-native/`) and `launcherwire/launcher_generated.go` (the launcher's local
+  connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
 
@@ -120,7 +119,6 @@ The daemon composes a worker row's message from the row alone, so every try publ
 An absent format means 1; a JSON integer spelling such as `1.0` or `1e0` also means 1.
 An invalid format or supported body throws a malformed-body error.
 A higher format throws `UnsupportedEnvelopeFormatError`, whose `format` tells the caller which reader it needs.
-A new word of `source` or `urgency` is a new format: a message that carries it has the higher `format`, and every reader takes that format one release before anything writes it.
 Supported delivered envelopes still ignore unknown keys, including keys nested in `sender`.
 The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated into `listenerwire`.
 `listenerwire.Envelope` takes `format` only by that exact key, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
@@ -142,45 +140,21 @@ Its Go twin is `SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint
 An absent or empty message id selects the position with no refusal; invalid UTF-8 selects the position with the refusal flag set for `msg_id_refused`.
 TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone-surrogate strings instead of replacing their bytes.
 
-`decodeHeartbeatRequest` and `decodeHeartbeatAnswer` read a session's heartbeat to the read service, on the subject that `sessionServiceSubject` builds with `ENVOY_HEARTBEAT_VERB`, and its answer.
-Their Go twins are in `listenerwire/native/heartbeat.go`, and `scripts/gen-go.ts` writes the words into `heartbeat_generated.go` beside it.
-A request carries a `request_id`, new for each try, and exactly one of `presence` and `end`, the `client_instance_id` of a process that ends.
-A process without that id sends no `end`: its presence has the key of every other process without one, so an `end` could remove the presence of the next.
-An answer says that the presence `stands` as it was sent or is `ended`, or it carries a `refusal`; no answer counts as `unavailable`.
-`unavailable` means that the write is not confirmed, and it may be stored all the same: the session asks again after `retry_after_ms`.
-`bad_request` means that the request itself is wrong: the session does not repeat it, and its next regular heartbeat goes all the same.
-A decoder keeps a code that this release does not know, since a service deployed later can answer one, and the session treats it as `bad_request`; an encoder refuses it.
-Go's `DecodeHeartbeatRequest` gives the request's id beside a refusal, since the service names it in the answer.
-
-`decodeReadServiceRecord` reads the record that the read service writes of itself at `ENVOY_READ_SERVICE_KEY` of the presence bucket, a key of one part, which a read of all presences by `*.*` does not meet.
-`since` is the time from which the service writes the presences without a break, and `previous` the time at which the server stored the record that this one rests on; a record carries both, or neither where it rests on none.
-`since` counts only if the server stored the record at most 90 seconds after `previous`, and not before it.
-Otherwise there was a break between the two, and the record counts from its own stored time.
-
 `decodeDeadLetter` and `encodeDeadLetter` share the session, role and inherited forms with Go's `DeadLetter` codec.
 Every record carries `form`, `identity`, `recipient`, `mailbox_stream_id`, `reason` and `sender_routing`, never the refused payload.
-A role-form record also carries the role's holder at its refusal, `holder` (a session id of the native path), and that holder's epoch, `holder_epoch`, each required; a session-form or inherited-form record that carries either of them is refused.
+A role-form record also carries the holder pair of its refusal, `holder` (a session id of the native path), `holder_generation` and `holder_epoch`, each required; a session-form or inherited-form record that carries any of them is refused.
 `identity` names `mailbox_subject` and `mailbox_seq`, plus the refusing `context` for session and inherited forms.
 A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`, which both codecs hold to `roleDeadLetterSubject` (`notifications.envoy.deadletter.r.<project>.<role>`).
 `reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
 Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
 `deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity of the refused copy.
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
-A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with neither the holder nor its epoch, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
+A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
-`decodeRolePush` and `encodeRolePush`, with Go's `DecodeRolePush` and `EncodeRolePush`, are the codec of the push that tells the holder of a role that mail waits: `{"protocol":1,"role":"<role>","holder_epoch":<epoch>}`.
-The role is one subject token of at most `ENVOY_ROLE_MAX_BYTES`, and the epoch a whole number from 1 to `JSON_SEQUENCE_MAX`.
-The reader passes over each field that it does not know.
-A push is the body of a message on the session's live subject, which also carries the session's frames.
-A frame always has the header `Nats-Stream`, and a push has no header, so `Nats-Stream` alone tells them apart.
-A client reads a message with `Nats-Stream` as a frame (`decodeFrame`) and any other as a push.
-It never gives the push reader a message that has this header, not even one that `decodeFrame` refused: the push reader sees the body alone, and a session's mail can hold `role` and `holder_epoch` too, as `session_frames` in `role-push.json` shows.
-`Envoy-Frame` does not tell the two apart, because a republished frame has none.
-
-Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, role pushes, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
-The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal, or stands anywhere in it where the file's description says that the refusals hold it.
+The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
 
 ## Browser snippet authority and accounts
 

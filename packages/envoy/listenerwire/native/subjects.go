@@ -17,12 +17,6 @@ func ValidSubjectToken(token string) bool {
 	})
 }
 
-// ValidRole reports whether role is one subject token of at most RoleMaxBytes bytes, a role that
-// some project's mailbox subject can name.
-func ValidRole(role string) bool {
-	return len(role) <= RoleMaxBytes && ValidSubjectToken(role)
-}
-
 func ValidNativeSessionID(sid string) bool {
 	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
@@ -152,8 +146,7 @@ func RoleCallSubject(verb, sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+verb+".session.", sid, ctx)
 }
 
-// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads the held roles that
-// the service serves.
+// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads every held role.
 func RoleHoldersSubject(identity string) (string, error) {
 	if !ValidSubjectToken(identity) {
 		return "", fmt.Errorf("native: identity %q is not one subject token", identity)
@@ -199,17 +192,6 @@ func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
 
 func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)
-}
-
-// SessionServiceReplyPrefix is the prefix of the replies that a session's context takes from the read
-// service, whose requests SessionServiceSubject names. The read service may publish none of the
-// context's other replies.
-func SessionServiceReplyPrefix(sid, ctx string) (string, error) {
-	prefix, err := SessionReplyPrefix(sid, ctx)
-	if err != nil {
-		return "", err
-	}
-	return prefix + "." + CatchupReplyToken, nil
 }
 
 func CopyFenceSubject(partition uint64) string {

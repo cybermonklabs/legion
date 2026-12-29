@@ -6,27 +6,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
 func operatorHeldRows() []string {
-	rows := append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, roleMailBarriers()...)
-	for n := range topology.RoleMailStreams {
-		rows = append(rows, jsAPI+"STREAM.PURGE."+n.Name())
-	}
-	return append(rows,
+	return []string{
+		bus.NotificationsHoldBarrier,
+		bus.MailboxHoldBarrier,
 		native.AgentInputCutSubject,
-		jsAPI+"STREAM.MSG.GET."+bus.Stream,
+		jsAPI + "STREAM.MSG.GET." + bus.Stream,
 		bus.RoleLeaseAccountsMovedKey,
-	)
-}
-
-func roleMailBarriers() []string {
-	var barriers []string
-	for n := range topology.RoleMailStreams {
-		barriers = append(barriers, n.HoldBarrier())
 	}
-	return barriers
 }
 
 func heldPublishStream(subject string) string {
@@ -35,11 +24,6 @@ func heldPublishStream(subject string) string {
 		return bus.Stream
 	case bus.MailboxHoldBarrier:
 		return native.MailboxStream
-	}
-	for n := range topology.RoleMailStreams {
-		if subject == n.HoldBarrier() {
-			return n.Name()
-		}
 	}
 	return ""
 }

@@ -168,13 +168,13 @@ func objectAt(t *testing.T, document any, path []string) map[string]any {
 	return object
 }
 
-func TestTheWakeRowsNameEachWriter(t *testing.T) {
+func TestTheWakeRowsNameBothWriters(t *testing.T) {
 	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.*.wake"} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
 			t.Fatalf("no family row for %s", pattern)
 		}
-		if err := namesEachWakeWriter(family); err != nil {
+		if err := namesBothWakeWriters(family); err != nil {
 			t.Error(err)
 		}
 	}
@@ -183,19 +183,19 @@ func TestTheWakeRowsNameEachWriter(t *testing.T) {
 		Writers:        listenerProcesses,
 		WriterAccounts: map[string][]string{"first-hold": {"CLIENTS"}, "containment": {"CLIENTS"}},
 	}
-	if namesEachWakeWriter(listenersAlone) == nil {
+	if namesBothWakeWriters(listenersAlone) == nil {
 		t.Error("a wake row naming the listener processes alone passed")
 	}
 }
 
-func namesEachWakeWriter(family Family) error {
-	want := append(slices.Clone(listenerProcesses), IdentityFanout, IdentityRoleStorage)
+func namesBothWakeWriters(family Family) error {
+	want := append(slices.Clone(listenerProcesses), IdentityFanout)
 	if !sameSet(family.Writers, want) {
 		return fmt.Errorf("the row %s names the writers %q, not %q", family.Pattern, family.Writers, want)
 	}
 	for _, step := range steps {
-		if accounts := family.WriterAccounts[step]; !sameSet(accounts, []string{"CLIENTS", "FANOUT", "ROLE"}) {
-			return fmt.Errorf("the row %s puts its writers in %q at %s, not CLIENTS, FANOUT and ROLE", family.Pattern, accounts, step)
+		if accounts := family.WriterAccounts[step]; !sameSet(accounts, []string{"CLIENTS", "FANOUT"}) {
+			return fmt.Errorf("the row %s puts its writers in %q at %s, not CLIENTS and FANOUT", family.Pattern, accounts, step)
 		}
 	}
 	return nil
@@ -238,47 +238,39 @@ func rowsHidingOthers(families []Family) []string {
 	return hiding
 }
 
-func TestEachMailboxRowExcludesItsBarriers(t *testing.T) {
-	const all, role = "notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>"
-	const barrier = "notifications.envoy.mailbox.hold.barrier"
-	rows := [][2]string{{all, barrier}}
-	for _, n := range []string{"0", "1", "2", "3"} {
-		rows = append(rows, [2]string{all, role[:len(role)-1] + n + ".hold.barrier"}, [2]string{role, role[:len(role)-1] + n + ".hold.barrier"})
-	}
-	for _, row := range rows {
-		if err := rowExcludesBarrier(Families(), row[0], row[1]); err != nil {
-			t.Error(err)
-		}
+func TestTheMailboxRowExcludesTheMailboxBarrier(t *testing.T) {
+	if err := mailboxRowExcludesBarrier(Families()); err != nil {
+		t.Fatal(err)
 	}
 	withOperator := Families()
 	for index, family := range withOperator {
-		if family.Pattern == all {
+		if family.Pattern == "notifications.envoy.mailbox.>" {
 			withOperator[index].Writers = append(family.Writers, IdentityHeldOperator)
 			withOperator[index].Except = nil
 		}
 	}
-	if rowExcludesBarrier(withOperator, all, barrier) == nil {
+	if mailboxRowExcludesBarrier(withOperator) == nil {
 		t.Error("a notifications.envoy.mailbox.> row naming the held operator, with no exception, passed")
 	}
 }
 
-func rowExcludesBarrier(families []Family, pattern, barrierPattern string) error {
-	mailbox, ok := familyOf(families, pattern)
+func mailboxRowExcludesBarrier(families []Family) error {
+	mailbox, ok := familyOf(families, "notifications.envoy.mailbox.>")
 	if !ok {
-		return fmt.Errorf("no row for %s", pattern)
+		return fmt.Errorf("no row for notifications.envoy.mailbox.>")
 	}
-	barrier, ok := familyOf(families, barrierPattern)
+	barrier, ok := familyOf(families, "notifications.envoy.mailbox.hold.barrier")
 	if !ok {
-		return fmt.Errorf("no row for %s", barrierPattern)
+		return fmt.Errorf("no row for notifications.envoy.mailbox.hold.barrier")
 	}
 	if !slices.Equal(barrier.Writers, []string{IdentityHeldOperator}) {
-		return fmt.Errorf("the writers of %s are %q, not the held operator alone", barrierPattern, barrier.Writers)
+		return fmt.Errorf("the mailbox barrier's writers are %q, not the held operator alone", barrier.Writers)
 	}
 	if !slices.Contains(mailbox.Except, barrier.Pattern) {
-		return fmt.Errorf("the exceptions %q of %s leave out %s", mailbox.Except, pattern, barrier.Pattern)
+		return fmt.Errorf("the mailbox row's exceptions %q leave out %s", mailbox.Except, barrier.Pattern)
 	}
 	if slices.Contains(mailbox.Writers, IdentityHeldOperator) {
-		return fmt.Errorf("the row %s names the held operator among its writers %q", pattern, mailbox.Writers)
+		return fmt.Errorf("the mailbox row names the held operator among its writers %q", mailbox.Writers)
 	}
 	return nil
 }
@@ -344,8 +336,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.agent.>": {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.exceptions.notifications.team.>":  {"listener", "webhook-listener", "dispatch-listener"},
 		"notifications.envoy.kept.expired.>":                   {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
-		"notifications.envoy.kept.session.>":                   {},
-		"notifications.legion.*.wake":                          {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
+		"notifications.envoy.kept.session.>":                   {"role-storage"},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
 	} {
@@ -381,7 +372,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindMeasure, natsgrant.KindJSRead, natsgrant.KindProofFrontier, natsgrant.KindStepDown,
 		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
-		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
+		natsgrant.KindCaptureRead, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 	}
 	placeable := append(slices.Clone(kinds), "session", "static")

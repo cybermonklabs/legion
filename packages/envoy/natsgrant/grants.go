@@ -15,15 +15,6 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 	if err != nil {
 		return nil, err
 	}
-	contextID := strings.Repeat("0", 64)
-	roleSession, err := RoleSession(sessionID, contextID)
-	if err != nil {
-		return nil, err
-	}
-	nativeSession, err := NativeSession(sessionID, contextID)
-	if err != nil {
-		return nil, err
-	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -39,9 +30,6 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
 		"CaptureRead()":       CaptureRead(),
-		"RoleService()":       RoleService(),
-		"RolePassListener()":  RolePassListener(),
-		"RoleStorage()":       RoleStorage(),
 		"HoldProbe()":         HoldProbe(),
 		"HoldCensus()":        HoldCensus(),
 		"HeldDaemon()":        HeldDaemon(),
@@ -55,8 +43,6 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	grants["Session("+sessionID+")"] = session
-	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
-	grants["NativeSession("+sessionID+", "+contextID+")"] = nativeSession
 	grants["ProofFrontier("+list+")"] = frontier
 	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
 		grants["Operator("+string(phase)+")"] = Operator(phase)
@@ -73,10 +59,6 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		grants["Dispatch("+id+")"] = Dispatch(id)
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
-		// A machine id that is not one subject token gives a Dispatch no caller at the role service.
-		if roleDispatch, err := RoleDispatch(id); err == nil {
-			grants["RoleDispatch("+id+")"] = roleDispatch
-		}
 	}
 	return grants, nil
 }

@@ -117,14 +117,17 @@ func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest
 		r.fail("a continuation beside no row")
 		return
 	}
-	named := map[string]bool{req.Session: true}
+	named := make(map[string]bool, len(a.Rows)+1)
 	for i, row := range a.Rows {
-		if !named[row.Successor] {
-			if req.Continuation == "" {
-				r.fail("row %d goes on from %s, which neither the request nor an earlier row names", i, row.Successor)
+		if i == 0 {
+			if req.Continuation == "" && row.Successor != req.Session {
+				r.fail("the first row's successor %s is not the request's session", row.Successor)
 				return
 			}
 			named[row.Successor] = true
+		} else if row.Successor != a.Rows[i-1].Predecessor {
+			r.fail("row %d does not continue the row before it", i)
+			return
 		}
 		if named[row.Predecessor] {
 			r.fail("row %d names %s again", i, row.Predecessor)

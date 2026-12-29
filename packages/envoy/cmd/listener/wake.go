@@ -17,11 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
-	wakeKindRole     = listenerwire.WakeKindRole
+	wakeKindRole     = "role_message"
 	wakeKindAgent    = "agent_message"
 	wakeKindFollowed = "followed_topic"
 	wakeKindReady    = "listener_ready"
@@ -74,7 +73,14 @@ func publishAckWaitOptions() []bus.ConnectOption {
 	return []bus.ConnectOption{bus.WithPublishAcknowledgementClock(publishAckWaitClock{wait: wait})}
 }
 
-type wakeReport = listenerwire.LegionWakeReport
+type wakeReport struct {
+	Kind    string `json:"kind"`
+	Role    string `json:"role,omitempty"`
+	Session string `json:"session,omitempty"`
+	Topic   string `json:"topic,omitempty"`
+	At      int64  `json:"at"`
+	Kept    bool   `json:"kept,omitempty"`
+}
 
 const roleWakeInterval = 5 * time.Minute
 
