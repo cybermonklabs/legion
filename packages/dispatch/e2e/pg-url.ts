@@ -18,7 +18,18 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
     location = rest.slice(at + 1);
     user = `${credentials}@`;
     const colon = credentials.indexOf(":");
+    const query = credentials.indexOf("?");
+    if (
+      query !== -1 &&
+      (credentials.slice(0, colon === -1 ? undefined : colon).includes("?") ||
+        /[=&]/.test(credentials.slice(query + 1)))
+    ) {
+      refuse("a raw ? before @ makes the user information ambiguous; encode it as %3F");
+    }
     if (colon !== -1 && colon < credentials.length - 1) {
+      if (credentials.slice(colon + 1).replace(/^ +| +$/g, "").includes(" ")) {
+        refuse("its password holds an interior raw space; encode it as %20");
+      }
       password = decode(credentials.slice(colon + 1), "its password");
       user = `${credentials.slice(0, colon)}@`;
     }
@@ -29,18 +40,40 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
   const head = location.slice(0, location.length - tail.length);
   const kept: string[] = [];
   let removed = false;
+  let service = false;
   for (const param of tail === "" ? [] : tail.slice(1).split("&")) {
     const equals = param.indexOf("=");
-    const key = equals === -1 ? "" : param.slice(0, equals);
-    if (percentDecoded(key) === "password") {
-      password = decode(param.slice(equals + 1), "its query string's password");
+    const key = equals === -1 ? "" : (percentDecoded(param.slice(0, equals)) ?? "");
+    if (key === "service") service = true;
+    if (key === "sslpassword") refuse("sslpassword cannot be passed separately from the URL");
+    if (key === "password") {
+      const value = param.slice(equals + 1);
+      if (value.includes("=")) {
+        refuse("its query string's password holds a raw =; encode it as %3D");
+      }
+      if (value.replace(/^ +| +$/g, "").includes(" ")) {
+        refuse("its query string's password holds an interior raw space; encode it as %20");
+      }
+      password = decode(value, "its query string's password");
       removed = true;
     } else {
       kept.push(param);
     }
   }
-  if (removed) tail = kept.length === 0 ? "" : `?${kept.join("&")}`;
-  return { url: `${scheme}${user}${head}${tail}`, password };
+  if (password !== undefined && service) {
+    refuse("a URL password and a service cannot be used together");
+  }
+  if (removed) {
+    if (tail.startsWith("?&") || tail.includes("&&")) {
+      refuse("its query string holds an empty parameter");
+    }
+    tail = kept.length === 0 ? "" : `?${kept.join("&")}`;
+  }
+  const bare = `${user}${head}${tail}`;
+  if (user === "" && bare.split("/", 1)[0].includes("@")) {
+    refuse("removing its password changes its authority");
+  }
+  return { url: `${scheme}${bare}`, password };
 }
 
 function pastHosts(location: string): string {
@@ -178,7 +211,7 @@ function decode(text: string, what: string): string {
 
 function percentDecoded(text: string): string | undefined {
   try {
-    return decodeURIComponent(text);
+    return decodeURIComponent(text.replace(/^ +| +$/g, ""));
   } catch {
     return undefined;
   }

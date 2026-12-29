@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -264,8 +265,12 @@ func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage
 	switch {
 	case message.Project == "":
 		return stateMessage{}, errors.New("the message names no project")
+	case strings.ContainsRune(message.Project, 0):
+		return stateMessage{}, errors.New("the message's project holds U+0000, which PostgreSQL text cannot")
 	case message.StateID == "":
 		return stateMessage{}, errors.New("the message names no store (stateId)")
+	case strings.ContainsRune(message.StateID, 0):
+		return stateMessage{}, errors.New("the message's store (stateId) holds U+0000, which PostgreSQL text cannot")
 	case message.FirstSeq < 1 || message.Seq < message.FirstSeq:
 		return stateMessage{}, fmt.Errorf("the message's sequences %d to %d do not run forwards from 1", message.FirstSeq, message.Seq)
 	case message.At.IsZero():

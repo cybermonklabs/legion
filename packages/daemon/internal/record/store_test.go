@@ -1715,6 +1715,70 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 	})
 }
 
+func TestExpediteReleaseHeldStartsMakesDueOnlyTheStartsAReleaseHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Date(2026, 12, 27, 20, 0, 0, 0, time.UTC)
+	later := now.Add(30 * time.Second)
+	const held = "held (until boot). [x]+?"
+	start := func(issue string) SuperviseRequest {
+		return SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing}
+	}
+	rows := []struct {
+		name     string
+		issue    string
+		payload  OutboxPayload
+		lastErr  string
+		attempts int
+		nextAt   time.Time
+		due      bool
+	}{
+		{"a start the release held", "LEGION-1", start("LEGION-1"), ReleaseHoldText(7, held), 0, later, true},
+		{"a start held after a failed attempt", "LEGION-7", start("LEGION-7"), ReleaseHoldText(15, held), 1, later, true},
+		{"a start that waits out a retry", "LEGION-2", start("LEGION-2"), "GitHub answered 502", 1, later, false},
+		{"a session end the release held", "LEGION-3", SuperviseRequest{Op: "end_session", Tree: "LEGION-3", Role: claim.RoleImplementer, Generation: 1},
+			ReleaseHoldText(9, held), 0, later, false},
+		{"a held start already due", "LEGION-4", start("LEGION-4"), ReleaseHoldText(11, held), 0, now.Add(-time.Second), false},
+		{"another project's held start", "OTHER-1", start("OTHER-1"), ReleaseHoldText(13, held), 0, later, false},
+		{"a start the release's gate refused, waiting out its retry", "LEGION-5", start("LEGION-5"),
+			"launch legion-legion-legion-5-implementer: " + held, 1, later, false},
+		{"a start the release's gate refused with a fault joined, waiting out its retry", "LEGION-6", start("LEGION-6"),
+			"launch legion-legion-legion-6-implementer: " + held + "\nthe store did not answer the launch check", 1, later, false},
+	}
+	ids := make([]int64, len(rows))
+	inTx(t, st, func(tx pgx.Tx) {
+		for i, r := range rows {
+			row, err := NewOutboxRow(r.issue, r.payload, r.nextAt)
+			must(t, err)
+			id, err := records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			_, err = tx.Exec(ctx, `update outbox set last_error = $2, attempts = $3 where id = $1`, id, r.lastErr, r.attempts)
+			must(t, err)
+			ids[i] = id
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		due, err := records.ExpediteReleaseHeldStarts(ctx, tx, "LEGION", held, now)
+		must(t, err)
+		if due != 2 {
+			t.Errorf("the boot made %d rows due, want the two starts the release held", due)
+		}
+		for i, r := range rows {
+			var nextAt time.Time
+			must(t, tx.QueryRow(ctx, "select next_at from outbox where id = $1", ids[i]).Scan(&nextAt))
+			want := r.nextAt
+			if r.due {
+				want = now
+			}
+			if !nextAt.Equal(want) {
+				t.Errorf("%s is due at %s after the boot, want %s", r.name, nextAt.UTC().Format(time.RFC3339), want.Format(time.RFC3339))
+			}
+		}
+	})
+}
+
 func TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

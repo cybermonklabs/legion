@@ -1,7 +1,7 @@
 // Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
 // By default it writes ten times production's row counts at --scale 1, and that shape times
-// --scale at any other. The expert-press profile uses a recent production census for six route
-// traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
+// --scale at any other. The expert-press profile uses a recent production census. Each profile
+// scales independently. Every key, uuid and timestamp comes from one fixed
 // base time and one fixed random seed. The block ids come from a counter each version's render
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
@@ -22,8 +22,10 @@
 // creates each project's partition after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
 // step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
-// passes the seed does not settle. A serving process runs the text tree fill, the refs forms index
-// and the recount of the coverage counts. None of them writes a document_search or search table row.
+// passes the seed does not settle. A serving process runs the text tree fill, the refs forms index,
+// the recount of the coverage counts and the activation of the search upkeep, whose state the seed
+// returns to inactive before its first write. None of them writes a document_search or search table
+// row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
@@ -205,8 +207,39 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	_, err = seed(ctx, database, s, out)
-	return err
+	return withBlockHistory(ctx, database, func() error {
+		_, err := seed(ctx, database, s, out)
+		return err
+	})
+}
+
+// withBlockHistory runs fill on a database that holds document_block_history, which the block index
+// reads and a schema from before 20261228084004 has not. It makes the view from that migration's
+// own file and drops it after fill, whatever fill answers: the migration would refuse a database
+// that holds it already.
+func withBlockHistory(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	held, err := schemaCarriesTable(ctx, database, "public.document_block_history")
+	if err != nil {
+		return err
+	}
+	if held {
+		return fill()
+	}
+	view, err := store.MigrationText(20261228084004)
+	if err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, view); err != nil {
+		return fmt.Errorf("make the view document_block_history for the seed: %w", err)
+	}
+	defer func() {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, dropErr := database.Pool.Exec(dropping, `drop view public.document_block_history`); dropErr != nil {
+			err = errors.Join(err, fmt.Errorf("drop the seed's view document_block_history: %w", dropErr))
+		}
+	}()
+	return fill()
 }
 
 func seedSizes(profile string, scale float64) sizes {

@@ -1936,8 +1936,14 @@ export class DispatchApiClient {
     return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
   }
 
-  getMessage(key: string, id: string) {
-    return this.read("/api/v1/issues/{key}/messages/{id}", { id, key });
+  getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
+    return this.#inboxRead(
+      DISPATCH_TIMING_GET_ROUTES.issueMessage,
+      { id, key },
+      undefined,
+      press,
+      signal
+    );
   }
 
   getMessageThread(id: string) {
@@ -1999,8 +2005,8 @@ export class DispatchApiClient {
     );
   }
 
-  listProjectArtifacts(key: string, query?: Query<"/api/v1/projects/{key}/artifacts", "get">) {
-    return this.read("/api/v1/projects/{key}/artifacts", { key }, query);
+  listProjectArtifacts(key: string, query: Query<"/api/v2/projects/{key}/artifacts", "get">) {
+    return this.read("/api/v2/projects/{key}/artifacts", { key }, query);
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {

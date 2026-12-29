@@ -62,6 +62,10 @@ type Pool struct {
 	roles       roles.Set
 	poolSizes   effectivePoolSizes
 	baseAppName string
+	// onPgError is the shared pool's handler of a Postgres error before WithIdleSessionEnded's report, which names the pool,
+	// so that each separate pool reports under its own name (ConfigNamed).
+	onPgError        pgconn.PgErrorHandler
+	idleSessionEnded func(EndedSession)
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon and the GitHub GraphQL lanes) and leaseCallers, so that each
 	// one's creation and this pool's close take one lock and a caller that loses the race is told
@@ -717,11 +721,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // more, the BM25 counts fill one more, the search word counts' walk one more, the meaning vector fill
 // one more, the check states settler one more, the HNSW freeze one more, the delivery resume one more,
 // the four sequential boot repairs one more, the three CI intake holds and renewals six more, and
-// the push sender's hold and renewal two more.
+// the push sender's hold and renewal two more. The search upkeep (upkeep.LeaseCallers) and the
+// embedding queue (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the
+// worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 139 connections
+// A process running all roles at the default sizes opens at most 143 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -737,7 +743,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 47
+const LeasePoolSize = 51
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -1632,7 +1638,7 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int, name, applicat
 	if *field != nil {
 		return *field, nil
 	}
-	config := p.separateConfig(size, applicationName, settings)
+	config := p.separateConfig(size, name, applicationName, settings)
 	p.refusePrepared(config, name)
 	for _, fn := range configure {
 		fn(config)
@@ -1656,7 +1662,7 @@ func (p *Pool) RegistryConfig() (*pgxpool.Config, error) {
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	config := p.separateConfig(row.Default, row.applicationName, nil)
+	config := p.separateConfig(row.Default, row.Name, row.applicationName, nil)
 	p.refusePrepared(config, row.Name)
 	return config, nil
 }
@@ -1692,8 +1698,8 @@ func (p *Pool) applicationName(name string) string {
 // shared pool's tracer, so its connections give back a large statement's arguments on release too
 // (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
 // pool (WithMaxConnIdleTime).
-func (p *Pool) separateConfig(size int, applicationName string, settings map[string]string) *pgxpool.Config {
-	config := p.pool.Config()
+func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
+	config := p.ConfigNamed(name)
 	config.MaxConns = int32(size)
 	// Both minimums, not just MinConns: a floor inherited from the shared pool's DSN would be
 	// a target these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
@@ -1768,6 +1774,16 @@ func (p *Pool) Close() {
 
 // Config returns a copy of the pool's configuration.
 func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
+
+// ConfigNamed is Config for a pool or a connection of its own, which reports each of its sessions that Postgres ends for
+// sitting idle in a transaction (WithIdleSessionEnded) under name.
+func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
+	config := p.pool.Config()
+	if p.idleSessionEnded != nil {
+		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
+	}
+	return config
+}
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
@@ -2067,9 +2083,9 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, before ordinary steps. Steps in this slot run in installation order. An
-// independent side effect must use WithoutRequestWriteCommit to omit them without removing
-// ordinary steps.
+// context derived from it, but a ReadSnapshot, before ordinary steps. Steps in this slot run in
+// installation order. An independent side effect must use WithoutRequestWriteCommit to omit them
+// without removing ordinary steps.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
@@ -2081,8 +2097,9 @@ func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 }
 
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
+// or a context derived from it, takes before it commits (BeforeCommit), but a ReadSnapshot, which
+// is read-only and takes none. A keyed write marks its Idempotency-Key committed this way, in the
+// transaction of the write itself (api/request_keys.go).
 // A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
 // a layer that installs its step inside another's keeps both. A transaction already failed when
 // its caller commits it skips the steps: pgx answers that commit with its own rollback error, as

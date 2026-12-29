@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -23,6 +25,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -118,6 +121,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
+	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
+	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
@@ -128,6 +133,9 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_SEARCH_FILL", err)
 	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
+	boot.TextFillPauseBackends, err = positiveSetting(env, "DISPATCH_TEXT_FILL_PAUSE_BACKENDS")
+	problems.invalid("DISPATCH_TEXT_FILL_PAUSE_BACKENDS", err)
+	boot.TextFillPauseBackends = cmp.Or(boot.TextFillPauseBackends, textversions.DefaultPauseBackends)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
 	boot.IssueStreamBound, err = issueStreamBound(env)
@@ -174,6 +182,9 @@ func agentSecretsURLRefusal(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
 		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(raw))
+	}
+	if cipherclient.ProxiedLocalhost(raw) {
+		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL %w", cipherclient.ErrProxiedLocalhost)
 	}
 	return nil
 }

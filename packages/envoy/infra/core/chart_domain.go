@@ -66,8 +66,6 @@ func ChartJetStreamDomainRefusal(values map[string]any) error {
 	return nil
 }
 
-// chartBlock is block's key as a map of values, nil when absent, and refused as a value the rule
-// cannot read when it is no map.
 func chartBlock(block map[string]any, key, path string) (map[string]any, error) {
 	value, ok := block[key]
 	if !ok || value == nil {
@@ -80,8 +78,6 @@ func chartBlock(block map[string]any, key, path string) (map[string]any, error) 
 	return fields, nil
 }
 
-// serverKeys are block's keys that nats-server reads as key, which it compares without regard to
-// case, sorted.
 func serverKeys(block map[string]any, key string) []string {
 	var keys []string
 	for _, k := range slices.Sorted(maps.Keys(block)) {
@@ -92,11 +88,6 @@ func serverKeys(block map[string]any, key string) []string {
 	return keys
 }
 
-// chartTemplateKey refuses a key of value, or of a map or list within it, that starts with $tpl,
-// at path: the first it meets, depth first in sorted key order. Before the bundled chart (2.15.1)
-// reads config, it runs each one-key $tplYaml or $tplYamlSpread map anywhere in its values as a
-// template over its whole context, and puts the result in the map's place or spreads it onto the
-// map's parent, the root included (templates/_helpers.tpl, tplYaml in _tplYaml.tpl).
 func chartTemplateKey(value any, path string) error {
 	switch value := value.(type) {
 	case map[string]any:
@@ -122,7 +113,6 @@ func chartTemplateKey(value any, path string) error {
 	return nil
 }
 
-// emptyChartValue reports whether value sets nothing: absent, or an empty list or map.
 func emptyChartValue(value any) bool {
 	switch value := value.(type) {
 	case nil:
@@ -147,8 +137,6 @@ type ChartDomainError struct {
 func (e *ChartDomainError) Error() string { return e.Err.Error() }
 func (e *ChartDomainError) Unwrap() error { return e.Err }
 
-// chartDomainErrorf is a ChartDomainError refusing path, with the message fmt.Errorf makes of format
-// and args.
 func chartDomainErrorf(path, format string, args ...any) error {
 	return &ChartDomainError{Path: path, Err: fmt.Errorf(format, args...)}
 }

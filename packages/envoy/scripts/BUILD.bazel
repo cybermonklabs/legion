@@ -28,6 +28,7 @@ tool_harness_test(
         "lib/daemon-release-gate-read-developer-box.sh",
         "lib/daemon-release-gate-read-image-clients.sh",
         "lib/daemon-release-gate-read-vm-hub.sh",
+        "scoped-daemon-proof.py",
     ],
     tags = ["block-network"],
     tools = [
@@ -232,6 +233,7 @@ exports_files(
         "lib/legacy-subjects-gate-callout-publishers.json",
     ],
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
@@ -315,11 +317,16 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
 ]
 
 # keep
-harness_test(
+tool_harness_test(
     name = "forced_order_prepare_test",
     size = "small",
     src = "forced-order-prepare.test.sh",
     data = ["forced-order.sh"],
+    tags = ["block-network"],
+    tools = [
+        "go",
+        "jq",
+    ],
 )
 
 # keep
@@ -803,19 +810,6 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-filegroup(
-    name = "dispatch_build_prepare",
-    srcs = [
-        "build-dispatch-build.sh",
-        "dispatch-build-pins.txt",
-        "dispatch-build-prepare.sh",
-        "newest-public-release.sh",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-)
-
 exports_files(
     ["dispatch-build-test.sh"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
@@ -826,6 +820,25 @@ sh_binary(
     srcs = ["require-one-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+tool_harness_test(
+    name = "release_source_test",
+    size = "small",
+    src = "release-source.test.sh",
+    data = [
+        "release-install-tar.sh",
+        "release-source.sh",
+        "//bazel/bun:check-optional-packages.mjs",
+        "//bazel/bun:testdata/registry.mjs",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bun",
+        "git",
+        "tar",
+    ],
 )
 
 filegroup(
@@ -850,11 +863,7 @@ filegroup(
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),
-        ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
-        ("include_parent", "INCLUDE_PARENT_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
-        ("rank_first", "RANK_FIRST_COMMIT"),
-        ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
@@ -903,7 +912,7 @@ sh_binary(
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
-        "//packages/envoy/internal/dispatch/inbox:__pkg__",
+        "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
@@ -965,6 +974,44 @@ harness_test(
         "squawk-migrations.sh",
         "//bazel:change-base.sh",
         "//bazel/sh:test-lib.sh",
+    ],
+)
+
+tool_harness_test(
+    name = "forced_order_test",
+    size = "small",
+    src = "forced-order.test.sh",
+    data = [
+        "forced-order.sh",
+        "go-test-report.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+        "jq",
+        "patch",
+    ],
+)
+
+tool_harness_test(
+    name = "revocation_check_test",
+    size = "small",
+    src = "revocation-check.test.sh",
+    data = [
+        "lib/go-overlay.sh",
+        "lib/pg-url.sh",
+        "revocation-check.sh",
+        "//bazel/sh:load-function.sh",
+        "//bazel/sh:test-lib.sh",
+        "//scripts/e2e/lib:target_go",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
+        "jq",
     ],
 )
 

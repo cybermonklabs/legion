@@ -48,6 +48,16 @@ func censusReadArgs(fixture *censusfixturetest.Fixture) []string {
 		"--run-id", "9007199254740993", "--attempt", "2", "--commit", strings.Repeat("a", 40)}
 }
 
+func runCensusCommand(t *testing.T, binary string, args []string, env ...[]string) (map[string]json.RawMessage, string) {
+	t.Helper()
+	command := exec.CommandContext(t.Context(), binary, args...)
+	command.Env = censusProcessEnv(env...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
+	return censusProcessEnvelope(t, stdout.Bytes()), stderr.String()
+}
+
 func censusProcessEnvelope(t *testing.T, output []byte) map[string]json.RawMessage {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(output))
@@ -80,19 +90,14 @@ func censusProcessReading(t *testing.T, envelope map[string]json.RawMessage) map
 }
 
 func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
-	binary := buildCLI(t, "envoy-infra", "-tags", "hubruletest")
+	binary := buildCLI(t, "envoy-infra")
 	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	defer fixture.Close()
 	args := censusReadArgs(fixture)
-	run := func(t *testing.T, args []string, extra ...[]string) (map[string]json.RawMessage, string) {
+	run := func(t *testing.T, args []string, extra ...string) (map[string]json.RawMessage, string) {
 		t.Helper()
-		command := exec.CommandContext(t.Context(), binary, args...)
-		command.Env = censusProcessEnv(append([][]string{fixture.Env()}, extra...)...)
-		var stdout, stderr bytes.Buffer
-		command.Stdout, command.Stderr = &stdout, &stderr
-		require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
-		return censusProcessEnvelope(t, stdout.Bytes()), stderr.String()
+		return runCensusCommand(t, binary, args, fixture.Env(), extra)
 	}
 	t.Run("reading retains open and guarded closed observations", func(t *testing.T) {
 		now := time.Now().UTC()
@@ -128,7 +133,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 			index := slices.Index(args, flag)
 			missing := slices.Delete(slices.Clone(args), index, index+2)
 			before := fixture.Effects()
-			envelope, _ := run(t, missing, []string{"KUBECONFIG=" + fixture.KubeconfigFile, "GOOGLE_APPLICATION_CREDENTIALS=" + fixture.CredentialsFile, "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=" + fixture.ReaderServiceAccount})
+			envelope, _ := run(t, missing, "KUBECONFIG="+fixture.KubeconfigFile, "GOOGLE_APPLICATION_CREDENTIALS="+fixture.CredentialsFile, "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="+fixture.ReaderServiceAccount)
 			require.Equal(t, "null", string(envelope["reading"]))
 			var reason struct{ Code string }
 			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
@@ -177,12 +182,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 			require.NoError(t, err)
 			defer failed.Close()
 			row.configure(failed)
-			command := exec.CommandContext(t.Context(), binary, censusReadArgs(failed)...)
-			command.Env = censusProcessEnv(failed.Env())
-			var stdout, stderr bytes.Buffer
-			command.Stdout, command.Stderr = &stdout, &stderr
-			require.NoError(t, command.Run(), "stdout %s; stderr %s", stdout.String(), stderr.String())
-			envelope := censusProcessEnvelope(t, stdout.Bytes())
+			envelope, _ := runCensusCommand(t, binary, censusReadArgs(failed), failed.Env())
 			require.Equal(t, "null", string(envelope["reading"]))
 			var reason struct{ Code, Message string }
 			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
@@ -210,7 +210,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 }
 
 func TestCensusCommandUsesNoCredentialFromItsEnvironment(t *testing.T) {
-	binary := buildCLI(t, "envoy-infra", "-tags", "hubruletest")
+	binary := buildCLI(t, "envoy-infra")
 	for _, row := range []struct {
 		name, want string
 		source     func(origin, program string) map[string]any
@@ -249,15 +249,10 @@ func TestCensusCommandUsesNoCredentialFromItsEnvironment(t *testing.T) {
 					require.NoError(t, os.WriteFile(credentials, body, 0o600))
 				}
 			}
-			command := exec.CommandContext(t.Context(), binary, args...)
-			command.Env = censusProcessEnv(fixture.Env(), []string{
+			envelope, _ := runCensusCommand(t, binary, args, fixture.Env(), []string{
 				"GOOGLE_APPLICATION_CREDENTIALS=" + fixture.CredentialsFile, "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=" + fixture.ReaderServiceAccount,
 				"GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1", "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE", "AWS_SECRET_ACCESS_KEY=census-ambient-secret", "AWS_REGION=us-east-1",
 			})
-			var stdout, stderr bytes.Buffer
-			command.Stdout, command.Stderr = &stdout, &stderr
-			require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
-			envelope := censusProcessEnvelope(t, stdout.Bytes())
 			require.Equal(t, "null", string(envelope["reading"]))
 			var reason struct{ Code string }
 			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
@@ -271,9 +266,9 @@ func TestCensusCommandUsesNoCredentialFromItsEnvironment(t *testing.T) {
 	}
 }
 
-func TestCensusCommandSendsALoopbackAddressToNoProxy(t *testing.T) {
-	binary := buildCLI(t, "envoy-infra", "-tags", "hubruletest")
-	for _, field := range []string{"broker-url", "token_url", "credential_source.url"} {
+func TestCensusCommandRefusesALoopbackNameThatAProxyReceives(t *testing.T) {
+	binary := buildCLI(t, "envoy-infra")
+	for field, want := range map[string]string{"broker-url": "invalid_input", "token_url": "token_mint", "credential_source.url": "token_mint"} {
 		t.Run(field, func(t *testing.T) {
 			fixture, err := censusfixturetest.New(t.TempDir())
 			require.NoError(t, err)
@@ -287,11 +282,8 @@ func TestCensusCommandSendsALoopbackAddressToNoProxy(t *testing.T) {
 				http.Error(out, "the recording proxy forwards nothing", http.StatusBadGateway)
 			}))
 			defer proxy.Close()
-			subject := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(out, "fixture-workload-subject")
-			}))
-			defer subject.Close()
-			named := func(origin string) string { return strings.Replace(origin, "127.0.0.1", "LOCALHOST", 1) }
+			named := strings.Replace(fixture.BrokerURL, "127.0.0.1", "LOCALHOST", 1)
+			require.NotEqual(t, fixture.BrokerURL, named)
 
 			args := censusReadArgs(fixture)
 			raw, err := os.ReadFile(fixture.CredentialsFile)
@@ -300,27 +292,24 @@ func TestCensusCommandSendsALoopbackAddressToNoProxy(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &credentials))
 			switch field {
 			case "broker-url":
-				args[slices.Index(args, "--broker-url")+1] = named(fixture.BrokerURL)
+				args[slices.Index(args, "--broker-url")+1] = named
 			case "token_url":
-				credentials["token_url"] = named(fixture.BrokerURL) + "/sts/token"
+				credentials["token_url"] = named + "/sts/token"
 			case "credential_source.url":
-				credentials["credential_source"] = map[string]any{"url": named(subject.URL)}
+				credentials["credential_source"] = map[string]any{"url": named + "/subject"}
 			}
 			raw, err = json.Marshal(credentials)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(fixture.CredentialsFile, raw, 0o600))
 
-			command := exec.CommandContext(t.Context(), binary, args...)
-			command.Env = censusProcessEnv(fixture.Env(), []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL})
-			var stdout, stderr bytes.Buffer
-			command.Stdout, command.Stderr = &stdout, &stderr
-			require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
-			envelope := censusProcessEnvelope(t, stdout.Bytes())
+			envelope, _ := runCensusCommand(t, binary, args, fixture.Env(), []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL})
 			mu.Lock()
 			defer mu.Unlock()
 			require.Empty(t, proxied, "the environment's proxy receives nothing meant for a loopback host")
-			require.Equal(t, "null", string(envelope["reason"]), "%s", envelope["reason"])
-			require.Equal(t, censusfixturetest.Effects{Jobs: 1, Mints: 2, HoldReads: 2, Deletes: 1}, fixture.Effects())
+			require.Contains(t, string(envelope["reason"]), `"code":"`+want+`"`)
+			for _, request := range fixture.Trace() {
+				require.True(t, want == "token_mint" && strings.HasPrefix(request.Path, "/api"), "the command sent %s %s to an address it refuses", request.Method, request.Path)
+			}
 		})
 	}
 }

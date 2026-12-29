@@ -17,7 +17,7 @@ import {
 } from "../refs/routes";
 import { readTextReferences, type TextReading } from "../refs/text-references";
 import { chipName } from "./first-line";
-import { documentWord } from "./node-row-chip";
+import { documentWord, kindWord } from "./node-row-chip";
 
 export interface RowReference {
   readonly end: number;
@@ -146,12 +146,15 @@ const NO_AMBIGUOUS: ReadonlySet<string> = new Set();
 
 const NO_EDITED: ReadonlySet<string> = new Set();
 
+const NO_UNREAD: ReadonlySet<string> = new Set();
+
 export interface RowReferenceNaming {
   readonly ambiguous?: ReadonlySet<string>;
   readonly edited?: ReadonlySet<string>;
   readonly issues: readonly string[];
   readonly names: ReadonlyMap<string, string>;
   readonly statuses: ReadonlyMap<string, string>;
+  readonly unread?: ReadonlySet<string>;
 }
 
 export function rowReferences(
@@ -215,28 +218,30 @@ export function rowReferenceWords(
     edited = NO_EDITED,
     names,
     statuses,
-  }: Pick<RowReferenceNaming, "edited" | "names" | "statuses">,
+    unread = NO_UNREAD,
+  }: Pick<RowReferenceNaming, "edited" | "names" | "statuses" | "unread">,
   issue: string | undefined
 ): RowReferenceWords {
   const key = issueOfRoute(one.route);
-  if (key === undefined) return { key: undefined, words: otherWords(one, names, issue, edited) };
+  if (key === undefined) {
+    return { key: undefined, words: otherWords(one, { edited, names, unread }, issue) };
+  }
   const title = nameOf(names, one.reference);
   const status = statuses.get(one.reference);
   return title === "" || status === undefined
-    ? { key: undefined, words: one.written }
+    ? { key: undefined, words: unread.has(one.reference) ? key : one.written }
     : { key, status, title };
 }
 
 function otherWords(
   one: Pick<RowReference, "reference" | "route" | "written">,
-  names: ReadonlyMap<string, string>,
-  issue: string | undefined,
-  edited: ReadonlySet<string>
+  { edited, names, unread }: Required<Pick<RowReferenceNaming, "edited" | "names" | "unread">>,
+  issue: string | undefined
 ): string {
   const name = nameOf(names, one.reference);
   const word = documentWord(one.route, issue);
   if (word !== undefined) return name === "" ? word : name;
-  if (name === "") return one.written;
+  if (name === "") return unread.has(one.reference) ? kindWord(one.route, issue) : one.written;
   if (isPartyRoute(one.route)) return name;
   const cut = citesPost(one.route) ? name : chipName(one.route, name);
   return editedName(cut, edited.has(one.reference));
@@ -248,12 +253,16 @@ function nameOf(names: ReadonlyMap<string, string>, reference: string): string {
 
 export function plainReferenceWords(
   one: Pick<RowReference, "reference" | "route" | "written">,
-  { edited = NO_EDITED, names }: Pick<RowReferenceNaming, "edited" | "names">,
+  {
+    edited = NO_EDITED,
+    names,
+    unread = NO_UNREAD,
+  }: Pick<RowReferenceNaming, "edited" | "names" | "unread">,
   issue: string | undefined
 ): string {
   const key = issueOfRoute(one.route);
-  if (key === undefined) return otherWords(one, names, issue, edited);
-  return (names.get(one.reference) ?? "").trim() === "" ? one.written : key;
+  if (key === undefined) return otherWords(one, { edited, names, unread }, issue);
+  return nameOf(names, one.reference) === "" && !unread.has(one.reference) ? one.written : key;
 }
 
 const ROW_REFERENCE = "data-row-reference";
@@ -265,7 +274,7 @@ export const ROW_LINK = "underline decoration-page-bullet underline-offset-[3px]
 function nameReference(
   element: HTMLElement,
   one: Pick<RowReference, "reference" | "route" | "written">,
-  naming: Pick<RowReferenceNaming, "edited" | "names" | "statuses">,
+  naming: Pick<RowReferenceNaming, "edited" | "names" | "statuses" | "unread">,
   issue: string | undefined
 ): void {
   const drawn = rowReferenceWords(one, naming, issue);

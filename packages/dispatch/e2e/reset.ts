@@ -114,6 +114,13 @@ const tables = [
   // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
+  "embedding_queue",
+  "search_upkeep_marks",
+  "search_upkeep_mark_texts",
+  "search_upkeep_enqueues",
+  "search_upkeep_counts",
+  "search_upkeep_issues",
+  "search_upkeep_window_ages",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
@@ -135,7 +142,6 @@ const tables = [
   "route_roster",
   "access_groups",
   "machine_login_revocations",
-  "broker_revocations",
   "dpop_proofs",
   "going_requests",
   "spec_check_results",
@@ -194,6 +200,10 @@ const tables = [
   "merge_group_cancel_events",
   "merge_group_cancel_runs",
   "outbox_role_copy_expiries",
+  "event_recipients",
+  "event_recipients_written",
+  "event_recipients_catch_up",
+  "delivery_intents",
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
@@ -275,6 +285,7 @@ const rewrites = [
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
+  { table: "search_upkeep_state", set: "marking = true, activated_at = NULL" },
 ];
 
 function scopedTables(): string {
@@ -288,8 +299,6 @@ const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
-const keptRetiredFill =
-  "the record of a one-time fill this build neither runs nor reads: the build before it reads the record, so the reset leaves it as its migration or that build wrote it";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptWordCounts =
@@ -310,6 +319,10 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_process_rank_lock_order:
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
+  server_process_search_upkeep:
+    "each live server process's registration that it does search upkeep after the writer's commit (migration 20261224030139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
+  search_upkeep_window_slots:
+    "the 65,536 slots migration 20261224030048 seeds, one row each, which a writer of an issue or a window owner updates to take its slot before it reads the rows the slot guards (search_upkeep_touch_slots): a writer updates a slot's row and never inserts one, so emptied, no write would take its slot and two writers of one item would no longer wait for each other; the count a row holds means nothing but that it was updated",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
@@ -332,29 +345,16 @@ const kept: Readonly<Record<string, string>> = {
     "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
-    "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
-  embeddings_project_key_backfill: keptRetiredFill,
-  search_items_fill: keptRetiredFill,
+    "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/queue.go, reserveTokens)",
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
     "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
-  priority_members_fill: keptRetiredFill,
-  priority_members_fields_fill: keptRetiredFill,
-  priority_members_order_fill: keptRetiredFill,
-  issue_resolved_fill: keptRetiredFill,
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  document_search_backfill: keptRetiredFill,
-  issue_sessions_fill: keptRetiredFill,
-  session_titles_backfill: keptRetiredFill,
   session_projects_filled: "marks a fill done",
-  search_coverage_filled: keptRetiredFill,
-  parent_status_fix: "records a boot fix",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
-  access_events_scrubbed:
-    "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
   release_pass_receipts:
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",

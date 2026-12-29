@@ -55,6 +55,17 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 		md5:    "5da9d6cb2ff1e9afe31a3d6438ed32d6",
 		reason: "it reads new.search of a whole row, under its trigger's when (new.markdown is not null)",
 	},
+	"search_upkeep_artifact_versions_mark": {
+		md5: "9a9d23456f2ae90054a0bdff7d0cd4a8",
+		reason: "it keeps an issue_text mark's text from old.markdown and old_rows.markdown before the row changes or goes, " +
+			"where no accessor read could rebuild a deleted row; a mark names its issue's newest version, which every form keeps whole, " +
+			"and the update of markdown that makes a row a delta runs this function, which keeps the whole text then",
+	},
+	"search_upkeep_preserve_truncated_markdown": {
+		md5: "9ff089d0a480bf1b01db46a7598994ab",
+		reason: "before a truncate it keeps the text of each issue_text mark's version, which is whole, or became a delta " +
+			"only after search_upkeep_artifact_versions_mark kept its whole text, which this insert leaves as it is",
+	},
 }
 
 // versionTextPinnedTriggers are the triggers on artifact_versions and on artifact_version_forms,
@@ -65,6 +76,7 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 // new.markdown alone, so a delta row's write moves them as a whole row's does). No trigger is on
 // artifact_version_forms.
 var versionTextPinnedTriggers = map[string]string{
+	"artifact_versions_authors_shape":              `CREATE TRIGGER artifact_versions_authors_shape BEFORE INSERT OR UPDATE OF authors ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION artifact_versions_authors_shape()`,
 	"artifact_versions_block_index_owed":           `CREATE TRIGGER artifact_versions_block_index_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION document_block_versions_owe()`,
 	"artifact_versions_document_search":            `CREATE TRIGGER artifact_versions_document_search AFTER INSERT OR UPDATE OF markdown, search ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_document_search()`,
 	"artifact_versions_file_text":                  `CREATE TRIGGER artifact_versions_file_text AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NULL)) EXECUTE FUNCTION artifact_versions_file_text()`,
@@ -82,6 +94,12 @@ var versionTextPinnedTriggers = map[string]string{
 	"search_coverage_artifact_versions_rows":       `CREATE TRIGGER search_coverage_artifact_versions_rows AFTER INSERT OR DELETE OR UPDATE OF markdown ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION search_coverage_artifact_versions_refresh()`,
 	"search_coverage_artifact_versions_truncate":   `CREATE TRIGGER search_coverage_artifact_versions_truncate AFTER TRUNCATE ON public.artifact_versions FOR EACH STATEMENT EXECUTE FUNCTION search_coverage_truncated('document_version')`,
 	"task_progress_owe_versions":                   `CREATE CONSTRAINT TRIGGER task_progress_owe_versions AFTER INSERT ON public.artifact_versions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION task_progress_owe()`,
+
+	"search_upkeep_artifact_versions_before_truncate": `CREATE TRIGGER search_upkeep_artifact_versions_before_truncate BEFORE TRUNCATE ON public.artifact_versions FOR EACH STATEMENT EXECUTE FUNCTION search_upkeep_preserve_truncated_markdown()`,
+	"search_upkeep_artifact_versions_delete":          `CREATE TRIGGER search_upkeep_artifact_versions_delete AFTER DELETE ON public.artifact_versions REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION search_upkeep_artifact_versions_mark()`,
+	"search_upkeep_artifact_versions_insert":          `CREATE TRIGGER search_upkeep_artifact_versions_insert AFTER INSERT ON public.artifact_versions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION search_upkeep_artifact_versions_mark()`,
+	"search_upkeep_artifact_versions_truncate":        `CREATE TRIGGER search_upkeep_artifact_versions_truncate AFTER TRUNCATE ON public.artifact_versions FOR EACH STATEMENT EXECUTE FUNCTION search_upkeep_truncated('document_version')`,
+	"search_upkeep_artifact_versions_update":          `CREATE TRIGGER search_upkeep_artifact_versions_update AFTER UPDATE OF markdown ON public.artifact_versions FOR EACH ROW WHEN ((old.markdown IS DISTINCT FROM new.markdown)) EXECUTE FUNCTION search_upkeep_artifact_versions_mark()`,
 }
 
 var (
