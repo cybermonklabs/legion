@@ -39,12 +39,16 @@ type Listener struct {
 	Publisher   Publisher
 	Log         *slog.Logger
 	Now         func() time.Time
-	// uncovered holds each topic record of the first bucket listing of this listener's start
-	// refresh, and each other record of it that owed no read at that listing, that no refresh or
-	// scan of this listener has yet owed a read or found owed one since, with its owed sequence at
-	// that listing.
+	// uncovered holds each record of the first bucket listing of this listener's start refresh
+	// that no refresh or scan of this listener has yet owed a read or found owed one since, with
+	// its owed sequence at that listing.
 	uncovered map[PullRequest]uint64
 	retired   map[PullRequest]bool
+	// returnsTaken holds, for each topic whose record is missing and could not be made, the keys of
+	// its records that a scan of the current subscription already wrote as returned, so the next
+	// scans owe none of them the return again. It ends when the topic record is there or the topic
+	// is no longer subscribed.
+	returnsTaken map[string][]string
 }
 
 const (
@@ -252,6 +256,17 @@ func (l *Listener) Scan() error {
 		}
 	}
 	var errs []error
+	subscribed := map[string]bool{}
+	for _, s := range subscriptions {
+		if s.TopicOnly {
+			subscribed[Key(s.PullRequest)] = true
+		}
+	}
+	for key := range l.returnsTaken {
+		if held[key] || !subscribed[key] {
+			delete(l.returnsTaken, key)
+		}
+	}
 	for _, s := range subscriptions {
 		if !s.TopicOnly {
 			errs = append(errs, l.scanOne(s.PullRequest, false), l.copyOne(s.PullRequest, s.Sessions))
@@ -263,32 +278,48 @@ func (l *Listener) Scan() error {
 		// nor the lease of a record that exists, so it cannot hide from this or the next scan that
 		// a session joined, also between the two readings of the interest cache, or returned. A
 		// topic record missing from this scan's listing shows that the topic's sessions left until
-		// it was pruned and came back (renewed). The topic record keeps each record whose write
-		// failed in such a scan (Returned), so the next scans still take that record's sessions
-		// for returned ones until a scan writes it.
+		// it was pruned and came back (renewed). The topic record keeps each record of such a scan
+		// that the scan did not write, because the write failed or the lookup of its sessions found
+		// none (Returned), so the next scans still take that record's sessions for returned ones
+		// until a scan writes it. While the topic record is missing and cannot be made, the
+		// listener remembers the records a scan wrote as returned (returnsTaken), so the next scans
+		// do not owe their return again.
 		key := Key(s.PullRequest)
 		group := byTopic[topicOf(s.PullRequest)]
-		var failed, done []string
+		var pending, done []string
 		for _, p := range group {
-			renewed := !held[key] || slices.Contains(returned[key], Key(p))
-			err := l.scanOne(p, renewed)
-			if renewed && err != nil {
-				failed = append(failed, Key(p))
-			} else if renewed {
+			renewed := (!held[key] && !slices.Contains(l.returnsTaken[key], Key(p))) || slices.Contains(returned[key], Key(p))
+			written, err := l.scanRecord(p, renewed, nil)
+			if renewed && written {
 				done = append(done, Key(p))
+			} else if renewed {
+				pending = append(pending, Key(p))
 			}
 			errs = append(errs, err, l.copyOne(p, s.Sessions))
 		}
-		errs = append(errs, l.scanRecord(s.PullRequest, false, func(r *Record) {
+		_, err := l.scanRecord(s.PullRequest, false, func(r *Record) {
 			var still []string
 			for _, p := range group {
 				k := Key(p)
-				if slices.Contains(failed, k) || (slices.Contains(r.Returned, k) && !slices.Contains(done, k)) {
+				if slices.Contains(pending, k) || (slices.Contains(r.Returned, k) && !slices.Contains(done, k)) {
 					still = append(still, k)
 				}
 			}
 			r.Returned = still
-		}))
+		})
+		errs = append(errs, err)
+		if held[key] || err == nil {
+			delete(l.returnsTaken, key)
+			continue
+		}
+		if l.returnsTaken == nil {
+			l.returnsTaken = map[string][]string{}
+		}
+		for _, k := range done {
+			if !slices.Contains(l.returnsTaken[key], k) {
+				l.returnsTaken[key] = append(l.returnsTaken[key], k)
+			}
+		}
 	}
 	errs = append(errs, l.pruneRecords(recs))
 	return errors.Join(errs...)
@@ -392,16 +423,21 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 // settle it. A record a scan first sees after the start listing, such as one that discovery made
 // and owed, owes nothing for being new to this listener. A topic record that a scan makes, also one
 // that it removed before, gets an incarnation of its own (see resolveTopic).
-func (l *Listener) scanOne(p PullRequest, renewed bool) error { return l.scanRecord(p, renewed, nil) }
+func (l *Listener) scanOne(p PullRequest, renewed bool) error {
+	_, err := l.scanRecord(p, renewed, nil)
+	return err
+}
 
-// scanRecord is scanOne, and also applies change, when not nil, to the record it writes.
-func (l *Listener) scanRecord(p PullRequest, renewed bool, change func(*Record)) error {
+// scanRecord is scanOne, and also applies change, when not nil, to the record it writes. It
+// reports whether it wrote the record or left it as retired, which a lookup that found no session
+// for it does not.
+func (l *Listener) scanRecord(p PullRequest, renewed bool, change func(*Record)) (bool, error) {
 	if l.retired[p] {
-		return nil
+		return true, nil
 	}
 	sessions := l.Subscribers.Sessions(p)
 	if len(sessions) == 0 {
-		return nil
+		return false, nil
 	}
 	listed, uncovered := l.uncovered[p]
 	now := l.now()
@@ -435,7 +471,7 @@ func (l *Listener) scanRecord(p PullRequest, renewed bool, change func(*Record))
 	if err == nil && uncovered {
 		delete(l.uncovered, p)
 	}
-	return err
+	return err == nil, err
 }
 
 func (l *Listener) PublishPending(ctx context.Context) error {
