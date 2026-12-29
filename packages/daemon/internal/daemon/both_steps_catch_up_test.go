@@ -1,0 +1,258 @@
+package daemon
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+var (
+	bothSteps        = []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
+	criteriaApproval = record.KeptApproval{Step: record.DesignStepCriteria, Artifact: "artifact-criteria", Approved: 7, Latest: 8}
+	specApproval     = record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8}
+)
+
+type bothApprovals struct {
+	*publishedCatchUp
+	read []record.DesignStep
+}
+
+func approvedOlder(root string, owed record.KeptApproval) record.DesignGate {
+	return record.DesignGate{Issue: root, Step: owed.Step, ArtifactID: owed.Artifact, LatestVersion: owed.Latest, ApprovedVersion: new(owed.Approved),
+		ApprovedMark: record.EventMark{Seq: int64(owed.Approved)}}
+}
+
+func unclassifiedGate(root string, owed record.KeptApproval) record.DesignGate {
+	gate := approvedOlder(root, owed)
+	gate.Verdict = &record.GateVerdict{Version: owed.Latest, Current: true}
+	gate.ToldOpen = record.ToldOpenAfter(false, gate)
+	gate.LatestVersion++
+	gate.ToldOpen = record.ToldOpenAfter(record.ToldStanding(gate), gate)
+	return gate
+}
+
+func newBothApprovals(t *testing.T, criteria record.DesignGate) *bothApprovals {
+	t.Helper()
+	c := &bothApprovals{publishedCatchUp: &publishedCatchUp{storedNoticeRig: newStoredNoticeRig(t)}}
+	c.root(phase.Implementing, "in_progress")
+	c.gates(bothSteps...)
+	c.runner.gatedSteps = bothSteps
+	c.write("register both gates, keep both approvals and queue the catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		for _, gate := range []record.DesignGate{criteria, approvedOlder("INFRA-12", specApproval)} {
+			if err := c.runner.records.PutGate(ctx, tx, gate); err != nil {
+				return err
+			}
+		}
+		for _, owed := range []record.KeptApproval{criteriaApproval, specApproval} {
+			if err := c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", owed); err != nil {
+				return err
+			}
+		}
+		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
+	})
+	return c
+}
+
+func (c *bothApprovals) names(want record.KeptApproval) {
+	c.t.Helper()
+	c.queuedOne()
+	if named := c.notice.CatchUp.Kept; named == nil || named.KeptApproval != want {
+		c.t.Fatalf("the queued catch-up names %+v, want the approval %+v", named, want)
+	}
+}
+
+func (c *bothApprovals) reads() {
+	c.t.Helper()
+	c.sends(notify.Published{}, nil)
+	c.read = append(c.read, c.notice.CatchUp.Kept.Step)
+}
+
+func (c *bothApprovals) owesSteps(want ...record.DesignStep) {
+	c.t.Helper()
+	rows, err := c.pool.Query(c.t.Context(), "select step from readmitted_approvals where issue = 'INFRA-12' order by step")
+	if err != nil {
+		c.t.Fatalf("read the approvals owed: %v", err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[record.DesignStep])
+	if err != nil {
+		c.t.Fatalf("read the approvals owed: %v", err)
+	}
+	if !slices.Equal(owed, want) {
+		c.t.Fatalf("the approvals owed are those of %q, want %q", owed, want)
+	}
+}
+
+func (c *bothApprovals) drained(want ...record.DesignStep) {
+	c.t.Helper()
+	c.row = record.OutboxRow{}
+	for range 6 {
+		if len(catchUpRows(c.t, c.pool, "INFRA-12")) == 0 {
+			break
+		}
+		c.queuedOne()
+		if c.notice.CatchUp.Kept == nil {
+			c.t.Fatalf("the queued catch-up of row %d names nothing", c.row.ID)
+		}
+		c.reads()
+	}
+	if left := catchUpRows(c.t, c.pool, "INFRA-12"); len(left) != 0 {
+		c.t.Fatalf("%d catch-ups are still queued after %q were read", len(left), c.read)
+	}
+	if !slices.Equal(c.read, want) {
+		c.t.Fatalf("the architect read the approvals of %q, want %q", c.read, want)
+	}
+	c.owesSteps()
+}
+
+func TestBothKeptApprovalsReachTheArchitectOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"one catch-up after the other", func(t *testing.T) {
+			c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
+			c.names(criteriaApproval)
+			c.reads()
+			c.owesSteps(record.DesignStepSpec)
+			c.names(specApproval)
+			c.drained(record.DesignStepCriteria, record.DesignStepSpec)
+		}},
+		{"the daemon stops between the told mark and the settlement", func(t *testing.T) {
+			c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
+			c.names(criteriaApproval)
+			c.publishedCatchUp.told()
+			c.owesSteps(record.DesignStepCriteria, record.DesignStepSpec)
+			c.settled()
+			c.owesSteps(record.DesignStepSpec)
+			c.drained(record.DesignStepSpec)
+		}},
+		{"the settlement runs twice", func(t *testing.T) {
+			c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
+			c.names(criteriaApproval)
+			c.sendsUnfinished(notify.Published{}, nil)
+			c.settled()
+			c.names(specApproval)
+			c.drained(record.DesignStepSpec)
+		}},
+		{"the first approval is withheld", func(t *testing.T) {
+			c := newBothApprovals(t, unclassifiedGate("INFRA-12", criteriaApproval))
+			c.names(specApproval)
+			c.reads()
+			c.owesSteps(record.DesignStepCriteria)
+			if queued := catchUpRows(t, c.pool, "INFRA-12"); len(queued) != 0 {
+				t.Fatalf("%d catch-ups are queued while the approval left is withheld, want none", len(queued))
+			}
+			c.write("close the criteria's gate and queue what is owed", func(ctx context.Context, tx pgx.Tx) error {
+				if err := c.runner.records.PutGate(ctx, tx, approvedOlder("INFRA-12", criteriaApproval)); err != nil {
+					return err
+				}
+				return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
+			})
+			c.drained(record.DesignStepSpec, record.DesignStepCriteria)
+		}},
+		{"the first catch-up expires unread once the second is queued", func(t *testing.T) {
+			c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
+			c.run(c.connect(), c.handler())
+			c.names(criteriaApproval)
+			c.sends(notify.Published{}, nil)
+			c.ends(listenerwire.ReasonExpired)
+			c.owesSteps(record.DesignStepCriteria, record.DesignStepSpec)
+			c.drainedInAnyOrder()
+		}},
+		{"the first catch-up is refused once the second is queued", func(t *testing.T) {
+			c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
+			c.run(c.connect(), c.handler())
+			c.names(criteriaApproval)
+			c.sends(notify.Published{}, nil)
+			c.ends(listenerwire.ReasonRecipientRefused)
+			c.owesSteps(record.DesignStepCriteria, record.DesignStepSpec)
+			c.names(specApproval)
+			c.drained(record.DesignStepSpec, record.DesignStepCriteria)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t)
+		})
+	}
+}
+
+func (c *bothApprovals) drainedInAnyOrder() {
+	c.t.Helper()
+	c.queuedOne()
+	first := c.notice.CatchUp.Kept
+	if first == nil || first.Approved == 0 {
+		c.t.Fatalf("the catch-up queued once the first expired names %+v, want one of the two approvals", first)
+	}
+	if first.Step == record.DesignStepSpec {
+		c.drained(record.DesignStepSpec, record.DesignStepCriteria)
+		return
+	}
+	c.drained(record.DesignStepCriteria, record.DesignStepSpec)
+}
+
+func TestAStartTellsOneKeptApprovalAndQueuesTheOther(t *testing.T) {
+	t.Parallel()
+	r := newMainPathRig(t, true)
+	r.put(r.waitingRoot())
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, owed := range []record.KeptApproval{criteriaApproval, specApproval} {
+			if err := r.records.PutGate(ctx, tx, approvedOlder(r.key, owed)); err != nil {
+				return err
+			}
+			if err := r.records.KeepReadmittedApproval(ctx, tx, r.key, owed); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("keep both approvals: %v", err)
+	}
+	const ofCriteria, ofSpec = "A person approved version 7 of the Verification document", "A person approved version 7 of the primary document"
+	r.admitPass()
+	if owed := r.catchUpApprovals(); !slices.Equal(owed, []record.KeptApproval{specApproval}) {
+		t.Fatalf("the catch-ups queued with the start name %+v, want the one approval that the start does not name, %+v", owed, specApproval)
+	}
+	r.runStarts()
+	r.bringUp()
+	task := r.prompted()
+	mustName(t, "the start's task", task, ofCriteria)
+	mustNotName(t, "the start's task", task, ofSpec)
+	r.takeTheTask()
+	r.apply("ready-after-the-start", intake.ClaimReady{Issue: r.key, Role: claim.RoleArchitect, Launch: r.machine().Claim().Generation})
+	if owed := r.catchUpApprovals(); !slices.Equal(owed, []record.KeptApproval{specApproval}) {
+		t.Fatalf("the catch-ups queued once the architect took its start name %+v, want %+v once", owed, specApproval)
+	}
+}
+
+func (r *mainPathRig) catchUpApprovals() []record.KeptApproval {
+	r.t.Helper()
+	var named []record.KeptApproval
+	for _, row := range catchUpRows(r.t, r.pool, r.key) {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			r.t.Fatalf("decode the catch-up of row %d: %v", row.ID, err)
+		}
+		catchUp := payload.(record.Notice).CatchUp
+		if catchUp.Kept == nil || catchUp.Kept.Approved == 0 {
+			continue
+		}
+		if !strings.Contains(catchUp.Decided, "A person approved version") {
+			r.t.Fatalf("the catch-up of row %d claims the approval %+v and says %q", row.ID, catchUp.Kept.KeptApproval, catchUp.Decided)
+		}
+		named = append(named, catchUp.Kept.KeptApproval)
+	}
+	return named
+}
