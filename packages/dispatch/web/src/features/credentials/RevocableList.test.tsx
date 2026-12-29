@@ -210,9 +210,15 @@ test("Sign-ins: declining confirmation keeps the sign-in, and accepting a later 
     const row = button.closest("tr");
     expect(row).toBeInTheDocument();
     const region = within(screen.getByRole("region", { name: section.heading }));
+    const description = region.getByText(/Every machine you have signed in on with/);
+    expect(description.textContent).not.toContain("`");
+    expect(within(description).getByText("agent-secrets login").tagName).toBe("CODE");
 
     await user.click(button);
     expect(confirm).toHaveBeenCalledTimes(1);
+    const question = String(confirm.mock.calls[0]?.[0]);
+    expect(question).not.toContain("`");
+    expect(question).toContain("“agent-secrets login”");
     expect(stubs.revokeCalls()).toEqual([]);
     expect(row).toBeInTheDocument();
 

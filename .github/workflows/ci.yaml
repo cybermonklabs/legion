@@ -13,12 +13,12 @@ on:
 permissions:
   contents: read
 
-# A new head cancels an older first attempt. Reruns use a separate group so an old rerun cannot
-# replace a pending run for the current head: GitHub replaces a waiting run even when cancellation
-# of an in-progress run is disabled.
+# A ready pull request's new head cancels an older first attempt. Reruns use a separate group so an
+# old rerun cannot replace a pending run for the current head: GitHub replaces a waiting run even when
+# cancellation of an in-progress run is disabled.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
@@ -469,7 +469,7 @@ jobs:
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
             "--repository_cache=$BAZEL_REPOSITORY_CACHE"
-            --jobs=64)
+            --jobs=100)
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.

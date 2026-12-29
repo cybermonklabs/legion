@@ -1,6 +1,11 @@
 package apicode
 
 var (
+	CloseCheckStandsFailed = Condition{"verified close of an issue with a current check whose fail stands"}
+	CloseCheckNotPassed    = Condition{"verified close of an issue with a current check that has no standing pass"}
+)
+
+var (
 	ResultMissing = Condition{"result missing"}
 )
 
@@ -52,6 +57,9 @@ var (
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
 	RetractionReasonBlank            = Condition{"retraction reason blank"}
+	ResultSupersessionInvalid        = Condition{"supersession input or pair invalid"}
+	ResultSupersessionReviewer       = Condition{"supersession without independent reviewer identity"}
+	ResultSupersessionAlreadySet     = Condition{"supersession already recorded with different details"}
 )
 
 var (

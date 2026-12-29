@@ -22,17 +22,20 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 		return
 	}
 	fields := make([]**string, 0, 2+3*len(changed))
+	lists := make([]*[]string, 0, 1+len(changed))
 	if issue != nil {
 		fields = append(fields, &issue.Parent, &issue.PriorityFrom)
+		lists = append(lists, &issue.UnmetBlockers)
 	}
 	for i := range changed {
 		entry := &changed[i]
 		fields = append(fields, &entry.Parent)
 		if entry.Issue != nil {
 			fields = append(fields, &entry.Issue.Parent, &entry.Issue.PriorityFrom)
+			lists = append(lists, &entry.Issue.UnmetBlockers)
 		}
 	}
-	projectIssueKeyFields(ctx, s.deps.Store.Pool, fields...)
+	projectIssueKeys(ctx, s.deps.Store.Pool, lists, fields...)
 }
 
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other

@@ -2461,7 +2461,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			var row issueSummaryRow
 			var total int
 			var inPage bool
-			if err := rows.Scan(row.targets(&total, &inPage)...); err != nil {
+			if err := rows.Scan(frozenSummaryTargets(&row, &total, &inPage)...); err != nil {
 				t.Fatalf("scan base v2 row: %v", err)
 			}
 			if inPage && strings.HasPrefix(row.issue.Key, corpus.PrivateProject+"-") {

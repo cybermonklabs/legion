@@ -1,11 +1,17 @@
 package apicode
 
 var (
-	HandoffMissing        = Condition{"handoff missing"}
-	RunReportInputInvalid = Condition{"run report input invalid"}
-	RunReportCallerWrong  = Condition{"caller is not the issue daemon or the launch's worker as required"}
-	RunReportAbsent       = Condition{"run, launch binding, or report receipt missing"}
-	RunReportDoesNotStand = Condition{"launch is stale or the receipt state does not permit this write"}
+	HandoffMissing          = Condition{"handoff missing"}
+	RunReportInputInvalid   = Condition{"run report input invalid"}
+	RunReportCallerWrong    = Condition{"caller is not the issue daemon or the launch's worker as required"}
+	RunReportAbsent         = Condition{"run, launch binding, or report receipt missing"}
+	RunReportDoesNotStand   = Condition{"launch is stale or the receipt state does not permit this write"}
+	RunReportPullUnproved   = Condition{"Dispatch cannot confirm the original repository and pull request IDs yet"}
+	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
+	WorkflowWaitAbsent      = Condition{"this issue does not hold the wait"}
+	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}
+	WorkflowWaitChanged     = Condition{"request does not match the recorded wait or its answer"}
+	WorkflowWaitNotOnPerson = Condition{"declared ask is not with a person and holds no matching person answer"}
 )
 
 var (
