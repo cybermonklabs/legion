@@ -33,6 +33,7 @@ type runActor struct {
 }
 
 type job struct {
+	HeadSHA     string    `json:"head_sha,omitempty"`
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
 	Status      string    `json:"status"`

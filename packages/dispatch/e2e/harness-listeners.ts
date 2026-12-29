@@ -66,8 +66,6 @@ function dispatchListeners(): HarnessListener[] {
       env: { DISPATCH_E2E_NO_TEST_HOOKS: serversHaveTestHooks ? "0" : "1" },
     } as const;
     if (serversHaveTestHooks) return [server];
-    // Each reset restarts a server without hooks. Given no key, a server makes a new one at each
-    // start, which refuses the cookies that api.ts keeps across resets.
     return [
       {
         ...server,

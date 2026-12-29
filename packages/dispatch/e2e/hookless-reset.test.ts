@@ -75,7 +75,6 @@ try {
   });
   assert.notEqual(stack.env.DISPATCH_E2E_CONTROL_PORT, undefined);
   Object.assign(process.env, stack.env);
-  // These modules capture the stack's address when they load, after its OS-chosen ports exist.
   const { ApiError, baseUrl, quiesceDocuments, userHeaders } = await import(${JSON.stringify(join(import.meta.dir, "api.ts"))});
   const { resetDatabase } = await import(${JSON.stringify(join(import.meta.dir, "reset.ts"))});
   const { sql } = await import(${JSON.stringify(join(import.meta.dir, "psql.ts"))});
