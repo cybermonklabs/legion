@@ -106,10 +106,6 @@ func throws(parameters string, conditions ...string) (reads []derivedViewRead) {
 	return reads
 }
 
-// Migration 20261229030000_public_views_derived gives each of these views a form that answers a read from
-// its public rows alone. Each condition fails on rows that the view leaves out and on no other. The reads
-// run with the planner settings that a login may send; the old planner refuses some of the views. Control:
-// the view made again in its form before the migration fails at least one of the reads.
 func checkDerivedPublicViews(t *testing.T, views []derivedView) {
 	t.Helper()
 	store := derivedViewsStore(t)
@@ -148,6 +144,10 @@ func checkDerivedPublicViews(t *testing.T, views []derivedView) {
 
 const derivedViewNoLimit = "\nLIMIT 18446744073709551615"
 
+// Migration 20261229030000_public_views_derived gives each view here and in the next test a form that
+// answers a read from its public rows alone. Each condition fails on rows that the view leaves out and on
+// no other. The reads run with the planner settings that a login may send; the old planner refuses some of
+// the views. Control: the view made again in its form before the migration fails at least one of the reads.
 func TestADerivedPublicViewOfIssuesReturnsItsPublicRowsAlone(t *testing.T) {
 	const (
 		issue  = "(project = '%s', issue_key = '%s')"
