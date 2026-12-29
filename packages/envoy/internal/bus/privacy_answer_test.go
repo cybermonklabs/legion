@@ -65,6 +65,21 @@ func TestPrivacyAnswerPreservesValuesAndFencesEveryWriteAtItsRevision(t *testing
 	require.NoError(t, err)
 }
 
+func TestAnUnreadableEmptyPrivacyAnswerIsNotAnotherWritersWin(t *testing.T) {
+	t.Parallel()
+	subject := "$KV." + bus.PrivacyAnswerBucket + "." + bus.PrivacyAnswerKey
+	url, _ := testnats.StartRefusingAtZero(t, subject)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+
+	zero := uint64(0)
+	revision, err := bus.WritePrivacyAnswer(testnats.Context(t), client, bus.PrivacyAnswerRestricted, &zero)
+	require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+	require.False(t, bus.IsCASConflict(err), "no other writer stored an answer: %v", err)
+	require.Zero(t, revision)
+}
+
 func TestPrivacyAnswerDistinguishesServerWrittenRecords(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
