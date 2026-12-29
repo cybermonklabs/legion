@@ -527,6 +527,13 @@ dial what follows it. A TCP connection learns the server's other addresses from 
 first one of a TLS connection, which arrives before the handshake, unprotected. `connectNats`
 dials options that hold every dial to WSS (`wssOnly`, which `natsConnectionOptions` sets for a
 `wss://` list) through nats-core's `wsconnect` in place of the `connect` it is handed.
+One `tls://` address, in any letter case, makes the connection ask every server of its list for TLS,
+as the Go clients do (`AsksForTLS` in `packages/envoy/natsurl`), and the advertised ones too.
+nats.js then sends no CONNECT, so no credential, before TLS stands: a server that offers none fails
+its dial with `server does not support 'tls'`, and `connectNats` does not dial again once a
+`connect()` ended with that error (`src/__tests__/nats-connection-tls.test.ts`). nats.js adds up to
+1 s to the 2 s wait of such a connection under a seed or no credential. A list with no `tls://`
+address uses TLS with each server that offers it, and connects in clear to one that does not.
 
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
@@ -536,8 +543,11 @@ unless no redial can cure the failure. Under a broker token (`hooks.credential`)
 waits on the broker-token backoff instead, 2-4 s, 4-8 s, 8-16 s, then 10-20 s, and a token it
 refuses twice is dropped and another trade started at once, once for the session until a dial is
 admitted, on the count the credential keeps and its keeper shares
-(`BrokerNatsCredential.refused`); the host logs each drop as it is made, whether or not another
-dial follows (`hooks.onTokenDropped`, `NATS_DIAL_TOKEN_DROPPED`). The bounds and the budget's
+(`BrokerNatsCredential.refused`). Each refusal in one `connect()` counts on its own, one for each
+server and each address of a name that refuses, also when another server's failure ended that
+`connect()`, and the backoff waits once for all of them; the host logs each drop as it is made,
+whether or not another dial follows (`hooks.onTokenDropped`, `NATS_DIAL_TOKEN_DROPPED`). The bounds
+and the budget's
 reading are those of `hooks.clock` (`NatsDialClock`), the process's own unless a test hands it a
 clock it drives, and so are the waits, the broker-token backoff's included, unless a test sets
 `hooks.delay`, which then waits each of them in place of the clock's `sleep`. A server that
@@ -586,8 +596,9 @@ pass deadline less those 10 s where that is shorter, or by half a pass shorter t
 is longer than the loop's longest first wait, 15 s, so a first trade that fails at once is traded
 again inside it. `ready({ life })`, a Claude Code channel server's start, waits for ready until a
 token lands, a refusal no trade cures ends the loop, or `life` ends. `authenticator(nonce)` signs
-one snapshot of it per CONNECT; where the token in hand has lapsed it first takes the session's
-token client's live token, a renewal another caller landed, and it presents nothing, starting a
+one snapshot of it per CONNECT; where the token in hand has lapsed, or its answer named the problem
+`try_again`, it first takes the session's token client's live token, one that the client or another
+caller renewed, and it presents nothing, starting a
 trade, where neither holds a live token. `renew()` takes the token again, the next session's
 after a switch, failing fast unless asked to wait for ready, as a switch's follow
 (`followNatsCredential`) does. A server that
@@ -599,7 +610,8 @@ reconnects the connection with each new token, so no CONNECT presents a lapsed t
 once the server has taken what the connection published, or after 5 s (`reconnectAfterFlush`,
 `src/nats-reconnect.ts`), since nats.js destroys the socket of a forced reconnect with all that
 still waits in it; a session switch does the same. A renewal or a switch whose token a later one has
-replaced leaves the reconnect to that one. The reconnect
+replaced leaves the reconnect to that one. Where that is a renewal's token to try again, a switch
+still reconnects and a renewal does not. The reconnect
 flushes at most three times, so what a stream publishes during the last flush can still be lost. A renewal
 that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
 half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
@@ -612,15 +624,23 @@ keeper drops it (`BrokerNatsCredential.refused`, here and in the token client) a
 another. Refusals are counted per token (`tokenGeneration`), and a drop is made once per session
 until the connection is back (`tokenSession`), so a session switched to has its revoked token
 dropped in its turn, and an auth service that is away costs each session one trade for the
-outage. `followNatsCredential(connection, credential,
+outage. The hub refuses a token whose answer named the problem `try_again` for as long as it lives,
+since the auth service could not tell the session's mail path. Refusals of such a token drop
+nothing: the token client trades again 30 s after it (`PATH_ASK_EVERY_MS`), the keeper reconnects
+only with a token without that problem, and a first dial takes the token again before each redial.
+Where a token landed that the keeper did not trade itself, a session switch's or one that a CONNECT
+took, the connection's next status sets the keeper's timer by that token's own renewal time.
+`followNatsCredential(connection, credential,
 boundMs?)` is a session switch's: it takes the token of the session the name reads now and, where
-that is not the token the connection presented, reconnects and returns only once the connection
+the hub has not admitted the connection with that token yet (`BrokerNatsCredential.awaitsAdmission`),
+reconnects and returns only once the connection
 is back admitted with it, so a caller subscribes the new session's subjects after it, never
 before (the server refuses a subscribe the old session's user was not granted, and nats.js
-closes that subscription). It takes at most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
+closes that subscription). A call after one that failed waits for that admission too. It takes at
+most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
 the trade all of it but the connection's share, 8 s or half the bound. A reconnect that waits for
 its flush when the bound ends still goes, unless the connection has closed, no longer needs it, or
-a later token has replaced its own.
+leaves it to a later token (above).
 The module imports nats.js's types alone, since every bundle that reads `envoySettings` imports it.
 
 The plugins run nats.js 3 (`@nats-io/transport-node` and `@nats-io/nats-core`). The tests and the
@@ -636,26 +656,28 @@ client closed, with no further address dialed. `src/__tests__/nats-stall.test.ts
 stale close flushes, and `src/__tests__/nats-handshake.test.ts` holds the rest.
 Two patches (root `package.json`'s `patchedDependencies`, applied by bun at install and so carried
 by both plugins' bundles) add what nats.js 3 lacks, each in both of a package's builds (`lib/` and
-`lib/esm/`). `patches/@nats-io%2Fnats-core@3.5.0.patch` makes a dial whose transport closes
-during the handshake fail naming the `-ERR` that dial was told, else the transport's own error,
-never an earlier server's refusal; makes a dial whose caller aborted `abandonSignal` (the option
-`connectNats` passes, `src/nats-connection.ts`) look up no further name and dial no further
-address or server; keeps the server's authentication timeout, which says a CONNECT came late,
-out of the rule that closes a connection for good on a second authorization error, and applies that
-rule only to the same refusal twice in a row; reports the failure of the last address tried as the
-failure of a name with several, which decides whether `connectNats` dials again and whether a
-refusal counts against the broker's token; dials the first server of a list without moving it to the
-end, so that the first redial waits as every later one does; fails only the
-dial at hand when a session's token file is not ready (`NatsTokenFileError`,
-`src/nats-credential.ts`), sending no CONNECT and keeping the connection for the file's next token;
-and makes the reader loop print only an error's name, on stderr, since a parse error's message can
-hold the CONNECT a peer echoed and stdout is the MCP stream in Claude Code's channel server. In the
-WebSocket transport (`ws_transport.js`) it verifies a `wss://` server's certificate whatever
-`NODE_TLS_REJECT_UNAUTHORIZED` says, fails a dial at once when the socket closes before the
-server's INFO, reports a socket's own error (a TLS refusal) as the dial's or the disconnect's, and
-drops a closed socket with Bun's `terminate()`, since a peer that is gone never answers the close
-handshake; sends the bytes of a frame alone, not of the whole buffer behind it; and ends a reader
-that waits for a frame when its transport is discarded.
+`lib/esm/`). `patches/@nats-io%2Fnats-core@3.5.0.patch` makes a dial whose transport closes during
+the handshake fail naming the `-ERR` that dial was told, else the transport's own error, never an
+earlier server's refusal; makes a dial whose caller aborted `abandonSignal` (the option
+`connectNats` passes, `src/nats-connection.ts`) look up no further name and dial no further address
+or server; keeps the server's authentication timeout, which says a CONNECT came late, out of the
+rule that closes a connection for good on a second authorization error, and applies that rule only
+to the same refusal twice in a row; reports the failure of the last address tried as the failure of
+a name with several, which decides whether `connectNats` dials again; hands each address's failure
+to `dialFailed` (an option `connectNats` passes for the first connection), so that each server's
+refusal of the session's broker token counts (without it `nats-redial.test.ts` and
+`nats-error-acts.test.ts` in `src/__tests__/` fail); dials the first server of a list without moving it to
+the end, so that the first redial waits as every later one does; fails only the dial at hand when a
+session's token file is not ready (`NatsTokenFileError`, `src/nats-credential.ts`), sending no
+CONNECT and keeping the connection for the file's next token; and makes the reader loop print only
+an error's name, on stderr, since a parse error's message can hold the CONNECT a peer echoed and
+stdout is the MCP stream in Claude Code's channel server. In the WebSocket transport
+(`ws_transport.js`) it verifies a `wss://` server's certificate whatever
+`NODE_TLS_REJECT_UNAUTHORIZED` says, fails a dial at once when the socket closes before the server's
+INFO, reports a socket's own error (a TLS refusal) as the dial's or the disconnect's, and drops a
+closed socket with Bun's `terminate()`, since a peer that is gone never answers the close handshake;
+sends the bytes of a frame alone, not of the whole buffer behind it; and ends a reader that waits
+for a frame when its transport is discarded.
 `patches/@nats-io%2Ftransport-node@3.5.0.patch` makes the transport's close print only an
 error's name, on stderr, for the same reasons. Bun ignores a `patchedDependencies` entry for a
 version that is not installed without a word, so moving nats.js means carrying the patches to the
@@ -2122,6 +2144,7 @@ such error quotes the value.
 When `AGENT_SECRETS_MACHINE_IDENTITY=token-file`, the session runtime, not the client, obtains the tokens.
 Set `AGENT_SECRETS_SESSION` to the session name, `AGENT_SECRETS_KEY_DIR` to the directory holding its `key.pem`, and `CIPHER_TOKEN_FILE` to the default token file.
 Each file contains one JSON object with `access_token`, `token_type` set to `DPoP`, `expires_at` as an RFC 3339 timestamp, and `session` matching `AGENT_SECRETS_SESSION`.
+It also holds `envoy_path` and `envoy_path_problem` where the broker's answer named them, so the session's mail path goes with the token.
 The runtime replaces each file by rename.
 The default file must not be named `read.json` or `read-as-of-<cut>.json`; those basenames are reserved for restricted credentials.
 
@@ -2134,6 +2157,7 @@ When a selected file is missing, expired, or for another session, the client sen
 It neither uses the default token nor tries an exchange.
 Set `NATS_AUTH=broker` to use the file token for NATS.
 Code that supports both identities calls `sessionNatsCredential`; `brokerNatsCredential` only accepts exchange identities.
+A host with a `BrokerTokenClient` of its own gives `brokerNatsCredential` that client's functions (`NatsTokenFunctions`).
 An unreadable or invalid credential aborts that dial before `CONNECT`.
 An admitted connection keeps redialling and presents a fresh file when it can read one.
 

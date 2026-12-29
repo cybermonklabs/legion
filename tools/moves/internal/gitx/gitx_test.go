@@ -202,13 +202,20 @@ func TestPatchRenamesReadsGitHeaders(t *testing.T) {
 
 func TestPatchProbeKeepsCleanHunks(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"text", "binary"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		binary, linked bool
+	}{
+		{name: "text"},
+		{name: "binary", binary: true},
+		{name: "text in a linked worktree", linked: true},
+		{name: "binary in a linked worktree", binary: true, linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			binary := name == "binary"
 			ctx := testrepo.Context(context.Background())
 			source := "choice=base\n" + strings.Repeat("spacer\n", 6) + "clean=base\n"
-			if binary {
+			if tc.binary {
 				source = "\x00" + source
 			}
 			patched := strings.ReplaceAll(strings.ReplaceAll(source, "choice=base", "choice=patch"), "clean=base", "clean=patch")
@@ -218,7 +225,12 @@ func TestPatchProbeKeepsCleanHunks(t *testing.T) {
 			testrepo.Write(t, dir, map[string]string{"f.txt": patched})
 			patch := testrepo.Git(t, dir, "diff", "--full-index", "--binary") + "\n\n"
 			input := testrepo.Commit(t, dir, map[string]string{"f.txt": branch}, nil, "branch edit")
-			r := open(t, dir)
+			checkout := dir
+			if tc.linked {
+				checkout = filepath.Join(t.TempDir(), "linked")
+				testrepo.Git(t, dir, "worktree", "add", "-q", "--detach", checkout)
+			}
+			r := open(t, checkout)
 			postOID, err := r.HashBlob(ctx, []byte(patched))
 			if err != nil {
 				t.Fatal(err)
@@ -243,17 +255,71 @@ func TestPatchProbeKeepsCleanHunks(t *testing.T) {
 				t.Fatal(err)
 			}
 			expected := branch
-			if !binary {
+			if !tc.binary {
 				expected = strings.ReplaceAll(expected, "clean=base", "clean=patch")
 			}
 			if string(probe) != expected {
 				t.Fatalf("probe lost input or clean hunks: %q, want %q", probe, expected)
 			}
-			if status := testrepo.Git(t, dir, "status", "--porcelain"); status != "" {
+			if status := testrepo.Git(t, checkout, "status", "--porcelain"); status != "" {
 				t.Fatalf("probe wrote checkout: %s", status)
 			}
 		})
 	}
+}
+
+func TestMergeFileKeepsBytes(t *testing.T) {
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
+	dir := testrepo.Init(t, map[string]string{".gitattributes": "* text eol=crlf\n"})
+	testrepo.Git(t, dir, "config", "core.autocrlf", "true")
+	r := open(t, dir)
+	for _, tc := range []struct {
+		name, ours, base, theirs, favor, want string
+		unmerged                              bool
+	}{
+		{name: "no final newline", ours: "A\n2\n3\n4\n5", base: "1\n2\n3\n4\n5", theirs: "1\n2\n3\n4\nB", want: "A\n2\n3\n4\nB"},
+		{name: "blank lines at the end", ours: "A\n2\n3\n4\n\n\n", base: "1\n2\n3\n4\n\n\n", theirs: "1\n2\n3\nB\n\n\n", want: "A\n2\n3\nB\n\n\n"},
+		{name: "CRLF beside LF", ours: "A\r\n2\n3\n4\n5\r\n", base: "1\r\n2\n3\n4\n5\r\n", theirs: "1\r\n2\n3\n4\nB\r\n", want: "A\r\n2\n3\n4\nB\r\n"},
+		{name: "empty result", ours: "", base: "1\n", theirs: "1\n", want: ""},
+		{name: "conflict", ours: "A\n", base: "1\n", theirs: "B\n", unmerged: true},
+		{name: "conflict for ours", ours: "A\n", base: "1\n", theirs: "B\n", favor: "--ours", want: "A\n"},
+		{name: "conflict for theirs", ours: "A\n", base: "1\n", theirs: "B\n", favor: "--theirs", want: "B\n"},
+		{name: "binary ours", ours: "\x00A\n", base: "1\n", theirs: "1\n", favor: "--ours", unmerged: true},
+		{name: "binary theirs", ours: "1\n", base: "1\n", theirs: "\x00B\n", unmerged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ids, err := r.HashBlobs(ctx, [][]byte{[]byte(tc.ours), []byte(tc.base), []byte(tc.theirs)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			merged, err := r.MergeFile(ctx, ids[0], ids[1], ids[2], tc.favor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.unmerged {
+				if merged != "" {
+					t.Fatalf("MergeFile = %s, want no blob", merged)
+				}
+				return
+			}
+			if got, err := r.Blob(ctx, merged); err != nil || string(got) != tc.want {
+				t.Fatalf("MergeFile = %q holding %q, %v; want a blob holding %q", merged, got, err, tc.want)
+			}
+		})
+	}
+
+	t.Run("missing blob", func(t *testing.T) {
+		t.Parallel()
+		held, err := r.HashBlob(ctx, []byte("1\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if merged, err := r.MergeFile(ctx, held, held, strings.Repeat("1", len(held)), ""); err == nil {
+			t.Fatalf("MergeFile = %q for a blob the repository does not hold, want an error", merged)
+		}
+	})
 }
 
 func TestOpenNonColocatedJJ(t *testing.T) {
