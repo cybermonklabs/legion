@@ -112,7 +112,6 @@ func (m *Machine) paceTaskStart(turn TaskStartTurn) error {
 		return nil
 	}
 	if w := m.wake; w != nil && w.taskStart {
-		w.addTurn(turn)
 		return ErrTaskStartPaced
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
