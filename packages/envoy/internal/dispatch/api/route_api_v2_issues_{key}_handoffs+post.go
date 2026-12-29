@@ -40,7 +40,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		BodyLimit: handoffBodyLimit,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
 		},
 		DecisionBlockExempt: handoffExemption,
