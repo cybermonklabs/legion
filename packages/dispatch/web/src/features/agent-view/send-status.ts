@@ -5,7 +5,6 @@ import type { Message, MessageDelivery } from "../../api/types";
 import {
   acceptedParts,
   answeredErrorText,
-  closedBeforeSeenFact,
   closedBeforeSeenText,
   deliveryMode,
   KEPT_FOR_ROLE_WINDOW_MS,
@@ -72,15 +71,13 @@ export function sendStatusMarks(
     return { sendStatus: queuedAttemptParts(recipient, kept).join("") };
   }
   if (rowAnsweredWithError(latest)) return { sendStatus: answeredErrorText(latest.error) };
-  const seen = watched || rowsReachBack(rowsSince, source);
   if (latest.reply_id != null) {
     const reply = storedById.get(latest.reply_id);
     const moved = reply?.author.id === sessionId && reply.body === MOVED_ACCEPTED_SEND_REPLY;
     if (!moved || listed !== false) return {};
-    return seen
-      ? { sendAgainBody: source.body, sendStatus: closedBeforeSeenText }
-      : { sendStatus: closedBeforeSeenFact };
+    return { sendAgainBody: source.body, sendStatus: closedBeforeSeenText };
   }
+  const seen = watched || rowsReachBack(rowsSince, source);
   if (listed === false) {
     return seen
       ? { sendAgainBody: source.body, sendStatus: unknownReadText }
