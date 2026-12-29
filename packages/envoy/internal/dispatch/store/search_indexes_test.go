@@ -922,6 +922,147 @@ func TestAnOutlivedSearchIndexBuildThatBuiltItsIndexAndThenFailedSaysSo(t *testi
 	waitForGoneBackend(t, store, pid, "the broken session's backend stays")
 }
 
+type buildFault struct {
+	index  string
+	before func()
+	ends   string
+	built  atomic.Bool
+	ended  atomic.Bool
+}
+
+type buildFaultKey struct{}
+
+func (f *buildFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.HasPrefix(data.SQL, "create index concurrently if not exists "+f.index):
+		if f.before != nil {
+			f.before()
+		}
+		return context.WithValue(ctx, buildFaultKey{}, true)
+	case f.ends != "" && f.built.Load() && slices.Contains(data.Args, any(f.ends)) && f.ended.CompareAndSwap(false, true):
+		past, cancel := context.WithTimeout(ctx, 0)
+		cancel()
+		return past
+	}
+	return ctx
+}
+
+func (f *buildFault) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if building, _ := ctx.Value(buildFaultKey{}).(bool); building && data.Err == nil {
+		f.built.Store(true)
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
+func TestABM25BuildThatFailsAfterItsStatementLogsTheRepackItNeeds(t *testing.T) {
+	ctx := context.Background()
+	for _, row := range []struct{ name, ends, failure string }{
+		{"the read of its index's state", "search_items_bm25_comment", "check for a relation named search_items_bm25_comment"},
+		{"the restore of its session's settings", "role", "restore role"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			store := withoutSearchIndexes(t)
+			index := commentBM25Index(t, store)
+			failing := storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = &buildFault{index: index.Name, ends: row.ends}
+			})
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			built, err := failing.buildSearchIndexes(ctx, []SearchIndex{index})
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), row.failure) || len(built) != 0 {
+				t.Fatalf("the build answered %q, %v; want nothing built and the deadline that ended %q", built, err, row.failure)
+			}
+			if _, valid, found := indexValidity(t, store, index.Name); !found || !valid {
+				t.Fatalf("after the failed build, %s is there: %t, valid: %t; want it valid, so that no later build builds it", index.Name, found, valid)
+			}
+			line := oneLine(t, records, searchIndexBM25RepackLine)
+			if named := loggedAttr(t, line, "index").String(); line.Level != slog.LevelError || named != index.Name {
+				t.Fatalf("the failed build's repack line names %q at %s; want %q at ERROR", named, line.Level, index.Name)
+			}
+			built, err = failing.buildSearchIndexes(ctx, []SearchIndex{index})
+			if err != nil || len(built) != 0 {
+				t.Fatalf("the next build answered %q, %v; want none built, since %s is valid", built, err, index.Name)
+			}
+			oneLine(t, records, searchIndexBM25RepackLine)
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
+func TestAFailedSearchIndexBuildThatLeavesNothingToRepackLogsNoRepack(t *testing.T) {
+	ctx := context.Background()
+	for _, row := range []struct {
+		name    string
+		index   SearchIndex
+		rows    bool
+		before  string
+		ends    string
+		failure string
+		valid   bool
+	}{
+		{
+			name:    "a bm25 index over no rows, whose state is not read",
+			index:   searchIndexNamed(t, "search_items_bm25_comment"),
+			ends:    "search_items_bm25_comment",
+			failure: "check for a relation named search_items_bm25_comment",
+			valid:   true,
+		},
+		{
+			name:    "an index that is not bm25, whose state is not read",
+			index:   searchIndexNamed(t, "search_items_kind_written_at"),
+			rows:    true,
+			ends:    "search_items_kind_written_at",
+			failure: "check for a relation named search_items_kind_written_at",
+			valid:   true,
+		},
+		{
+			name: "a bm25 index whose statement fails",
+			index: SearchIndex{"search_index_test_failing_bm25", `create index concurrently if not exists search_index_test_failing_bm25
+    on search_items using bm25 (((length(id) / 0)::text))
+    with (text_config = ` + searchBM25ConfigMarker + `);`},
+			rows:    true,
+			failure: "division by zero",
+		},
+		{
+			name:    "a bm25 index that another session's build left INVALID",
+			index:   searchIndexNamed(t, "search_items_bm25_comment"),
+			rows:    true,
+			before:  "create index concurrently search_items_bm25_comment on search_items ((length(id) / 0))",
+			failure: "no valid index",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			store := withoutSearchIndexes(t)
+			if row.rows {
+				commentBM25Index(t, store)
+			}
+			fault := &buildFault{index: row.index.Name, ends: row.ends}
+			if row.before != "" {
+				fault.before = func() {
+					if _, err := store.Pool.Exec(ctx, row.before); err == nil {
+						t.Errorf("the other session's %q built its index; want it to fail and leave the index INVALID", row.before)
+					}
+				}
+			}
+			failing := storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = fault
+			})
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			built, err := failing.buildSearchIndexes(ctx, []SearchIndex{row.index})
+			if err == nil || !strings.Contains(err.Error(), row.failure) || len(built) != 0 {
+				t.Fatalf("the build answered %q, %v; want nothing built and an error that holds %q", built, err, row.failure)
+			}
+			if _, valid, found := indexValidity(t, store, row.index.Name); !found || valid != row.valid {
+				t.Fatalf("after the failed build, %s is there: %t, valid: %t; want it there and valid: %t", row.index.Name, found, valid, row.valid)
+			}
+			if lines := loggedLines(records, searchIndexBM25RepackLine); len(lines) != 0 {
+				t.Fatalf("the failed build logged %d lines reading %q; want none", len(lines), searchIndexBM25RepackLine)
+			}
+		})
+	}
+}
+
 func TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
