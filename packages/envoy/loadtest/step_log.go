@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 )
@@ -35,7 +36,7 @@ func openStepLog(path string) (io.ReadCloser, error) {
 	z, err := gzip.NewReader(r)
 	if err != nil {
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return stepLog{z, f}, nil
 }
