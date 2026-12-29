@@ -83,7 +83,7 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                         Some((unit, read)) if went_up => {
                             let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
                             let restored = restored.map(|(unit, _)| unit).collect();
-                            return Err(Error::read_too_early(Early { unit, read, restored }));
+                            return Err(Error::read_too_early(Early { unit: Some(unit), read, restored }));
                         }
                         Some(_) => went_up = true,
                     }
