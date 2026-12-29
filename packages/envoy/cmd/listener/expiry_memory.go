@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -90,6 +91,9 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 	if record == nil || record.ended || record.expiry.streamID != streamID {
 		return
 	}
+	if held := m.settledMail[run.sessionID]; held != nil {
+		delete(held.unshown, msg.StreamSeq)
+	}
 	record.expiry.taken = true
 	record.expiry.progress.Take(message, msg.ConsumerSeq)
 	if untold {
@@ -101,8 +105,75 @@ func (m *sessionRelays) expirySettled(sessionID string, key session.ExpiryKey) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		m.unshownLocked(record, key)
 		record.expiry.progress.Answer(key.Sequence)
 	}
+}
+
+type settledMail struct {
+	streamID string
+	answered seqRanges
+	unshown  map[uint64]struct{}
+}
+
+func (m *sessionRelays) settledMailLocked(sessionID, streamID string) *settledMail {
+	held := m.settledMail[sessionID]
+	if held == nil || held.streamID != streamID {
+		held = &settledMail{streamID: streamID, unshown: map[uint64]struct{}{}}
+		if m.settledMail == nil {
+			m.settledMail = map[string]*settledMail{}
+		}
+		m.settledMail[sessionID] = held
+	}
+	return held
+}
+
+func (m *sessionRelays) dropSettledLocked(sessionID string, floor uint64) {
+	held := m.settledMail[sessionID]
+	if held == nil {
+		return
+	}
+	var owed []uint64
+	if record, known := m.cfg.known.Get(sessionID); known && record.Expiry != nil {
+		for _, message := range record.Expiry.Owed {
+			if message.StreamID == held.streamID && message.Sequence <= floor {
+				owed = append(owed, message.Sequence)
+			}
+		}
+	}
+	maps.DeleteFunc(held.unshown, func(sequence uint64, _ struct{}) bool {
+		return sequence <= floor && !slices.Contains(owed, sequence)
+	})
+	owed = slices.DeleteFunc(owed, func(sequence uint64) bool { return !held.answered.contains(sequence) })
+	held.answered.dropThrough(floor)
+	for _, sequence := range owed {
+		held.answered.add(sequence)
+	}
+	if len(held.answered)+len(held.unshown) == 0 {
+		delete(m.settledMail, sessionID)
+	}
+}
+
+func (m *sessionRelays) forgetUnshown(sessionID string) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	m.forgetUnshownLocked(sessionID)
+}
+
+func (m *sessionRelays) forgetUnshownLocked(sessionID string) {
+	if held := m.settledMail[sessionID]; held != nil {
+		clear(held.unshown)
+	}
+}
+
+func (m *sessionRelays) unshownLocked(record *relayRecord, key session.ExpiryKey) {
+	if record.ended {
+		return
+	}
+	held := m.settledMailLocked(record.sessionID, key.StreamID)
+	held.unshown[key.Sequence] = struct{}{}
+	m.floorPassedLocked(record, relayIdentityKey{streamID: key.StreamID, seq: key.Sequence})
+	m.floorReadDueLocked(record, key.StreamID, len(held.unshown))
 }
 
 func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yield func(*relayRecord) bool) {
@@ -266,9 +337,10 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 // records an earlier message for that one too, and once the session answers the earlier one, the open set alone stands
 // for the other.
 func (m *sessionRelays) writtenExpiry(sessionID string, read session.ExpiryRead) session.ExpiryRead {
-	written, answered := read.WrittenAt(m.clk().Now()), m.answeredExpiry(sessionID, read.StreamID)
+	written := read.WrittenAt(m.clk().Now())
+	written.Answered = m.answeredExpiry(sessionID, read.StreamID)
 	written.Unanswered = slices.DeleteFunc(slices.Clone(read.Unanswered), func(message session.ExpiryCandidate) bool {
-		return answered(message.Sequence)
+		return written.Answered(message.Sequence)
 	})
 	walk, placed := m.expiryWalkOf(read.StreamID)
 	if placed && read.Proof.Through < walk.Through && time.UnixMilli(walk.PassedAt).After(expiryOld(read.Now, read.MaxAge)) {
@@ -285,8 +357,13 @@ func (m *sessionRelays) expiryGone(sessionID string, read session.ExpiryRead) {
 	}
 }
 
-func (record *relayRecord) expiryAnsweredLocked(key session.ExpiryKey) {
+func (m *sessionRelays) expiryAnsweredLocked(record *relayRecord, key session.ExpiryKey, withheld bool) {
 	if record != nil && record.expiry.streamID == key.StreamID {
+		if withheld {
+			m.unshownLocked(record, key)
+		} else {
+			m.settledMailLocked(record.sessionID, key.StreamID).answered.add(key.Sequence)
+		}
 		record.expiry.front.answered = true
 		if message, waited := record.expiry.progress.Answer(key.Sequence); waited {
 			record.expiry.answered = message

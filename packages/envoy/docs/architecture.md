@@ -1224,8 +1224,20 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Where the relay has taken every delivery through that position, the session has answered all mail through it, up to the first message that still waits for its answer.
   A delivery that is missing can be on its way, lost, or one that an earlier relay took: the proof then ends at the consumer's floor until that floor has passed it.
   A message that an earlier relay was handed and that does not come again was answered, or it expired, and only its age tells which.
+  The listener remembers for each session which messages are settled: each one that the session answered, and each one that it was not shown, because the listener or the session's socket withheld it or the listener copied it to its role's lane (`sessionRelays.answeredExpiry`).
+  A message that left the stream with no answer is none of these and is a loss, although the relay's record is done with it too.
+  A message that the session was not shown can come again, where its acknowledgement was lost or the consumer is made anew, and the session can be permitted to see it by then: it counts as settled again only once it is answered or withheld again.
+  The listener forgets a settled message where the relay's record drops its done ranges ("What the record holds"): at the consumer's floor and at the relay's end.
+  It keeps one that the session's record still names as owed.
+  So where the write of an answer failed, the message can expire, and the relay restart or end, and this listener tells no loss.
+  A message that the session was not shown counts as settled only while the relay's pull goes on, and over the restart that follows a pause probe (`sessionRelays.forgetUnshown`).
+  Once that pull has paused, lost its connection or ended, another listener can have shown the message, and the session can have left it unanswered, which this listener does not learn.
+  From then on only the session's record says that the message is settled.
+  So where the write that takes it off the record failed too, and the message expires before a judgement reads the consumer's floor past it, the session is told of it.
+  The messages that the session was not shown ask for a read of that floor at the same bound as the done ranges.
 
-- **What a position counts for:** it is one answer of the server and is used whole, with the stream's identity, the consumer's creation time and the server's time in it (`bus.SessionPosition`).
+- **What a position counts for:** it is one answer of the server, with the stream's identity, the consumer's creation time and the server's time in it, and these stay together (`bus.SessionPosition`).
+  The listener adds one thing to it: how far the pull's last heartbeat had looked, as below.
   It proves something only to the relay that ran when the listener asked, on the same consumer (`session.ExpiryAnswer`).
   A relay that has started since does not know what the one before it was handed, and a consumer that was made again counts its deliveries from 1 again.
   There the answer proves nothing, the set stays open, and the next judgement asks anew.
@@ -1256,8 +1268,10 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A source that brings mail with old stamps into the stream would break it, and a set could close over old mail that still waits (`sessionRelays.expiryYoung`).
   On a consumer with one copy the server reports the last delivery as the position, however far it has looked, and with more copies it does not store a skip over exactly one message of another session.
   The pull's idle heartbeat says how far the consumer has looked (`bus.SessionLook`), every 15 s, and the listener adds the last one to the position (`bus.SessionPosition.After`).
-  A heartbeat carries no time, so it counts only where it came before the question for the position, and only where both name the same number of deliveries.
-  It passes a message that expired unread without a word, as the position does, so the rules above judge it too.
+  A heartbeat carries no time.
+  Beside a position it counts only where it came before the question for that position, and only where both name the same number of deliveries.
+  A registration asks no question and uses the last heartbeat alone: that shows no message as read, and says only how far a loss that is recorded in the same write reaches (`session.ExpiryProgress.Looked`).
+  A heartbeat passes a message that expired unread without a word, as the position does, so the rules above judge it too.
   Until the first heartbeat a set stays open, which can end in a notice that is none, and never in a loss that nobody hears of.
   Where a session's last mail expired before its relay ran, nothing shows what else left the stream until then: the session is told of its loss, and once more of a possible one.
 
@@ -1273,6 +1287,9 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   What was lost in between is then told once, together.
   The first answer after a notice is acknowledged only once the record holds it, and where that write fails the message comes again and the write is tried again.
   An answer settles only its own message: what lies before it can still have left unseen.
+  One such write runs at a time for each session: a write gives up after three conflicts, and answers that came together would meet more than that among themselves.
+  Answers that come while an earlier one is being written wait for the next write and go into it together, so an answer waits for two writes at most (`sessionRelays.settleAnswered`).
+  Each write's 5 s limit starts only once the write before it has ended.
 
 - **When the listener asks about the consumer:** in each presence cycle for the sessions that it runs and whose record something can change, after the last answer to old mail, and before the consumer's delete.
   No answer waits for that question: the listener writes the answer and acknowledges the message first, and asks beside it, one question at a time for each session (`sessionRelays.judgeAfterAnswer`).
@@ -1284,6 +1301,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A notice that is ready only after the session's one waiting message went out is told by its next registration.
 
 - **Notices with no loss behind them:** a session can be told once of a message whose `done` was lost before it was recorded, or came only after the message had left the stream.
+  So can a session from which a message was withheld, where the listener could not record that and the relay's pull then ended before the message expired ("What proves that a session has read its mail", above).
   A session that catches up on old mail can be told of a possible loss that was none, as above.
   So can one that stopped following a topic, where a message on it had been unread for over 48 hours by then and expires later.
 

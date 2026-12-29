@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -342,25 +343,46 @@ func (m *sessionRelays) expiryAnswerCounts(sessionID string, key session.ExpiryK
 	return held && (record.Expiry.AnswerCounts(key) || record.Expiry.Unsettled() && m.lastOldAnswerLocked(sessionID, key))
 }
 
-// settleAnswered takes the message under key off sessionID's record. A write gives up after three conflicts, and answers
-// that came together would meet more than that among themselves.
+type answerBatch struct {
+	keys  []session.ExpiryKey
+	write sync.Once
+	err   error
+}
+
 func (m *sessionRelays) settleAnswered(sessionID string, key session.ExpiryKey) error {
-	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayRestartCallBudget())
-	defer cancel()
-	unlock, err := m.answerWrites.lockWithin(ctx, sessionID)
-	if err != nil {
-		m.warnUnsettled(sessionID, key, err)
-		return err
+	m.framesMu.Lock()
+	batch := m.waitingAnswers[sessionID]
+	if batch == nil {
+		if m.waitingAnswers == nil {
+			m.waitingAnswers = map[string]*answerBatch{}
+		}
+		batch = &answerBatch{}
+		m.waitingAnswers[sessionID] = batch
 	}
+	batch.keys = append(batch.keys, key)
+	m.framesMu.Unlock()
+	batch.write.Do(func() { batch.err = m.writeAnswers(sessionID, batch) })
+	return batch.err
+}
+
+func (m *sessionRelays) writeAnswers(sessionID string, batch *answerBatch) error {
+	unlock := m.answerWrites.lock(sessionID)
 	defer unlock()
 	m.framesMu.Lock()
-	last := m.lastOldAnswerLocked(sessionID, key)
+	delete(m.waitingAnswers, sessionID)
+	last := slices.ContainsFunc(batch.keys, func(key session.ExpiryKey) bool { return m.lastOldAnswerLocked(sessionID, key) })
 	m.framesMu.Unlock()
+	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayRestartCallBudget())
+	defer cancel()
 	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		record.Expiry.Answer(key)
+		for _, key := range batch.keys {
+			record.Expiry.Answer(key)
+		}
 		return nil
 	}); err != nil {
-		m.warnUnsettled(sessionID, key, err)
+		for _, key := range batch.keys {
+			m.warnUnsettled(sessionID, key, err)
+		}
 		return err
 	}
 	if last {

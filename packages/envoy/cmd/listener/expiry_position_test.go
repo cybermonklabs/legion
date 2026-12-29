@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -11,9 +13,11 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -608,8 +612,11 @@ func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := &agingRig{expiryRig: newExpiryRig(t)}
-			rig.deps.consumers.consumers.SetPullHeartbeat(300 * time.Millisecond)
+			url := expiryURL(t)
+			consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), url, url, nil,
+				[]bus.ConnectOption{bus.WithPullExpires(600 * time.Millisecond)})
+			rig := &agingRig{expiryRig: expiryRigOn(t, relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil))}
+			rig.join(t, expirySession)
 			relayed := false
 			var heard []string
 			began := rig.now()
@@ -699,4 +706,423 @@ func (r *expiryRig) awaitLook(t *testing.T) {
 	testwait.Eventually(t, "a heartbeat of the session's pull to name the stream's last message", func() bool {
 		return r.relays.expiryLook(r.sessionID, streamID).Stream >= info.State.LastSeq
 	})
+}
+
+type lateExpiryReads struct {
+	presenceReads
+	between func()
+}
+
+func (r lateExpiryReads) StreamPresence(ctx context.Context) (bus.StreamPresence, error) {
+	r.between()
+	return r.presenceReads.StreamPresence(ctx)
+}
+
+func (r *expiryRig) cycle(t *testing.T, between func()) {
+	t.Helper()
+	observer := &presenceObserver{
+		relays: r.relays, logger: logging.New("test"), present: map[uint64]struct{}{}, clock: clocktest.New(r.reached(r.now())),
+		reads: lateExpiryReads{streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client}, between},
+	}
+	observer.cycle(testwait.Context(t))
+}
+
+func (r *expiryRig) expireInACycle(t *testing.T, sequence uint64) {
+	t.Helper()
+	r.setClock(r.storedAt(t, sequence).Add(agedMailLife - time.Second))
+	r.cycle(t, func() { r.ageOut(t, sequence) })
+}
+
+func newReceivedRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
+	t.Helper()
+	return receivedRigOn(t, expiryRelay(t), options...)
+}
+
+func receivedRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
+	t.Helper()
+	rig := expiryRigOn(t, relay, options...)
+	rig.join(t, expirySession)
+	standIn := rig.attach(t, answerReceived)
+	waits := rig.store(t, rig.inbox())
+	frame := standIn.receive(t, 1)[0]
+	rig.awaitStartJudged(t)
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", waits)
+	rig.storeBeside(t)
+	return rig, standIn, frame
+}
+
+func TestAMessageThatExpiresUnansweredIsTold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		expires func(t *testing.T, rig *expiryRig, sequence uint64)
+	}{
+		{"before any cycle", func(t *testing.T, rig *expiryRig, sequence uint64) {
+			t.Helper()
+			rig.ageOut(t, sequence)
+		}},
+		{"before a whole cycle", func(t *testing.T, rig *expiryRig, sequence uint64) {
+			t.Helper()
+			rig.ageOut(t, sequence)
+			rig.cycle(t, func() {})
+		}},
+		{"between the walk and the presence read of one cycle", func(t *testing.T, rig *expiryRig, sequence uint64) {
+			t.Helper()
+			rig.expireInACycle(t, sequence)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _, frame := newReceivedRig(t)
+			row.expires(t, rig, frame.seq)
+			rig.requireLoss(t, "after the message left the stream with no answer", expiryReturn{}, frame.seq)
+		})
+	}
+}
+
+func (r *expiryRig) settleUnsaved(t *testing.T, probe *bucketWriteProbe, sequence uint64, settle func()) {
+	t.Helper()
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if key == r.sessionID {
+				return errAnswerNotStored
+			}
+			return nil
+		}
+	})
+	settle()
+	testwait.Eventually(t, "the write that settles the message to fail", func() bool {
+		return len(linesIn(r.harness.logs.String(), unsavedAnswerLine, map[string]any{"stream_seq": float64(sequence)})) > 0
+	})
+	probe.set(func() { probe.beforeSend = nil })
+	r.requireOwed(t, "with the message settled and still on the record", sequence)
+}
+
+func answeredOnceGone(t *testing.T, then func(t *testing.T, rig *expiryRig, read session.ExpiryRead)) {
+	t.Helper()
+	probe := &bucketWriteProbe{}
+	rig, standIn, frame := newReceivedRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.expireInACycle(t, frame.seq)
+	look, err := rig.relays.lookAtOneExpiry(testwait.Context(t), rig.sessionID)
+	if err != nil {
+		t.Fatalf("ask where the consumer of %s stands: %v", rig.sessionID, err)
+	}
+	read := rig.relays.expiryReadOf(rig.sessionID, look)
+	rig.settleUnsaved(t, probe, frame.seq, func() { standIn.reply(frame, bus.RelayReplyDone) })
+	then(t, rig, read)
+	rig.requireNoLoss(t, "after the session answered the message", expiryReturn{})
+}
+
+func nothingFirst(*testing.T, *expiryRig, session.ExpiryRead) {}
+
+func writeLateJudgement(t *testing.T, rig *expiryRig, read session.ExpiryRead) {
+	t.Helper()
+	if err := rig.relays.reconcileExpiry(testwait.Context(t), rig.sessionID, read); err != nil {
+		t.Fatalf("write the judgement that read before the answer came: %v", err)
+	}
+}
+
+func endRelayFirst(t *testing.T, rig *expiryRig, _ session.ExpiryRead) {
+	t.Helper()
+	rig.endRelay(t)
+}
+
+func (r *expiryRig) endRelay(t *testing.T) {
+	t.Helper()
+	r.relays.setOwned(false)
+	testwait.Eventually(t, "the session's relay and its judgements to end", func() bool {
+		r.relays.framesMu.Lock()
+		records := len(r.relays.records)
+		r.relays.framesMu.Unlock()
+		r.relays.runs.mu.Lock()
+		defer r.relays.runs.mu.Unlock()
+		return records == 0 && r.relays.runs.n == 0
+	})
+}
+
+func withheldUnsaved(t *testing.T) (*privateRig, *expiryRig, *sessionStandIn, uint64) {
+	t.Helper()
+	access, rig := privateExpiryRig(t)
+	probe := &bucketWriteProbe{}
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(probe.wrap)))
+	withheld := rig.storeProjectMail(t, "PRIV")
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", withheld)
+	access.makePrivate(t, "PRIV")
+	var standIn *sessionStandIn
+	rig.settleUnsaved(t, probe, withheld, func() {
+		standIn = rig.attach(t, answerDone)
+		awaitCounts(t, access.met, outcomeCounts{refusalSeries(withheldPrivateProject): 1})
+		awaitAcked(t, rig.consumers, rig.sessionID, withheld)
+		rig.awaitStartJudged(t)
+	})
+	return access, rig, standIn, withheld
+}
+
+func withheldBeforeGone(t *testing.T) {
+	t.Helper()
+	access, rig, _, withheld := withheldUnsaved(t)
+	rig.ageOut(t, withheld)
+	access.makePublic(t, "PRIV")
+	rig.requireNoLoss(t, "once PRIV is permitted again", expiryReturn{})
+}
+
+func absentCopyBeforeGone(t *testing.T) {
+	t.Helper()
+	const ci = "notifications.github.acme.widgets.ci.>"
+	probe := &bucketWriteProbe{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.join(t, expirySession, ci)
+	reference, _ := expiryCIMail(t)
+	reference.SourceEventID = "another-delivery"
+	withheld := rig.storeRaw(t, reference.Topic, marshalListenerEnvelope(t, reference))
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", withheld)
+	rig.settleUnsaved(t, probe, withheld, func() {
+		rig.attach(t, answerDone)
+		testwait.Eventually(t, "the listener to withhold the copy", func() bool {
+			return len(linesIn(rig.harness.logs.String(), "listener withheld a frame from a session", map[string]any{"reason": "ci_copy_absent"})) > 0
+		})
+		rig.awaitStartJudged(t)
+	})
+	rig.ageOut(t, withheld)
+	rig.requireNoLoss(t, "after the listener withheld the copy", expiryReturn{topics: []string{ci}})
+}
+
+const expiryMovedRole = "expiry-moved"
+
+func newRoleMailRig(t *testing.T, probe *bucketWriteProbe) (*expiryRig, uint64) {
+	t.Helper()
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.join(t, expirySession)
+	moved := rig.storeRaw(t, rig.inbox(), marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+expiryMovedRole, expiryMovedRole)))
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", moved)
+	return rig, moved
+}
+
+func (r *expiryRig) moveRole(t *testing.T, holder string) {
+	t.Helper()
+	if _, _, err := r.harness.registry.SetRole(holder, r.harness.config.machineID, expiryMovedRole, false); err != nil {
+		t.Fatalf("claim %s for %s: %v", expiryMovedRole, holder, err)
+	}
+}
+
+func (r *expiryRig) awaitCopied(t *testing.T, sequence uint64) {
+	t.Helper()
+	testwait.Eventually(t, "the listener to copy the role's mail to its lane", func() bool {
+		return len(linesIn(r.harness.logs.String(), relayCopiedLine, map[string]any{"stream_seq": float64(sequence)})) > 0
+	})
+}
+
+func roleMailBeforeGone(t *testing.T) {
+	t.Helper()
+	probe := &bucketWriteProbe{}
+	rig, moved := newRoleMailRig(t, probe)
+	rig.settleUnsaved(t, probe, moved, func() {
+		rig.attach(t, answerDone)
+		rig.awaitCopied(t, moved)
+		rig.awaitStartJudged(t)
+	})
+	rig.ageOut(t, moved)
+	rig.requireNoLoss(t, "after the listener copied the role's mail", expiryReturn{})
+}
+
+func pausedRoleMailBeforeGone(t *testing.T) {
+	t.Helper()
+	probe := &bucketWriteProbe{}
+	rig, moved := newRoleMailRig(t, probe)
+	rig.moveRole(t, rig.sessionID)
+	fake := clocktest.New(rig.now())
+	rig.relays.clock = fake
+	standIn := rig.attach(t, nil)
+	standIn.receive(t, 1)
+	rig.awaitStartJudged(t)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, rig.sessionID)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+	rig.moveRole(t, "ses_expiry_next")
+	rig.settleUnsaved(t, probe, moved, func() {
+		fake.Set(backoff)
+		rig.awaitCopied(t, moved)
+		after := rig.store(t, rig.inbox())
+		frame := standIn.receive(t, 1)[0]
+		if frame.seq != after {
+			t.Fatalf("UNKNOWN: the session was sent the message at %d, want the one at %d that was stored after the copy", frame.seq, after)
+		}
+		standIn.reply(frame, bus.RelayReplyDone)
+		awaitAcked(t, rig.consumers, rig.sessionID, after)
+		rig.awaitStartJudged(t)
+	})
+	rig.ageOut(t, moved)
+	rig.requireNoLoss(t, "after a paused relay copied the role's mail", expiryReturn{})
+}
+
+func TestAMessageAnsweredOnceItHasLeftTheStreamIsNoLoss(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"before a judgement reads", func(t *testing.T) { answeredOnceGone(t, nothingFirst) }},
+		{"between a judgement's reads and its write", func(t *testing.T) { answeredOnceGone(t, writeLateJudgement) }},
+		{"before its relay ends", func(t *testing.T) { answeredOnceGone(t, endRelayFirst) }},
+		{"withheld before it left the stream", withheldBeforeGone},
+		{"an absent CI copy withheld before it left the stream", absentCopyBeforeGone},
+		{"mail of a role that nobody holds", roleMailBeforeGone},
+		{"mail of a role that moved while its relay paused", pausedRoleMailBeforeGone},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
+	}
+}
+
+func (s *sessionStandIn) withhold(frame relayedFrame) {
+	s.t.Helper()
+	done := natsgo.NewMsg(frame.msg.Reply)
+	done.Data = []byte(bus.RelayReplyDone)
+	done.Header.Set(relayHeaderWithheld, "true")
+	if err := s.conn.PublishMsg(done); err != nil {
+		s.t.Fatalf("answer the message at %d done, withheld: %v", frame.seq, err)
+	}
+}
+
+func socketWithheldUnsaved(t *testing.T) (*expiryRig, *sessionStandIn, uint64) {
+	t.Helper()
+	probe := &bucketWriteProbe{}
+	rig, standIn, frame := newReceivedRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.settleUnsaved(t, probe, frame.seq, func() { standIn.withhold(frame) })
+	return rig, standIn, frame.seq
+}
+
+func TestAWithheldMessageStaysSettledWhenTheListenerAnswersItsRepeat(t *testing.T) {
+	t.Parallel()
+	rig := newToldRig(t, answerSettings{repeatWait: answerRepeatWait})
+	frame := answerPaths[0].handOver(t, rig)
+	rig.failWrites(math.MaxInt64)
+	rig.standIn.withhold(frame)
+	rig.awaitFailed(t, 2)
+	testwait.Eventually(t, "the listener to count the message it withheld twice as settled", func() bool {
+		return rig.relays.answeredExpiry(rig.sessionID, rig.streamID(t))(frame.seq)
+	})
+}
+
+func TestAMessageShownAfterItWasWithheldIsStillTold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		withhold func(t *testing.T) (rig *expiryRig, standIn *sessionStandIn, withheld uint64, permit func())
+	}{
+		{"by the listener", func(t *testing.T) (*expiryRig, *sessionStandIn, uint64, func()) {
+			t.Helper()
+			access, rig, standIn, withheld := withheldUnsaved(t)
+			return rig, standIn, withheld, func() { access.makePublic(t, "PRIV") }
+		}},
+		{"by the session's socket", func(t *testing.T) (*expiryRig, *sessionStandIn, uint64, func()) {
+			t.Helper()
+			rig, standIn, withheld := socketWithheldUnsaved(t)
+			return rig, standIn, withheld, func() {}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, standIn, withheld, permit := row.withhold(t)
+			standIn.close()
+			rig.endRelay(t)
+			rig.removeConsumer(t)
+			permit()
+			rig.comeBack(t, expiryReturn{resume: &rig.resume})
+			if frame := rig.attach(t, answerReceived).receive(t, 1)[0]; frame.seq != withheld {
+				t.Fatalf("UNKNOWN: the session was sent the message at %d, want the one at %d that was withheld before", frame.seq, withheld)
+			}
+			rig.awaitStartJudged(t)
+			rig.pass(t, walkedAge+time.Hour)
+			rig.requireOwed(t, "with the message shown and not answered", withheld)
+			rig.ageOut(t, withheld)
+			rig.requireLoss(t, "after the message left the stream with no answer", expiryReturn{}, withheld)
+		})
+	}
+}
+
+func TestAMessageShownInThePullThatWithheldItIsStillTold(t *testing.T) {
+	t.Parallel()
+	relay := expiryRelay(t)
+	relay.deps.consumers.consumers.SetAckWait(answerRepeatWait)
+	rig, _, frame := receivedRigOn(t, relay)
+	streamID := rig.streamID(t)
+	rig.relays.expirySettled(rig.sessionID, session.ExpiryKey{StreamID: streamID, Sequence: frame.seq})
+	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return !rig.relays.answeredExpiry(rig.sessionID, streamID)(frame.seq) }) {
+		t.Fatalf("%s after the listener withheld the message at %d, which comes again every %s, the message still counts as settled", answerSoon, frame.seq, answerRepeatWait)
+	}
+	rig.ageOut(t, frame.seq)
+	rig.requireLoss(t, "after the message that came again left the stream with no answer", expiryReturn{}, frame.seq)
+}
+
+func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		ended bool
+	}{
+		{"withheld while the relay took mail", false},
+		{"withheld after the relay's pull had ended", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			probe := &bucketWriteProbe{}
+			rig, standIn, frame := newReceivedRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+			if row.ended {
+				rig.removeConsumer(t)
+				testwait.Eventually(t, "the run of the session's relay to end", func() bool {
+					rig.relays.runs.mu.Lock()
+					defer rig.relays.runs.mu.Unlock()
+					return rig.relays.runs.n == 0
+				})
+			}
+			rig.settleUnsaved(t, probe, frame.seq, func() { standIn.withhold(frame) })
+			standIn.close()
+			rig.endRelay(t)
+			if !row.ended {
+				rig.removeConsumer(t)
+			}
+
+			next := rig.nextListener(t)
+			next.comeBack(t, expiryReturn{resume: &rig.resume})
+			shown := next.attach(t, answerReceived)
+			if again := shown.receive(t, 1)[0]; again.seq != frame.seq {
+				t.Fatalf("UNKNOWN: the next listener showed the message at %d, want the one at %d that was withheld before", again.seq, frame.seq)
+			}
+			next.awaitStartJudged(t)
+			shown.close()
+			next.endRelay(t)
+			rig.requireOwed(t, "with the message shown by the next listener and not answered", frame.seq)
+			rig.ageOut(t, frame.seq)
+			rig.requireLoss(t, "after the message that another listener showed left the stream with no answer", expiryReturn{}, frame.seq)
+		})
+	}
+}
+
+func TestARelayThatLosesItsConnectionForgetsWhatItWithheld(t *testing.T) {
+	t.Parallel()
+	rig, _, withheld := socketWithheldUnsaved(t)
+	streamID := rig.streamID(t)
+	settled := func() bool { return rig.relays.answeredExpiry(rig.sessionID, streamID)(withheld) }
+	if !settled() {
+		t.Fatalf("UNKNOWN: before the relay loses its connection the message at %d, which it withheld, does not count as settled", withheld)
+	}
+	after := make(chan bool, 1)
+	rig.relays.beforeReconnectWait = func(string) {
+		select {
+		case after <- settled():
+		default:
+		}
+	}
+	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
+	}
+	if testwait.Receive(t, "the relay to lose its connection", after) {
+		t.Fatalf("the relay lost its connection, and the message at %d, which another listener can show from then on, still counts as settled", withheld)
+	}
 }

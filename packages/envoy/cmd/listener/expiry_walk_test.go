@@ -426,7 +426,11 @@ func (r *expiryRig) frontKey(t *testing.T, gone uint64) session.ExpiryKey {
 
 func (r *expiryRig) requireReported(t *testing.T, when string, key lossKey, want ...session.ExpiryKey) {
 	t.Helper()
-	named := r.reported(t, r.sessionID, key)
+	var named []session.ExpiryKey
+	testwait.Eventually(t, fmt.Sprintf("%s: the record to hold the notice %+v", when, key), func() bool {
+		named = r.reported(t, r.sessionID, key)
+		return named != nil
+	})
 	if !slices.ContainsFunc(want, func(want session.ExpiryKey) bool { return slices.Contains(named, want) }) {
 		t.Fatalf("%s: the notice %+v names %+v, want one of %+v", when, key, named, want)
 	}
@@ -440,7 +444,7 @@ func (r *expiryRig) reported(t *testing.T, sessionID string, key lossKey) []sess
 	}
 	for _, report := range record.Expiry.Reports {
 		if report.Key == session.ExpiryKey(key) {
-			return slices.Concat(report.Losses, report.Notices)
+			return append(append([]session.ExpiryKey{}, report.Losses...), report.Notices...)
 		}
 	}
 	return nil
@@ -1244,6 +1248,8 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	second := storeAt(time.Second, owner.inbox())
 	third := storeAt(taken+5*time.Second, owner.inbox())
 	stuck := storeAt(taken+20*time.Second, contracts.LegacyAgentSubject(other))
+	fourth := storeAt(4*taken, owner.inbox())
+	fifth := storeAt(24*time.Hour+expiryWalkLease/2, owner.inbox())
 	// The walk passes a message at 48 hours: at start the first one, and each later one between two of the walks below.
 	start := owner.storedAt(t, first).Add(48 * time.Hour)
 	walk := func(rig *expiryRig, after time.Duration) error { return rig.walkAt(ctx, start.Add(after)) }
@@ -1299,16 +1305,19 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	if _, err := owner.relays.moveExpiryPlace(ctx, owner.now()); err != nil {
 		t.Fatalf("the owner's walk once the first message has expired: %v", err)
 	}
+	requirePlace("once the first message has expired", fourth, 24*time.Hour)
 	saved := owner.readPlace(t).StoredAt
 	if err := follower.walkAt(ctx, time.UnixMilli(saved).Add(expiryWalkLease-margin)); err != nil {
 		t.Fatalf("the follower's walk under the owner's last lease: %v", err)
 	}
-	if place := owner.readPlace(t); place.StoredAt != saved {
+	if place := owner.readPlace(t); place.Through != fourth || place.StoredAt != saved {
 		t.Fatalf("under the owner's last lease the follower saved the place %+v", place)
 	}
 	if lost := expirySequences(owner.readExpiry(t, expirySession).Lost); !slices.Equal(lost, []uint64{first}) {
 		t.Fatalf("a listener that left the walk to another recorded the losses %v of a session it runs, want %d", lost, first)
 	}
+	requireWalk("the follower's walk after the owner's last lease", follower, 24*time.Hour+taken)
+	requirePlace("after the owner's last lease", fifth, 24*time.Hour+taken)
 }
 
 func TestAListenerThatLosesItsClaimFollowsTheWinner(t *testing.T) {
