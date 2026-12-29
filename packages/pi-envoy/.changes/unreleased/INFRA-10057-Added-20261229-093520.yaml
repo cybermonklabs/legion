@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  A session that has a session file now asks Dispatch for a write receipt when it takes a person's
+  direct post that is not a command. Once the take's answer holds `pending`, the session records
+  the promise and sends `written`, for the session that took the post only, after its entries hold
+  the post's row and the host's store confirms the write (`ensureOnDisk()`, then `flush()`). A
+  session without a file, a write the store refuses, and a row the store takes back send no
+  receipt. A post that starts with `/` and that the host takes as a prompt or a skill sends the
+  receipt although Dispatch did not ask for it, once the host answers, also on an idle session
+  whose run ended first. A direct message asks for no receipt. A row found by a take record's key
+  credits one take only, also across later checks. A final refusal is not sent again; any other
+  failure is sent again after 5 s, with the wait doubled each time up to 10 minutes. A restart on
+  the same file sends the receipt for a row it finds there. Against a Dispatch that answers no
+  `write_receipt`, the session sends no receipt that was asked for.
+time: 2026-12-29T09:35:20Z
+custom:
+  Issue: INFRA-10057

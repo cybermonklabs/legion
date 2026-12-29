@@ -36,6 +36,13 @@ claude-envoy is the same design for Claude Code.
 
 - These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
+- A write receipt says that the post's row is in the session's own file, never that the host took it.
+  The take of a direct post that is not a command asks for one where the session has a file, and a promise is recorded in that file as soon as the take answers `write_receipt: pending`, so a restart still owes it.
+  `{state: written}` is sent only for the session that took the post, and only where the row is found both before the store is asked and after `ensureOnDisk()` and `flush()` resolve, each take record using up one row of its key.
+  The row is looked for at the end of a message, at the end of a run, at each retry and when a process starts again on the same file; a post shaped like a command that the host takes as a prompt or a skill is checked when the host answers.
+  A final refusal (`WRITE_RECEIPT_UNACCEPTED`, `ACCEPT_FORBIDDEN`, `DELIVERY_NOT_FOUND`, `COMMENT_NOT_FOUND`, or `STATE_INVALID` for a receipt Dispatch did not ask for) ends the receipt; any other failure is sent again after 5 s, doubling to 10 minutes.
+  Against a Dispatch that answers no `write_receipt`, nothing is promised and no receipt that was asked for is sent; the unasked receipt of a slash-shaped post still goes, and a Dispatch with no such route refuses it for good.
+
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
