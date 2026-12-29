@@ -233,7 +233,9 @@ func openAPINest(levels int) any {
 // that it hands to json.Marshal) it writes in its one pass; a document holding anything else (a
 // value with a MarshalJSON or MarshalText of its own, an openapi-go type it does not follow, a key
 // that is not UTF-8 or holds a character beyond U+FFFF, which encoding/json may order otherwise, a
-// value json.Encoder refuses, a cycle, a nest deeper than openAPIMaxDepth) it hands whole to
+// value json.Encoder refuses, a cycle, a nest deeper than openAPIMaxDepth whose types no shallower
+// place of the same render has already found fit, which
+// TestOpenAPIWriterDepthLimitAnswersEachTypeOncePerRender holds to) it hands whole to
 // json.Encoder, before it runs any method of the document's, so encodeOpenAPISpec writes or
 // refuses it as json.Encoder does.
 func TestOpenAPIWriterWritesWhatTheEncoderWrites(t *testing.T) {
@@ -652,5 +654,99 @@ func TestOpenAPIWriterChecksTypesAgainInEachRender(t *testing.T) {
 	if _, wrote := writeOpenAPISpec(deep); wrote {
 		t.Errorf("openAPIWriter wrote a value nested %d deep itself after a render that checked its inner types",
 			openAPIMaxDepth+openAPIMaxDepth/4)
+	}
+}
+
+// A render keeps nothing of the spec it read. An edit to a spec that openAPIWriter has already
+// written shows whole in the next render of that same spec, and the bytes of the earlier render
+// stay as the caller got them.
+func TestOpenAPIWriterReadsTheSpecAgainAfterAnEdit(t *testing.T) {
+	t.Parallel()
+	text := func(value string) *string { return &value }
+	spec := &openapi31.Spec{Openapi: "3.1.0"}
+	spec.Info.WithTitle("first").WithVersion("1")
+	spec.PathsEns().WithMapOfPathItemValuesItem("/things/{id}", openapi31.PathItem{
+		Get: &openapi31.Operation{ID: text("getThing"), Responses: &openapi31.Responses{
+			MapOfResponseOrReferenceValues: map[string]openapi31.ResponseOrReference{
+				"200": {Response: &openapi31.Response{Description: "ok"}},
+			},
+		}},
+	})
+	spec.ComponentsEns().WithSchemasItem("Thing", map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"a": map[string]any{"type": "string"}},
+	})
+	first := openAPIWrittenAsTheEncoderWrites(t, "the first render", spec)
+	kept := slices.Clone(first)
+
+	spec.Info.WithTitle("second")
+	spec.Components.Schemas["Thing"]["properties"].(map[string]any)["a"] = map[string]any{"type": "integer"}
+	second := openAPIWrittenAsTheEncoderWrites(t, "the render after the edit", spec)
+
+	if slices.Equal(second, kept) {
+		t.Error("the render after the edit gave the bytes of the render before it")
+	}
+	if !slices.Equal(first, kept) {
+		t.Error("the render after the edit changed the bytes the render before it gave")
+	}
+}
+
+func openAPIWrittenAsTheEncoderWrites(t *testing.T, name string, spec *openapi31.Spec) []byte {
+	t.Helper()
+	written, wrote := writeOpenAPISpec(spec)
+	if !wrote {
+		t.Fatalf("%s: openAPIWriter handed the spec to json.Encoder", name)
+	}
+	want, err := encodeOpenAPISpecByEncoder(spec)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if at := openAPIFirstDifference(written, want); at >= 0 {
+		t.Fatalf("%s: openAPIWriter differs from json.Encoder at byte %d: %q, want %q",
+			name, at, openAPIAround(written, at), openAPIAround(want, at))
+	}
+	return written
+}
+
+// The depth limit that hands a document to json.Encoder answers each type once in a render: a value
+// whose type a shallower place of the same render already found fit carries the types under it past
+// the limit, so which of the two writes the bytes follows the order of the document. The bytes are
+// json.Encoder's on both sides of that line, and that is what encodeOpenAPISpec promises.
+func TestOpenAPIWriterDepthLimitAnswersEachTypeOncePerRender(t *testing.T) {
+	t.Parallel()
+	deep := openAPIMaxDepth + openAPIMaxDepth/4
+	for _, test := range []struct {
+		name  string
+		items map[string]any
+		wrote bool
+	}{
+		{"a value deeper than the limit, alone", map[string]any{"x-b": openAPINestedArray(deep)}, false},
+		{"the same value after a shallower one of its types", map[string]any{
+			"x-a": openAPINestedArray(openAPIMaxDepth / 2),
+			"x-b": openAPINestedArray(deep),
+		}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			spec := &openapi31.Spec{Openapi: "3.1.0"}
+			for key, value := range test.items {
+				spec.WithMapOfAnythingItem(key, value)
+			}
+			if _, wrote := writeOpenAPISpec(spec); wrote != test.wrote {
+				t.Errorf("openAPIWriter wrote the spec itself: %v, want %v", wrote, test.wrote)
+			}
+			want, err := encodeOpenAPISpecByEncoder(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			written, err := encodeOpenAPISpec(apiV2, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at := openAPIFirstDifference(written, want); at >= 0 {
+				t.Errorf("encodeOpenAPISpec differs from json.Encoder at byte %d: %q, want %q",
+					at, openAPIAround(written, at), openAPIAround(want, at))
+			}
+		})
 	}
 }

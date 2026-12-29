@@ -459,6 +459,12 @@ func (w *openAPIWriter) marshalled(v reflect.Value) bool {
 	return json.Indent(&w.out, encoded, strings.Repeat("  ", w.depth), "  ") == nil
 }
 
+// openAPIInert answers once per type for the whole render, so the depth it answers under is the
+// depth of the first place that asked. A type the render has already found fit in a shallower
+// place is fit again under a deeper one, and a value nested past openAPIMaxDepth goes to
+// json.Marshal there instead of sending the document to json.Encoder. json.Marshal writes the
+// bytes json.Encoder writes, so the document is the same either way; only the writer of it moves.
+// TestOpenAPIWriterDepthLimitAnswersEachTypeOncePerRender holds both halves of that.
 func openAPIInert(t reflect.Type, depth int, visiting, known map[reflect.Type]bool) bool {
 	if inert, held := known[t]; held {
 		return inert
