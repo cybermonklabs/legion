@@ -177,5 +177,9 @@ go_test(
 )
 
 test_parts(
-    long_parts = ["access_cases_test"],
+    capped_parts = ["no_database_test"],
+    long_parts = [
+        "access_cases_test",
+        "no_database_test",
+    ],
 )

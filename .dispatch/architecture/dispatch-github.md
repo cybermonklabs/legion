@@ -15,5 +15,6 @@ paths:
   - packages/envoy/cmd/dispatch/settings_github_test.go
   - packages/envoy/internal/dispatch/api/deps_github.go
   - packages/envoy/internal/dispatch/api/server_github_state.go
-  - packages/envoy/internal/dispatch/api/testserver_github_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver_github.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_github.go
 ---

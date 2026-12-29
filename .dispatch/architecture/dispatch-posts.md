@@ -12,5 +12,5 @@ paths:
   - packages/envoy/dispatchwire/events/posts.go
   - packages/envoy/internal/dispatch/api/deps_posts.go
   - packages/envoy/internal/dispatch/api/server_comments_state.go
-  - packages/envoy/internal/dispatch/api/testserver_posts_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_posts.go
 ---

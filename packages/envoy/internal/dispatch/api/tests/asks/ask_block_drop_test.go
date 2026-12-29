@@ -7,23 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// refuseEdit sends ops to the document and returns the refusal's body, failing the test when the
-func refuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) api.ErrorBodyForTest {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
-		"ops": ops,
-	}, "alice")
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("edit %v: status=%d body=%s, want 400", ops, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[api.ErrorBodyForTest](t, response)
-}
 
 // R5: a question a person can still answer is not lost to an edit. The batch is refused whatever
 // operation drops the block, with nothing of the batch written and the ask still open. A `delete`
@@ -40,7 +27,7 @@ func TestAnEditDroppingABlockAnOpenAskPointsAtIsRefused(t *testing.T) {
 	before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 	versions := len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
 
-	refusal := refuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{
+	refusal := testserver.RefuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{
 		{"op": "insert", "after": "end", "markdown": "A tail paragraph."},
 		{"op": "delete", "block": "decision"},
 	})
@@ -67,7 +54,7 @@ func TestAReplaceRewritingTheBlockOfAnOpenAskUnderItsOwnIDIsRefused(t *testing.T
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Rewritten ask block", "decision", apitest.TransportAsk, "Which transport?")
 	before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 
-	refusal := refuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{{
+	refusal := testserver.RefuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{{
 		"op":   "replace",
 		"find": "Context",
 		"with": ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport ships first?\n:::",
@@ -142,7 +129,7 @@ func TestAReplaceIntoAnAsksQuestionIsHeldToTheAsksContentRule(t *testing.T) {
 		issue, askID := apitest.SeedBlockAsk(t, handler, "Code in a decision", "decision", apitest.TransportAsk, "Which transport?")
 		before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 
-		refusal := refuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{{
+		refusal := testserver.RefuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{{
 			"op":   "replace",
 			"find": "Which transport?",
 			"with": "Which transport?\n\n```go\nrpc()\n```",

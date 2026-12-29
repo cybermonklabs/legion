@@ -151,12 +151,12 @@ go_test(
     data = glob(
         ["testdata/**"],
         allow_empty = True,
-    ) + API_DATA,  # keep
+    ) + API_DATA + ["//packages/contracts:fixtures/agent-stream-stop.json"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 4,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -238,4 +238,7 @@ go_test(
     ],
 )
 
-test_parts()
+test_parts(
+    capped_parts = ["no_database_test"],
+    long_parts = ["no_database_test"],
+)

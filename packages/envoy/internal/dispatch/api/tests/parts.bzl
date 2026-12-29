@@ -8,11 +8,10 @@ none, needs no edit of a BUILD file.
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share.
-
-An edit of this file selects every test of every package of this folder.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
+load("//bazel/tools:defs.bzl", "merge_data")
 
 _ENV = {"GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -475,7 +474,7 @@ def _declare(name, part, pattern, plain, long, capped):
     data = part.data
     if own_build and data:
         # A part with its own build replaces the go_test's data.
-        data = native.existing_rule(_go_test_name() + "_inner")["data"] + data
+        data = merge_data(native.existing_rule(_go_test_name() + "_inner")["data"], data)
     go_test_part(
         name = name,
         size = limit.size,

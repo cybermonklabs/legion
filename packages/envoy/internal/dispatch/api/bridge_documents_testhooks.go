@@ -216,8 +216,6 @@ var ServerVerificationDocumentOfReadForTest = (*server).verificationDocumentOfRe
 
 var ShapedCommentShapeForTest = (*shapedComment).shape
 
-var StoredMarkdownForTest = storedMarkdown
-
 type SuccessorForTest = successor
 
 var SuggestionOutcomePassForTest = suggestionOutcomePass

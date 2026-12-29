@@ -17,5 +17,5 @@ paths:
   - packages/envoy/cmd/dispatch/settings_command_bar_test.go
   - packages/envoy/internal/dispatch/api/deps_going.go
   - packages/envoy/internal/dispatch/api/server_going_state.go
-  - packages/envoy/internal/dispatch/api/testserver_going_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_going.go
 ---
