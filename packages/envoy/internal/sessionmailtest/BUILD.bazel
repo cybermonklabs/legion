@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sessionmailtest",
+    testonly = True,
+    srcs = [
+        "calls.go",
+        "fanout.go",
+        "mailbox.go",
+        "settle.go",
+        "stores.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/sessionmailtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/routing",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolecaller",
+    ],
+)
+
+go_test(
+    name = "sessionmailtest_test",
+    size = "small",
+    srcs = [
+        "calls_test.go",
+        "edges_test.go",
+        "orders_test.go",
+        "service_test.go",
+    ],
+    embed = [":sessionmailtest"],
+    deps = [
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolecaller",
+    ],
+)
