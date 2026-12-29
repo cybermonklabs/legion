@@ -2006,12 +2006,6 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 	return nil
 }
 
-func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp) (editBatch, error) {
-	return applyBatch(tree, ops, func(tree *batchTree, op model.EditOp) error {
-		return s.validateTableEditAnchors(ctx, artifactID, tree, op)
-	}, "")
-}
-
 func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {
 	var (
 		axis  string

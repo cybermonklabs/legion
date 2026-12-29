@@ -352,6 +352,7 @@ type commitHooks struct {
 	beforeStoredTextCounts     atomic.Pointer[func(room string)]
 	beforeWriteSchemaCheck     atomic.Pointer[func()]
 	beforeWriteStep            atomic.Pointer[func(*Ledger)]
+	afterFirstSpeculation      atomic.Pointer[func()]
 }
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
@@ -447,6 +448,15 @@ func (r *roomRendering) moveGeneration() {
 	cache.generation++
 	cache.entry, cache.rendering, cache.flight = nil, nil, nil
 	cache.mu.Unlock()
+}
+
+func (r *roomRendering) heldRendering() *layoutRendering {
+	r.resident.mu.Lock()
+	defer r.resident.mu.Unlock()
+	if held := r.resident.rendering; held != nil {
+		return held
+	}
+	return r.rendering
 }
 
 func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fragmentChanged bool, note *commitNote) (blocks []roomBlock, stale bool) {

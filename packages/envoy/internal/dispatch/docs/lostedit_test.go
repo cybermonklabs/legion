@@ -476,16 +476,16 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 		t.Fatalf("the heavy mark answered %v, want the growth refusal that abandons the fork", err)
 	}
 	write := joinedLiveWrite(edit.ctx, artifactID)
-	if write == nil || write.fork != nil || len(write.updates) == 0 {
-		t.Fatal("the refused mark left the transaction a fork, or no update of its own, so nothing here is rebuilt")
+	if write == nil || len(write.updates) == 0 || write.replayed != len(write.updates) {
+		t.Fatal("the refused mark left the transaction its read point, or no update of its own, so nothing here is rebuilt")
 	}
 	if _, err := service.ApplyOps(edit.ctx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "Bravo paragraph.", With: "Bravo paragraph edited.",
 	}}, lostEditAgent, nil); err != nil {
 		t.Fatalf("the edit after the rebuild: %v", err)
 	}
-	if write.fork == nil || write.fork.ClientID() != write.clientID {
-		t.Fatal("the write does not name the client ID its rebuilt fork authors items under")
+	if write.storedState == nil || write.storedState.ClientID() != write.clientID {
+		t.Fatal("the write does not name the client ID its rebuilt state authors items under")
 	}
 	edit.browserWrites(t, withoutTopLevelBlock("Bravo paragraph."))
 

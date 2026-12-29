@@ -221,31 +221,33 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	rendering.observe()
 
 	write := &liveWrite{artifactID: "room", clientID: live.ClientID(), state: newRoomState()}
-	fork, err := service.warmFork(write, live)
-	if err != nil {
-		t.Fatalf("fork the room: %v", err)
+	texts := paragraphTexts(live)
+	if len(texts) == 0 {
+		t.Fatal("the room holds no paragraph to write into")
 	}
-	if fork.ClientID() == live.ClientID() {
-		t.Fatalf("the cloned fork kept client %d, which the state it copied already holds structs of", live.ClientID())
+	target := texts[len(texts)-1]
+	update, _, err := service.speculateOperation(write, live, func(txn *crdt.Transaction) error {
+		target.Insert(txn, 0, "typed ", nil)
+		return nil
+	})
+	if err != nil || len(update) == 0 {
+		t.Fatalf("the write's speculation on the room answered %d bytes and %v, want its typed word", len(update), err)
 	}
-	if write.clientID != fork.ClientID() {
-		t.Fatalf("after warmFork the write authors as %d, want its fork's %d", write.clientID, fork.ClientID())
+	if write.clientID == live.ClientID() {
+		t.Fatalf("the write kept client %d, which the room it speculates on already holds structs of", live.ClientID())
 	}
 
 	cloned := write.clientID
-	typed := prepareTypedWord(t, fork)
-	if typed == nil {
-		t.Fatal("the fork holds no paragraph to write into")
-	}
-	write.updates = append(write.updates, typed(t, fork))
-	rebuilt, err := service.rebuildFork(context.Background(), write)
+	write.updates, write.replayed = append(write.updates, update), 1
+	service.persistence = &forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(live, nil)}
+	rebuilt, err := service.writeStoredState(context.Background(), write)
 	if err != nil {
-		t.Fatalf("rebuild the write's fork: %v", err)
+		t.Fatalf("rebuild the write's state: %v", err)
 	}
 	if rebuilt.ClientID() == cloned {
-		t.Fatalf("the rebuilt fork kept client %d, whose clock its replay of the write's own update advanced", cloned)
+		t.Fatalf("the rebuilt state kept client %d, whose clock its replay of the write's own update advanced", cloned)
 	}
 	if write.clientID != rebuilt.ClientID() {
-		t.Fatalf("after rebuildFork the write authors as %d, want its fork's %d", write.clientID, rebuilt.ClientID())
+		t.Fatalf("after the rebuild the write authors as %d, want its state's %d", write.clientID, rebuilt.ClientID())
 	}
 }

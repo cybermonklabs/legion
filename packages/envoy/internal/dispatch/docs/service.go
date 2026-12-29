@@ -190,6 +190,7 @@ type Service struct {
 	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
 	afterLiveChange             func()
+	afterSpeculativeMutation    atomic.Pointer[func()]
 	afterAskedRead              func(artifactID string)
 	taskProgressTest            *taskProgressTest
 	beforeSettleCommit          func(room string)
@@ -256,6 +257,8 @@ type Service struct {
 	renderPaths                 renderPathCounts
 	commitHooks                 commitHooks
 	forkTrees                   forkTreeCounts
+	liveWrites                  liveWriteCounts
+	shadowMeasures              shadowMeasureCounts
 	instances                   sync.Map
 	roomLoads                   sync.Map
 	reads                       *documentReads

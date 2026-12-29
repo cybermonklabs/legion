@@ -120,6 +120,7 @@ go_library(
         "socket_admission.go",
         "socket_caller.go",
         "socket_end.go",
+        "speculation.go",
         "stored_head.go",
         "storedorder.go",
         "task_progress.go",
