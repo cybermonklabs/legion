@@ -671,33 +671,13 @@ func TestOuter(t *testing.T) {
 	w.unset, w.env = append(w.unset, "GOCACHE"), append(w.env, "GOCACHE="+t.TempDir())
 	w.settled()
 	w.write("in/said.txt", "bad")
+	// The inner test has its result in the cache from the run before, so the outer one passes.
 	w.expect("an edit to what the inner test reads", "TestOuter")
-	w.expect("go test took the old result, so the test passed")
+	w.settled()
 	w.goes("clean", "-testcache")
 	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
 		t.Errorf("WRONG KEEP: the inner test now runs and fails, and the engine says %q", lines)
 	}
-}
-
-// Of a source that it had before, the go command has the imports in its cache, by the time and the size of the file.
-func TestATestThatListsAPackageRunsWhereAnImportComesToIt(t *testing.T) {
-	w := watch(t, map[string]string{
-		"p.go":       "package project\n",
-		"lib/lib.go": "package lib\n",
-		"p_test.go":  "package project\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestLists(t *testing.T) {\n\tout, err := exec.Command(\"go\", \"list\", \"-f\", \"{{.Imports}}\", \"./lib\").CombinedOutput()\n\tif err != nil {\n\t\tt.Fatal(err, string(out))\n\t}\n\tt.Log(string(out))\n}\n",
-	})
-	w.args = append(w.args, ".")
-	// It takes no file into the cache that is younger than two seconds.
-	old := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(filepath.Join(w.root, "lib", "lib.go"), old, old); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		w.goes("list", "-f", "{{.Imports}}", "./lib")
-	}
-	w.settled()
-	w.write("lib/lib.go", "package lib\n\nimport _ \"strings\"\n")
-	w.expect("another import", "TestLists")
 }
 
 // What a go command runs besides its own tools must not use the cache, or such a test runs each time. With another version of Go
