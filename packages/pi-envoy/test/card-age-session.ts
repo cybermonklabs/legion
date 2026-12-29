@@ -10,7 +10,7 @@ export class FullHistoryCardAges {
   }
 
   written(message: unknown, session: string, branch: () => readonly unknown[]): void {
-    const events = this.#ages.writtenEvents(message, session);
+    const events = this.#ages.writtenEvents(message, session).map(({ event }) => event);
     this.#ages.written(
       message,
       session,
@@ -24,7 +24,7 @@ export class FullHistoryCardAges {
     session: string,
     model?: HostModel
   ) {
-    const events = this.#ages.requestEvents(messages, session);
+    const events = this.#ages.requestEvents(messages, session).map(({ event }) => event);
     return this.#ages.annotate(
       messages,
       events.length === 0 ? NO_CARD_TIMES : cardTimes(branch(), events),

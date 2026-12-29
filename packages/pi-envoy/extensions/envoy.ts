@@ -311,7 +311,7 @@ import {
   SUBAGENT_LIFECYCLE,
   SUBAGENT_PROGRESS,
 } from "../src/agent-stream-work";
-import { CARD_DELIVERED_ENTRY, CardAges, NO_CARD_TIMES } from "../src/card-age";
+import { type AskedCard, CARD_DELIVERED_ENTRY, CardAges, NO_CARD_TIMES } from "../src/card-age";
 import {
   CardWake,
   cardWakeRecord,
@@ -2084,12 +2084,12 @@ function installCards(
 
   const readCardTimes = (
     manager: SessionContext["sessionManager"],
-    events: readonly string[],
+    cards: readonly AskedCard[],
     reason: string
   ) =>
-    events.length === 0
+    cards.length === 0
       ? NO_CARD_TIMES
-      : readHistory(manager, () => readReducer(manager, SESSION_REDUCERS.cards, events), reason);
+      : readHistory(manager, () => readReducer(manager, SESSION_REDUCERS.cards, cards), reason);
 
   const handCard = (
     content: string | readonly ContentBlock[],
@@ -6959,8 +6959,8 @@ function installAgentStream(
     refreshAgentStreamContext(host);
     const manager = context.sessionManager;
     if (manager.getSessionId() !== host) return;
-    const events = cardAges.writtenEvents(message, host);
-    const reading = readCardTimes(manager, events, "pi-envoy card delivery");
+    const asked = cardAges.writtenEvents(message, host);
+    const reading = readCardTimes(manager, asked, "pi-envoy card delivery");
     const times = reading instanceof Promise ? await reading : reading;
     if (times === HISTORY_MOVED || manager.getSessionId() !== host) return;
     cardAges.written(message, host, times);
@@ -9422,8 +9422,8 @@ function installContextHook(
         if (context.sessionManager.getSessionId() !== id) return undefined;
       }
       const model = context.models?.current();
-      const events = cardAges.requestEvents(event.messages, id);
-      const reading = readCardTimes(context.sessionManager, events, "pi-envoy request card times");
+      const asked = cardAges.requestEvents(event.messages, id);
+      const reading = readCardTimes(context.sessionManager, asked, "pi-envoy request card times");
       const times = reading instanceof Promise ? await reading : reading;
       if (times === HISTORY_MOVED || context.sessionManager.getSessionId() !== id) return undefined;
       const aged = cardAges.annotate(event.messages, times, id, model);

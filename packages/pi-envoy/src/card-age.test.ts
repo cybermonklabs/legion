@@ -15,6 +15,7 @@ import {
   cardTimesReducer,
   cardTimesRows,
   type Delivery,
+  CardAges as HostCardAges,
   MATERIAL_WAIT_MS,
 } from "./card-age";
 import { REPLAY_DELIVERED_ENTRY } from "./missed-messages";
@@ -1262,6 +1263,55 @@ describe("card times a compaction stores", () => {
     const record = stored(folded(reducer.init(), onOneBranch(rows)));
     expect(cardTimesRows(decoded(record).rows)).toHaveLength(1_536);
     expect(Bun.zstdCompressSync(record).toBase64().length).toBeLessThan(64 * 1024);
+  });
+
+  test("a card asked about after its slice was forgotten loads the history, from a record and in the live fold, and a younger card without a row has no time", () => {
+    const rows = [
+      { ...cardOf("old"), timestamp: stamp(0) },
+      { ...deliveryOf("old", START + 1_000), timestamp: stamp(0) },
+      ...Array.from({ length: 1_600 }, (_, index) => ({
+        ...cardOf(`later-${index}`),
+        timestamp: stamp(1 + index / 1_600),
+      })),
+      { type: "custom", customType: "cut", timestamp: stamp(2) },
+      { ...reply, timestamp: stamp(100) },
+    ];
+    const entries = onOneBranch(rows);
+    const cut = entries.findIndex((entry) => entry.customType === "cut");
+    expect(cardTimes(entries, ["old"]).recorded.get("old")?.at).toBe(START + 1_000);
+    const before = decoded(stored(folded(reducer.init(), entries.slice(0, cut))));
+    expect(before.forgottenThrough).toBeNull();
+    expect(reducer.read(before, 0, ["never-came"])).toEqual(cardTimes(entries, []));
+
+    const live = folded(before, entries.slice(cut));
+    const old = cardEventKey("old");
+    expect(cardTimesRows(live.rows).some(([key]) => key === old)).toBe(false);
+    expect(live.slices.some(([, , filter]) => mayHaveDropped(filter, old))).toBe(false);
+    for (const state of [
+      live,
+      decoded(stored(live)),
+      decoded(stored(folded(reducer.init(), entries))),
+    ]) {
+      for (const card of [{ event: "old", at: START }, { event: "old", at: undefined }, "old"]) {
+        expect(() => reducer.read(state, 0, [card])).toThrow(Fence);
+      }
+      const young = { event: "being-written", at: START + 100 * HOUR };
+      expect(reducer.read(state, 0, [young])).toEqual(cardTimes(entries, []));
+    }
+  });
+
+  test("a card is asked about with its message's time, and one being written with the time it is now", () => {
+    const ages = new HostCardAges({ now: () => LATE });
+    const shown = { ...card("evt-shown", SENT, SENT), timestamp: SENT };
+    const { timestamp: _time, ...untimed } = {
+      ...card("evt-untimed", SENT, SENT),
+      timestamp: SENT,
+    };
+    expect(ages.requestEvents([shown, untimed], SESSION)).toEqual([
+      { event: "evt-shown", at: SENT },
+      { event: "evt-untimed", at: undefined },
+    ]);
+    expect(ages.writtenEvents(shown, SESSION)).toEqual([{ event: "evt-shown", at: LATE }]);
   });
 
   test("a stored time reads back exactly, and one that is no whole millisecond fences its own event alone", () => {

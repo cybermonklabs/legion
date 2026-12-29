@@ -1611,8 +1611,13 @@ describe("records built on the record before are those built from every entry un
 
   test("card times", () => {
     const events = Array.from({ length: 100 }, (_, index) => eventId(2_900 + index));
+    // Each with its card's time, as a request asks: some of them came on a branch the session left.
+    const query = events.map((event, index) => ({
+      event,
+      at: START + (2_900 + index) * 10 * 60_000,
+    }));
     const { refusals, answered } = across(cardTimesReducer(fence), ({ branch }) => ({
-      query: events,
+      query,
       expected: cardTimes(branch, events),
     }));
     expect(refusals).toBe(0);

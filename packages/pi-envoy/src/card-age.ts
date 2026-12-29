@@ -46,6 +46,17 @@ export interface Delivery {
   readonly lateOffset?: boolean;
 }
 
+/** A card a reader asks about, with the time of its message where that has one. */
+export interface AskedCard {
+  readonly event: string;
+  readonly at: number | undefined;
+}
+
+function messageTime(message: unknown): number | undefined {
+  const time = fields(message)?.timestamp;
+  return typeof time === "number" && Number.isFinite(time) ? time : undefined;
+}
+
 interface CardText {
   readonly eventID: string;
   readonly text: string;
@@ -62,11 +73,11 @@ export class CardAges {
     this.#startedAt = deps.now();
   }
 
-  writtenEvents(message: unknown, sessionID: string): string[] {
-    const eventID = writtenCardIdentity(message)?.event_id;
-    return eventID === undefined || this.#delivered.has(deliveryKey(sessionID, eventID))
+  writtenEvents(message: unknown, sessionID: string): AskedCard[] {
+    const event = writtenCardIdentity(message)?.event_id;
+    return event === undefined || this.#delivered.has(deliveryKey(sessionID, event))
       ? []
-      : [eventID];
+      : [{ event, at: this.#deps.now() }];
   }
 
   written(message: unknown, sessionID: string, times: CardTimes): void {
@@ -77,15 +88,15 @@ export class CardAges {
     this.#fromSession(key, sessionID, eventID, times, () => this.#deps.now());
   }
 
-  requestEvents(messages: readonly unknown[], sessionID: string): string[] {
-    const events = new Set<string>();
+  requestEvents(messages: readonly unknown[], sessionID: string): AskedCard[] {
+    const cards = new Map<string, AskedCard>();
     for (const message of messages) {
-      const eventID = cardText(message)?.eventID;
-      if (eventID !== undefined && !this.#delivered.has(deliveryKey(sessionID, eventID))) {
-        events.add(eventID);
+      const event = cardText(message)?.eventID;
+      if (event !== undefined && !this.#delivered.has(deliveryKey(sessionID, event))) {
+        cards.set(event, { event, at: messageTime(message) });
       }
     }
-    return [...events];
+    return [...cards.values()];
   }
 
   annotate(
@@ -135,11 +146,8 @@ export class CardAges {
   }
 
   #handedHere(message: unknown): number | undefined {
-    const handed =
-      typeof message === "object" && message !== null && "timestamp" in message
-        ? message.timestamp
-        : undefined;
-    return typeof handed === "number" && handed >= this.#startedAt ? this.#deps.now() : undefined;
+    const handed = messageTime(message);
+    return handed !== undefined && handed >= this.#startedAt ? this.#deps.now() : undefined;
   }
 
   #fix(key: string, sessionID: string, eventID: string, at: number): Delivery {
@@ -241,6 +249,8 @@ export interface CardTimesState {
   newest: number | null;
   clock: number | null;
   slices: DroppedSlice[];
+  /** The end of the newest slice forgotten: an event that left the rows before then is in none. */
+  forgottenThrough: number | null;
   whole?: WholeCardTimes;
 }
 
@@ -338,7 +348,7 @@ function isWholeCardTimes(value: unknown): value is WholeCardTimes {
 
 export function cardTimesReducer(
   fence: HistoryFence
-): SessionReducer<CardTimesState, CardTimes, readonly string[]> {
+): SessionReducer<CardTimesState, CardTimes, readonly (string | AskedCard)[]> {
   const opened = (state: CardTimesState): CardTimesRow[] => {
     if (Array.isArray(state.rows)) return state.rows;
     const rows = cardTimesRows(state.rows);
@@ -457,14 +467,15 @@ export function cardTimesReducer(
   };
   return {
     id: "pi-envoy.card-times",
-    version: 8,
+    version: 9,
     scope: "path",
-    retains: `a row of each card event an entry named, under the first ${KEY_BYTES} bytes of its id's SHA-256 and by column, least recently named first, of the entries since it last entered the rows: its newest recorded delivery including its late-offset flag, else its first ledger record time, else its first card time on the branch, whether entries before the row may be missing from it (a slice may have held its event when it began, or it began with a delivery with a clock difference dated 72 hours or more before the clock), and the clock at its last touch in minutes, rounded up; at most ${KEPT_EVENTS} rows, and past ${SOFT_KEPT_EVENTS} rows none touched 72 hours or more before the clock; the newest message time; the clock, the newest time of any entry; and each event moved out of the rows, by its key, in ${DROPPED_SLICES_FORMAT}, by the clock when it left`,
+    retains: `a row of each card event an entry named, under the first ${KEY_BYTES} bytes of its id's SHA-256 and by column, least recently named first, of the entries since it last entered the rows: its newest recorded delivery including its late-offset flag, else its first ledger record time, else its first card time on the branch, whether entries before the row may be missing from it (a slice may have held its event when it began, or it began with a delivery with a clock difference dated 72 hours or more before the clock), and the clock at its last touch in minutes, rounded up; at most ${KEPT_EVENTS} rows, and past ${SOFT_KEPT_EVENTS} rows none touched 72 hours or more before the clock; the newest message time; the clock, the newest time of any entry; and each event moved out of the rows, by its key, in ${DROPPED_SLICES_FORMAT}, by the clock when it left, and the end of the newest slice forgotten`,
     init: () => ({
       rows: [],
       newest: null,
       clock: null,
       slices: [],
+      forgottenThrough: null,
       whole: { deliveries: new Map(), ledger: new Map(), positions: new Map() },
     }),
     step(state, entry: HostEntry) {
@@ -475,8 +486,9 @@ export function cardTimesReducer(
         }
         if (state.clock === null || stamp > state.clock) {
           state.clock = stamp;
-          const oldest = state.slices[0];
-          if (oldest !== undefined && !sliceLive(oldest[0], stamp)) {
+          const forgotten = state.slices.filter(([through]) => !sliceLive(through, stamp)).at(-1);
+          if (forgotten !== undefined) {
+            state.forgottenThrough = forgotten[0];
             state.slices = state.slices.filter(([through]) => sliceLive(through, stamp));
           }
         }
@@ -484,18 +496,23 @@ export function cardTimesReducer(
       note(state, entry);
       settle(state);
     },
-    bound: ({ rows, newest, clock, slices }) => ({
+    bound: ({ rows, newest, clock, slices, forgottenThrough }) => ({
       rows: Array.isArray(rows) ? storedRows(rows) : rows,
       newest,
       clock,
       slices,
+      forgottenThrough,
     }),
-    read(state, _now, events) {
+    // A card with no row and in no slice has no time to give, unless its row may have left into a slice since
+    // forgotten. That left no sooner than the card came, so a card younger than every forgotten slice was in none. A card
+    // whose time nobody gives counts as older: a load too many is slow, a missing time is wrong.
+    read(state, _now, cards) {
       const recorded = new Map<string, Delivery>();
       const times = new Map<string, number>();
       const whole = state.whole;
       if (whole !== undefined) {
-        for (const event of events) {
+        for (const card of cards) {
+          const event = typeof card === "string" ? card : card.event;
           const delivery = whole.deliveries.get(event);
           if (delivery !== undefined) recorded.set(event, delivery);
           else {
@@ -506,10 +523,13 @@ export function cardTimesReducer(
         return { recorded, times };
       }
       const index = rowIndex(state.rows);
-      for (const event of events) {
+      const { slices, forgottenThrough } = state;
+      for (const card of cards) {
+        const { event, at } = typeof card === "string" ? { event: card, at: undefined } : card;
         const key = cardEventKey(event);
         const row = index.get(key);
-        if (row === undefined ? mayHaveDroppedIn(state.slices, [key]) : row[5]) {
+        const forgotten = forgottenThrough !== null && (at === undefined || at < forgottenThrough);
+        if (row === undefined ? forgotten || mayHaveDroppedIn(slices, [key]) : row[5]) {
           throw fence(
             `read pi-envoy.card-times (the delivery and times of card event ${event}, displaced from the ${KEPT_EVENTS} card events named most recently)`
           );
@@ -532,6 +552,8 @@ export function cardTimesReducer(
       (state.clock === null || Number.isFinite(state.clock)) &&
       "slices" in state &&
       isDroppedSlices(state.slices) &&
+      "forgottenThrough" in state &&
+      (state.forgottenThrough === null || Number.isFinite(state.forgottenThrough)) &&
       ("whole" in state
         ? isWholeCardTimes(state.whole) && Array.isArray(state.rows)
         : isStoredRows(state.rows)),
