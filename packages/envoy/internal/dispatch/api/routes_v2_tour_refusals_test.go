@@ -333,7 +333,7 @@ func (contract *tourContract) holdListedRefusal(t *testing.T, route apiRoute, to
 		strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
 		t.Errorf("%s does not declare a response at %d", name, refusal.Code.Status())
 	}
-	contract.holdRefusal(t, route, tour, request, refusal.Code)
+	contract.holdRefusal(t, route, tour, request, plantedCode(refusal))
 }
 
 func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
