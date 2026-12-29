@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The session listener keeps a CI-copy reference for retry when an exact read answers
+  not-found without leader-authoritative proof that the copy was removed.
+  An end read of the notification stream no longer takes stream info of another stream or
+  another API, or the newest message of another subject, as proof of where a subject ends.
+time: 2026-12-29T00:00:00Z

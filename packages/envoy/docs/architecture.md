@@ -1086,6 +1086,10 @@ The observer changes no acknowledgement, and with no hole in the stream it costs
 Each successful read of the stream's state also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").
 A message the stream removed before any relay framed it has no record of whom it was for: it counts no expiry and no lost message, and a gap notice may tell it.
 
+The session relay also uses this bus proof for a CI-copy reference whose exact GET on `ENVOY_CI_COPIES` answers not-found.
+The proof names that copy stream and the epoch recorded in the reference.
+Only a proven absence acknowledges the frame as `ci_copy_absent`; a readable copy or unknown final proof keeps it unacknowledged, logs the cause and uses the existing NAK retry.
+
 Dispatch's interior CI receipt recovery uses the same bus batch proof.
 Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
 Processing stops at the first unresolved selected debt without advancing its cursor past that position.

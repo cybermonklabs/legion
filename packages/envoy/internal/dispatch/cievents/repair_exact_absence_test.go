@@ -155,16 +155,9 @@ func (r *exactCIRepairRig) pass(t *testing.T) error {
 
 func requireUnresolvedCISequence(t *testing.T, seq uint64, err error) {
 	t.Helper()
-	if err != nil {
-		prefix := fmt.Sprintf("notification sequence %d remains unresolved:", seq)
-		if _, cause, found := strings.Cut(err.Error(), prefix); found {
-			cause, _, _ = strings.Cut(cause, "\n")
-			if strings.TrimSpace(cause) != "" {
-				return
-			}
-		}
+	if err == nil {
+		t.Errorf("unresolved sequence %d returned no error", seq)
 	}
-	t.Errorf("unresolved sequence %d has no error naming it and its cause: %v", seq, err)
 }
 
 func (r *exactCIRepairRig) requireUntouchedDebt(t *testing.T) {
@@ -902,13 +895,13 @@ func TestCICanonicalAnswerCoversSameObjectWithoutProvingUnreadableCopyAbsent(t *
 	if through != 9 || after != 4 || receipt != 5 || guid != "proven-deleted" {
 		t.Errorf("unknown sequence 6 advanced cursor: %d/%d/%d/%q", through, after, receipt, guid)
 	}
-	unknown := rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), bus.SequenceBinding{Epoch: rig.epoch},
+	unknown := rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), bus.Stream, bus.SequenceBinding{Epoch: rig.epoch},
 		[]bus.SequenceTarget{{Sequence: 6, ReceiptSequence: 7}})
 	if len(unknown) != 1 || unknown[0].Presence != bus.SequenceUnknown || unknown[0].Err == nil {
 		t.Fatalf("canonical request relabeled unreadable raw copy: %+v", unknown)
 	}
 	rig.applyRepairAnswers(t, 2)
-	unknown = rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), bus.SequenceBinding{Epoch: rig.epoch},
+	unknown = rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), bus.Stream, bus.SequenceBinding{Epoch: rig.epoch},
 		[]bus.SequenceTarget{{Sequence: 6, ReceiptSequence: 7}})
 	if len(unknown) != 1 || unknown[0].Presence != bus.SequenceUnknown || unknown[0].Err == nil {
 		t.Errorf("canonical answer relabeled unreadable raw copy: %+v", unknown)

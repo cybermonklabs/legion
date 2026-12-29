@@ -15,7 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// SequenceBinding identifies the notification stream by metadata ID or CI epoch, but not both.
+// SequenceBinding identifies a stream by metadata ID or CI epoch, but not both.
 type SequenceBinding struct {
 	StreamID string
 	Epoch    int64
@@ -42,8 +42,8 @@ type SequenceResult struct {
 	Err      error
 }
 
-// ReadSequencePresence collects exact reads before one final absence observation; no observation is reusable by another invocation.
-func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBinding, targets []SequenceTarget) []SequenceResult {
+// ReadSequencePresence collects exact reads from stream before one final absence observation; no observation is reusable by another invocation.
+func (c *Client) ReadSequencePresence(ctx context.Context, stream string, binding SequenceBinding, targets []SequenceTarget) []SequenceResult {
 	results := make([]SequenceResult, len(targets))
 	ambiguous := false
 	var collectionErr error
@@ -61,7 +61,7 @@ func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBindi
 			result.Err = sequenceUnknown(target.Sequence, errors.New("sequence must be positive"))
 			continue
 		}
-		reply, err := c.readExactSequence(ctx, target.Sequence)
+		reply, err := c.readExactSequence(ctx, stream, target.Sequence)
 		if err != nil {
 			collectionErr = err
 			result.Err = sequenceUnknown(target.Sequence, err)
@@ -86,7 +86,7 @@ func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBindi
 		err = ctx.Err()
 	}
 	if err == nil {
-		snapshot, err = c.readSequenceSnapshot(ctx, binding)
+		snapshot, err = c.readSequenceSnapshot(ctx, stream, binding)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -110,13 +110,13 @@ func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBindi
 }
 
 func sequenceUnknown(seq uint64, cause error) error {
-	return fmt.Errorf("bus: notification sequence %d remains unresolved: %w", seq, cause)
+	return fmt.Errorf("bus: sequence %d remains unresolved: %w", seq, cause)
 }
 
-func (c *Client) readExactSequence(ctx context.Context, seq uint64) (*nats.Msg, error) {
+func (c *Client) readExactSequence(ctx context.Context, stream string, seq uint64) (*nats.Msg, error) {
 	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
 	request = append(request, `,"no_hdr":true}`...)
-	return c.requestConfirmed(ctx, storedMessageAPI, request)
+	return c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+stream, request)
 }
 
 func decodeExactSequence(data []byte, seq uint64) (present, notFound bool, err error) {
@@ -154,22 +154,22 @@ type sequenceSnapshot struct {
 	lost        map[uint64]struct{}
 }
 
-func (c *Client) readSequenceSnapshot(ctx context.Context, binding SequenceBinding) (sequenceSnapshot, error) {
+func (c *Client) readSequenceSnapshot(ctx context.Context, stream string, binding SequenceBinding) (sequenceSnapshot, error) {
 	if !binding.valid() {
 		return sequenceSnapshot{}, errors.New("exact presence requires one nonempty stream identity or positive epoch")
 	}
-	reply, err := c.requestConfirmed(ctx, streamInfoSubject, []byte(`{"deleted_details":true}`))
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, []byte(`{"deleted_details":true}`))
 	if err != nil {
 		return sequenceSnapshot{}, err
 	}
-	return decodeSequenceSnapshot(reply.Data, binding)
+	return decodeSequenceSnapshot(reply.Data, stream, binding)
 }
 
 func (binding SequenceBinding) valid() bool {
 	return binding.StreamID != "" && binding.Epoch == 0 || binding.StreamID == "" && binding.Epoch > 0
 }
 
-func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnapshot, error) {
+func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding) (sequenceSnapshot, error) {
 	if !binding.valid() {
 		return sequenceSnapshot{}, errors.New("exact presence requires one nonempty stream identity or positive epoch")
 	}
@@ -197,7 +197,7 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 	if response.Error != nil {
 		return sequenceSnapshot{}, response.Error
 	}
-	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != Stream {
+	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != stream {
 		return sequenceSnapshot{}, errors.New("detailed stream info has an unexpected type or stream name")
 	}
 	if err := answeredByLeader(response.Cluster); err != nil {
@@ -205,10 +205,10 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 	}
 	if binding.StreamID != "" {
 		if response.Config.Metadata[StreamIDMetadataKey] != binding.StreamID {
-			return sequenceSnapshot{}, errors.New("notification stream metadata identity changed or is missing")
+			return sequenceSnapshot{}, errors.New("stream metadata identity changed or is missing")
 		}
 	} else if response.Created.IsZero() || StreamEpoch(response.Created) != binding.Epoch {
-		return sequenceSnapshot{}, errors.New("notification stream epoch changed or is missing")
+		return sequenceSnapshot{}, errors.New("stream epoch changed or is missing")
 	}
 	state := response.State
 	if state == nil || state.Messages == nil || state.First == nil || state.Last == nil {
