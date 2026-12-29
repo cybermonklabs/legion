@@ -62,7 +62,11 @@ DECLARE = 'declare_wait'
 DIRECT = {SUBSCRIBE, UNSUBSCRIBE, DECLARE}
 NAMES = re.compile(r'\b(?:envoy_(?:subscribe|unsubscribe|send|list|publish|unpublish|inbox|sessions|whoami|role_get|role_set)|declare_wait)\b')
 CLOCK = re.compile(r'(\d{4}-\d\d-\d\d)[Tt ](\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?([Zz]|[+-]\d\d:\d\d)\Z')
-PR_TOPIC = re.compile(r'github\.([^.]+)\.([^.]+)\.pr\.(\d+)(?:\.|$)', re.I)
+PR_TOPIC = re.compile(
+    r'github\.([a-z0-9-]+)\.([a-z0-9_.-]+)\.pr\.([0-9]+)'
+    r'(?:\.[a-z0-9_-]+)?(?:\.[*>])?',
+    re.I | re.ASCII,
+)
 EPOCH = datetime.datetime(1970, 1, 1)
 PHASE_OF_ROLE = {
     'planner': 'planning',
@@ -294,7 +298,7 @@ def exit_mark(row):
 
 
 def pr_number(topic, repository):
-    match = PR_TOPIC.match(topic)
+    match = PR_TOPIC.fullmatch(topic)
     if match and '/'.join(match.group(1, 2)).lower() == repository.lower():
         return int(match[3])
     return None

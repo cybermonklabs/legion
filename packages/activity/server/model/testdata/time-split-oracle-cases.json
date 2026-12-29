@@ -620,6 +620,114 @@
       ]
     },
     {
+      "id": "C-REF7-direct-envoy-dotted-repository",
+      "rows": {
+        "repository": "example/project.v2",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project.v2.pr.7.>", ""]]]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "points": [
+        ["0", "merge_queue_wait", "6", []],
+        ["1249999999", "merge_queue_wait", "6", []],
+        ["1250000000", "cause_unknown", "gap", [["pullRequests", "pull request 7", "absent"]]]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "1250000000", "sums_ns.cause_unknown": "750000000" }
+    },
+    {
+      "id": "C-REF8-foreign-repository-with-pull-request-marker-in-name",
+      "rows": {
+        "repository": "example/project.v2",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [["envoy", "github.example.project.v2.pr.7.pr.8.>", ""]]
+            ]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "points": [["0", "idle", "10", []], ["1249999999", "idle", "10", []]],
+      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.idle": "2000000000" }
+    },
+    {
+      "id": "C-REF9-assigned-repository-with-pull-request-marker-in-name",
+      "rows": {
+        "repository": "example/project.v2.pr.7",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [["envoy", "github.example.project.v2.pr.7.pr.8.>", ""]]
+            ]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 8, "queue": [[0, 1250]] }]
+      },
+      "points": [
+        ["0", "merge_queue_wait", "6", []],
+        ["1249999999", "merge_queue_wait", "6", []],
+        ["1250000000", "cause_unknown", "gap", [["pullRequests", "pull request 8", "absent"]]]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "1250000000", "sums_ns.cause_unknown": "750000000" }
+    },
+    {
+      "id": "C-REF10-subscription-to-event-subject-and-descendants",
+      "rows": {
+        "repository": "example/project.v2",
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"notifications.github.example.project.v2.pr.7.checks.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 2000]] }]
+      },
+      "points": [["0", "merge_queue_wait", "7", []], ["1999999999", "merge_queue_wait", "7", []]],
+      "fields": { "sums_ns.merge_queue_wait": "2000000000" }
+    },
+    {
+      "id": "C-REF11-underscore-topic-does-not-witness-a-dotted-name",
+      "rows": {
+        "repository": "example/project.v2",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project_v2.pr.7.>", ""]]]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "fields": { "sums_ns.merge_queue_wait": "0" }
+    },
+    {
       "id": "C-MODEL1-failed-request",
       "rows": {
         "intervals": {
