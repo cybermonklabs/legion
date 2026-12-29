@@ -367,9 +367,22 @@ test.skipIf(skip)(
       (await Bun.file(file).text()).includes(plan)
     );
     expect(await Bun.file(file).text()).not.toContain('"parentSession"');
+    let ended: true | { readonly error: unknown } | undefined;
+    void terminal.exited.then(
+      () => {
+        ended = true;
+      },
+      (error: unknown) => {
+        ended = { error };
+      }
+    );
     await until("the end of the terminal session", () => {
+      if (ended !== undefined) {
+        if (ended !== true) throw ended.error;
+        return true;
+      }
       terminal.write("\x04");
-      return Promise.race([terminal.exited.then(() => true), Bun.sleep(200).then(() => false)]);
+      return false;
     });
 
     const host = open("--resume", String(executor));

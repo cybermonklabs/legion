@@ -347,6 +347,11 @@ export function mergeReplay(
   };
 }
 
+function pageResultShows(state: AgentConversation, result: AgentStreamToolResult): boolean {
+  if (!Object.hasOwn(state.results, result.toolCallId)) return true;
+  return result.isError && state.results[result.toolCallId]?.isError !== true;
+}
+
 export function mergeHistory(
   state: AgentConversation,
   frames: readonly unknown[]
@@ -365,10 +370,7 @@ export function mergeHistory(
         completions ??= new Map();
         completions.set(previous.id, frame.message.parts);
       }
-    } else if (
-      frame.kind === "tool-result" &&
-      !Object.hasOwn(state.results, frame.result.toolCallId)
-    ) {
+    } else if (frame.kind === "tool-result" && pageResultShows(state, frame.result)) {
       older = applyRenderableFrame(older, frame);
     }
   }

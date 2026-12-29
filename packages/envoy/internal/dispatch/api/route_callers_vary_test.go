@@ -135,7 +135,7 @@ var callerValueChecks = []callerValueCheck{
 				body["project"], body["force"] = actor.Credential.Projects[0], true
 			}), built.target)
 		}},
-	{code: apicode.SessionScope, check: "gateV2Authorities, the sessions a /api/v2 body names (sessionAddressing)",
+	{code: apicode.SessionScope, check: "gateV2Authorities, the sessions a /api/v2 body names (routing.SessionAddressing)",
 		value: "the session of each `agent` item of the body", why: "a broker token of one session writes the agent mark of that session alone, whatever scopes it holds",
 		mounts: []string{"PATCH /api/v2/me/marks"}, layer: callerALayer,
 		witness: callerMounted{mount: "PATCH /api/v2/me/marks"},
@@ -281,7 +281,7 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 		return "a 2xx", true
 	}
 	rule := v.mount.rule()
-	code := rule.refusalCode()
+	code := callerRuleRefusalCode(rule)
 	call, resolves := v.w.callOf(t, v.mount, v.kind, v.sent.send, v.sent.target)
 	if !resolves || !check.ruleAfter || code.IsZero() {
 		return "a 2xx", false
