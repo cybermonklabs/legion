@@ -45,7 +45,7 @@ pub fn because(why: &Why) -> String {
 /// How the answer changed, where there is no text for a reader.
 fn changed(question: &Question, then: &Answer, now: &Answer) -> String {
     let (comes, goes) = match question {
-        Question::Variable(_) if are_of_two_keys(then, now) => {
+        Question::Variable(_) | Question::Arguments(()) if are_of_two_keys(then, now) => {
             return "was noted with another key, so nobody can tell whether it changed".to_owned();
         }
         Question::Variable(_) => ("is now set", "is no longer set"),

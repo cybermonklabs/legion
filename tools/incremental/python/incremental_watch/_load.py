@@ -22,7 +22,7 @@ from typing import Any
 
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
-from incremental_watch._places import STANDARD_LIBRARY, normal, there
+from incremental_watch._places import STANDARD_LIBRARY, normal, places_of_modules, there
 
 _INSTALLED = f"{os.sep}site-packages{os.sep}"
 _HERE = os.path.join(os.path.dirname(__file__), "")
@@ -83,6 +83,7 @@ class _Load:
     def ask(self, path: str) -> None:
         self.note("link", path)
 
+    def look_for(self, folder: str, module: str) -> None: ...
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -182,6 +183,12 @@ def _end_notes(load: _Load) -> None:
     for kind, text in notes:
         if kind == "L":
             _missed[_library.OWN_CALLS.format(text)] = None
+        if kind == "I":
+            _missed[_library.MODULES.format(text)] = None
+        if kind == "i":
+            folder, _, module = normal(text).rpartition("/")
+            for path in places_of_modules([(folder, module)]):
+                load.note("link", path, is_python=False)
         if kind in _KINDS:
             load.note(_KINDS[kind], normal(text), is_python=False)
 

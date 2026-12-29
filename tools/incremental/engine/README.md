@@ -76,6 +76,7 @@ You can say more than the answer:
   The engine keeps it with the answer.
 
 - `"text"`: what a person reads beside the answer when it is the reason of a run.
+  The engine writes it nowhere, since it can show what you were given: of an earlier run a reason has no text.
 
 - `{"first": [{"own": ["package", "p"]}]}`: you need the values of these questions first.
   The engine finds them and asks again, with the values in `values`.
@@ -133,6 +134,9 @@ Your program lives until the engine ends, so it can keep workers warm between re
 - For an output of another unit, name that unit in `needs`.
   Without that, the two can run at the same time, and the record is not used.
   Name also each unit whose output one of your own questions can rest on, because the engine cannot see that for you.
+- A path with `..` leads nowhere while a directory before the `..` is not there, and somewhere once a unit puts something into that directory.
+  Where a unit of the run got such an answer and the path leads elsewhere when the units are settled, the engine decides the units once more in the same run, and then runs that unit.
+  Where that comes again, the run ends as one that read too early: run it again.
 
 - `complete` says that nothing is missing from `asked`.
   Give a text instead of `true` to say what is missing, and the result is never used again.

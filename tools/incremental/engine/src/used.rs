@@ -115,6 +115,12 @@ struct Case {
     goes_on: bool,
 }
 
+/// Whether an answer about a file or an output is that of a content, and not why there is none.
+fn has_digest(answer: &str) -> bool {
+    let digest = crate::world::kind_of(answer).1;
+    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 impl Lists {
     /// The digest of each list that the units name which are decided now.
     pub fn answers(&self) -> &Map<QuestionNo, Answer> {
@@ -538,21 +544,22 @@ impl Engine<'_> {
     fn side(&self, question: &Question, note: Option<NoteNo>, is_now: bool) -> Result<Side> {
         let answer = views::answer(&self.store.facts, note);
         let mut file: Option<PathBuf> = None;
-        if let (Question::Output(..) | Question::File(_), Answer::Found(content)) = (question, &answer) {
-            let digest = crate::world::kind_of(content).1;
-            if digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                if is_now {
-                    self.keep_file(question, content)?;
-                }
-                file = self.store.file(content);
+        if let (Question::Output(..) | Question::File(_), Answer::Found(content)) = (question, &answer)
+            && has_digest(content)
+        {
+            if is_now {
+                self.keep_file(question, content)?;
             }
+            file = self.store.file(content);
         }
         Ok(Side { answer, file })
     }
 
-    /// Keeps the content of a file of the project that a unit sees in part, so that the plug-in can compare it later.
+    /// Keeps the content of a file of the project that a unit sees in part, so that the plug-in can compare it later. A path
+    /// that leads to no file, or to one that may not be read, has none.
     fn keep_file(&self, question: &Question, content: &str) -> Result<()> {
         if let Question::File(path) = question
+            && has_digest(content)
             && self.store.file(content).is_none()
         {
             self.store.put(&self.world.place(path), &mut crate::place::Search::nothing())?;

@@ -20,6 +20,7 @@ from collections.abc import Iterator, Mapping
 NOTES = "INCREMENTAL_WATCH"
 LOST = "{} uses of C code or programs found no place in the notes"
 OWN_CALLS = "{} can use files that nobody hears: it calls the kernel itself"
+MODULES = "{} looked for modules, and nobody heard which: one that appears does not run this stage"
 _FIRST = "LD_PRELOAD"
 _MAGIC = b"WATCH\0\0\1"
 _USED, _LOST = 8, 24
@@ -119,6 +120,8 @@ def read(notes: str) -> tuple[list[tuple[str, str]], int]:
     (used,), (lost,) = struct.unpack_from("<Q", data, _USED), struct.unpack_from("<Q", data, _LOST)
     found = list(_records(data, _start(data), min(used, len(data))))
     torn = sum(1 for kind, _ in found if not kind)
+    # A writer that was killed can have taken the next place and not said so yet.
+    torn += used + 4 <= len(data) and struct.unpack_from("<I", data, used)[0] != 0
     return [one for one in found if one[0]], lost + torn
 
 

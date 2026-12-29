@@ -431,7 +431,8 @@ fn what_others_have_beside_the_own_is_nothing_where_nothing_is() {
     scratch.write("out/b", "");
     assert_eq!(ask("out"), Got::Found(answer::list(&[(b"b".to_vec(), libc::S_IFREG)])));
     // A file is there, or on the way there: that is no empty directory.
-    assert_eq!((ask("out/a"), ask("out/a/x")), (Got::Absent, Got::Absent));
+    let no = || Got::Found(answer::NO_DIRECTORY.to_owned());
+    assert_eq!((ask("out/a"), ask("out/a/x")), (no(), no()));
 }
 
 /// A helper that is asked over a pipe tells `two` what it read for `one`.

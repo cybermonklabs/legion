@@ -4,6 +4,7 @@
 //! are, runs them, and answers the questions that only the plug-in understands.
 
 pub mod apart;
+pub mod aside;
 pub mod clock;
 pub mod decide;
 pub mod drive;

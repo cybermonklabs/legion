@@ -4,7 +4,7 @@
 //! lowest first, and texts, each after its length. A file with anything wrong in it is refused whole.
 
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo};
-use crate::hidden::is_hidden;
+use crate::hidden::{is_hidden, name_of};
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::{Below, ROOT};
 use crate::store::{Maker, Record, Sees};
@@ -18,11 +18,11 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-const RECORDS: &str = "incremental records 5";
-const VIEWS: &str = "incremental views 2";
+const RECORDS: &str = "incremental records 6";
+const VIEWS: &str = "incremental views 3";
 const KEEPS: &str = "incremental keeps 1";
-const DIFFERS: &str = "incremental differs 2";
-const LAYERS: &str = "incremental layers 4";
+const DIFFERS: &str = "incremental differs 3";
+const LAYERS: &str = "incremental layers 5";
 const STAMPS: &str = "incremental stamps 1";
 
 /// The version of this engine's rules, which each file of records names. It goes up when a fault is repaired that let a wrong
@@ -378,8 +378,8 @@ impl<'a> Table<'a> {
         }
         for place in 0..table.notes.len() {
             let Note { question, answer, .. } = facts.notes.get(table.notes[place]);
-            let is_variable = matches!(facts.questions.get(*question), Question::Variable(_));
-            debug_assert!(!is_variable || is_hidden(answer), "the value of a variable goes into the store");
+            let is_secret = name_of(facts.questions.get(*question)).is_some();
+            debug_assert!(!is_secret || is_hidden(answer), "the value of a variable goes into the store");
             table.question(*question);
         }
         table
@@ -398,25 +398,17 @@ impl<'a> Table<'a> {
         self.note_at[note as usize] as usize
     }
 
-    fn write(&mut self, to: &mut Writer, texts: Texts) {
+    fn write(&mut self, to: &mut Writer) {
         to.count(self.questions.len());
         for question in &self.questions {
             to.question(self.facts.questions.get(*question));
         }
         to.count(self.notes.len());
-        let (mut said, says) = (Vec::new(), texts == Texts::With);
-        for (place, note) in self.notes.iter().enumerate() {
+        for note in &self.notes {
             let note = self.facts.notes.get(*note);
             to.count(self.question_at[note.question as usize] as usize);
             to.answer(&note.answer);
             to.maybe(note.for_all.as_ref(), Writer::answer);
-            let text = self.facts.text(note.question, &note.answer).filter(|_| says);
-            said.extend(text.map(|text| (place, text)));
-        }
-        to.count(said.len());
-        for (place, text) in said {
-            to.count(place);
-            to.text(text);
         }
     }
 
@@ -429,25 +421,12 @@ impl<'a> Table<'a> {
             let note = Note { question, answer: from.answer()?, for_all: from.maybe(Reader::answer)? };
             Some(facts.notes.number(note))
         })?;
-        for (note, text) in from.all(|from| Some((from.one_of(&notes)?, from.string()?)))? {
-            let Note { question, answer, .. } = facts.notes.get(note).clone();
-            facts.say(question, answer, text);
-        }
         Some((questions, notes))
     }
 }
 
-/// Whether a file has the texts that a plug-in gave for a reader.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Texts {
-    /// It has them.
-    With,
-    /// It has none: it goes to where more people read than the store.
-    Without,
-}
-
 /// These records as a file, with its name.
-pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record], texts: Texts) -> (String, Vec<u8>) {
+pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record]) -> (String, Vec<u8>) {
     let all =
         records.iter().flat_map(|record| record.notes.iter().flat_map(|list| list.iter()).chain(&record.standpoint));
     let mut table = Table::new(facts, all.copied());
@@ -514,7 +493,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
     to.number(SHARED);
     to.maker(maker);
     to.number(at_ms);
-    table.write(&mut to, texts);
+    table.write(&mut to);
     to.0.extend_from_slice(&all_lists.0);
     to.0.extend_from_slice(&rest.0);
     to.finish(RECORDS)
@@ -630,7 +609,7 @@ pub fn write_views(facts: &Facts, views: &Views, which: &[ViewNo]) -> (String, V
         place_of.insert(*view, place);
     }
     let mut to = Writer::default();
-    table.write(&mut to, Texts::With);
+    table.write(&mut to);
     to.0.extend_from_slice(&rest.0);
     to.finish(VIEWS)
 }
@@ -735,7 +714,7 @@ pub type Differs = Vec<(Pair, Rc<Vec<Group>>)>;
 pub fn write_differs(facts: &Facts, maker: &Maker, differs: &Differs) -> Vec<u8> {
     let mut table = Table::new(facts, differs.iter().flat_map(|((then, now), _)| [*then, *now]).flatten());
     let mut to = only_for(maker);
-    table.write(&mut to, Texts::With);
+    table.write(&mut to);
     to.count(differs.len());
     for ((then, now), groups) in differs {
         for side in [then, now] {
@@ -781,7 +760,6 @@ pub fn write_layers(facts: &Facts, maker: &Maker, askers: &[Rc<String>], layers:
         rest.count(table.question(*question));
         rest.answer(&found.answer);
         rest.0.push(u8::from(found.by_asker));
-        rest.maybe(facts.text(*question, &found.answer), |to, text| to.text(text));
         rest.maybe(found.back.as_ref(), |to, back| match back {
             Back::Value(value) => {
                 to.0.push(0);
@@ -797,7 +775,7 @@ pub fn write_layers(facts: &Facts, maker: &Maker, askers: &[Rc<String>], layers:
     }
     let mut to = Writer::default();
     to.maker(&Maker { by: BTreeMap::new(), ..maker.clone() });
-    table.write(&mut to, Texts::With);
+    table.write(&mut to);
     to.0.extend_from_slice(&rest.0);
     to.finish(LAYERS).1
 }
@@ -846,9 +824,6 @@ fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String)
             1 => true,
             _ => return None,
         };
-        if let Some(text) = from.maybe(Reader::string)? {
-            facts.say(question, answer.clone(), text);
-        }
         let back = from.maybe(|from| {
             Some(match from.byte()? {
                 0 => Back::Value(Rc::new(serde_json::from_str(from.text()?).ok()?)),

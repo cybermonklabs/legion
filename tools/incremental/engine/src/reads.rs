@@ -5,6 +5,7 @@
 
 use crate::facts::{Map, Numbers, QuestionNo, Set};
 use crate::message::{Ended, Kept, Question, Unit};
+use crate::place::real_path;
 use crate::store::{Record, Store};
 use crate::world::World;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -143,6 +144,10 @@ impl Reads {
 
     /// Which of these makers make what this question asks about, something above it, or something in it: a directory is there
     /// once something is in it.
+    ///
+    /// A path can lead to an output and say nothing of it, by a link to it or by a link on the way. So, where no output is at
+    /// the path as it reads, where it leads is looked at too. That look is taken once for a question of the load of the host,
+    /// which is where this is asked, and not at all for a project whose paths lead where they say.
     pub fn makers_of<'u>(
         &mut self,
         store: &Store,
@@ -152,7 +157,13 @@ impl Reads {
     ) -> Vec<String> {
         makers.for_each(|maker| self.take(store, world, maker));
         let Some((path, _)) = asks_at(question) else { return Vec::new() };
-        self.falls(world, path, true).1.into_iter().map(|maker| self.makers.get(maker).clone()).collect()
+        let (at, mut falls) = self.falls(world, path, true);
+        if falls.is_empty()
+            && let Some(leads_to) = real_path(&at).filter(|leads_to| *leads_to != at)
+        {
+            falls = self.falls_at(leads_to, true).1;
+        }
+        falls.into_iter().map(|maker| self.makers.get(maker).clone()).collect()
     }
 
     /// How many questions were compared with the outputs of the project, each time that it was done.
@@ -191,7 +202,11 @@ impl Reads {
 
     /// Who makes what is at this path or above it, or, where `has_below` says so, below it; with the path from the root.
     fn falls(&mut self, world: &World, path: &str, has_below: bool) -> (PathBuf, BTreeSet<MakerNo>) {
-        let path: PathBuf = world.place(path).components().collect();
+        self.falls_at(world.place(path).components().collect(), has_below)
+    }
+
+    /// The same, where the path from the root is worked out already.
+    fn falls_at(&mut self, path: PathBuf, has_below: bool) -> (PathBuf, BTreeSet<MakerNo>) {
         let mut falls: BTreeSet<MakerNo> = self.made.get(&path).into_iter().flatten().copied().collect();
         falls.extend(path.parent().and_then(|parent| self.above(parent)).iter().flat_map(|above| above.iter()));
         if has_below {

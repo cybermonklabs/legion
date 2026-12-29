@@ -14,6 +14,7 @@ use serde_json::json;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAMES: u64 = 1;
@@ -525,6 +526,40 @@ fn files_of_the_project_that_it_sees_in_part() {
     scratch.write("a.in", "y 2\n");
     let ends = scratch.drive(&mut plugin);
     assert!(ran_for_key(&ends["u"], &file("a.in"), "x"), "{ends:?}");
+}
+
+/// What it sees in part is a path that leads through a file, or a file that it may not read. There is no content that could be
+/// kept to compare it later. The run ends well, the unit is kept while that stays so, and it runs once a file is there.
+#[test]
+fn a_file_that_it_sees_in_part_and_that_has_no_content() {
+    let scratch = Scratch::new();
+    scratch.write("between", "a file");
+    scratch.write("shut", "1");
+    fs::set_permissions(scratch.path("shut"), fs::Permissions::from_mode(0)).unwrap();
+    // Rights do not bind root.
+    let paths = ["between/x", "shut"].map(file);
+    let mut sees = unit("u");
+    sees.sees = Some(paths.iter().cloned().map(Seen::Asked).collect());
+    let run = |name: &str| {
+        let mut ran = done(name, Vec::new());
+        ran.used = Some(Used { keys: vec![(vec![NAMES], vec![key("x")])], list: false });
+        ran
+    };
+    let mut plugin = Closures::new(vec![sees], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    fs::remove_file(scratch.path("between")).unwrap();
+    scratch.write("between/x", "1");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for_all(&ends["u"], &paths[0]), "{ends:?}");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    // Again as it was: the record of the first run holds.
+    fs::remove_dir_all(scratch.path("between")).unwrap();
+    scratch.write("between", "a file");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    // Nothing on the way is another answer than a file on the way.
+    fs::remove_file(scratch.path("between")).unwrap();
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for_all(&ends["u"], &paths[0]), "{ends:?}");
 }
 
 #[test]

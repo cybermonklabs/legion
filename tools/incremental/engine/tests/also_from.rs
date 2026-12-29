@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Asks, Complete, Question, Seen, Used, Why};
+use incremental::message::{Asked, Asks, Complete, Question, Seen, Used, Why};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use serde_json::json;
@@ -182,22 +182,14 @@ fn a_store_of_its_own_alone_has_no_result() {
 fn a_record_that_was_carried_to_another_machine_serves_there() {
     let scratch = Scratch::new();
     scratch.write("in", "1");
-    let answer = |_: Option<&str>, asked: &Question| match asked {
-        Question::Own(..) => found("digest"),
-        _ => yes(asked),
-    };
     let run = |name: &str| {
         scratch.write("out/a/b", &format!("made of {}", scratch.read("in")));
-        let told = Asked::Said(own("k", "v"), Answer::Found("digest".to_owned()), "for a reader".to_owned());
-        with_path(done(name, vec![Asked::Alone(file("in")), told]), "tree", "out")
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "tree", "out")
     };
-    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
     scratch.drive(&mut plugin);
     let carried = scratch.path("carried");
     let packed = scratch.store().packed("u").unwrap().unwrap();
-    let holds = |bytes: &[u8]| bytes.windows(12).any(|part| part == b"for a reader");
-    assert!(all(&scratch.store_dir().join("records")).values().any(|bytes| holds(bytes)));
-    assert!(!holds(&packed.bytes));
     for part in ["records", "objects", "withdrawals"] {
         fs::create_dir_all(carried.join(part)).unwrap();
     }
@@ -219,4 +211,14 @@ fn a_record_that_was_carried_to_another_machine_serves_there() {
     assert_eq!(serves(3), RESTORED);
     assert_eq!(scratch.read("out/a/b"), "made of 1");
     assert!(scratch.store().packed("nobody").unwrap().is_none());
+    // It says what is forbidden, since the one who carries it has to carry that too.
+    assert_eq!((&packed.withdrawn, &packed.off), (&None, &None));
+    let store = scratch.store();
+    let why = |text: &str| Some(text.to_owned());
+    store.withdraw(&Withdrawal::Record { id: packed.first.clone(), why: "wrong".to_owned() }).unwrap();
+    let packed = scratch.store().packed("u").unwrap().unwrap();
+    assert_eq!((packed.withdrawn, packed.off), (why("wrong"), None));
+    store.withdraw(&Withdrawal::Off { why: "a doubt".to_owned() }).unwrap();
+    let packed = scratch.store().packed("u").unwrap().unwrap();
+    assert_eq!((packed.withdrawn, packed.off), (why("wrong"), why("reuse is switched off: a doubt")));
 }

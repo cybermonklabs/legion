@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from incremental_watch._places import COMPILED
 from incremental_watch._stage import Record
 
 NOT_WATCHED_YET = (
@@ -34,7 +35,7 @@ def explain(record: Record | None) -> list[str]:
         lines.append(f"{path}: it read and changed this file; another change of it runs the stage")
     for path in record["dirs"]:
         lines.append(_find(path, "it listed", f"pipeline.input({path!r})", earlier))
-    for path in record["links"]:
+    for path in _without_forms(record["links"]):
         lines.append(_find(path, "it looked whether this is there", None, earlier))
     for name in record["of_project"]:
         is_earlier = name in record["earlier_variables"]
@@ -48,6 +49,12 @@ def explain(record: Record | None) -> list[str]:
     if names := sorted({os.path.basename(path) for path in record["programs"]}):
         lines.append(OF_PROGRAMS.format(", ".join(names)))
     return lines
+
+
+def _without_forms(links: list[str]) -> list[str]:
+    """A module that is not there was looked for as `x`, `x.py`, `x.so` and more. Two say it."""
+    forms = {f"{path}{form}" for path in links for form in (*COMPILED, ".pyc")}
+    return [path for path in links if path not in forms]
 
 
 def _in_full(record: Record) -> Record:
