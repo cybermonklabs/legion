@@ -268,6 +268,7 @@ export function AgentConversationPage({
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
   const [contextOpen, setContextOpen] = useState(false);
+  if (contextOpen && !front) setContextOpen(false);
   const listed = sessionCommands(conversation);
   const commands =
     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
