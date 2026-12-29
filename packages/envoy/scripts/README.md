@@ -1184,7 +1184,9 @@ package fails unless one of those subtests ran; a path element is letters, digit
 hyphens. Any other value is refused.
 `-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
 Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
-Go also writes a replaced module's path into the binary. The copy of `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them; `hooked_copy_path_test` reads that path from every test binary the build actions make.
+Go also writes a replaced module's path into the binary.
+The copy of `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them.
+Each `hooked_copy_path_<group>_test` checks every binary in one output directory without building the other groups.
 The build actions of both rules (`forced_order_binaries`, `hooked_test_binaries`) start from a seed, `forced_order_seed` and `lastseqfault_seed` (`go_module_seed`, `bazel/go/module_seed.bzl`): a Go build cache that holds the standard library and the other modules' packages compiled with the action's flags, so an edit to a file of this repository compiles only this repository's packages and the hooked nats-server.
 Each action's log says how many cache entries came from the seed and how many it did not hold (`seedcache exec`), and an action that took none fails: its flags and the seed's then differ.
 The race builds of `forced_order_binaries` also compile C with Zig, which lies at another path on each run: the action calls it by name and leaves out debug information, C's and the binary's, since both the path given in `CC` and the paths in that information changed the bytes.
@@ -1337,7 +1339,8 @@ in that package. By default, a `proxy-*.patch` must fail each of those tests in 
 proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
-or the test binary itself, with its exit status. A `requests-*.patch` needs the Postgres
+or the test binary itself, with its exit status. A `requests-*.patch` and a
+`nats-session-path-*.patch` need the Postgres
 `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
 names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
 caught one.
@@ -1370,9 +1373,9 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 
 A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
 script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
-`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/bus`, `infra/core`,
-`infra/gcp` and `infra/barrierread`. Its header names each package whose tests
-must fail, each followed by its tests:
+`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/cipher/sessionpath`,
+`internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`infra/core`, `infra/gcp` and `infra/barrierread`. Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
 # nats-<defect>: what the patch breaks, and why each named test sees it.
@@ -2371,7 +2374,7 @@ Bare reservation tags therefore never become comparison builds.
 `--commit` reads no release.
 `--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
-A full build also refuses a commit older than the release `legion-envoy-v51.5.9`, the oldest build either test can run as the earlier side: an earlier release reads tables that this tree's migrations drop, so it does not start on the database the two share.
+A full build also refuses a commit older than the release `legion-envoy-v56.2.3`, the rollback floor and so the oldest build that either test takes as the earlier side; a release before `legion-envoy-v51.5.9` also reads tables that this tree's migrations drop, so it does not start on the database the two share.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from

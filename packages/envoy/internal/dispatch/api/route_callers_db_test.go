@@ -74,7 +74,8 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		case want.Status == http.StatusNotFound && want.Code == mount.codeName(apicode.IssueNotFound):
 			decision = decisionDaemonPerson
 		}
-		if browser, refused := mount.refusesAlicesBrowser(base); daemonRule(rule.Kind) && decision != "" && refused {
+		if browser, refused := mount.refusesAlicesBrowser(base); decision != "" && refused &&
+			(daemonRule(rule.Kind) || rule.Kind == callerIssuePlan && slices.Contains(callerIssuePlanMounts, mount.name())) {
 			return decision, want.reply().refusedAs(browser), true
 		}
 	case "none-unkeyed":
@@ -82,7 +83,11 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 			return decisionUnkeyed, want.reply().refusedAs(keyed.reply()), true
 		}
 	}
-	if code := rule.refusalCode(); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
+	if rule.Kind == CallerResultSupersession {
+		// Supersession keeps hidden results missing and echoes keys on caller refusals.
+		return "", callerReply{}, false
+	}
+	if code := callerRuleRefusalCode(rule); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
 		if seen, ok := public(kind.id); ok && seen.Status == http.StatusForbidden && seen.Code == mount.codeName(code) {
 			if rule.Kind == callerFollower {
 				return decisionFollowerHidden, want.reply().refusedAs(seen.reply()), true
@@ -108,9 +113,9 @@ func (reply callerReply) refusedAs(refusal callerReply) callerReply {
 
 func (mount callerMount) refusesAlicesBrowser(base func(string) (callerAnswer, bool)) (callerReply, bool) {
 	rule := mount.rule()
-	code := rule.refusalCode()
+	code := callerRuleRefusalCode(rule)
 	browser, ok := base("cookie")
-	if !ok || code.IsZero() || rule.refusalIsLate(true) || browser.Status != http.StatusForbidden || browser.Code != mount.codeName(code) {
+	if !ok || code.IsZero() || refusalIsLate(rule, true) || browser.Status != http.StatusForbidden || browser.Code != mount.codeName(code) {
 		return callerReply{}, false
 	}
 	return browser.reply(), true
@@ -195,10 +200,10 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 		return "", false
 	}
 	switch {
-	case reply.code == mount.codeName(apicode.OAuthScopeRequired) && rule.alternative() == controllerRule && credential.session:
+	case reply.code == mount.codeName(apicode.OAuthScopeRequired) && callerRuleAlternative(rule) == controllerRule && credential.session:
 		return "the caller rule's controller gate, 403 " + reply.code + " of a scope it needs", true
 	case reply.code == mount.codeName(apicode.OAuthScopeRequired):
-		for _, scope := range rule.scopes() {
+		for _, scope := range callerRuleScopes(rule) {
 			if reply.challenge == insufficientScopeChallenge(scope) {
 				return "the caller rule, 403 " + reply.code + " of a scope it needs", false
 			}
@@ -206,7 +211,7 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 	case reply.code == mount.codeName(apicode.SessionScope) && rule.Kind == callerOwnSession:
 		return "the caller rule, 403 " + reply.code, false
 	}
-	if code := rule.refusalCode(); !code.IsZero() && reply.code == mount.codeName(code) {
+	if code := callerRuleRefusalCode(rule); !code.IsZero() && reply.code == mount.codeName(code) {
 		if credential.admission == callerAdmits {
 			return "", false
 		}
@@ -260,12 +265,19 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		base, _ := run.baseOf(row)(kind.id)
 		switch {
 		case key == "":
+		case rule.Kind == CallerResultSupersession && want.code == mount.codeName(apicode.ResultSupersessionForbidden):
+			if ran != 0 || !want.namesKey || !reply.namesKey || !w.noRequestKeyRow(t, built.sentKey) || !w.noRequestKeyRow(t, key) {
+				run.fail(passGate, "%s: the supersession refusal ran its handler %d times or failed to echo the key without storing it. Router answered %s and route chain answered %s",
+					where, ran, want, reply)
+			} else {
+				run.count(passGate, "a supersession refusal echoes the key and leaves no row")
+			}
 		case ran == 0:
 			if !w.keyless(t, want, built.sentKey) || !w.keyless(t, reply, key) {
 				run.fail(passGate, "%s: the router refuses it, %s, and its refusal through the route's own chain, %s, names a key or leaves a row under the key its request sent",
 					where, want, reply)
 			} else {
-				run.count(passGate, "a refusal of the router's of a keyed write, naming no key and leaving no row, "+rule.Kind.String())
+				run.count(passGate, "a refusal of the router's of a keyed write, naming no key and leaving no row, "+callerKindName(rule.Kind))
 			}
 		case base.NamesKey && !want.namesKey:
 			run.fail(passGate, "%s: the base answered %s and the head %s, naming no key, which only a refusal of the router's does; the route's own chain ran the handler %d times",
@@ -276,13 +288,13 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	if credential.resolves {
 		switch _, inTable := callerRuleTable[rule.Kind]; {
 		case !inTable:
-			run.fail(passRuleTable, "%s: callerRuleTable states no rule of the kind %s", where, rule.Kind)
+			run.fail(passRuleTable, "%s: callerRuleTable states no rule of the kind %s", where, callerKindName(rule.Kind))
 		case credential.unasked != nil:
-			run.fail(passRuleTable, "%s: the head's %s rule could not be asked: %v", where, rule.Kind, credential.unasked)
+			run.fail(passRuleTable, "%s: the head's %s rule could not be asked: %v", where, callerKindName(rule.Kind), credential.unasked)
 		case credential.admission != credential.ruleAdmission:
-			run.fail(passRuleTable, "%s: callerRuleTable says the %s rule %s, and the head's rule %s", where, rule.Kind, credential.admission, credential.ruleAdmission)
+			run.fail(passRuleTable, "%s: callerRuleTable says the %s rule %s, and the head's rule %s", where, callerKindName(rule.Kind), credential.admission, credential.ruleAdmission)
 		default:
-			run.count(passRuleTable, rule.Kind.String()+" "+credential.admission.String())
+			run.count(passRuleTable, callerKindName(rule.Kind)+" "+credential.admission.String())
 		}
 	}
 	if credential.hidden && credential.admission != callerAdmits && strings.Contains(mount.pattern, "{id}") {
@@ -297,7 +309,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		case keyedMethod(mount.route) && !w.keyless(t, reply, key):
 			run.fail(passGate, "%s: on an ask nobody holds (%s) it was answered %s and left a row under the key its request sent", where, missing.target, reply)
 		default:
-			run.count(passGate, "a hidden ask answered as a missing one, "+rule.Kind.String())
+			run.count(passGate, "a hidden ask answered as a missing one, "+callerKindName(rule.Kind))
 		}
 	}
 	refused := want.status == http.StatusUnauthorized || want.status == http.StatusForbidden ||
@@ -347,12 +359,12 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		}
 		if entry, check, listed := mount.handlerCheck(want); listed {
 			if admitted := check.admit(t, vary); !admitted.succeeded() {
-				run.fail(passGate, "%s: the base answered %s, which %s gives, and on a server whose state it admits it is answered %s, want a 2xx",
+				run.fail(passGate, "%s: expected %s, which %s gives, and its admission control answered %s, want a 2xx",
 					where, want, check.check, admitted)
 				return
 			}
 			run.reach(entry, w, mount)
-			run.count(passGate, "a decided check of the server's own state, answered a 2xx once that state admits the caller, "+check.check)
+			run.count(passGate, "a handler check with a successful admission control, "+check.check)
 			return
 		}
 		whose := "whose credential resolves"
@@ -361,7 +373,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		}
 		run.fail(passGate, "%s: the base answered %s to a caller %s, which is neither a refusal of the router's "+
 			"(the limited-token gate, the login and sign-in checks of a write, the route's caller rule %s, the project check, the sight gate), "+
-			"nor a check that callerValueChecks or callerHandlerChecks names, nor a decided difference", where, want, whose, rule.Kind)
+			"nor a check that callerValueChecks or callerHandlerChecks names, nor a decided difference", where, want, whose, callerKindName(rule.Kind))
 		return
 	}
 	reply, ran, _ := probe()
@@ -390,7 +402,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		case keyedMethod(mount.route) && !w.keyless(t, answer, key):
 			run.fail(passMalformed, "%s with %s (%s %s): answered %s and left a row under the key its request sent", where, spoil.name, spoiled.method, spoiled.target, answer)
 		}
-		run.count(passMalformed, spoil.name+", "+rule.Kind.String())
+		run.count(passMalformed, spoil.name+", "+callerKindName(rule.Kind))
 	}
 }
 
@@ -427,7 +439,7 @@ const callerMalformedBody = `{"zz`
 const callerSpoiledID = "zz-spoiled-0"
 
 func (mount callerMount) spoiledPath(target string) string {
-	facts := mount.rule().Kind.facts()
+	facts := callerKindFactsOf(mount.rule().Kind)
 	decides := facts.ownSession || facts.path == "session_id"
 	path, query, queried := strings.Cut(target, "?")
 	values := strings.Split(path, "/")
@@ -474,9 +486,11 @@ func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Reque
 
 func (w *callerWorld) keyless(t *testing.T, reply callerReply, key string) bool {
 	t.Helper()
-	if reply.namesKey {
-		return false
-	}
+	return !reply.namesKey && w.noRequestKeyRow(t, key)
+}
+
+func (w *callerWorld) noRequestKeyRow(t *testing.T, key string) bool {
+	t.Helper()
 	if key == "" {
 		return true
 	}

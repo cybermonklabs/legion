@@ -121,6 +121,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	if forwarded.Topic != contracts.RoleTopicPrefix+role || !strings.HasPrefix(forwarded.DedupeKey, roleForwardDedupePrefix) {
 		t.Fatalf("the holder received topic %q dedupe key %q, want the role forward of %s", forwarded.Topic, forwarded.DedupeKey, contracts.RoleTopicPrefix+role)
 	}
+	assertSessionsMatchTheirSample(t, listener, 2)
 
 	status, answer = do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz").WithContext(ctx))
 	if status != http.StatusOK || !strings.Contains(answer, `"status":"starting"`) {
@@ -144,6 +145,11 @@ func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, wan
 	status, scrape := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics").WithContext(ctx))
 	if sample := "\nenvoy_active_sessions " + strconv.Itoa(want) + "\n"; status != http.StatusOK || !strings.Contains(scrape, sample) {
 		t.Fatalf("/metrics beside a %d-row session list: status %d, want the sample %q:\n%s", want, status, strings.TrimSpace(sample), scrape)
+	}
+	for _, row := range rows {
+		if strings.Contains(scrape, row.SessionID) {
+			t.Fatalf("/metrics names session %s, want no session's id in it:\n%s", row.SessionID, scrape)
+		}
 	}
 }
 
