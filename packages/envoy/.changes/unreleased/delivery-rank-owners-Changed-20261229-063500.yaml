@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A request that lists or opens issues takes each issue's rank revision from functions that answer only for the projects
+  its reader sees, and no longer from the table that stores the revisions. The triggers that count and stage changes of
+  the delivery rank, `GET /api/v2/projects/{key}/rank-order`, the history of the CI reconcile passes and the record of a
+  repository's default branch work with the server's own rights. So a project's order stays right when somebody who does
+  not see the project moves it. No answer changes.
+time: 2026-12-29T06:35:00Z
+custom:
+  Issue: delivery-rank-owners

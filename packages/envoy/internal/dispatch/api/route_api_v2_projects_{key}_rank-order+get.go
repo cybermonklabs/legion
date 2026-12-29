@@ -7,13 +7,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+		Sight:      sightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsProjectRankOrder},
+		Read:       readNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +
 			"issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the " +
 			"project's delivery-rank revision. " + deliveryRankRule + " Each write that changes the order appends, in its " +
@@ -60,8 +62,12 @@ func (s *server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	order, err := deliveryrank.ReadProjectOrder(ctx, tx, key)
-	if err != nil {
+	var order deliveryrank.ProjectOrder
+	if err := store.AsOwner(ctx, tx, store.OwnerReadsProjectRankOrder, func(tx pgx.Tx) error {
+		var err error
+		order, err = deliveryrank.ReadProjectOrder(ctx, tx, key)
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

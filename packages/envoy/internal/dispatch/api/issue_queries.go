@@ -438,7 +438,7 @@ func issueSummaryColumns(advances string, values listingValues) string {
 	       ` + advances + `,
 	       ` + issueMovedColumns + `,
 	       ` + values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, coalesce(blockers.unmet, '{}'), i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionColumn("i.key") + `, coalesce(blockers.unmet, '{}'), i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
@@ -497,6 +497,7 @@ func issueSummaryJoins(values listingValues, progress, moved string) string {
 	` + progress + `
 	` + issueListAdvancesJoin + `
 	` + values.joins + `
+	` + store.IssueRankRevisionJoin("i.key", "subjects") + `
 	` + moved
 }
 

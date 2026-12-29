@@ -950,6 +950,7 @@ var issueKeyedSummaryJoins = `left join lateral (
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin + `
 	left join parent_seen on parent_seen.key = i.key
+	` + store.IssueRankRevisionJoin("i.key", "subjects") + `
 	` + issueMovedJoin
 
 var issueProgressLateralV2 = `
