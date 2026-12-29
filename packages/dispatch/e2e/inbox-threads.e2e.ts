@@ -326,6 +326,34 @@ for (const host of ["split pane", "drawer"] as const) {
   });
 }
 
+// SLOW(>=2s): one question seeded and its two-line drawer head read at 390 px.
+test("at 390 px the drawer card's kind mark keeps its own height on the issue's line", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Mirror plan" });
+  const ask = await createAsk(issue.key, { question: "Which checkpoint?" }, asSession());
+  await page.setViewportSize({ height: 844, width: 390 });
+  await openAgents(page);
+  await pressOnceTheShellListens(page, "i");
+  const card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${ask.id}"]`);
+  const head = card.locator("[data-ask-card-head]").first();
+  const kind = head.locator("[data-ask-kind]");
+  const issueWords = head.locator("[data-ask-head-issue]");
+  await expect(kind, "at 390 px the drawer head draws the kind mark").toBeVisible();
+  const [kindBox, wordsBox] = await Promise.all([kind.boundingBox(), issueWords.boundingBox()]);
+  if (kindBox === null || wordsBox === null) throw new Error("the drawer head draws no box");
+  expect(
+    kindBox.height,
+    "at 390 px the kind mark keeps the height of its own words"
+  ).toBeGreaterThanOrEqual(16);
+  expect(
+    Math.abs(kindBox.y + kindBox.height / 2 - (wordsBox.y + wordsBox.height / 2)),
+    "at 390 px the kind mark stands on the line of the head's issue words"
+  ).toBeLessThanOrEqual(2);
+});
+
 // SLOW(>=2s): open a real question and refuse its Snooze write before using the menu.
 test("Copy reference fits inside a 390 px Inbox drawer after a Snooze refusal", async ({
   context,
