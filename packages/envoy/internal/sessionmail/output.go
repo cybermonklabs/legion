@@ -1,7 +1,6 @@
 package sessionmail
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -126,49 +125,43 @@ func ReportText(report Report) string {
 	return out.String()
 }
 
-// Give marks one stretch and keeps that success if its following report fails.
-func Give(ctx context.Context, service Service, request GiveRequest) (string, int, error) {
-	result, err := service.GiveAgain(ctx, request)
-	if err != nil {
-		return "", ExitCode(err), err
+// OutcomeText formats a give-again request's mark and what the report after it says of its delivery.
+func OutcomeText(outcome Outcome) string {
+	mark, report := outcome.Mark, outcome.Report
+	switch mark.Status {
+	case "marked":
+	case "nothing":
+		return "nothing: No handled copies were available; nothing was marked.\n"
+	case "not_known_here":
+		return notKnown + "Nothing was marked.\n"
+	case "replaced":
+		return fmt.Sprintf("replaced: by: %s. Nothing was marked.\n", mark.By)
+	default:
+		return fmt.Sprintf("%s: Nothing was marked.\n", mark.Status)
 	}
 	var out strings.Builder
-	switch result.Status {
-	case "marked":
-		fmt.Fprintf(&out, "marked: given_at: %s from: %s to: %s ends_open: %s\n", date(result.GivenAt), num(result.From), num(result.To), boolean(result.EndsOpen))
-		if *result.EndsOpen {
-			fmt.Fprintln(&out, "An unfinished earlier request was replaced.")
-		}
-		fmt.Fprintln(&out, "This is a stretch, not a count: copies may be skipped and are judged against present rights when delivered.")
-		report, err := service.Report(ctx, request.Session)
-		if err != nil {
-			fmt.Fprintln(&out, "The session's present state is unknown.")
-			return out.String(), ExitCode(err), err
-		}
-		progressText(&out, report.GivenAgain)
-		if report.Status != "report" || slices.Contains(report.Unread, Word("presence")) || slices.Contains(report.Unread, Word("mark")) {
-			fmt.Fprintln(&out, "The session's present state is unknown.")
-		}
-		delayed := false
-		for _, reason := range report.Reasons {
-			if reason.Code == "away" || reason.Code == "suspended" {
-				fmt.Fprintf(&out, "delivery: %s\n", reason.Code)
-				delayed = true
-			}
-		}
-		if delayed {
-			fmt.Fprintln(&out, "The session gets this mail only at its next start, while retained within 72 hours.")
-		}
-		return out.String(), 0, nil
-	case "nothing":
-		return "nothing: No handled copies were available; nothing was marked.\n", 0, nil
-	case "not_known_here":
-		return notKnown + "Nothing was marked.\n", 1, nil
-	case "replaced":
-		return fmt.Sprintf("replaced: by: %s. Nothing was marked.\n", result.By), 1, nil
-	default:
-		return fmt.Sprintf("%s: Nothing was marked.\n", result.Status), 1, nil
+	fmt.Fprintf(&out, "marked: given_at: %s from: %s to: %s ends_open: %s\n", date(mark.GivenAt), num(mark.From), num(mark.To), boolean(mark.EndsOpen))
+	if *mark.EndsOpen {
+		fmt.Fprintln(&out, "An unfinished earlier request was replaced.")
 	}
+	fmt.Fprintln(&out, "This is a stretch, not a count: copies may be skipped and are judged against present rights when delivered.")
+	if outcome.ReportErr == nil {
+		progressText(&out, report.GivenAgain)
+	}
+	if outcome.ReportErr != nil || report.Status != "report" || slices.Contains(report.Unread, "presence") || slices.Contains(report.Unread, "mark") {
+		fmt.Fprintln(&out, "The session's present state is unknown.")
+	}
+	delayed := false
+	for _, reason := range report.Reasons {
+		if reason.Code == "away" || reason.Code == "suspended" {
+			fmt.Fprintf(&out, "delivery: %s\n", reason.Code)
+			delayed = true
+		}
+	}
+	if delayed {
+		fmt.Fprintln(&out, "The session gets this mail only at its next start, while retained within 72 hours.")
+	}
+	return out.String()
 }
 
 func progressText(out *strings.Builder, progress List[Progress]) {

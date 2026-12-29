@@ -2,7 +2,6 @@
 package sessionmail
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,12 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-// Service is the operator's only access to session mail.
-type Service interface {
-	Report(context.Context, string) (Report, error)
-	GiveAgain(context.Context, GiveRequest) (Given, error)
-}
 
 // GiveRequest selects a stretch of handled copies from the last 72 hours.
 type GiveRequest struct {
@@ -229,52 +222,100 @@ type Given struct {
 	By       SessionID `json:"by"`
 }
 
+// Outcome is what a give-again request came to. After a mark it holds the session's report, or
+// ReportErr where that report failed: the mark stands either way.
+type Outcome struct {
+	Mark      Given
+	Report    Report
+	ReportErr error
+}
+
+// ExitCode is the command's exit code for the outcome.
+func (o Outcome) ExitCode() int {
+	switch o.Mark.Status {
+	case "marked":
+		return ExitCode(o.ReportErr)
+	case "nothing":
+		return 0
+	default:
+		return 1
+	}
+}
+
+// FailureKind is how a request ended without a result.
+type FailureKind int
+
+// A request of the first two kinds never reached the read service.
+const (
+	NotSent FailureKind = iota
+	Denied
+	NoAnswer
+	Cut
+	Invalid
+	Later
+	Refusal
+)
+
 // Failure excludes untrusted transport and decoding text from output.
 type Failure struct {
-	Kind         string
+	Kind         FailureKind
 	Code         Word
 	RetryAfterMS *Number
 }
 
 func (f *Failure) Error() string {
 	switch f.Kind {
-	case "cut":
+	case NotSent:
+		return "the request was not sent"
+	case Denied:
+		return "the hub refused the operator's request or reply subscription"
+	case NoAnswer:
+		return "the read service does not answer"
+	case Cut:
 		return "the read service's answer was cut off"
-	case "invalid":
-		return "the read service's answer is incomplete or invalid"
-	case "later":
+	case Later:
 		return "the read service's answer is from a later version: " + string(f.Code)
-	case "refusal":
+	case Refusal:
 		message := "the read service refused the request: " + string(f.Code)
 		if f.RetryAfterMS != nil {
 			message += fmt.Sprintf("; retry_after_ms: %d", *f.RetryAfterMS)
 		}
 		return message
 	default:
-		return "the read service request failed"
+		return "the read service's answer is incomplete or invalid"
 	}
 }
 
-// ErrNoAnswer distinguishes silence from an empty mailbox.
-var ErrNoAnswer = errors.New("the read service does not answer")
-
-// ErrDenied identifies a hub permission refusal.
-var ErrDenied = errors.New("the hub refused the operator's request or reply subscription")
+// MayHaveTakenEffect reports whether the read service can have carried out the request that ended
+// in err. Only a repeat with the same request id is safe then.
+func MayHaveTakenEffect(err error) bool {
+	var failure *Failure
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.Kind {
+	case NotSent, Denied:
+		return false
+	case Refusal:
+		return failure.Code == "unavailable"
+	default:
+		return true
+	}
+}
 
 // ExitCode preserves the distinct operator failures.
 func ExitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	if errors.Is(err, ErrNoAnswer) {
-		return 3
-	}
 	var failure *Failure
 	if errors.As(err, &failure) {
 		switch failure.Kind {
-		case "cut", "invalid":
+		case NoAnswer:
+			return 3
+		case Cut, Invalid:
 			return 4
-		case "later":
+		case Later:
 			return 5
 		}
 	}

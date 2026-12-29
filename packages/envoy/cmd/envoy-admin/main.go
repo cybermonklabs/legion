@@ -6,22 +6,22 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/sessionmail"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
-type connection struct{ servers, tokenFile string }
-type connectService func(context.Context, connection) (sessionmail.Service, func(), error)
+type openHub func(sessionmail.Hub) (*sessionmail.Client, error)
 
 const usage = `usage: envoy-admin session <report|give-again> <session> [flags]
   --servers <urls>      The hub's NATS URLs, comma-separated (required).
@@ -35,18 +35,18 @@ Give-again marks one stretch, at most 72 hours back. Its bounds are not a
 count of deliverable messages. After an uncertain answer, use the repeat
 command it prints. A new wish can show copies again.
 Waiting counts can include copies hidden by rights and entries for a gap.
-Exit codes: 0 success, 1 refused or failed, 2 usage, 3 no answer,
+Exit codes: 0 success, 1 refused or not sent, 2 usage, 3 no answer,
 4 cut off or invalid answer, 5 answer from a later version.
 `
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], connect, os.Stdout, os.Stderr)
+	code := run(ctx, os.Args[1:], sessionmail.Open, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, dial connectService, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Writer) int {
 	wrong := func(message string) int { fmt.Fprintf(stderr, "envoy-admin: %s\n%s", message, usage); return 2 }
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprint(stdout, usage)
@@ -64,9 +64,10 @@ func run(ctx context.Context, args []string, dial connectService, stdout, stderr
 	args = args[2:]
 	flags := flag.NewFlagSet("envoy-admin session "+action, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var settings connection
-	flags.StringVar(&settings.servers, "servers", "", "the hub's NATS URLs")
-	flags.StringVar(&settings.tokenFile, "token-file", "", "the operator's token file")
+	var hub sessionmail.Hub
+	var servers string
+	flags.StringVar(&servers, "servers", "", "the hub's NATS URLs")
+	flags.StringVar(&hub.TokenFile, "token-file", "", "the operator's token file")
 	var since, mailbox, requestID string
 	if action == "give-again" {
 		flags.StringVar(&since, "since", "", "earliest stored time in RFC 3339")
@@ -85,8 +86,15 @@ func run(ctx context.Context, args []string, dial connectService, stdout, stderr
 		}
 		return wrong("a flag or its value cannot be read")
 	}
-	repeats := false
-	flags.Visit(func(option *flag.Flag) { repeats = repeats || option.Name == "request-id" })
+	empty := ""
+	flags.Visit(func(option *flag.Flag) {
+		if option.Value.String() == "" {
+			empty = option.Name
+		}
+	})
+	if empty != "" {
+		return wrong("--" + empty + " needs a value")
+	}
 	if session == "" && flags.NArg() == 1 {
 		session = flags.Arg(0)
 	} else if flags.NArg() != 0 {
@@ -105,105 +113,70 @@ func run(ctx context.Context, args []string, dial connectService, stdout, stderr
 		if mailbox != "" && !native.ValidNativeSessionID(mailbox) {
 			return wrong("--mailbox must be a valid session id")
 		}
-		if repeats && !sessionmail.ValidRequestID(requestID) {
+		if requestID == "" {
+			request.RequestID = id.New()
+		} else if !sessionmail.ValidRequestID(requestID) {
 			return wrong("--request-id must be 32 lowercase hexadecimal digits")
 		}
-		if !repeats {
-			if request.RequestID, err = sessionmail.NewRequestID(); err != nil {
-				fmt.Fprintln(stderr, "envoy-admin: could not make a request id")
-				return 1
-			}
-		}
 	}
-	if settings.servers == "" || settings.tokenFile == "" {
+	if servers == "" || hub.TokenFile == "" {
 		return wrong("--servers and --token-file are required")
 	}
-	if strings.Contains(settings.servers, "@") {
-		return wrong("--servers must hold no credential; --token-file names the token")
+	if strings.ContainsAny(servers, "@?") {
+		return wrong("--servers must hold no credential and no query; --token-file names the token")
 	}
-	urls, _, why := natsurl.Check(strings.Split(settings.servers, ","))
-	if why != "" {
-		return wrong("--servers must name valid NATS URLs")
+	var why string
+	hub.Servers, _, why = natsurl.Check(strings.Split(servers, ","))
+	if why != "" || len(hub.Servers) == 0 || slices.ContainsFunc(natsurl.Named(hub.Servers), namesNoHub) {
+		return wrong("--servers must name the hub's hosts as nats, tls, ws or wss URLs")
 	}
-	settings.servers = strings.Join(urls, ",")
-	service, close, err := dial(ctx, settings)
+	client, err := open(hub)
 	if err != nil {
-		fmt.Fprintln(stderr, "envoy-admin:", err)
-		return 1
+		return fail(stderr, err)
 	}
-	defer close()
+	defer client.Close()
 	if action == "report" {
-		report, err := service.Report(ctx, session)
+		report, err := client.Report(ctx, session)
 		if err != nil {
 			return fail(stderr, err)
 		}
 		fmt.Fprint(stdout, sessionmail.ReportText(report))
 		return 0
 	}
-	output, code, err := sessionmail.Give(ctx, service, request)
-	fmt.Fprint(stdout, output)
+	fmt.Fprintf(stderr, "request_id: %s\n", request.RequestID)
+	outcome, err := client.GiveAgain(ctx, request)
 	if err != nil {
-		code = fail(stderr, err)
-		if output == "" && unsettled(err) {
-			fmt.Fprintf(stderr, "The request may have taken effect.\nrequest_id: %s\nRepeat the same request:\n%s\nLeaving --request-id out is a new wish.\n", request.RequestID, repeatCommand(request, settings))
+		code := fail(stderr, err)
+		if sessionmail.MayHaveTakenEffect(err) {
+			fmt.Fprintf(stderr, "The request may have taken effect.\nRepeat the same request:\n%s\nLeaving --request-id out is a new wish.\n", repeatCommand(request, hub))
 		}
+		return code
 	}
-	return code
+	fmt.Fprint(stdout, sessionmail.OutcomeText(outcome))
+	if outcome.ReportErr != nil {
+		return fail(stderr, fmt.Errorf("the report after the mark: %w", outcome.ReportErr))
+	}
+	return outcome.ExitCode()
 }
 
 func fail(stderr io.Writer, err error) int {
-	switch {
-	case errors.Is(err, sessionmail.ErrNoAnswer):
-		fmt.Fprintln(stderr, "envoy-admin: the read service does not answer")
-	case errors.Is(err, sessionmail.ErrDenied):
-		fmt.Fprintln(stderr, "envoy-admin: the hub refused the operator's request or reply subscription")
-	default:
-		var failure *sessionmail.Failure
-		if errors.As(err, &failure) {
-			fmt.Fprintln(stderr, "envoy-admin:", failure)
-		} else {
-			fmt.Fprintln(stderr, "envoy-admin: the read service request failed")
-		}
-	}
+	fmt.Fprintln(stderr, "envoy-admin:", err)
 	return sessionmail.ExitCode(err)
 }
 
-func unsettled(err error) bool {
-	if errors.Is(err, sessionmail.ErrDenied) {
-		return false
-	}
-	var failure *sessionmail.Failure
-	return !errors.As(err, &failure) || failure.Kind != "refusal" || failure.Code == "unavailable"
+func namesNoHub(server string) bool {
+	parsed, err := url.Parse(server)
+	return err != nil || parsed.Hostname() == "" || !slices.Contains([]string{"nats", "tls", "ws", "wss"}, parsed.Scheme)
 }
 
-func repeatCommand(request sessionmail.GiveRequest, settings connection) string {
-	since := time.UnixMilli(int64(request.Since)).UTC().Format(time.RFC3339Nano)
-	parts := []string{"envoy-admin session give-again", shellQuote(request.Session), "--since", shellQuote(since), "--request-id", shellQuote(request.RequestID)}
+func repeatCommand(request sessionmail.GiveRequest, hub sessionmail.Hub) string {
+	words := []string{"envoy-admin", "session", "give-again", "--since", time.UnixMilli(int64(request.Since)).UTC().Format(time.RFC3339Nano), "--request-id", request.RequestID}
 	if request.Mailbox != "" {
-		parts = append(parts, "--mailbox", shellQuote(request.Mailbox))
+		words = append(words, "--mailbox", request.Mailbox)
 	}
-	parts = append(parts, "--servers", shellQuote(settings.servers), "--token-file", shellQuote(settings.tokenFile))
-	return strings.Join(parts, " ")
-}
-
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
-}
-
-func connect(ctx context.Context, settings connection) (sessionmail.Service, func(), error) {
-	token, err := natscred.ServiceFile(settings.tokenFile, "--token-file").Read()
-	if err != nil {
-		return nil, nil, errors.New("--token-file names an operator token that could not be read")
+	words = append(words, "--servers", strings.Join(hub.Servers, ","), "--token-file", hub.TokenFile, "--", request.Session)
+	for i, word := range words {
+		words[i] = shellword.Word(word)
 	}
-	denied, cancel := context.WithCancelCause(ctx)
-	nc, err := natsconn.Connect(settings.servers, nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-admin"), nats.Timeout(15*time.Second), nats.NoReconnect(), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-		if errors.Is(err, nats.ErrPermissionViolation) {
-			cancel(sessionmail.ErrDenied)
-		}
-	}))
-	if err != nil {
-		cancel(nil)
-		return nil, nil, fmt.Errorf("connect: %s", natsconn.ConnectionClass(err))
-	}
-	return sessionmail.NewNATS(nc, denied), func() { nc.Close(); cancel(nil) }, nil
+	return strings.Join(words, " ")
 }

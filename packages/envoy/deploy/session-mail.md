@@ -13,6 +13,8 @@ envoy-admin session report session-example --servers tls://hub.example.test:4222
 
 `--token-file` names the operator's platform identity token for the hub's sign-in service.
 Keep the token in its file, and use the operator identity configured by the deployment.
+`--servers` takes `nats`, `tls`, `ws` and `wss` URLs with a host and with no credential or query.
+Use `tls` or `wss` unless the link to the hub is encrypted already: with `nats` or `ws` the token is encrypted only where the hub demands it.
 The command waits 15 seconds for each answer.
 No answer is an error, not an empty mailbox.
 
@@ -26,7 +28,8 @@ They can include copies hidden by rights and entries for a gap.
 The oldest copy is the oldest that may go out, with its time when the service has fetched it.
 An `old_copy` entry in `unread` calls for another report after 30 seconds.
 
-`at_host` lists message ids and numbers the host has not finished.
+`at_host` lists the message ids and numbers of copies that the host has and has not confirmed.
+Some of them can be handled already, behind one that is still open.
 A copy with only `session` and `seq` could not be read just now.
 `refused_above_place` lists refusals above the place; older refusals are absent from this report.
 Their records remain on the dead-letter subject for 72 hours, which this command does not read.
@@ -63,7 +66,7 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 | `no_connection_end` | The service cannot learn when its connection ends and withholds text. Restore that connection-lifecycle check. |
 | `old_mail` | The reader of old copies must fetch the next copy. Repeat the report after 30 seconds. |
 | `reader_silent` | The reader or its consumer is absent. Restore that service or consumer through its owning deployment. |
-| `host_busy` | The host already has every waiting copy. Check its work before giving anything again. |
+| `host_busy` | The host already has every waiting copy and has not confirmed them all; some can be handled already, behind an open one. Check its work before giving anything again. |
 | `own_mail_waits` | Its own mail waits behind the named replaced session, for at most one minute from the handover. Repeat the report after that session's mail is handed out. |
 | `list_unchecked` | The records have a new identity and the copied list has not been compared with the log. Wait for the service's comparison, then repeat the report. |
 | `whole_list_wanted` | The log and records lost the newest list and the program has not sent its whole list. Check the session's running library, then repeat the report after it signs in. |
@@ -71,7 +74,7 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 | `gap_not_written` | A gap is owed but its record cannot be written, so no page goes out. Restore the session-record writes before retrying the report. |
 | `newer_record` | The named session's record is newer than this service understands. Run a compatible read-service build. |
 | `look_open` | The service waits for mail of the named session while it is still live; other mail goes on. Repeat the report after that session ends. |
-| `place_wrong` | The record of the session named in the reason is wrong. A separate place-repair command is required; this build does not supply it. |
+| `place_wrong` | The record of the session named in the reason is wrong. The read service's `set_place` request repairs it; this command cannot send that request yet. |
 | `build_refused` | The hub's build is refused. Deploy the supported hub build before mail can go out. |
 | `store_settings` | The session-record store has undeclared settings. Correct them through the store's provisioner. |
 | Any other word | Keep the exact word with the session id when investigating. A new reason does not make this command discard the report. |
@@ -109,8 +112,10 @@ If that report fails, or presence or the suspension mark could not be read, the 
 The command exits with a failed report's error; that error does not undo the mark.
 
 If a give-again request has no answer, it may have taken effect.
-The command prints its `request_id` and a full command to repeat the same request with `--request-id`.
-Use that command after a lost, cut-off, invalid or `unavailable` answer.
+The command prints its `request_id` before it sends the request, so the id stays on the screen when the command is killed.
+In that case, repeat the same arguments with `--request-id` and that id.
+Where the answer was lost, cut off, invalid, from a later version or `unavailable`, the command also prints the full command that repeats the same request.
+A request that the command calls refused, for another reason than `unavailable`, or not sent has marked nothing.
 While the id remains the mailbox's last id, it returns the same marking answer and begins nothing, even after the stretch finishes.
 Leaving `--request-id` out is a new wish: it gets a new id and can start the stretch anew.
 Only the mailbox's last id is remembered; an older id counts as a new wish.
@@ -128,8 +133,8 @@ For a fleet alarm, use an affected session from the service's logs.
 | No presences are written | The service's own record is older than 90 seconds, or no replica reports its age. | Restore the service's presence writes. A report timeout is evidence of no answer only. |
 | Too many heartbeats are refused | More than 5% of at least 20 heartbeats in 5 minutes fail. | Check sign-in, the hub and the service's refusal reasons. |
 | Too many calls for mail fail | More than 5% of at least 20 calls of one kind in 5 minutes fail. | Check that call's service, rights and hub. A wait for old mail with a retry time does not count. |
-| A session's mail waits | Its oldest owed copy is over 15 minutes old while its host is free. | Follow the report's reasons and compare the oldest time with the host's unfinished ids. |
-| `place_wrong` | The wrong place persists for 1 minute. | Use the read service's separate place repair when available. Do not edit the record or use give-again as repair. |
+| A session's mail waits | Its oldest owed copy is over 15 minutes old while its host is free. | Follow the report's reasons and compare the oldest time with the copies in `at_host`, which the host has not confirmed. |
+| `place_wrong` | The wrong place persists for 1 minute. | Have the read service's `set_place` request sent for the session that the reason names; this command cannot send it yet. Do not edit the record or use give-again as repair. |
 | `newest_not_there` | The row's newest copy is above the store's last number for a minute, or the leader twice shows another session's copy there. | Stop fan-out and follow the store's loss-recovery procedure. |
 | `list_foreign` | A newer unknown list entry stands in the log. | Check the list writer and store identities; follow recovery if writes were lost. |
 | `list_passed_over` | Fan-out passed a list that remains in the log. | Check the slice and the service's repeated list write. Do not replace a list by hand. |
@@ -141,6 +146,7 @@ For a fleet alarm, use an affected session from the service's logs.
 | `build_refused` | The service cannot accept or read the hub build for 1 minute. | Deploy a supported hub build. |
 | `store_settings` | The session-record store has undeclared settings for 1 minute. | Correct the settings through the provisioner. |
 | `move_unknown` | A move record is unknown or missing despite a recorded move. | Use the deployment's recovery procedure; this command cannot choose a path. |
+| `value_too_large` | A session's record, or the names of the sessions it replaced, would no longer fit into one value. The write was not made, and the call was told to try again. | Keep the session id and its report for the read service's repair. A repeated call fails the same way while the value is too large. Do not edit the record. |
 | `handover_old` | A required handover has not been renewed for more than 48 hours. | Check the read service's list renewal, then report on the successor. |
 | A fan-out slice stands still or falls behind | The log advances but that slice does not keep up. | Compare `fanout` in successive reports; clear damage or capacity problems before restarting. |
 | A store reaches 70% or 90% | Retained data approaches its declared capacity. | Follow the store's capacity procedure before `mailboxes_full` stops new copies. |
@@ -170,8 +176,8 @@ Path and move-record recovery require the deployment's separate move procedure; 
 | Code | Meaning |
 | --- | --- |
 | 0 | A report or marking result was read successfully. |
-| 1 | The request was refused or failed, or give-again could not mark the stretch. |
+| 1 | The request was refused or was not sent, or give-again could not mark the stretch. |
 | 2 | Arguments are wrong; no service request was sent. |
-| 3 | The read service did not answer within the request's wait. |
+| 3 | The request was sent, but no answer came: the wait ended, or the connection was lost. A give-again may have taken effect. |
 | 4 | The answer was cut off, incomplete or invalid. |
 | 5 | The answer uses a status this build does not know; use a compatible command build. |

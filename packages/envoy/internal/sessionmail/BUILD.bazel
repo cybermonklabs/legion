@@ -10,7 +10,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/sessionmail",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

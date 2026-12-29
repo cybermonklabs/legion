@@ -6,12 +6,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/envoy-admin",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/sessionmail",
+        "//packages/envoy/internal/shellword",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/natsconn",
-        "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
-        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
@@ -30,6 +29,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/sessionmail",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/natsconn",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

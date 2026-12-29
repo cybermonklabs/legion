@@ -3,76 +3,109 @@ package sessionmail
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const replyPrefix = "_INBOX_envoy._operator.catchup."
+const replyPrefix = natsgrant.OperatorInbox + "." + native.CatchupReplyToken + "."
 const requestWait = 15 * time.Second
-const reportSubject = "envoy.catchup.v1.report.operator"
-const giveSubject = "envoy.catchup.v1.give_again.operator"
 
-type client struct {
+// Client is the operator's only access to session mail.
+type Client struct {
 	request func(context.Context, string, []byte) ([]byte, error)
+	close   func()
 }
 
-// NewClient creates a client over a request transport.
-func NewClient(request func(context.Context, string, []byte) ([]byte, error)) Service {
-	return &client{request: request}
+// NewClient creates a client over a request transport. An error of request that is no *Failure
+// counts as no answer, since the request can have gone out.
+func NewClient(request func(context.Context, string, []byte) ([]byte, error)) *Client {
+	return &Client{request: request, close: func() {}}
 }
 
-// NewNATS confines replies to the operator's catch-up inboxes. A canceled denied
-// context ends a request when the hub refuses its publish or subscription.
-func NewNATS(nc *nats.Conn, denied context.Context) Service {
-	return NewClient(func(ctx context.Context, subject string, raw []byte) ([]byte, error) {
-		ctx, cancel := context.WithCancelCause(ctx)
-		defer cancel(nil)
-		if denied != nil {
-			stop := context.AfterFunc(denied, func() { cancel(context.Cause(denied)) })
-			defer stop()
+// Hub names the hub's servers and the file that holds the operator's identity token.
+type Hub struct {
+	Servers   []string
+	TokenFile string
+}
+
+// Open connects to the hub as the operator and confines replies to the operator's catch-up inboxes.
+// A request goes out only once the hub has accepted its reply subscription: one whose answer cannot
+// come back could still take effect.
+func Open(hub Hub) (*Client, error) {
+	token, err := natscred.ServiceFile(hub.TokenFile, "--token-file").Read()
+	if err != nil {
+		return nil, errors.New("--token-file names an operator token that could not be read")
+	}
+	denied, deny := context.WithCancel(context.Background())
+	nc, err := natsconn.Connect(strings.Join(hub.Servers, ","), nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-admin"), nats.Timeout(requestWait), nats.NoReconnect(), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if errors.Is(err, nats.ErrPermissionViolation) {
+			deny()
 		}
-		sub, err := nc.SubscribeSync(replyPrefix + nats.NewInbox()[len("_INBOX."):])
-		if err != nil {
-			return nil, err
-		}
-		defer sub.Unsubscribe()
-		if err = nc.PublishRequest(subject, sub.Subject, raw); err != nil {
-			return nil, err
-		}
-		reply, err := sub.NextMsgWithContext(ctx)
-		if err != nil {
-			if errors.Is(context.Cause(ctx), ErrDenied) {
-				return nil, ErrDenied
-			}
-			return nil, err
-		}
-		if reply.Header.Get("Status") == "503" {
-			return nil, ErrNoAnswer
-		}
-		return reply.Data, nil
+	}))
+	if err != nil {
+		deny()
+		return nil, fmt.Errorf("connect: %s", natsconn.ConnectionClass(err))
+	}
+	client := NewClient(func(ctx context.Context, subject string, raw []byte) ([]byte, error) {
+		return requestOn(ctx, nc, denied, subject, raw)
 	})
+	client.close = func() { nc.Close(); deny() }
+	return client, nil
 }
 
-func (c *client) Report(ctx context.Context, session string) (Report, error) {
+// Close ends the client's connection to the hub.
+func (c *Client) Close() { c.close() }
+
+func requestOn(ctx context.Context, nc *nats.Conn, denied context.Context, subject string, raw []byte) ([]byte, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(denied, cancel)()
+	failure := func(kind FailureKind) error {
+		if errors.Is(nc.LastError(), nats.ErrPermissionViolation) {
+			kind = Denied
+		}
+		return &Failure{Kind: kind}
+	}
+	sub, err := nc.SubscribeSync(replyPrefix + nats.NewInbox()[len("_INBOX."):])
+	if err != nil {
+		return nil, failure(NotSent)
+	}
+	defer sub.Unsubscribe()
+	if nc.FlushWithContext(ctx) != nil || nc.LastError() != nil || ctx.Err() != nil {
+		return nil, failure(NotSent)
+	}
+	if nc.PublishRequest(subject, sub.Subject, raw) != nil {
+		return nil, failure(NotSent)
+	}
+	reply, err := sub.NextMsgWithContext(ctx)
+	if err != nil || reply.Header.Get("Status") == "503" {
+		return nil, failure(NoAnswer)
+	}
+	return reply.Data, nil
+}
+
+// Report reads what waits for a session and why.
+func (c *Client) Report(ctx context.Context, session string) (Report, error) {
 	var result Report
 	if !native.ValidNativeSessionID(session) {
-		return result, &Failure{Kind: "invalid"}
+		return result, &Failure{Kind: NotSent}
 	}
-	id, err := NewRequestID()
-	if err != nil {
-		return result, err
-	}
-	if err := c.ask(ctx, reportSubject, id, struct {
+	requestID := id.New()
+	if err := c.ask(ctx, native.CatchupOperatorReportSubject, requestID, struct {
 		RequestID string `json:"request_id"`
 		Session   string `json:"session"`
-	}{id, session}, &result); err != nil {
+	}{requestID, session}, &result); err != nil {
 		return Report{}, err
 	}
 	switch result.Status {
@@ -80,67 +113,68 @@ func (c *client) Report(ctx context.Context, session string) (Report, error) {
 		return result, nil
 	case "report":
 	default:
-		return Report{}, &Failure{Kind: "later", Code: result.Status}
+		return Report{}, &Failure{Kind: Later, Code: result.Status}
 	}
 	if string(result.Session) != session || result.At == nil || *result.At == 0 || result.Unread == nil || result.Reasons == nil || !validReport(result) {
-		return Report{}, &Failure{Kind: "invalid"}
+		return Report{}, &Failure{Kind: Invalid}
 	}
 	return result, nil
 }
 
-func (c *client) GiveAgain(ctx context.Context, request GiveRequest) (Given, error) {
+// GiveAgain marks one stretch and then reads the session's report.
+func (c *Client) GiveAgain(ctx context.Context, request GiveRequest) (Outcome, error) {
+	mark, err := c.mark(ctx, request)
+	if err != nil {
+		return Outcome{}, err
+	}
+	outcome := Outcome{Mark: mark}
+	if mark.Status == "marked" {
+		outcome.Report, outcome.ReportErr = c.Report(ctx, request.Session)
+	}
+	return outcome, nil
+}
+
+func (c *Client) mark(ctx context.Context, request GiveRequest) (Given, error) {
 	var result Given
 	if !ValidRequestID(request.RequestID) || !native.ValidNativeSessionID(request.Session) || request.Since == 0 || request.Since > native.JSONSequenceMax || request.Mailbox != "" && !native.ValidNativeSessionID(request.Mailbox) {
-		return result, &Failure{Kind: "invalid"}
+		return result, &Failure{Kind: NotSent}
 	}
-	if err := c.ask(ctx, giveSubject, request.RequestID, request, &result); err != nil {
+	if err := c.ask(ctx, native.CatchupOperatorGiveAgainSubject, request.RequestID, request, &result); err != nil {
 		return Given{}, err
 	}
 	switch result.Status {
 	case "marked":
 		if result.GivenAt == nil || *result.GivenAt == 0 || result.From == nil || *result.From == 0 || result.To == nil || *result.To < *result.From || result.EndsOpen == nil {
-			return Given{}, &Failure{Kind: "invalid"}
+			return Given{}, &Failure{Kind: Invalid}
 		}
 	case "replaced":
 		if result.By == "" {
-			return Given{}, &Failure{Kind: "invalid"}
+			return Given{}, &Failure{Kind: Invalid}
 		}
 	case "nothing", "not_known_here", "old_path", "not_replaced":
 	default:
-		return Given{}, &Failure{Kind: "later", Code: result.Status}
+		return Given{}, &Failure{Kind: Later, Code: result.Status}
 	}
 	return result, nil
-}
-
-// NewRequestID gives each new operator wish its own random id.
-func NewRequestID() (string, error) {
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return "", &Failure{}
-	}
-	return hex.EncodeToString(id[:]), nil
 }
 
 // ValidRequestID accepts the wire's 32 lowercase hexadecimal digits.
 func ValidRequestID(id string) bool { return noticePattern.MatchString(id) }
 
-func (c *client) ask(ctx context.Context, subject, requestID string, request, result any) error {
+func (c *Client) ask(ctx context.Context, subject, requestID string, request, result any) error {
 	raw, err := json.Marshal(request)
 	if err != nil {
-		return &Failure{}
+		return &Failure{Kind: NotSent}
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
 	answer, err := c.request(ctx, subject, raw)
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrDenied):
-			return ErrDenied
-		case errors.Is(err, ErrNoAnswer), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.Is(err, nats.ErrTimeout), errors.Is(err, nats.ErrNoResponders):
-			return ErrNoAnswer
-		default:
-			return &Failure{}
+		var failure *Failure
+		if errors.As(err, &failure) {
+			return failure
 		}
+		return &Failure{Kind: NoAnswer}
 	}
 	var envelope struct {
 		RequestID string          `json:"request_id"`
@@ -153,28 +187,28 @@ func (c *client) ask(ctx context.Context, subject, requestID string, request, re
 	decoder := json.NewDecoder(bytes.NewReader(answer))
 	if err := decoder.Decode(&envelope); err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-			return &Failure{Kind: "cut"}
+			return &Failure{Kind: Cut}
 		}
-		return &Failure{Kind: "invalid"}
+		return &Failure{Kind: Invalid}
 	}
 	if decoder.Decode(new(any)) != io.EOF || envelope.RequestID != requestID {
-		return &Failure{Kind: "invalid"}
+		return &Failure{Kind: Invalid}
 	}
 	hasResult := len(envelope.Result) != 0 && !bytes.Equal(envelope.Result, []byte("null"))
 	if hasResult == (envelope.Refusal != nil) {
-		return &Failure{Kind: "invalid"}
+		return &Failure{Kind: Invalid}
 	}
 	if refusal := envelope.Refusal; refusal != nil {
 		if refusal.Code == "" || refusal.Code == "unavailable" && (refusal.RetryAfterMS == nil || *refusal.RetryAfterMS == 0) {
-			return &Failure{Kind: "invalid"}
+			return &Failure{Kind: Invalid}
 		}
-		return &Failure{Kind: "refusal", Code: refusal.Code, RetryAfterMS: refusal.RetryAfterMS}
+		return &Failure{Kind: Refusal, Code: refusal.Code, RetryAfterMS: refusal.RetryAfterMS}
 	}
 	var status struct {
 		Status Word `json:"status"`
 	}
 	if json.Unmarshal(envelope.Result, &status) != nil || status.Status == "" || json.Unmarshal(envelope.Result, result) != nil {
-		return &Failure{Kind: "invalid"}
+		return &Failure{Kind: Invalid}
 	}
 	return nil
 }
