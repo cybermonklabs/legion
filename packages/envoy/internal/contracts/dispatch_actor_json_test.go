@@ -191,10 +191,20 @@ func TestAnAgentWhoseIDStandsAloneIsNamedOnlyToThoseWhoSeeIt(t *testing.T) {
 		{"another agent for a visible agent", named(through, "other"), `{"kind":"session","id":"public-writer","project":"PUB","act":{"session":"dispatch"}}`},
 		{"a visible agent for itself", named(through, "public-writer"), named(through, "public-writer")},
 		{"what is hidden already", hidden, hidden},
+		{"a real agent named dispatch for a person", named(person, "dispatch"), hidden},
+		{"a visible author with a foreign act beside a hidden author",
+			`{"authors":[{"kind":"session","id":"public-writer","project":"PUB","act":{"session":"other","session_proven":true}},{"kind":"session","id":"private-writer","project":"PRIV"}]}`,
+			`{"authors":[{"kind":"session","id":"public-writer","project":"PUB","act":{"session":"dispatch"}}]}`},
 	} {
 		got, changed, err := RedactDispatchActors([]byte(row.stored), "PUB", func(project string) bool { return project == "PUB" }, func(id string) bool { return id == "reader" })
 		if err != nil || string(got) != row.want || changed != (row.stored != row.want) {
 			t.Errorf("%s: changed=%t, %v\n got %s\nwant %s", row.name, changed, err, got, row.want)
+		}
+		if err == nil {
+			again, changed, err := RedactDispatchActors(got, "PUB", func(project string) bool { return project == "PUB" }, func(id string) bool { return id == "reader" })
+			if err != nil || changed || string(again) != row.want {
+				t.Errorf("%s: second pass changed=%t, %v: %s", row.name, changed, err, again)
+			}
 		}
 	}
 }

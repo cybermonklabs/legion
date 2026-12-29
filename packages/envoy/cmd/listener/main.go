@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/topology"
@@ -751,7 +752,7 @@ func ciCopiesLine(github *webhook.GitHubWebhook) (string, []slog.Attr) {
 func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server {
 	return &http.Server{
 		Handler:           handler,
-		ReadHeaderTimeout: storeRequestWaitOr(10 * time.Second),
+		ReadHeaderTimeout: storeRequestWaitOr(listenerconn.FirstRequestLimit),
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      max(storeRequestWaitOr(10*time.Second), sendRequestBound(10*time.Second)),
 		IdleTimeout:       listenerIdleTimeout,
@@ -1126,6 +1127,8 @@ func main() {
 			}
 			return nil
 		}))
+	copyStaleAnswers := met.NewCounter(ciCopyStaleEpochMetric, "Reads of the ENVOY_CI_COPIES epoch answered with the epoch of a stream that a newer one had replaced before the read was sent (a server that still holds the deleted stream answered as its leader); see the deploy README, Recreating ENVOY_CI_COPIES")
+	copyStaleAnswers.Declare()
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -1284,14 +1287,14 @@ func main() {
 	}
 	cacheReadyCancel()
 	if copiesEnabled {
-		epoch := &ciCopyEpoch{logger: logger}
+		epoch := &ciCopyEpoch{logger: logger, stale: copyStaleAnswers}
 		if err := epoch.bind(starting, client.Conn); err != nil {
 			log.Fatalf("open the CI copy stream identity: %v", err)
 		}
 		client.AddReconnectHook(epoch.bind)
 		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, func(ctx context.Context, subject string) (bool, error) {
 			return registry.CaughtUpInterest(ctx, subject, renames.FormerTopic(subject))
-		}, webhook.WithCICopies(true, epoch.Load, epoch.Refresh))
+		}, webhook.WithCICopies(true, epoch.Load, epoch.Read))
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 

@@ -212,7 +212,7 @@ export const threadFollowerEventPayloadFields = /* @__PURE__ */ lazySchema(
   "threadFollowerEventPayloadFields",
   () => ({
     comment_id: z.string(),
-    session_id: z.string().optional(),
+    session_id: z.string(),
     by: ActorSchema,
   })
 );
@@ -229,7 +229,7 @@ export const ThreadFollowerEventPayloadSchema = /* @__PURE__ */ lazySchema(
   () =>
     z.object({
       comment_id: threadFollowerEventPayloadFields.comment_id.optional(),
-      session_id: threadFollowerEventPayloadFields.session_id,
+      session_id: threadFollowerEventPayloadFields.session_id.optional(),
       by: InboundBySchema.optional(),
     })
 );

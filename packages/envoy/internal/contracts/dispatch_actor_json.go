@@ -239,19 +239,27 @@ func (a DispatchAgents) Hide(hides func(DispatchWorkflowActor) bool) ([]byte, bo
 		return a.encoded, false
 	}
 	slices.SortFunc(places, func(x, y namedAgent) int { return x.start - y.start })
-	shown := make([]byte, 0, len(a.encoded))
-	at := 0
-	for _, place := range places {
-		if place.start < at {
-			continue
-		}
-		shown = append(append(shown, a.encoded[at:place.start]...), a.without(place, hidden)...)
-		at = place.end
+	shown := a.hideWithin(textSpan{0, len(a.encoded)}, places, hidden)
+	if bytes.Equal(shown, a.encoded) {
+		return a.encoded, false
 	}
-	return append(shown, a.encoded[at:]...), true
+	return shown, true
 }
 
-func (a DispatchAgents) without(place namedAgent, hidden []bool) []byte {
+func (a DispatchAgents) hideWithin(span textSpan, places []namedAgent, hidden []bool) []byte {
+	shown := make([]byte, 0, span.end-span.start)
+	at := span.start
+	for _, place := range places {
+		if place.start < at || place.end > span.end {
+			continue
+		}
+		shown = append(append(shown, a.encoded[at:place.start]...), a.without(place, places, hidden)...)
+		at = place.end
+	}
+	return append(shown, a.encoded[at:span.end]...)
+}
+
+func (a DispatchAgents) without(place namedAgent, places []namedAgent, hidden []bool) []byte {
 	text := a.encoded[place.start:place.end]
 	switch place.form {
 	case personThroughAgent:
@@ -266,23 +274,29 @@ func (a DispatchAgents) without(place namedAgent, hidden []bool) []byte {
 	case repeatedSession:
 		return []byte(`""`)
 	case authorList:
-		return a.authorsWithout(text, place.holds, hidden)
+		return a.authorsWithout(place, places, hidden)
 	}
 	return []byte(dispatchHiddenActorJSON)
 }
 
-func (a DispatchAgents) authorsWithout(text []byte, holds []heldAgent, hidden []bool) []byte {
-	var authors []json.RawMessage
-	if json.Unmarshal(text, &authors) != nil {
+func (a DispatchAgents) authorsWithout(place namedAgent, places []namedAgent, hidden []bool) []byte {
+	text := a.encoded[place.start:place.end]
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	if _, err := decoder.Token(); err != nil {
 		return []byte("[]")
 	}
-	for _, held := range holds {
-		switch author := a.found[held.index]; {
-		case !hidden[held.index]:
-		case author.form == wholeActor:
+	var authors []json.RawMessage
+	for decoder.More() {
+		var author json.RawMessage
+		if err := decoder.Decode(&author); err != nil {
+			return []byte("[]")
+		}
+		end := place.start + int(decoder.InputOffset())
+		authors = append(authors, a.hideWithin(textSpan{end - len(author), end}, places, hidden))
+	}
+	for _, held := range place.holds {
+		if author := a.found[held.index]; hidden[held.index] && author.form == wholeActor {
 			authors[held.position] = nil
-		default:
-			authors[held.position] = a.without(author, hidden)
 		}
 	}
 	authors = slices.DeleteFunc(authors, func(author json.RawMessage) bool { return author == nil })
@@ -329,7 +343,7 @@ func RedactDispatchActors(encoded []byte, source string, sees func(project strin
 	}
 	shown, changed := agents.Hide(func(actor DispatchWorkflowActor) bool {
 		return actor.HiddenFrom(source, sees) ||
-			actor.Alone && actor.ID != DispatchHiddenWorkflowActorID && len(actor.Projects()) == 0 && !seesAlone(actor.ID)
+			actor.Alone && len(actor.Projects()) == 0 && !seesAlone(actor.ID)
 	})
 	return shown, changed, nil
 }

@@ -151,8 +151,8 @@ func TestAnEventWithoutItsProjectsIsHiddenWhileAProjectIsPrivate(t *testing.T) {
 		for _, id := range []string{"ses_infra", "ses_service"} {
 			subject, notice := undeliveredFrame(t)
 			stateSubject, state := checkStateFrame(t, nil)
-			told, _ := relays.judgeFrame(t.Context(), id, bus.SessionMessage{Subject: subject, Data: notice}, framePasses(), nil)
-			stands, _ := relays.judgeFrame(t.Context(), id, bus.SessionMessage{Subject: stateSubject, Data: state}, framePasses(), nil)
+			told, _ := relays.judgeFrame(t.Context(), id, "", bus.SessionMessage{Subject: subject, Data: notice}, framePasses(), nil)
+			stands, _ := relays.judgeFrame(t.Context(), id, "", bus.SessionMessage{Subject: stateSubject, Data: state}, framePasses(), nil)
 			if id == step.hidesFrom {
 				if shown := shownCheckState(t, stands, state); told.action != frameDrop || shown != noResult {
 					t.Errorf("%s: %s gets the notice with action %d and the state with %s, want no notice and no result", step.name, id, told.action, shown)
@@ -241,7 +241,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"no entry, no list", blind, "ses_unadmitted", infraEvent, nil, frameGiveBack},
 		{"no copy at all", nil, "ses_infra", privEvent, nil, framePass},
 	} {
-		got, _ := relays(row.copied).judgeFrame(t.Context(), row.session, bus.SessionMessage{Subject: row.subject, Data: row.data}, framePasses(), nil)
+		got, _ := relays(row.copied).judgeFrame(t.Context(), row.session, "", bus.SessionMessage{Subject: row.subject, Data: row.data}, framePasses(), nil)
 		got = atItsSession(got, row.data)
 		if got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
@@ -253,7 +253,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 
 	private := func(copied *privateProjects, session string) func(string, []byte) frameVerdict {
 		return func(subject string, data []byte) frameVerdict {
-			verdict, _ := relays(copied).judgeFrame(t.Context(), session, bus.SessionMessage{Subject: subject, Data: data}, framePasses(), nil)
+			verdict, _ := relays(copied).judgeFrame(t.Context(), session, "", bus.SessionMessage{Subject: subject, Data: data}, framePasses(), nil)
 			return atItsSession(verdict, data)
 		}
 	}
@@ -474,6 +474,7 @@ func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
 		cases = append(cases,
 			verdictCase{frame.name, own, directPost(t, frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's new-form subject", ownScoped, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", with the command that answers it", own, directPost(t, frame.frame, directPostReplyWith), framePasses()},
 			verdictCase{frame.name + ", on another session's subject", contracts.LegacyAgentSubject(other), directPost(t, frame.frame), unread},
 			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), directPost(t, frame.frame), unread},
 			verdictCase{frame.name + ", to another session", own, directPost(t, frame.frame, payloadSet("direct_session_id", other)), unread},

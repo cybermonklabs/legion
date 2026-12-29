@@ -185,3 +185,103 @@ func TestAPlanCutKeepsMemberOrderOfVisibleNeeds(t *testing.T) {
 		t.Fatalf("a reader of every project gets %s, %v, want the original frame", all, err)
 	}
 }
+
+func TestACutKeepsOnlyTheReadersSettledMentionKey(t *testing.T) {
+	t.Parallel()
+	const reader, other = "ses_reader", "ses_other"
+	for _, payload := range []string{`{"title":"unchanged"}`, `{"parent":"PRIV-1"}`} {
+		event := issueEvent("issue.updated", `"project":"ACME","issue_key":"ACME-1",`, payload)
+		item := contracts.Envelope{
+			Source: "dispatch", Topic: lane, Payload: event, DedupeKey: "dispatch-41",
+			MentionDedupeKeys: map[string]string{
+				reader: contracts.AgentSendDedupeKey(reader, "comment:role:reviewer:steer"),
+				other:  contracts.AgentSendDedupeKey(other, "comment:role:tester:steer"),
+			},
+		}
+		item.DedupeKey = contracts.RoleForwardDedupeKey(item, reader)
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown := data
+		for range 2 {
+			shown, err = Read(shown).Cut(Reader{Session: reader, Sees: func(project string) bool { return project == "ACME" }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got contracts.Envelope
+			if err := json.Unmarshal(shown, &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.MentionDedupeKeys) != 1 || got.MentionDedupeKeys[reader] != "agent.ses_reader.comment:role:reviewer:steer" ||
+				got.DedupeKey != "agent.ses_reader.comment:role:reviewer:steer" || bytes.Contains(shown, []byte(other)) {
+				t.Fatalf("the reader received another session's routing metadata: %s", shown)
+			}
+		}
+		if public, err := Read(data).Cut(Reader{Session: reader, Sees: func(string) bool { return true }, SeesUnplaced: func() bool { return true }}); err != nil || !bytes.Equal(public, data) {
+			t.Fatalf("the public frame changed: %v: %s", err, public)
+		}
+	}
+}
+
+func TestACutAsksForMentionKeysOnlyWhereAnotherSessionHasOne(t *testing.T) {
+	t.Parallel()
+	const own, another = `"ses_reader":"agent.ses_reader.k"`, `"ses_other":"agent.ses_other.k"`
+	event := issueEvent("issue.updated", `"project":"ACME","issue_key":"ACME-1",`, `{"title":"unchanged"}`)
+	plain := stored(t, lane, "dispatch", event)
+	with := func(keys string) []byte {
+		return append(bytes.TrimSuffix(bytes.Clone(plain), []byte("}")), `,"mention_dedupe_keys":`+keys+`}`...)
+	}
+	for _, row := range []struct {
+		name        string
+		data, shown []byte
+		asked       int
+		fails       bool
+	}{
+		{"no keys", plain, plain, 0, false},
+		{"null", with(`null`), with(`null`), 0, false},
+		{"an empty list", with(`{}`), with(`{}`), 0, false},
+		{"the reader's own", with(`{` + own + `}`), with(`{` + own + `}`), 0, false},
+		{"another's", with(`{` + another + `}`), plain, 1, false},
+		{"both", with(`{` + own + `,` + another + `}`), with(`{` + own + `}`), 1, false},
+		{"a shape that nobody writes", with(`[]`), nil, 1, true},
+	} {
+		for _, public := range []bool{false, true} {
+			asked := 0
+			shown, err := Read(row.data).Cut(Reader{Session: "ses_reader", Sees: func(string) bool { return true }, SeesUnplaced: func() bool {
+				asked++
+				return public
+			}})
+			want, fails := row.shown, row.fails
+			if public {
+				want, fails = row.data, false
+			}
+			if (err != nil) != fails || !bytes.Equal(shown, want) || asked != row.asked {
+				t.Errorf("%s, to a reader who sees every session %t: %s, %v after %d questions, want %s after %d, an error %t",
+					row.name, public, shown, err, asked, want, row.asked, fails)
+			}
+		}
+	}
+}
+
+func TestACutHidesHistoricalSuppressedAuthors(t *testing.T) {
+	t.Parallel()
+	event := issueEvent("comment.created", `"project":"ACME","issue_key":"ACME-1",`,
+		`{"id":"4e52e310-39c8-410b-b83d-ba9aa9d8755a","body":"@reviewer","mentions":[{"target":"role:reviewer","delivery":"steer","session_id":"ses_other"}],"suppressed_authors":["ses_other","ses_reader"]}`)
+	data := stored(t, lane, "dispatch", event)
+	reader := Reader{Session: "ses_reader", Sees: func(project string) bool { return project == "ACME" }}
+	shown := data
+	for range 2 {
+		var err error
+		shown, err = Read(shown).Cut(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(shown, []byte("ses_other")) || !bytes.Contains(Read(shown).Event["payload"], []byte(`"suppressed_authors":["ses_reader"]`)) {
+			t.Fatalf("the old comment names another resolved recipient: %s", shown)
+		}
+	}
+	if public, err := Read(data).Cut(Reader{Sees: func(string) bool { return true }, SeesUnplaced: func() bool { return true }}); err != nil || !bytes.Equal(public, data) {
+		t.Fatalf("the public historical frame changed: %v: %s", err, public)
+	}
+}

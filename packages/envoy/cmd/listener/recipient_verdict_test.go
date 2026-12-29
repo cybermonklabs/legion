@@ -562,7 +562,7 @@ func TestThePrivateListHoldsUnderEveryStoredAnswer(t *testing.T) {
 			if verdict := rig.relays.privateWithholds(privIntruder, private); verdict.action != frameDrop {
 				t.Errorf("the frame of PRIV gets the action %d (%q), want it withheld", verdict.action, verdict.reason)
 			}
-			verdict, _ := dispatchFrameWithheld(rig.relays.scopeOf(privIntruder, quoting), []string{"INFRA"})
+			verdict := cutForProjects(rig.relays.scopeOf(privIntruder, quoting), []string{"INFRA"})
 			if verdict.action != framePass || bytes.Contains(verdict.data(quoting.Data), []byte("quoted-words")) != row.quoted {
 				t.Errorf("an edge listener's frame has the action %d and reads %s, want it passed with the quote kept: %t", verdict.action, verdict.data(quoting.Data), row.quoted)
 			}
@@ -639,5 +639,184 @@ func recipientPartHiddenRow(t *testing.T) {
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
 	if got := judged.Load(); got != 1 {
 		t.Errorf("Dispatch judged the message with a hidden part %d times, want once", got)
+	}
+}
+
+func TestExpiredMailAsksDispatchByItsRecordedEventBeforeItIsTold(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	var outcome atomic.Int32
+	checked := make(chan contracts.Envelope, 8)
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item == nil {
+			return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+		}
+		checked <- *request.Item
+		switch outcome.Load() {
+		case 1:
+			return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
+		case 2:
+			return bus.DispatchSessionAccessAnswer{}, nil
+		default:
+			return bus.DispatchSessionAccessAnswer{}, errors.New("Dispatch cannot read the event")
+		}
+	})
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the receiving registration")
+	data := routed(t, issueEvent("INFRA", "plan.recorded", map[string]string{"issue": "INFRA-1"}), infraEvent, "")
+	facts := rig.relays.expiryAccessFacts(privIntruder, bus.StoredMessage{Subject: infraEvent, Data: data})
+	var recorded session.ExpiryAccessFacts
+	if err := json.Unmarshal(mustJSON(t, facts), &recorded); err != nil {
+		t.Fatal(err)
+	}
+	permit := func() bool { return rig.relays.permitsExpiry(testwait.Context(t), privIntruder)(recorded) }
+	if permit() {
+		t.Fatal("an unanswered event check permits an expiry notice")
+	}
+	asked := testwait.Receive(t, "Dispatch's expired event question", checked)
+	if asked.Source != "dispatch" || asked.EventID != "dispatch-41" || asked.SourceEventID != "41" || asked.Payload != "" {
+		t.Fatalf("Dispatch was asked about %+v, want the stored event identity without expired content", asked)
+	}
+	outcome.Store(1)
+	if !permit() {
+		t.Fatal("an allowed event remains withheld")
+	}
+	testwait.Receive(t, "the allowed expired event question", checked)
+	outcome.Store(2)
+	expiry := &session.KnownExpiry{Lost: []session.ExpiryCandidate{{StreamID: "stream", Sequence: 1, AccessFacts: recorded}}}
+	rig.relays.judgeExpiredRecipients(testwait.Context(t), privIntruder, expiry)
+	if len(expiry.Lost) != 0 {
+		t.Fatal("Dispatch's clear refusal leaves the expired notice pending")
+	}
+	testwait.Receive(t, "the refused expired event question", checked)
+	outcome.Store(0)
+	expiry.Lost = []session.ExpiryCandidate{{StreamID: "stream", Sequence: 1, AccessFacts: recorded}}
+	rig.relays.judgeExpiredRecipients(testwait.Context(t), privIntruder, expiry)
+	if len(expiry.Lost) != 1 {
+		t.Fatal("an unknown answer ends the expired notice instead of waiting")
+	}
+	testwait.Receive(t, "the unknown expired event question", checked)
+	if !rig.relays.permitsExpiry(testwait.Context(t), privIntruder)(session.ExpiryAccessFacts{}) {
+		t.Fatal("an older loss whose event is gone does not use its existing access facts")
+	}
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerOpen)
+	if !rig.relays.permitsExpiry(testwait.Context(t), privIntruder)(session.ExpiryAccessFacts{}) {
+		t.Fatal("an open privacy answer prevents a legacy expiry notice")
+	}
+}
+
+func TestAThousandOrdinaryIssueEventsShareOneExpiredItemQuestion(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	var questions atomic.Int32
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item != nil {
+			questions.Add(1)
+			if request.Item.Source != "dispatch" || request.Item.Topic != "notifications.dispatch.issue.INFRA.INFRA-1.issue.updated" ||
+				request.Item.EventID != "" || request.Item.SourceEventID != "" || request.Item.Payload != "" || request.Item.Role != "" {
+				t.Errorf("the ordinary issue's question retains event identity: %+v", request.Item)
+			}
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the receiving registration")
+	expiry := &session.KnownExpiry{}
+	for i := range 1000 {
+		data := alteredEvent(t, routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "ordinary text")), infraEvent, ""), func(item *contracts.Envelope) {
+			item.EventID, item.SourceEventID = fmt.Sprintf("dispatch-%d", i+1), fmt.Sprint(i+1)
+		})
+		facts := rig.relays.expiryAccessFacts(privIntruder, bus.StoredMessage{Subject: infraEvent, Data: data})
+		expiry.Owe(session.ExpiryCandidate{StreamID: "stream", Sequence: uint64(i + 1), AccessFacts: facts})
+	}
+	if len(expiry.Owed) != 1 {
+		t.Fatalf("1000 ordinary events of one issue made %d sets, want one", len(expiry.Owed))
+	}
+	expiry.Lost, expiry.Owed = expiry.Owed, nil
+	permits := rig.relays.judgeExpiredRecipients(testwait.Context(t), privIntruder, expiry)
+	if report, _ := expiry.Report(permits, session.ExpiryReportKey(1)); report == nil {
+		t.Fatal("the allowed issue's expired mail was not reported")
+	}
+	if got := questions.Load(); got != 1 {
+		t.Fatalf("one issue's expired mail asked %d questions, want one", got)
+	}
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerOpen)
+	data := routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "ordinary text")), infraEvent, "")
+	public := rig.relays.expiryAccessFacts(privIntruder, bus.StoredMessage{Subject: infraEvent, Data: data})
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(mustJSON(t, public), &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"source", "issue_key", "event_id", "source_event_id", "topic", "role"} {
+		if _, present := fields[name]; present {
+			t.Errorf("all-public expiry facts gained %s: %s", name, mustJSON(t, public))
+		}
+	}
+}
+
+func TestExpiryIdentityCapturedWhileUnknownDoesNotSplitThePublicNotice(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	listenerAccessService(t, rig, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	attachPrivacyAnswer(rig, newPrivacyAnswer(rig.harness.client, logging.New("test")))
+	candidate := func(sequence uint64, kind string) session.ExpiryCandidate {
+		data := routed(t, issueEvent("INFRA", kind, comment("INFRA-1", "ordinary text")), infraEvent, "")
+		return session.ExpiryCandidate{StreamID: "stream", Sequence: sequence, AccessFacts: rig.relays.expiryAccessFacts(privIntruder, bus.StoredMessage{Subject: infraEvent, Data: data})}
+	}
+	grouped, uncertain := candidate(1, "comment.created"), candidate(2, "plan.recorded")
+	if grouped.AccessFacts.IssueKey != "INFRA-1" || uncertain.AccessFacts.EventID != "dispatch-41" {
+		t.Fatalf("unknown privacy did not capture the two authority scopes: %+v, %+v", grouped.AccessFacts, uncertain.AccessFacts)
+	}
+	split := &session.KnownExpiry{Lost: []session.ExpiryCandidate{grouped, uncertain}}
+	if report, _ := split.Report(rig.relays.permitsExpiry(testwait.Context(t), privIntruder), session.ExpiryReportKey(9)); report != nil {
+		t.Fatal("identity-bearing losses were reported without a privacy answer")
+	}
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerOpen)
+	permits := rig.relays.permitsExpiry(testwait.Context(t), privIntruder)
+	report, fresh := split.Report(permits, session.ExpiryReportKey(9))
+	unsplit := &session.KnownExpiry{Lost: []session.ExpiryCandidate{{StreamID: "stream", Sequence: 1}}}
+	original, _ := unsplit.Report(permits, session.ExpiryReportKey(9))
+	if report == nil || original == nil || !fresh || report.Key != original.Key || len(split.Reports) != 1 ||
+		len(report.Losses) != 2 || !report.NamesMessage() || !original.NamesMessage() {
+		t.Fatalf("split authority facts changed the single public notice: report=%+v original=%+v", report, original)
+	}
+	if next, again := split.Report(permits, session.ExpiryReportKey(10)); next == nil || again || next.Key != report.Key {
+		t.Fatalf("the second set acquired another notice number: %+v, fresh=%t", next, again)
+	}
+}
+
+func TestAnOlderExpiryRecordFillsItsIdentityOnlyWhileTheMessageIsStored(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	listenerAccessService(t, rig, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	data := routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "ordinary text")), infraEvent, "")
+	stored, err := rig.harness.client.JS().Publish(infraEvent, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamID, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := session.ExpiryCandidate{
+		StreamID: streamID, Sequence: stored.Sequence,
+		AccessFacts: session.ExpiryAccessFacts{Projects: []string{"INFRA"}, Asks: &session.ExpiryAsks{}},
+	}
+	expiry := &session.KnownExpiry{Owed: []session.ExpiryCandidate{legacy}}
+	if err := rig.relays.fillExpiryRecipients(testwait.Context(t), privIntruder, session.ExpiryRead{StreamID: streamID, First: stored.Sequence}, expiry); err != nil {
+		t.Fatal(err)
+	}
+	if facts := expiry.Owed[0].AccessFacts; facts.Source != "dispatch" || facts.IssueKey != "INFRA-1" {
+		t.Fatalf("the stored message did not fill its authority: %+v", facts)
+	}
+	if err := rig.harness.client.JS().DeleteMsg(bus.Stream, stored.Sequence); err != nil {
+		t.Fatal(err)
+	}
+	expiry = &session.KnownExpiry{Lost: []session.ExpiryCandidate{legacy}}
+	permits := rig.relays.judgeExpiredRecipients(testwait.Context(t), privIntruder, expiry)
+	if report, _ := expiry.Report(permits, session.ExpiryReportKey(7)); report == nil || len(report.Losses) != 1 {
+		t.Fatalf("an older loss whose source is gone waited for an identity it cannot read: %+v", report)
 	}
 }

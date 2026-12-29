@@ -15,7 +15,7 @@ import {
   type SentencePart,
 } from "../activity/SentenceParts";
 import { capabilityLabel } from "../conversation/delivery";
-import { type AgentPart, sessionPart } from "../refs/AgentName";
+import type { AgentPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -293,7 +293,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.deployed":
       return `Deployed by run ${event.payload.run_id}`;
     case "issue.stopped": {
-      const { by = "an issue", cause } = event.payload;
+      const { by, cause } = event.payload;
       const write =
         cause === "backlog"
           ? `${by} moved to backlog, icebox or triage`
@@ -352,13 +352,16 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "subscription.removed":
       return unsubscribeEventLine(event);
     case "ask.follower_added":
-      return [sessionPart(event.payload.session_id), " follows an ask"];
+      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
     case "ask.follower_removed":
-      return [sessionPart(event.payload.session_id), " unfollowed an ask"];
+      return [
+        { sessionId: event.payload.session_id, storedTitle: undefined },
+        " unfollowed an ask",
+      ];
     case "thread.follower_added":
-      return [sessionPart(event.payload.session_id), " follows a thread"];
+      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows a thread"];
     case "thread.follower_removed":
-      return [sessionPart(event.payload.session_id), " left a thread"];
+      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " left a thread"];
     case "block.repaired":
       return `Repaired block ${event.payload.block_id}`;
     case "block.invalid":

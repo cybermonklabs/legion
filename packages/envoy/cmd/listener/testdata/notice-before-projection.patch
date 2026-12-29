@@ -1,0 +1,38 @@
+--- a/relay_socket_notice.go
++++ b/relay_socket_notice.go
+@@ -85,10 +85,7 @@
+ 	if err != nil {
+ 		return noticeHold(withheldNoticeUnread), err
+ 	}
+-	registered, err := relayNoticeProjects(msg.Header)
+-	if err != nil {
+-		return noticeHold(withheldNoticeUnread), err
+-	}
++	registered := []string(nil)
+ 	original, err := socket.noticeOriginal(ctx, subject, stored, seq)
+ 	if err == nil {
+ 		var current string
+@@ -230,7 +227,6 @@
+ 		return claimedNotice{}, fmt.Errorf("the notice's issued_at %.40s is no time in milliseconds", raw)
+ 	}
+ 	header := maps.Clone(msg.Header)
+-	delete(header, bus.RelayHeaderProjects)
+ 	return claimedNotice{
+ 		data: msg.Data, event: bus.SessionMessage{StreamSeq: seq, Subject: subject}, streamID: streamID, limit: limit, issuedAt: issuedAt,
+ 		eventHeader: int64(bus.MessageBytes(&nats.Msg{Header: header})), noticeHeader: int64(bus.MessageBytes(msg) - len(msg.Data)),
+--- a/relay_too_large.go
++++ b/relay_too_large.go
+@@ -46,12 +46,7 @@
+ 	Cut            []string `json:"cut,omitempty"`
+ }
+ 
+-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, judgedBy string, refusal *bus.MessageTooLargeError) error {
++func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, _ string, refusal *bus.MessageTooLargeError) error {
+ 	frameSize := refusal.Size
+-	if judgedBy != "" {
+-		unnamed := bus.MessageBytes(frame)
+-		frame.Header.Set(bus.RelayHeaderProjects, judgedBy)
+-		frameSize += int64(bus.MessageBytes(frame) - unnamed)
+-	}
+ 	room := refusal.MaxPayload - (frameSize - int64(len(frame.Data)))
+ 	message := newTooLargeMessage(msg, streamID, frameSize, refusal.MaxPayload, contracts.NowMillis())

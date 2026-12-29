@@ -126,13 +126,24 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	if !actorHidden && projected == nil && !payloadActorHidden {
+	mentionKeys, mentionKeysHidden, err := reader.keepOwnMentionKey(t.Data)
+	if err != nil {
+		return nil, err
+	}
+	if !actorHidden && projected == nil && !payloadActorHidden && !mentionKeysHidden {
 		return t.Data, nil
 	}
 	event["payload"] = redacted
 	return t.encode(event, func(envelope map[string]json.RawMessage) {
 		if actorHidden {
 			delete(envelope, "source_session")
+		}
+		if mentionKeysHidden {
+			if len(mentionKeys) == 0 {
+				delete(envelope, "mention_dedupe_keys")
+			} else {
+				envelope["mention_dedupe_keys"], _ = json.Marshal(mentionKeys)
+			}
 		}
 		if body := payload["body"]; followerEvent || !bytes.Equal(body, originalBody) {
 			owner := roleframe.JSONText(event["issue_key"])
@@ -146,6 +157,25 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 			envelope["payload_summary"], _ = json.Marshal(contracts.DispatchPayloadSummary(owner, kind, detail))
 		}
 	})
+}
+
+func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden bool, err error) {
+	var keys map[string]string
+	raw, _, err := roleframe.JSONField(roleframe.TrimBOM(data), "mention_dedupe_keys")
+	if err == nil && len(raw) != 0 {
+		err = json.Unmarshal(raw, &keys)
+	}
+	own, named := keys[r.Session]
+	if err == nil && (len(keys) == 0 || named && len(keys) == 1) || r.seesUnplaced() {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if named {
+		kept = map[string]string{r.Session: own}
+	}
+	return kept, true, nil
 }
 
 // WithoutListenerFields returns a message without what its Dispatch event holds for the servers alone
@@ -325,6 +355,17 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		session, addressed := strings.CutPrefix(roleframe.JSONText(payload[member]), "session:")
 		if session != "" && session != r.Session && (addressed || member != "suppressed_route") {
 			delete(payload, member)
+			changed = true
+		}
+	}
+	if raw := payload["suppressed_authors"]; raw != nil {
+		var authors []string
+		if err := json.Unmarshal(raw, &authors); err != nil {
+			return false, err
+		}
+		kept := slices.DeleteFunc(authors, func(session string) bool { return session != r.Session })
+		if len(kept) != len(authors) {
+			payload["suppressed_authors"], _ = json.Marshal(kept)
 			changed = true
 		}
 	}

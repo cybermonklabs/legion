@@ -110,3 +110,35 @@ func TestARelaySocketRechecksTheStoredNoticeRecipientBeforeForwarding(t *testing
 		t.Fatalf("the notice after Dispatch narrowed the message = %.200s, want only the one built from what the receiver may read", got.data(t))
 	}
 }
+
+func TestANoticeAppliesDispatchBeforeTheSocketsFinalCut(t *testing.T) {
+	t.Parallel()
+	const limit, sessionID = 4 << 10, "ses_notice_three_cuts"
+	rig := newClaimedNoticeRig(t, limit, sessionID, "PUB")
+	subject := contracts.LegacyAgentSubject(sessionID)
+	data := crossedEvent(t, subject, strings.Repeat("t", limit), "MID-1", "ALT-1")
+	seq := rig.store(t, subject, data)
+	header := crossedHeader(subject, rig.streamID, seq, "MID PUB")
+	registered := crossedCut(t, sessionID, subject, data, "MID", "PUB")
+	judged := 0
+	rig.socket.sockets.recipient = func(_ context.Context, receiving string, message bus.SessionMessage) frameVerdict {
+		judged++
+		if receiving != sessionID || message.StreamSeq != seq || !bytes.Equal(message.Data, registered) {
+			t.Errorf("Dispatch was asked about %s at %d: %s, want the source event after its registration cut", receiving, message.StreamSeq, message.Data)
+		}
+		if !bytes.Contains(message.Data, []byte(`\"project\"`)) || !bytes.Contains(message.Data, []byte("MID-1")) {
+			t.Errorf("Dispatch received the final socket projection instead of the source event: %s", message.Data)
+		}
+		return framePasses()
+	}
+	notice := rig.notice(t, subject, seq, registered, header)
+	verdict, err := rig.socket.noticeVerdict(&natsgo.Msg{Header: header, Data: notice}, subject)
+	if err != nil || verdict.action != framePass || judged != 1 {
+		t.Fatalf("the notice was not judged once before projection: %+v, %v, checks=%d", verdict, err, judged)
+	}
+	plain := crossedHeader(subject, rig.streamID, seq)
+	want := rig.notice(t, subject, seq, crossedEvent(t, subject, strings.Repeat("t", limit)), plain)
+	if got := verdict.data(notice); !bytes.Equal(got, want) {
+		t.Fatalf("the notice after all three cuts = %s, want %s", got, want)
+	}
+}

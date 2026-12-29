@@ -1,0 +1,275 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/session"
+)
+
+func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
+	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
+	named, text, err := privateFrameProjects(scope)
+	event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
+	facts := session.ExpiryAccessFacts{
+		Projects: slices.Compact(slices.Sorted(slices.Values(named))), EdgeRules: slices.Concat(event, place), Asks: &session.ExpiryAsks{},
+	}
+	m.recordExpiryRecipient(stored.Subject, text, &facts)
+	read, edge := readEventAsks(sessionID, text)
+	facts.EdgeRules = append(facts.EdgeRules, edge...)
+	if err != nil {
+		facts.Unread = frameUnread(err).reason
+		return facts
+	}
+	facts.Referenced, facts.Asks, facts.ReferencesUnread = read.referenced, &read.asks, read.unread
+	return facts
+}
+
+func (m *sessionRelays) recordExpiryRecipient(subject string, text frameprojects.Text, facts *session.ExpiryAccessFacts) {
+	if m.cfg.sessionAccess == nil || m.cfg.privacy.current() == bus.PrivacyAnswerOpen {
+		return
+	}
+	var item contracts.Envelope
+	if json.Unmarshal(text.Data, &item) != nil || item.Source != "dispatch" {
+		return
+	}
+	facts.Source = item.Source
+	if issue := ordinaryExpiryIssue(subject, text, item); issue != "" {
+		facts.IssueKey = issue
+		return
+	}
+	facts.EventID, facts.SourceEventID, facts.Topic, facts.Role = item.EventID, item.SourceEventID, item.Topic, item.Role
+}
+
+func ordinaryExpiryIssue(subject string, text frameprojects.Text, item contracts.Envelope) string {
+	if text.EventErr != nil || text.Event == nil || text.Delivery != nil || item.Role != "" {
+		return ""
+	}
+	issue := roleframe.JSONText(text.Event["issue_key"])
+	if _, ok := contracts.IssueProject(issue); !ok || roleframe.JSONText(text.Event["artifact_id"]) != "" {
+		return ""
+	}
+	storedIssue, _, stored := contracts.IssueEventKey(subject)
+	shownIssue, _, shown := contracts.IssueEventKey(item.Topic)
+	if !stored || !shown || storedIssue != issue || shownIssue != issue {
+		return ""
+	}
+	switch roleframe.JSONText(text.Event["type"]) {
+	case "issue.created", "issue.updated", "issue.closed", "issue.reopened":
+		return issue
+	case "comment.created", "comment.edited", "comment.deleted":
+		payload, err := roleframe.JSONObject(text.Event["payload"])
+		if err == nil && roleframe.JSONText(payload["issue_key"]) == issue &&
+			roleframe.JSONText(payload["direct_session_id"]) == "" && roleframe.JSONText(payload["artifact_id"]) == "" {
+			return issue
+		}
+	}
+	return ""
+}
+
+type eventAsks struct {
+	referenced []string
+	asks       session.ExpiryAsks
+	unread     string
+}
+
+func readEventAsks(sessionID string, text frameprojects.Text) (read eventAsks, edge []session.ExpiryAccessRule) {
+	if text.Event == nil || text.EventErr != nil {
+		return eventAsks{}, nil
+	}
+	own := func(project string) bool { return project != "" && project == text.Owner }
+	read = cutForAsks(text, frameprojects.Reader{Session: sessionID, SeesResult: own})
+	if hidden := read.unread; hidden != "" {
+		read = cutForAsks(text, frameprojects.Reader{
+			Session: sessionID, SeesResult: func(string) bool { return true }, SeesUnknownQuote: func() bool { return true },
+		})
+		if len(read.asks.Results) > 0 {
+			read.asks.ResultsUnread = hidden
+		}
+		if unread := cutForAsks(text, frameprojects.Reader{Session: sessionID}).unread; unread != "" {
+			edge = append(edge, session.ExpiryAccessRule{Reason: unread})
+		} else {
+			for _, project := range read.asks.Results {
+				if project != "" {
+					edge = append(edge, session.ExpiryAccessRule{Project: project, Reason: hidden})
+				}
+			}
+		}
+	}
+	read.asks.Undelivered = slices.DeleteFunc(slices.Clone(undeliveredProjects(text)), own)
+	return read, edge
+}
+
+func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read eventAsks) {
+	seesResult, seesQuote := reader.SeesResult, reader.SeesUnknownQuote
+	reader.Sees = func(project string) bool {
+		if project != "" {
+			read.referenced = append(read.referenced, project)
+		}
+		return project != ""
+	}
+	if seesResult != nil {
+		reader.SeesResult = func(project string) bool {
+			if project == "" || project != text.Owner {
+				read.asks.Results = append(read.asks.Results, project)
+			}
+			return seesResult(project)
+		}
+	}
+	reader.SeesUnplaced = func() bool {
+		read.asks.Unplaced = true
+		return false
+	}
+	reader.SeesUnknownQuote = func() bool {
+		read.asks.Unplaced = true
+		return seesQuote != nil && seesQuote()
+	}
+	if _, err := text.Cut(reader); err != nil {
+		return eventAsks{unread: frameUnread(err).reason}
+	}
+	read.referenced = slices.Compact(slices.Sorted(slices.Values(read.referenced)))
+	read.asks.Results = slices.Compact(slices.Sorted(slices.Values(read.asks.Results)))
+	return read
+}
+
+func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
+	if m.repositories != nil {
+		projects, admitted := m.delivery.admissions.of(sessionID)
+		if !admitted {
+			return frameHolds()
+		}
+		return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
+	}
+	if m.private == nil {
+		return framePasses()
+	}
+	held, service := m.privateScope(sessionID)
+	if service {
+		return framePasses()
+	}
+	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, func(reader *privateReader) frameVerdict {
+		asks := facts.Asks
+		if asks == nil {
+			asks = &session.ExpiryAsks{Results: []string{""}}
+		}
+		if verdict := reader.undeliveredVerdict(asks.Undelivered); verdict.action != framePass {
+			return verdict
+		}
+		if facts.ReferencesUnread != "" {
+			return frameDrops(facts.ReferencesUnread)
+		}
+		for _, project := range facts.Referenced {
+			reader.sees(project)
+		}
+		hidden := false
+		for _, project := range asks.Results {
+			hidden = !reader.seesResult(project) || hidden
+		}
+		if hidden && asks.ResultsUnread != "" {
+			return frameDrops(asks.ResultsUnread)
+		}
+		if asks.Unplaced {
+			reader.seesUnplaced()
+		}
+		return reader.settled(framePasses())
+	})
+}
+
+func (m *sessionRelays) expiryRecipientVerdict(ctx context.Context, sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
+	if m.cfg.sessionAccess == nil || facts.Source != "dispatch" {
+		return framePasses()
+	}
+	switch m.cfg.privacy.current() {
+	case bus.PrivacyAnswerOpen:
+		return framePasses()
+	case bus.PrivacyAnswerRestricted:
+	default:
+		return frameGivesBack()
+	}
+	if facts.IssueKey == "" && (facts.EventID == "" || facts.SourceEventID == "") {
+		return frameGivesBack()
+	}
+	item := contracts.Envelope{
+		Source: facts.Source, EventID: facts.EventID, SourceEventID: facts.SourceEventID,
+		Topic: facts.Topic, Role: facts.Role,
+	}
+	if facts.IssueKey != "" {
+		project, ok := contracts.IssueProject(facts.IssueKey)
+		if !ok {
+			return frameGivesBack()
+		}
+		item.Topic = contracts.DispatchIssueSubject(project, facts.IssueKey, "issue.updated")
+	}
+	recipient, err := m.cfg.judgeRecipient(ctx, sessionID, item)
+	switch {
+	case err != nil:
+		return frameGivesBack()
+	case recipient.outcome == recipientRefused:
+		return frameDrops(withheldRecipientRefused)
+	case recipient.outcome == recipientAllowed:
+		return framePasses()
+	default:
+		return frameGivesBack()
+	}
+}
+
+func (m *sessionRelays) judgeExpiredRecipients(ctx context.Context, sessionID string, expiry *session.KnownExpiry) func(session.ExpiryAccessFacts) bool {
+	type decision struct {
+		facts   session.ExpiryAccessFacts
+		verdict frameVerdict
+	}
+	decisions := make([]decision, 0, len(expiry.Lost))
+	judge := func(facts session.ExpiryAccessFacts) frameVerdict {
+		for _, held := range decisions {
+			if held.facts.Equal(facts) {
+				return held.verdict
+			}
+		}
+		verdict := m.expiryVerdict(sessionID, facts)
+		if verdict.action == framePass {
+			verdict = m.expiryRecipientVerdict(ctx, sessionID, facts)
+		}
+		decisions = append(decisions, decision{facts: facts, verdict: verdict})
+		return verdict
+	}
+	expiry.Lost = slices.DeleteFunc(expiry.Lost, func(lost session.ExpiryCandidate) bool {
+		if verdict := judge(lost.AccessFacts); verdict.action != frameDrop || verdict.reason != withheldRecipientRefused {
+			return false
+		}
+		for i := range expiry.Reports {
+			report := &expiry.Reports[i]
+			report.Losses = slices.DeleteFunc(slices.Clone(report.Losses), func(key session.ExpiryKey) bool { return key == lost.Key() })
+		}
+		return true
+	})
+	expiry.Reports = slices.DeleteFunc(expiry.Reports, func(report session.ExpiryReport) bool {
+		return len(report.Losses) == 0 && len(report.Notices) == 0
+	})
+	return func(facts session.ExpiryAccessFacts) bool { return judge(facts).action == framePass }
+}
+
+func (m *sessionRelays) fillExpiryRecipients(ctx context.Context, sessionID string, read session.ExpiryRead, expiry *session.KnownExpiry) error {
+	if m.cfg.sessionAccess == nil || m.cfg.privacy.current() == bus.PrivacyAnswerOpen {
+		return nil
+	}
+	for i := range expiry.Owed {
+		owed := &expiry.Owed[i]
+		if owed.AccessFacts.Source != "" || owed.StreamID != read.StreamID || owed.Sequence < read.First {
+			continue
+		}
+		stored, err := m.cfg.client.StoredMessageAt(ctx, owed.Sequence)
+		if err != nil {
+			return err
+		}
+		facts := m.expiryAccessFacts(sessionID, stored)
+		owed.AccessFacts.Source, owed.AccessFacts.IssueKey = facts.Source, facts.IssueKey
+		owed.AccessFacts.EventID, owed.AccessFacts.SourceEventID = facts.EventID, facts.SourceEventID
+		owed.AccessFacts.Topic, owed.AccessFacts.Role = facts.Topic, facts.Role
+	}
+	return nil
+}

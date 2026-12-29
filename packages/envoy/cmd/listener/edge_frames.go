@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -10,13 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 const withheldProjectNotHeld = "project_not_held"
@@ -67,6 +65,7 @@ type frameVerdict struct {
 	answered      bool
 	storedSubject string
 	projected     *json.RawMessage
+	judgedBy      string
 	failure       *frameprojects.Failure
 }
 
@@ -106,162 +105,63 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
-	text := scope.text
-	if text.TopicErr != nil {
-		return frameUnread(text.TopicErr)
+	canonical := func(subject string) string { return subject }
+	if repositories != nil {
+		canonical = repositories.renames.CanonicalTopic
 	}
-	if bus.IsTaskSubagentAgentTopic(scope.subject) || bus.IsTaskSubagentAgentTopic(text.Topic) {
-		if text.Topic != scope.subject || !ownTaskSubagentTopic(scope.reader, projects, scope.subject) || !frameIsJSON(text.Data) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if text.SourceErr != nil {
-			return frameUnread(text.SourceErr)
-		}
-		if text.RoleErr != nil {
-			return frameUnread(text.RoleErr)
-		}
-		if text.Source != "agent" || text.RoleMark != "" {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		return framePasses()
-	}
-	dispatch, withheld := dispatchFrameWithheld(scope, projects)
-	if withheld {
-		return dispatch
-	}
-	verdict := edgeSubjectVerdict(repositories, projects, scope)
-	if verdict.action != framePass {
+	event, place := edgeFrameRules(scope, canonical)
+	if verdict := edgeRulesVerdict(repositories, projects, event); verdict.action != framePass {
 		return verdict
 	}
-	origin := scope.originVerdict(repositories, projects)
-	if origin.action != framePass {
-		return origin
+	cut := cutForProjects(scope, projects)
+	if cut.action != framePass {
+		return cut
 	}
-	verdict.answered = verdict.answered || origin.answered
-	verdict.projected = dispatch.projected
+	verdict := edgeRulesVerdict(repositories, projects, place)
+	verdict.projected = cut.projected
 	return verdict
 }
 
-func edgeSubjectVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
-	subject, topic := scope.subject, scope.text.Topic
-	if contracts.UnderPerSessionFormPrefix(subject) {
-		verdict := edgeFormVerdict(repositories, projects, scope)
-		if verdict.action != framePass {
-			return verdict
-		}
-		if judged := ownSubjectFrameVerdict(projects, scope); judged.action != framePass {
-			return judged
-		}
-		return verdict
-	}
-	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
-		if topic != "" && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if contracts.IsGithubCIKindSubject(subject) && topic != subject {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if repositories == nil {
-			return frameAnswerUnknownVerdict()
-		}
-		return repositories.relayVerdict(projects, subject, scope.text.Data)
-	}
-	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		if !scope.agentSubjectIsOwn(projects) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		return ownSubjectFrameVerdict(projects, scope)
-	}
-	return projectFrameVerdict(projects, subject, topic)
-}
-
-func ownSubjectFrameVerdict(projects []string, scope copyScope) frameVerdict {
-	text := scope.text
-	if text.RoleErr != nil {
-		return frameUnread(text.RoleErr)
-	}
-	if text.Frame.Role != "" {
-		if verdict, judged := roleFrameVerdict(text.Frame, projects); judged {
-			return verdict
-		}
-	}
-	if text.Topic == "" || !frameIsJSON(text.Data) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	if scope.topicIsOwn(projects) {
+func cutForProjects(scope copyScope, projects []string) frameVerdict {
+	text := scope.readableText()
+	if text.Event == nil {
 		return framePasses()
 	}
-	if strings.HasPrefix(text.Topic, contracts.GithubTopicPrefix) || strings.HasPrefix(text.Topic, contracts.AgentTopicPrefix) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	return projectFrameVerdict(projects, text.Topic, text.Topic)
+	return cutFrame(text, frameprojects.Reader{
+		Session: scope.reader, LeavesUnknownQuote: scope.dispatchJudges,
+		Sees: func(project string) bool { return project != "" && slices.Contains(projects, project) },
+	})
 }
 
-func projectFrameVerdict(projects []string, subject, topic string) frameVerdict {
-	project, _, ok := contracts.SubjectProject(subject)
-	if !ok || !slices.Contains(projects, project) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	if topic != "" {
-		if topicProject, _, ok := contracts.SubjectProject(topic); !ok || topicProject != project {
-			return frameDrops(withheldProjectNotHeld)
+func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules []session.ExpiryAccessRule) frameVerdict {
+	passed := framePasses()
+	for _, rule := range rules {
+		switch {
+		case rule.ReadRepository:
+			verdict := repositories.ruleVerdict(projects, rule)
+			if verdict.action != framePass {
+				return verdict
+			}
+			passed = verdict
+		case rule.Project == "":
+			return frameDrops(rule.Reason)
+		case !slices.Contains(projects, rule.Project):
+			return frameDrops(cmp.Or(rule.Reason, withheldProjectNotHeld))
 		}
 	}
-	return framePasses()
-}
-
-func roleFrameVerdict(frame roleframe.Frame, projects []string) (frameVerdict, bool) {
-	topic, _ := roleframe.FieldText("topic", frame.Topic)
-	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
-		if markRole := store.RoleClaimKeyOf(mark); markRole != "" && !roleOfProjects(markRole, projects) {
-			return frameDrops(withheldProjectNotHeld), true
-		}
-	}
-	if _, lane := roleframe.RoleOfTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
-		return frameDrops(withheldProjectNotHeld), false
-	}
-	if roleOfProjects(frame.Role, projects) {
-		return framePasses(), true
-	}
-	return frameDrops(withheldProjectNotHeld), true
-}
-
-func roleMarkOnAgentSubject(projects []string, topic string) bool {
-	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
-	if !ok {
-		return false
-	}
-	project, session, scoped := strings.Cut(rest, ".")
-	if !scoped {
-		return natsgrant.SessionToken(project)
-	}
-	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
+	return passed
 }
 
 func frameIsJSON(data []byte) bool {
 	return json.Valid(roleframe.TrimBOM(data))
 }
 
-func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bool) {
-	text := scope.text
-	if text.SourceErr != nil {
-		return frameUnread(text.SourceErr), true
-	}
-	if text.Source != "dispatch" {
-		return frameDrops(withheldProjectNotHeld), false
-	}
-	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
-	switch {
-	case scope.direct && (scope.agentSubjectIsOwn(projects) || scope.ownDispatchForm()):
+func (s copyScope) readableText() frameprojects.Text {
+	text := s.text
+	if s.direct && s.ownSubject() {
 		text.EventErr = nil
-	case text.EventErr != nil:
-		return frameUnread(text.EventErr), true
-	case !held(text.Owner) || (text.Second != "" && !held(text.Second)) ||
-		slices.ContainsFunc(text.Undelivered, func(project string) bool { return !held(project) }):
-		return frameDrops(withheldProjectNotHeld), true
 	}
-	cut := cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: held, LeavesUnknownQuote: scope.dispatchJudges})
-	return cut, cut.action != framePass
+	return text
 }
 
 func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
@@ -306,7 +206,7 @@ func directMessageSession(event map[string]json.RawMessage, delivery json.RawMes
 
 var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name", "direct_session_id", "broadcast_id",
 	"author", "body", "body_truncated", "reply_to", "answers", "ask_id", "thread_root_id", "created_at", "edited_at",
-	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block"}
+	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block", "reply_with"}
 
 func directPostSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {
 	if !jsonKeysAmong(event, directMessageEventKeys...) || roleframe.JSONText(event["type"]) != "comment.created" ||

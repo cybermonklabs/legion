@@ -43,27 +43,6 @@ type SessionEntry struct {
 	TmuxPlace      *TmuxPlace `json:"tmux_place,omitempty"`
 	Delivery       string     `json:"delivery,omitempty"`
 	Epoch          string     `json:"epoch,omitempty"`
-	// ConsumerStart is the stream sequence the session's consumer starts at, as the registration
-	// that wrote this entry read it (bus.SessionConsumers.Ensure). Every stored message at or after
-	// it is the consumer's to deliver. One below it is in no consumer, and the topic fan-out
-	// counts it as a delivery that failed (fanoutDelivery in cmd/listener/delivery.go; Resolve,
-	// ConsumerHoldsStored). A message on the session's own agent subject is not judged by this
-	// field: the listener acknowledges it while the session has a record (cmd/listener's
-	// agentSubjectNeedsDelivery). A restart of the consumer normally moves its start forward, to
-	// the sequence after its ack floor, past messages it has acked, so a start recorded before that
-	// restart still names a sequence the consumer covers from. Only a registration writes this
-	// field (cmd/listener sessionEntryFromSubscribe), though, so a repair or a relay restart that
-	// creates the consumer below it leaves it above the consumer's real start until the session's
-	// next registration rewrites it. A create that clamps a start past the stream's end to the
-	// stream's first sequence does that where an earlier build or a restored stream left a start
-	// past the end here, and so does a restart at an ack floor the server lowered after the stream
-	// lost data, or at the stream's first sequence after its sequences went back
-	// (bus.SessionConsumers.create, bus.SessionConsumers.RestartAtFloor). Until then a message
-	// between the two starts reads as in no consumer to the topic fan-out. The consumer holds
-	// that message all the same and its relay delivers it, and once the next registration has
-	// rewritten the start, ConsumerHoldsStored answers that the consumer holds it. Zero for a
-	// session on the core path, and for one whose entry an earlier release wrote, which the
-	// fan-out reads as today: the consumer holds every stored message of it.
 	ConsumerStart    uint64               `json:"consumer_start,omitempty"`
 	Plugin           string               `json:"plugin,omitempty"`
 	PluginVersion    string               `json:"plugin_version,omitempty"`
@@ -74,6 +53,7 @@ type SessionEntry struct {
 	Receiving        *ReceivingCredential `json:"receiving_credential,omitempty"`
 	RepositoryGap    string               `json:"repository_gap,omitempty"`
 	ToldResumeGap    *ToldResumePoint     `json:"told_resume_gap,omitempty"`
+	ConfirmsGap      bool                `json:"confirms_gap,omitempty"`
 
 	unknown map[string]json.RawMessage
 }

@@ -45,6 +45,8 @@ func fillSessions(value reflect.Value, member string, depth int) {
 			value.SetString("issue")
 		case member == "issue" || member == "issue_key":
 			value.SetString("PUB-1")
+		case member == "reference":
+			value.SetString("dispatch://PUB-1/artifact/plan#b-work")
 		case namesASession(member):
 			value.SetString(foreignSession)
 		}

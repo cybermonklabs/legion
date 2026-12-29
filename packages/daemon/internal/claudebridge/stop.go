@@ -73,6 +73,10 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 		b.pendingStop.requests = append(b.pendingStop.requests, req)
 		b.log.Printf("stop %s joins stop %s", req.id, b.pendingStop.requests[0].id)
 	default:
+		for i := range b.taking {
+			b.taking[i].stopped = true
+		}
+		b.unsettled = slices.DeleteFunc(b.unsettled, b.refuseNotKnown)
 		b.pendingStop = &turnStop{
 			requests: []stopRequest{req}, queued: len(b.queue), deferred: deferred,
 			bound: b.cfg.clock().After(turnStopTimeout), started: time.Now(),
@@ -119,7 +123,7 @@ func (b *bridge) expireStopIfReady() {
 	}
 }
 
-func (b *bridge) answerStop(outcome string, withdrawn []string, err error) {
+func (b *bridge) answerStop(outcome string, withdrawn []delivery, err error) {
 	p := b.pendingStop
 	if p == nil {
 		return
@@ -131,16 +135,20 @@ func (b *bridge) answerStop(outcome string, withdrawn []string, err error) {
 		answer.Error = err.Error()
 		label = answer.Error
 	}
-	if outcome == "stopped" {
-		if withdrawn == nil {
-			withdrawn = []string{}
+	messages, inputs := make([]string, 0, len(withdrawn)), make([]string, 0, len(withdrawn))
+	for _, d := range withdrawn {
+		messages = append(messages, d.message)
+		if first := d.first(); first != "" {
+			inputs = append(inputs, first)
 		}
-		answer.Withdrawn = &withdrawn
+	}
+	if outcome == "stopped" {
+		answer.Withdrawn, answer.WithdrawnInputs = &messages, &inputs
 	}
 	elapsed := time.Since(p.started).Milliseconds()
 	for _, req := range p.requests {
 		answer.ID = req.id
-		b.log.Printf("stop %s of turn %s: %s in %d ms, withdrew %v", req.id, req.turn, label, elapsed, withdrawn)
+		b.log.Printf("stop %s of turn %s: %s in %d ms, withdrew %v", req.id, req.turn, label, elapsed, messages)
 		req.answer <- answer
 	}
 }
@@ -153,32 +161,71 @@ func (res resultLine) interrupted() bool {
 	return false
 }
 
-func (b *bridge) withdrawForStop(aborted bool) []string {
-	captured := b.queue[:b.pendingStop.queued]
-	person := func(d delivery) bool { return d.message != "" }
-	if len(b.taking) == 0 && len(captured) == 0 {
-		return nil
-	}
-	if !aborted && !slices.ContainsFunc(captured, person) {
-		return nil
-	}
-	var ids []string
-	var reason string
+func (b *bridge) settleStop(dropped, aborted, stepped bool) (outcome string, withdrawn []delivery) {
 	withdraw := func(d delivery) bool {
 		if d.message == "" {
 			return false
 		}
-		if reason == "" {
-			reason = "withdrawn by a stop of turn " + b.turn
+		if b.mayRun(d) {
+			return b.refuseNotKnown(d)
 		}
-		d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: "withdrawn"}
-		ids = append(ids, d.message)
+		b.refuseStopped(d, codeWithdrawn, "withdrawn by a stop of turn "+b.turn)
+		withdrawn = append(withdrawn, d)
 		return true
 	}
-	b.taking = slices.DeleteFunc(b.taking, withdraw)
+	var captured []delivery
+	if b.pendingStop != nil {
+		captured = b.queue[:b.pendingStop.queued]
+	}
+	withdrawsSent := aborted || slices.ContainsFunc(captured, func(d delivery) bool { return d.message != "" })
+	b.taking = slices.DeleteFunc(b.taking, func(d delivery) bool {
+		switch {
+		case !d.stopped:
+			return false
+		case !d.correlated:
+			return withdrawsSent && withdraw(d)
+		case dropped:
+			return withdraw(d)
+		}
+		return b.refuseNotKnown(d)
+	})
+	if b.pendingStop == nil || !aborted && len(withdrawn) == 0 && (!stepped || len(b.queue) == 0) {
+		return "nothing", nil
+	}
+	if len(captured) == 0 {
+		return "stopped", withdrawn
+	}
 	n := len(slices.DeleteFunc(captured, withdraw))
 	b.queue = slices.Delete(b.queue, n, len(captured))
-	return ids
+	return "stopped", withdrawn
+}
+
+func (b *bridge) mayRun(d delivery) bool {
+	if d.repeats != "" && !b.firsts[d.repeats].received {
+		return true
+	}
+	first := d.first()
+	for _, given := range b.issued {
+		if given.first == first && !given.dropped {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *bridge) refuseNotKnown(d delivery) bool {
+	if d.message == "" || d.answer == nil {
+		return false
+	}
+	b.refuseStopped(d, codeNotKnown, "a stop of turn "+b.turn+" found this message already with Claude Code, which did not say whether it ran")
+	return true
+}
+
+func (b *bridge) refuseStopped(d delivery, code, reason string) {
+	d.refuse(code, reason)
+	if first := d.first(); d.correlated && first != "" {
+		b.noteFirst(first, firstInput{received: b.firsts[first].received, stop: code})
+	}
 }
 
 func (b *bridge) addWatch(w *turnWatch) {

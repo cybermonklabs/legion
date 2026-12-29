@@ -106,7 +106,7 @@ func readPrivacyAnswerOnce(ctx context.Context, requests ownReplyRequests) (Lead
 	if err != nil {
 		return LeaderEntry{}, err
 	}
-	stored, err := readStoredMessage[fullStoredMessage](privacyAnswerStream, answer.Data)
+	stored, err := readStoredMessage[storedAnswer](privacyAnswerStream, answer.Data)
 	eventline.APIError("readPrivacyAnswerOnce", "STREAM.MSG.GET", err)
 	if err != nil {
 		return LeaderEntry{}, err
