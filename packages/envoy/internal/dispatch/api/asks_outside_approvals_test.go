@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -231,10 +232,14 @@ func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *te
 			if edited.Payload.Quiet {
 				t.Errorf("the ask.edited of the second request is quiet, so nobody is told of its new summary")
 			}
+<<<<<<< aa5df19a5e82e892113e12687acc173ba523a9e2
+			told := destinationsOf(t, outbox.Deps{Store: rig.database}, edited.ID)
+=======
 			told, err := outbox.SelectWriteDestinations(t.Context(), t.Context, outbox.Deps{Store: rig.database}, []int64{edited.ID})
 			if err != nil {
 				t.Fatalf("read whom the ask.edited goes to: %v", err)
 			}
+>>>>>>> b0a558679ac
 			if !slices.ContainsFunc(told[0].Items, func(item model.WriteRecipient) bool {
 				return item.Kind == "session" && item.ID == follower.session
 			}) {
@@ -436,4 +441,22 @@ func TestACarryOverACopiedQuestionIsJudgedForWhoAnsweredItInTheGraph(t *testing.
 			}
 		})
 	}
+}
+
+func destinationsOf(t *testing.T, deps outbox.Deps, event int64) []model.WriteEventDestinations {
+	t.Helper()
+	var told []model.WriteEventDestinations
+	var err error
+	switch read := any(outbox.SelectWriteDestinations).(type) {
+	case func(context.Context, outbox.Deps, []int64) ([]model.WriteEventDestinations, error):
+		told, err = read(t.Context(), deps, []int64{event})
+	case func(context.Context, func() context.Context, outbox.Deps, []int64) ([]model.WriteEventDestinations, error):
+		told, err = read(t.Context(), t.Context, deps, []int64{event})
+	default:
+		t.Fatalf("outbox.SelectWriteDestinations is a %T, which this test does not know how to call", read)
+	}
+	if err != nil {
+		t.Fatalf("read whom the event %d goes to: %v", event, err)
+	}
+	return told
 }
