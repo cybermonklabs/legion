@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -87,6 +88,7 @@ func startOncePrograms(t *testing.T) *oncePrograms {
 	jetStream, err := conn.JetStream(testnats.MaxWait(t))
 	noError(t, "open JetStream", err)
 	noError(t, "make the private projects' bucket", bustest.ProvisionPrivateProjects(jetStream, 1))
+	noError(t, "make the role service's stores", rolestoretest.ProvisionOn(jetStream))
 	p.stream, err = envoybustest.Connect([]string{p.hub}, envoybustest.WithEnvironment(onlySetting(natscred.NkeySeedEnvVar, seed)))
 	noError(t, "connect the stream's administrator as a client of it", err)
 	t.Cleanup(func() { bustest.Close(t, p.stream) })
@@ -150,6 +152,7 @@ func (p *oncePrograms) startAuthService(t *testing.T, keys testnats.CalloutKeys)
 		"BROKER_NATS_XKEY_SEED_FILE=" + filepath.Join(p.dir, "xkey.seed"),
 		"BROKER_NATS_SERVICES=" + strings.Join([]string{
 			"role-service/-/*=" + roleServiceAccount,
+			"role-storage/-/*=" + roleServiceAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"dispatch/" + dispatchMachine + "/*=" + dispatchAccount,
 		}, " "),

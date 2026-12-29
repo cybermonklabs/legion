@@ -313,8 +313,8 @@ nats_url=nats://$nats_address
 # No listener creates a bucket it copies: the run provisions its own server with them before the
 # listener starts, which otherwise waits for them and answers /healthz 503 "waiting" meanwhile.
 FIXTUREBUCKETS_NKEY_SEED_FILE=$nats_static_seed \
-  provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
-note "JetStream on $nats_url, holding the buckets a listener copies"
+  provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" -role-stores
+note "JetStream on $nats_url, holding the buckets a listener copies and the role service's stores"
 pass
 
 begin identity
@@ -345,7 +345,7 @@ start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   BROKER_NATS_LEGION_PROJECTS=DIN \
   BROKER_NATS_LISTENER_MACHINE_IDS="$listener_machine_id $dispatch_machine_id" \
   BROKER_NATS_SEED_FILE="$callout/service.seed" \
-  BROKER_NATS_SERVICES="listener/$listener_machine_id/*=$listener_account dispatch/$dispatch_machine_id/*=$dispatch_identity_principal role-service/-/*=$role_service_account" \
+  BROKER_NATS_SERVICES="listener/$listener_machine_id/*=$listener_account dispatch/$dispatch_machine_id/*=$dispatch_identity_principal role-service/-/*=$role_service_account role-storage/-/*=$role_service_account" \
   BROKER_NATS_URLS="$nats_url" \
   BROKER_NATS_XKEY_SEED_FILE="$callout/xkey.seed" \
   BROKER_PUBLIC_URL=http://127.0.0.1:0 \
