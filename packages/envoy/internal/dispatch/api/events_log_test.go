@@ -397,6 +397,9 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read what the reader may see: %v", err)
 		}
+		if prefix != "" && !strings.Contains(visible, workflowRecordVisibleSQL) {
+			t.Fatal("the server's condition no longer holds workflowRecordVisibleSQL, so the joined read would judge the rule by itself")
+		}
 		visible = strings.Replace(visible, workflowRecordVisibleSQL, `(e.type not in `+workflowRecordTypesSQL+` or `+access.ProjectClause(`(case when e.issue_key is null then
 				(select project_key from issues where key = e.payload->>'issue')
 				else i.project_key end)`, `(select arg from record_visibility)`)+`)`, 1)
