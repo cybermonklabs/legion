@@ -325,8 +325,8 @@ After migrations, before its census or any scrub or multiply step, every copy ch
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
 When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
 It requires the complete version/name/checksum ledger of a supported server, a copy rule for every public table or its partitioned parent, and the triggers and functions that maintain the tables no longer filled by boot work.
-The recognized migration ledgers are `084016198` and `f860341665d982f7cabc517f5904162d4977b4d6`; recognizing a ledger does not bypass the table, column or behavior checks.
-The `loadtest_copy_target_catalog_test` target checks table and column coverage against the latter server's own catalog and expects exactly the refusals that `testdata/fillcompat/f860341/refusals.txt` names.
+The recognized migration ledgers are the `copy-ledger-*.json` files; recognizing a ledger does not bypass the table, column or behavior checks.
+The `loadtest_copy_target_catalog_test` target checks table and column coverage against each server catalog under `testdata/fillcompat` and expects exactly the refusals that the `refusals.txt` beside it names.
 A change that adds a rule for one of them removes its line there; the runtime guard refuses the same unclassified tables and columns before copying.
 This mode records `image_migrated` in *copy.json* and leaves the search rebuild to `copy-fills`; copy ranking and `-mark-ready` recheck the ledger and require that copy's `search-fill` success record, even when a later invocation omits `-image-migrated`.
 Image-migrated copies leave `text_trees` and its fill cursor empty by default, for the server's native fill.
@@ -358,8 +358,12 @@ After the mark, repeats accept the recorded success without recounting rows that
 Start Dispatch only after both commands exit successfully, then let `seed-finish` wait for its remaining queues and boot work.
 
 The fixtures under `testdata/fillcompat` contain the target's migrated schema and rows from its own compiled queue worker.
-On a heavy-run machine, `FILL_COMPAT_OUT=DIR bash packages/envoy/loadtest/testdata/fillcompat/regenerate.sh FULL_SERVER_COMMIT` regenerates them and checks that the compressed database reproduces byte for byte.
+On a heavy-run machine, `FILL_COMPAT_OUT=DIR bash packages/envoy/loadtest/testdata/fillcompat/regenerate.sh FULL_SERVER_COMMIT` generates them twice and refuses, by name, any file (the database, the catalog or a file of expected rows) that differs between the two.
 The manual `loadtest_fill_fixture_generate` target is a fixture generator, not a test; its 1,800-second bound does not change the 60-second check deadlines.
+On a heavy-run machine, `bash packages/envoy/loadtest/testdata/fillcompat/server-step.sh SERVER_COMMIT --out DIR [--previous COMMIT]` writes one server's ledger, fixtures, registration, checksums and decision report to a new `DIR`.
+Exit 0 means that every file was written and nothing is open; exit 3 means that every file was written and `report.txt` names the open decisions; any other exit means that nothing was written.
+Without `--previous`, it compares against the newest other server whose ledger the tree holds, by newest migration version and then by migration count.
+The manual `loadtest_server_step_generate` target reads `SERVER_COMMIT [--previous COMMIT]` from `server-step.request` at the repository root and writes to its test outputs.
 
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
 `cluster.sh probe-visibility --namespace <ns> private` makes both private for a replay with `--probe`, and `public` sets them back.

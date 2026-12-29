@@ -61,13 +61,11 @@ func drainWorker(ctx context.Context, db *store.Store) error {
 }
 GO
   fi
-  (cd "$tree/packages/envoy" && GOWORK=off CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$work/generate-$short" ./cmd/loadtest-fill-fixture)
+  (cd "$tree/packages/envoy" && GOWORK=off CGO_ENABLED=0 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= go build -trimpath -buildvcs=false -o "$work/generate-$short" ./cmd/loadtest-fill-fixture)
   "$work/generate-$short" -commit "$commit" -seed "$here/seed.sql" -edges "$here/edges.sql" -out "$out/$short"
   "$work/generate-$short" -commit "$commit" -seed "$here/seed.sql" -edges "$here/edges.sql" -out "$work/repeat-$short"
-  if [ -f "$out/$short/database.sql.gz" ]; then
-    cmp "$out/$short/database.sql.gz" "$work/repeat-$short/database.sql.gz"
-    echo "$commit compressed fixture reproduced byte for byte"
-  fi
+  bash "$here/compare.sh" "$out/$short" "$work/repeat-$short"
+  echo "$commit every fixture file reproduced byte for byte"
   sha256sum "$out/$short"/*
   git worktree remove --force "$tree"
 done
