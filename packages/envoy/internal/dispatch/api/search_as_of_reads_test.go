@@ -927,6 +927,11 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 			relation := tree.relationOf(t, at, catalog)
 			if relation == "embeddings" && !tree.underRelation(t, at, "embeddings", catalog) {
 				arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
+				if node.FunctionName == searchTextsNearest {
+					for _, check := range tree.children[at] {
+						arm.walk -= tree.nodes[check].SharedHitBlocks + tree.nodes[check].SharedReadBlocks
+					}
+				}
 			}
 			if walkLevel(at) && !tree.above(at, walkLevel) {
 				arm.checked += node.Rows * node.Loops
