@@ -629,9 +629,8 @@ func (r *lateCompletionLive) testerCompletes() {
 	for _, line := range r.answersSince(mark, tester) {
 		r.note("daemon: %s", answeredLine(line))
 	}
-	reviewer := r.stepWorker(claim.RoleReviewer, 45*time.Second)
-	r.note("read back: the engine started the reviewer's step of %s as claim %s; its tester reported the task the engine gave it, which Dispatch recorded as %s",
-		r.key, reviewer, r.testReceipt.ID)
+	r.note("read back: the tester the engine launched reported the task it gave it, which Dispatch holds as receipt %s of launch %d of attempt %s in the tester's own session, with nothing left staged",
+		r.testReceipt.ID, r.testerRetained.launch, r.testerRetained.attempt)
 }
 
 func (r *lateCompletionLive) finishedTesterRepeats() {
