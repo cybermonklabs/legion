@@ -13,9 +13,15 @@ import {
 const ingressHeader = "x-request-log-key";
 const judgeHeader = "x-owner-proxy-judge-session";
 const originHeader = "x-request-log-origin";
-const approvalTransportHeader = "x-request-log-approval-transport";
+const brokerTransportHeader = "x-request-log-approval-transport";
 const approvalPlaceholder = /^DPoP agent-secrets-placeholder-approve-\S+$/i;
+const brokerPlaceholderPrefix = "agent-secrets-placeholder-";
+const githubWriteRoutes = [
+  "/repos/{repository}/pulls/{number}/reviews",
+  "/repos/{repository}/actions/runs/{id}/pending_deployments",
+];
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
 const hopHeaders = [
   "connection",
   "keep-alive",
@@ -28,6 +34,10 @@ const hopHeaders = [
   "upgrade",
 ];
 
+function githubPlaceholder(authorization: string) {
+  return /^Bearer (\S+)$/i.exec(authorization)?.[1]?.startsWith(brokerPlaceholderPrefix);
+}
+
 function forwardedHeaders(input: Headers): Headers {
   const headers = new Headers(input);
   for (const name of headers.get("connection")?.split(",") ?? []) headers.delete(name.trim());
@@ -35,7 +45,7 @@ function forwardedHeaders(input: Headers): Headers {
   headers.delete(ingressHeader);
   headers.delete(judgeHeader);
   headers.delete(originHeader);
-  headers.delete(approvalTransportHeader);
+  headers.delete(brokerTransportHeader);
   return headers;
 }
 
@@ -70,7 +80,7 @@ function errorResponse(status: number, error: string) {
   return Response.json({ error }, { status });
 }
 
-function approvalTransport(value: string | null, origin: string) {
+function brokerTransport(value: string | null, origin: string) {
   if (value === null) return;
   try {
     const route: { origin?: unknown; proxy?: unknown; ca?: unknown } = JSON.parse(
@@ -115,6 +125,10 @@ function serverFor(config: RequestConfig, fd: number) {
       const authorization = request.headers.get("authorization") ?? "";
       const authentication = /^(?:Bearer|DPoP) (\S+)$/i.exec(authorization)?.[1];
       const brokerApproval = service === "dispatch" && approvalPlaceholder.test(authorization);
+      const wireTransport = request.headers.get(brokerTransportHeader);
+      const brokerGitHub =
+        service === "github" && wireTransport !== null && githubPlaceholder(authorization);
+      const transport = brokerApproval ? "broker-approval" : brokerGitHub ? "broker-github" : null;
       const credential =
         (authentication && config.credentials[service]?.get(authentication)) || null;
       const fields = {
@@ -124,7 +138,7 @@ function serverFor(config: RequestConfig, fd: number) {
         judge_session: judgeSessionId(request.headers.get(judgeHeader)),
         service,
         credential,
-        ...(brokerApproval ? { transport: "broker-approval" } : {}),
+        ...(transport ? { transport } : {}),
         method: methods.includes(request.method) ? request.method : "other",
         route: route.path,
         item: route.item,
@@ -149,26 +163,31 @@ function serverFor(config: RequestConfig, fd: number) {
             { status: 502, headers: requestIdHeader }
           );
         }
-        const wireTransport = request.headers.get(approvalTransportHeader);
+        const supportedPath = brokerApproval
+          ? route.path === "/api/v1/artifacts/{id}/versions/{version}/reviews"
+          : brokerGitHub && githubWriteRoutes.includes(route.path);
         const perCall =
-          brokerApproval &&
+          supportedPath &&
           request.method === "POST" &&
-          route.path === "/api/v1/artifacts/{id}/versions/{version}/reviews" &&
           target.protocol === "https:" &&
           !target.port &&
-          approvalTransport(wireTransport, target.origin);
+          brokerTransport(wireTransport, target.origin);
         if ((brokerApproval || wireTransport !== null) && !perCall) {
-          log("failed", { reason: "approval-transport-required", status: null });
+          const githubWrite = service === "github";
+          log("failed", {
+            reason: githubWrite ? "github-transport-required" : "approval-transport-required",
+            status: null,
+          });
           return Response.json(
-            { error: "Recorder requires the Dispatch review's per-call proxy and trust roots" },
+            {
+              error: githubWrite
+                ? "Recorder requires a supported GitHub write with its per-call proxy and trust roots"
+                : "Recorder requires the Dispatch review's per-call proxy and trust roots",
+            },
             { status: 502, headers: requestIdHeader }
           );
         }
-        if (
-          authentication?.startsWith("agent-secrets-placeholder-") &&
-          !perCall &&
-          !upstream.proxy
-        ) {
+        if (authentication?.startsWith(brokerPlaceholderPrefix) && !perCall && !upstream.proxy) {
           log("failed", { reason: "airlock-route-required", status: null });
           return Response.json(
             { error: "Recorder upstream requires an airlock route" },
@@ -301,22 +320,24 @@ export function requestLogFetch(config: RequestLogTransport): typeof fetch {
         throw new Error("URL is outside the recorder's client routes");
       const request = new Request(input, init);
       const headers = new Headers(request.headers);
-      headers.delete(approvalTransportHeader);
+      headers.delete(brokerTransportHeader);
       headers.set(originHeader, url.origin);
-      const brokerApproval =
-        route.service === "dispatch" &&
-        approvalPlaceholder.test(headers.get("authorization") ?? "");
+      const authorization = headers.get("authorization") ?? "";
+      const hasTransportOptions = init?.proxy !== undefined || init?.tls !== undefined;
+      const perCall =
+        (route.service === "dispatch" && approvalPlaceholder.test(authorization)) ||
+        (route.service === "github" && hasTransportOptions && githubPlaceholder(authorization));
       if (
         init?.unix ||
-        (!brokerApproval && (init?.proxy || init?.tls)) ||
+        (!perCall && hasTransportOptions) ||
         init?.tls?.rejectUnauthorized === false ||
         (init?.tls &&
           Object.keys(init.tls).some((key) => key !== "ca" && key !== "rejectUnauthorized"))
       )
         throw new Error("Configure the recorder's upstream transport explicitly");
-      if (brokerApproval) {
+      if (perCall) {
         headers.set(
-          approvalTransportHeader,
+          brokerTransportHeader,
           Buffer.from(
             JSON.stringify({ origin: url.origin, proxy: init?.proxy, ca: init?.tls?.ca })
           ).toString("base64url")
