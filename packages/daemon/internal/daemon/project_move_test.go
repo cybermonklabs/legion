@@ -251,6 +251,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	r := m.rig
 	now := m.claimsNow()
 	readyFacts := make([]string, 0, len(rd.stopped))
+	readyOf := map[string]claim.Token{}
 	for _, token := range rd.stopped {
 		switch was := rd.before[token].session; {
 		case was == "" && now[token].session == "":
@@ -259,7 +260,9 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			t.Errorf("the claim %s runs on session %q after the restart, want the %q it had", token, now[token].session, was)
 		}
 		if token != m.controllerToken() {
-			readyFacts = append(readyFacts, terminalEventID(supervise.Claim{Token: token, Generation: now[token].generation}, supervise.StateReady))
+			fact := terminalEventID(supervise.Claim{Token: token, Generation: now[token].generation}, supervise.StateReady)
+			readyFacts = append(readyFacts, fact)
+			readyOf[fact] = token
 		}
 	}
 	m.checkNoCharge(t, rd.before, "the restart after the "+rd.name+" release")
@@ -270,18 +273,43 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		t.Errorf("the daemon logged %d wakes of a released pod, want none: the boot starts each claim the release stopped", woke)
 	}
 
+	var unsettled string
+	defer func() {
+		if t.Failed() && unsettled != "" {
+			t.Logf("what the moved claims left unsettled: %s", unsettled)
+		}
+	}()
 	moveEventually(t, "the moved claims' ready facts applied and their launches settled", func() bool {
 		applied, err := intake.Applied(t.Context(), r.pool, terminalSource, readyFacts)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(applied) != len(readyFacts) || !m.startsSettled(t) {
+		if len(applied) != len(readyFacts) {
+			missing := []string{}
+			for _, fact := range readyFacts {
+				if !slices.Contains(applied, fact) {
+					missing = append(missing, fmt.Sprintf("%s at generation %d", readyOf[fact], m.claimsNow()[readyOf[fact]].generation))
+				}
+			}
+			unsettled = "the ready facts not applied: " + strings.Join(missing, "; ")
+			return false
+		}
+		if waiting := m.unsettledStarts(t); waiting != "" {
+			unsettled = waiting
 			return false
 		}
 		claims := m.claimsNow()
-		return !slices.ContainsFunc(rd.stopped, func(token claim.Token) bool {
-			return moveStarting(claims[token].state)
-		})
+		starting := []string{}
+		for _, token := range rd.stopped {
+			if moveStarting(claims[token].state) {
+				starting = append(starting, fmt.Sprintf("%s state=%s pod=%s", token, claims[token].state, claims[token].pod))
+			}
+		}
+		unsettled = strings.Join(starting, "; ")
+		if len(starting) != 0 {
+			unsettled = "the claims still starting: " + unsettled
+		}
+		return len(starting) == 0
 	})
 	starts, err := rd.starts.seen()
 	if err != nil {
