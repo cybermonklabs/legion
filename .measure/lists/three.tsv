@@ -1,0 +1,2 @@
+./internal/dispatch/access	TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre	15m
+./internal/dispatch/store/storetest	TestARoleIsProvenByAReaderAlone|TestEachStateOfAReleaseIsWhatItSays	15m
