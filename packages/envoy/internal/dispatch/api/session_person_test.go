@@ -501,6 +501,38 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 		agentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionPersonUnprovedID+"/answers", nil, bob.Token), http.StatusOK)
 }
 
+// The rule holds for each form of the read, before the read tells anything: the list with a mention
+// that no relay has sent yet, a read of what changed, one as of a past time, one with a limit, and
+// one with a cursor that no build takes any more.
+func TestATokenReadsNoAnswersOfAnotherPersonsSessionInAnyForm(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	handler := p.rig.handler
+	bob, alice := p.tokens(t, []string{})
+	answers := "/api/v1/agents/" + brokerTestSession + "/answers"
+	cursor := decodeBody[struct {
+		Cursor string `json:"cursor"`
+	}](t, wantStatus(t, "alice reads her session's answers", agentRequest(t, handler, http.MethodGet, answers, nil, alice.Token), http.StatusOK)).Cursor
+	const words = "The queue needs an index."
+	created := decodeBody[model.Comment](t, wantStatus(t, "alice mentions her session", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+p.key+"/comments",
+		map[string]any{"body": words, "mentions": []map[string]any{{"target": "session:" + brokerTestSession}}}, brokerTestPerson), http.StatusCreated))
+	var pending bool
+	if err := p.rig.database.Pool.QueryRow(t.Context(), `select bool_and(state = 'pending') from delivery_intents where post_id = $1`, created.ID).Scan(&pending); err != nil || !pending {
+		t.Fatalf("the mention's intent is pending = %t (%v), want it unsent", pending, err)
+	}
+	cut := databaseCut(t, p.rig.database)
+	v2 := strings.Replace(answers, "v1", "v2", 1)
+	const limited = "?max_chars=1000&command_outcomes=true"
+	for _, read := range []string{answers, answers + "?after=" + cursor, withAsOf(t, answers, cut), answers + limited, v2, v2 + limited, v2 + "?limit=1"} {
+		requireSessionOfAnotherPersonRefused(t, "bob's token reads "+read, agentRequest(t, handler, http.MethodGet, read, nil, bob.Token))
+		own := wantStatus(t, "alice's token reads "+read, agentRequest(t, handler, http.MethodGet, read, nil, alice.Token), http.StatusOK)
+		if !strings.Contains(own.Body.String(), words) {
+			t.Errorf("alice's token reads %s: %s, want her mention in it", read, own.Body.String())
+		}
+	}
+	requireSessionOfAnotherPersonRefused(t, "bob's token names a cursor that no build takes", agentRequest(t, handler, http.MethodGet, answers+"?after=1.2.3", nil, bob.Token))
+}
+
 // TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession: the events of a direct conversation
 // carry its words (message.created and message.answered their bodies, a reply the first line of the
 // message it answers), and the event log and the events view of the live socket serve the events
