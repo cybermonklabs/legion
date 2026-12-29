@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestANarrowingFilterNamesTheTopicsItDrops(t *testing.T) {
+func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	t.Parallel()
 	const (
 		newer    = "notifications.envoy.exceptions.*.*"
