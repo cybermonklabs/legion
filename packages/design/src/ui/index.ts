@@ -67,7 +67,6 @@ export {
   type TextareaProps,
 } from "./Field";
 export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
-export { holdModal, innermostModal, nextAcrossModal, watchModals } from "./layers";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
@@ -85,7 +84,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { usePopupLayer } from "./layers";
+export { holdModal, innermostModal, nextAcrossModal, usePopupLayer, watchModals } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,

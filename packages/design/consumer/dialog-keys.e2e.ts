@@ -2,7 +2,12 @@ import { expect, type Page, test } from "@playwright/test";
 import { openPage, windowOfThePage } from "./rows";
 
 async function openDialog(page: Page) {
-  await openPage(page, { hash: "dialog-keys", heading: "Dialog keys", scheme: "light", width: 1440 });
+  await openPage(page, {
+    hash: "dialog-keys",
+    heading: "Dialog keys",
+    scheme: "light",
+    width: 1440,
+  });
   await windowOfThePage(page, 1440);
   await page.getByRole("button", { name: "Open dialog" }).click();
   const dialog = page.getByRole("dialog", { name: "Rename" });
