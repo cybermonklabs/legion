@@ -173,16 +173,14 @@ type role struct {
 	turns        int
 	begun        int
 	period       int
-	reread       int
 	causes, asks int
 
 	present
 }
 
 type reading struct {
-	fromStart bool
-	reached   uint64
-	over      bool
+	reached uint64
+	over    bool
 }
 
 type namedGap struct {
@@ -419,7 +417,7 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	f := w.fault(verb, c.l)
 	w.judgeCall(c, rights)
 	r, k, sentAt := w.of[c.l], c.key(), time.Now()
-	c.period, c.reread = r.period, r.reread
+	c.period = r.period
 	for _, open := range []map[string]time.Time{r.unanswered, r.owed} {
 		if _, ok := open[k]; !ok {
 			open[k] = sentAt
