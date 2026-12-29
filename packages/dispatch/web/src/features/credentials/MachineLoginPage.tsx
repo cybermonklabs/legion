@@ -98,7 +98,7 @@ export function MachineLoginPage(): ReactNode {
 
   const lookup = useKeyedWrite<RecordResponse, string>({
     inline: true,
-    kept: false,
+    stored: false,
     label: () => "Lookup of a machine login code",
     onSettled: () => submitGuard.release(),
     onSuccess: (lookedUp) =>
@@ -121,7 +121,7 @@ export function MachineLoginPage(): ReactNode {
         bounds
       ),
     inline: true,
-    kept: false,
+    stored: false,
     label: () => "Approval of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
@@ -155,7 +155,7 @@ export function MachineLoginPage(): ReactNode {
     write: (_variables, bounds) =>
       api.denyCredentialRecord(record?.record_id ?? "", { code: lookedUpCode }, bounds),
     inline: true,
-    kept: false,
+    stored: false,
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided) => {
