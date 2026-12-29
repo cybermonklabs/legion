@@ -142,6 +142,8 @@ pub fn unchanged(path: &Path, key: &[String]) -> Result<Option<String>> {
     if !engine.are_as(&read)? {
         return Ok(None);
     }
-    let all_hold = status(&mut engine, &note.wanted)?.values().all(|now| matches!(now, Now::Holds(_)));
-    Ok(all_hold.then(|| note.said.clone()))
+    // An error is a question that the note has no answer for, which only comes up where something is another thing now. Or it
+    // is a fault that the host will meet as well, and tell.
+    let Ok(now) = status(&mut engine, &note.wanted) else { return Ok(None) };
+    Ok(now.values().all(|now| matches!(now, Now::Holds(_))).then(|| note.said.clone()))
 }
