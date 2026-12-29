@@ -15,12 +15,13 @@ body: |-
   shows as incomplete. Except as the limits below say, an interrupted, stopped or denied subagent,
   and one still running when the host stops, shows as incomplete, a Codex subagent whose turn errors
   shows as failed, and a subagent that SendMessage, followup_task or send_input gives more work runs
-  again. A local command such as /context starts no turn. Three limits remain: a Codex subagent that
+  again. A local command such as /context starts no turn. Four limits remain: a Codex subagent that
   gets a second task can show as completed, failed or incomplete while it works on it, and in a
   later turn it may not show at all; a Codex subagent that fails while the main agent is idle shows
   as running until the main agent's next turn; a Codex subagent that something other than the main
   agent stops, or a multi-agent v1 subagent that finishes a send_input task the main agent does not
-  wait for, shows as running.
+  wait for, shows as running; a Claude Code subagent that ends its turn while a command it started
+  still runs shows as completed, also while it works again after that command ends.
 time: 2026-12-28T22:48:12Z
 custom:
   Issue: LINUX-2501
