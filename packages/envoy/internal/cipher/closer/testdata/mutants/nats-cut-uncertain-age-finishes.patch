@@ -1,0 +1,20 @@
+# nats-cut-uncertain-age-finishes: a connection that may predate the find does not keep its row open.
+# package: ./internal/cipher/closer/
+# must fail: TestAnUncertainDelayedConnectionKeepsItsRowOpenUntilAPromptAnswer
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -268,6 +268,5 @@
+ 		cut := Cut{Server: a.Server.Name, Connection: each.ID, User: each.User, Unlabelled: unlabelled, PendingBytes: each.PendingBytes}
+ 		for _, i := range found {
+-			stays[i] = true
+ 			row := l.rows[i]
+ 			if unlabelled || row.Holds != nil {
+ 				readAt := row.ReadAt
+@@ -279,6 +278,7 @@
+ 					continue
+ 				}
+ 			}
++			stays[i] = true
+ 			cut.Rows = append(cut.Rows, row)
+ 		}
+ 		if len(cut.Rows) == 0 {

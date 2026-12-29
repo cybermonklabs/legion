@@ -5,7 +5,7 @@
 +++ b/packages/envoy/internal/login/people/rights/view.go
 @@ -168,7 +168,8 @@
  	}
- 	loss := Loss{Membership: s.Member == MemberFull && s.Colleague && after.limited(s) && !v.limited(s)}
+ 	loss := Loss{Membership: !s.limited() && after.limited(s) && !v.limited(s)}
  	for _, key := range s.Granted {
 -		if (v.projects == nil || v.sees(s, key)) && !after.sees(s, key) && !slices.Contains(loss.Projects, key) {
 +		recreated := v.projects != nil && v.sees(s, key) && after.sees(s, key) && !v.list.Projects[v.projects[key]].CreatedAt.Equal(after.list.Projects[after.projects[key]].CreatedAt)

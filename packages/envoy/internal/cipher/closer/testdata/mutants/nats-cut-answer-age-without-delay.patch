@@ -1,0 +1,14 @@
+# nats-cut-answer-age-without-delay: a delayed answer compares connection age with the row age from before the delay.
+# package: ./internal/cipher/closer/
+# must fail: TestDelayedAnswerKeepsAReconnectionAfterTheFind
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -274,7 +274,7 @@
+ 				if readAt.IsZero() {
+ 					readAt = l.readAt
+ 				}
+-				if age <= row.Age+arrived.Sub(readAt) {
++				if age <= row.Age+0*arrived.Sub(readAt) {
+ 					continue
+ 				}
+ 			}
