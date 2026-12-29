@@ -851,4 +851,56 @@ describe("keyed gaps", () => {
       });
     }
   }
+
+  for (const old of ["accept", "reject"] as const) {
+    test(`old ${old} after restore with same key does not change state`, async () => {
+      const prior = Promise.withResolvers<void>();
+      const current = Promise.withResolvers<void>();
+      const seen: ConsumerGapNotice[] = [];
+      const delivery = createConsumerDelivery({
+        sessionID: SESSION,
+        host: {
+          deliver: () => undefined,
+          gap: (n) => {
+            seen.push(n);
+            return seen.length === 1 ? prior.promise : current.promise;
+          },
+          log: () => undefined,
+        },
+        publish: () => undefined,
+        ledger: { delivered: () => false, liveFailed: async () => false },
+        persist: () => true,
+        now: () => AT,
+      });
+      const start = { resume: { stream_id: STREAM, seq: 100 }, follows: {} };
+      delivery.restore(start);
+      delivery.registration();
+      delivery.answered(answer(true, FIRST));
+      await turn();
+
+      delivery.restore(start);
+      delivery.registration();
+      delivery.answered(answer(true, FIRST));
+      await turn();
+      expect(seen.map((n) => n.key)).toEqual([FIRST, FIRST]);
+      const before = JSON.parse(JSON.stringify(delivery.snapshot()));
+
+      if (old === "accept") prior.resolve();
+      else prior.reject(new Error("replaced"));
+      await turn();
+      expect(JSON.parse(JSON.stringify(delivery.snapshot()))).toEqual(before);
+
+      delivery.registration();
+      delivery.answered(answer(true, FIRST));
+      await turn();
+      expect(seen).toHaveLength(2);
+
+      current.reject(new Error("interrupted"));
+      await turn();
+      delivery.registration();
+      delivery.answered(answer(true, FIRST));
+      await turn();
+      expect(seen).toHaveLength(3);
+    });
+  }
 });

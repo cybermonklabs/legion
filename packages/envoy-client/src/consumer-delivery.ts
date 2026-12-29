@@ -261,7 +261,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let gapDisplayQueued = false;
   const keyedGaps = new Set<string>();
   const displayedKeys = new Set<string>();
-  const pendingKeys = new Set<string>();
+  const pendingKeys = new Map<string, number>();
+  let pendingToken = 0;
   const confirmedGaps: EnvoyGapKey[] = [];
   let registeredGap: EnvoyGapKey | undefined;
   let closed = false;
@@ -822,12 +823,16 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           if (keyId !== undefined) keyedGaps.add(keyId);
           const canSetFloor = sameStream && floor >= 0;
           const epoch = ++gapGeneration;
+          const token = keyId !== undefined ? ++pendingToken : 0;
           if (canSetFloor) pendingFloor = floor;
           gapRestored = false;
           const acceptance = tellGap(
             "retention_gap",
             () => {
-              if (keyId !== undefined ? !pendingKeys.delete(keyId) : gapGeneration !== epoch) return;
+              if (keyId !== undefined) {
+                if (pendingKeys.get(keyId) !== token) return;
+                pendingKeys.delete(keyId);
+              } else if (gapGeneration !== epoch) return;
               if (canSetFloor && pendingFloor === floor) {
                 gapFloor = floor;
                 pendingFloor = undefined;
@@ -835,11 +840,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
               persist();
             },
             () => {
-              if (keyId !== undefined ? !pendingKeys.delete(keyId) : gapGeneration !== epoch) return;
               if (keyId !== undefined) {
+                if (pendingKeys.get(keyId) !== token) return;
+                pendingKeys.delete(keyId);
                 keyedGaps.delete(keyId);
                 displayedKeys.delete(keyId);
-              }
+              } else if (gapGeneration !== epoch) return;
               pendingFloor = undefined;
               gapPending = true;
               gapRestored = true;
@@ -858,7 +864,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             gapPending = false;
             gapDisplayQueued = false;
           } else if (acceptance === "pending") {
-            if (keyId !== undefined) pendingKeys.add(keyId);
+            if (keyId !== undefined) pendingKeys.set(keyId, token);
             gapPending = true;
             gapDisplayQueued = true;
             persist();
