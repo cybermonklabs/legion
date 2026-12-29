@@ -286,13 +286,6 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if !isBranch {
 		return nil
 	}
-	if applied, err := effectClaimed(ctx, in.pool, effectPushHandOff); err != nil {
-		return fmt.Errorf("%w: read whether its delivery was applied before: %w", errPushNotHandedOver, err)
-	} else if applied {
-		in.tuning.log.Info("dispatch delivery: a push's delivery was applied before",
-			"delivery_guid", deliveryIDOf(ctx), "repo", payload["repo"], "branch", branch)
-		return nil
-	}
 	left, leftErr := in.attributor.LeaveClosedHeadsUnread(ctx, in.pool, payload["repo"], branch, payload["after"], payload["head_subject"])
 	switch {
 	case leftErr != nil:
