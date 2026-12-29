@@ -3577,7 +3577,14 @@ describe("gaps", () => {
     const persisted: ConsumerDeliverySnapshot[] = [];
     const gaps: ConsumerGapNotice[] = [];
     const logs: string[] = [];
-    let shouldThrow = true;
+
+    const restoreSnap: ConsumerDeliverySnapshot = {
+      resume: { stream_id: STREAM, seq: 150 },
+      gap_pending: true,
+      follows: {},
+    };
+    // Seed durable store with the value being restored.
+    persisted.push(restoreSnap);
 
     const delivery = createConsumerDelivery({
       sessionID: SESSION,
@@ -3585,7 +3592,7 @@ describe("gaps", () => {
         deliver: () => undefined,
         gap: (notice) => {
           gaps.push(notice);
-          if (shouldThrow) throw new Error("display failed");
+          throw new Error("display failed");
         },
         log: (msg) => {
           logs.push(msg);
@@ -3599,12 +3606,7 @@ describe("gaps", () => {
       },
       now: () => T0,
     });
-
-    delivery.restore({
-      resume: { stream_id: STREAM, seq: 150 },
-      gap_pending: true,
-      follows: {},
-    });
+    delivery.restore(restoreSnap);
 
     // First attempt: sync rejection.
     delivery.registration();
@@ -3618,12 +3620,35 @@ describe("gaps", () => {
 
     expect(gaps).toHaveLength(1);
     expect(logs).toHaveLength(1);
-    expect(persisted.at(-1)!.gap_pending).toBe(true);
 
-    // Second attempt: now succeeds.
-    shouldThrow = false;
-    delivery.registration();
-    delivery.answered({
+    // Read the last durable value — unchanged baseline because sync
+    // rejection does not alter gap_pending or gap_floor.
+    const durable = persisted.at(-1)!;
+    expect(durable.gap_pending).toBe(true);
+
+    // Reopen from the durable value and verify the retry fires.
+    const freshGaps: ConsumerGapNotice[] = [];
+    const fresh = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          freshGaps.push(notice);
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
+      now: () => T0,
+    });
+    fresh.restore(durable);
+
+    fresh.registration();
+    fresh.answered({
       mode: "consumer",
       subject: deliverSubject(SESSION),
       stream_id: STREAM,
@@ -3631,7 +3656,7 @@ describe("gaps", () => {
       consumer_start: 151,
     });
 
-    expect(gaps).toHaveLength(2);
+    expect(freshGaps).toHaveLength(1);
     expect(persisted.at(-1)!.gap_pending).toBeUndefined();
   });
 
@@ -3640,7 +3665,14 @@ describe("gaps", () => {
     const gaps: ConsumerGapNotice[] = [];
     const logs: string[] = [];
     const resolvers: Array<Deferred<void>> = [];
-    let asyncGap = true;
+
+    const restoreSnap: ConsumerDeliverySnapshot = {
+      resume: { stream_id: STREAM, seq: 150 },
+      gap_pending: true,
+      follows: {},
+    };
+    // Seed durable store with the value being restored.
+    persisted.push(restoreSnap);
 
     const delivery = createConsumerDelivery({
       sessionID: SESSION,
@@ -3648,11 +3680,9 @@ describe("gaps", () => {
         deliver: () => undefined,
         gap: (notice) => {
           gaps.push(notice);
-          if (asyncGap) {
-            const r = deferred();
-            resolvers.push(r);
-            return r.promise;
-          }
+          const r = deferred();
+          resolvers.push(r);
+          return r.promise;
         },
         log: (msg) => {
           logs.push(msg);
@@ -3666,12 +3696,7 @@ describe("gaps", () => {
       },
       now: () => T0,
     });
-
-    delivery.restore({
-      resume: { stream_id: STREAM, seq: 150 },
-      gap_pending: true,
-      follows: {},
-    });
+    delivery.restore(restoreSnap);
 
     // First attempt: pending, then rejected.
     delivery.registration();
@@ -3688,13 +3713,34 @@ describe("gaps", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(logs.some((m) => m.includes("async gap display failed"))).toBe(true);
-    expect(persisted.at(-1)!.gap_pending).toBe(true);
 
-    // After async rejection, gapRestored is restored to true for retry.
-    // Second attempt: succeeds synchronously.
-    asyncGap = false;
-    delivery.registration();
-    delivery.answered({
+    // Read the last durable value — unchanged baseline.
+    const durable = persisted.at(-1)!;
+    expect(durable.gap_pending).toBe(true);
+
+    // Reopen from the durable value and verify the retry fires.
+    const freshGaps: ConsumerGapNotice[] = [];
+    const fresh = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          freshGaps.push(notice);
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
+      now: () => T0,
+    });
+    fresh.restore(durable);
+
+    fresh.registration();
+    fresh.answered({
       mode: "consumer",
       subject: deliverSubject(SESSION),
       stream_id: STREAM,
@@ -3702,7 +3748,7 @@ describe("gaps", () => {
       consumer_start: 151,
     });
 
-    expect(gaps).toHaveLength(2);
+    expect(freshGaps).toHaveLength(1);
     expect(persisted.at(-1)!.gap_pending).toBeUndefined();
   });
 
@@ -4217,7 +4263,7 @@ describe("gaps", () => {
     expect(delivery.snapshot().gap_pending).toBe(true);
   });
 
-  test("gap cleared by answer without gap resets gap_pending", async () => {
+  test("gap:false while async write is pending preserves gap_pending for restart", async () => {
     const resolvers: Array<Deferred<void>> = [];
 
     const delivery = createConsumerDelivery({
@@ -4256,7 +4302,9 @@ describe("gaps", () => {
       stream_id: STREAM,
       gap: false,
     });
-    expect(delivery.snapshot().gap_pending).toBeUndefined();
+    // Pending write still in flight — gap_pending preserved so a crash
+    // before the callback fires does not lose the warning.
+    expect(delivery.snapshot().gap_pending).toBe(true);
     expect(delivery.snapshot().gap_floor).toBeUndefined();
   });
 

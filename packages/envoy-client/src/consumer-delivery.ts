@@ -781,7 +781,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       if (answer.stream_id !== "" && answer.stream_id !== streamID) {
         tellReplacedResume(answer.stream_id);
         switchStream(answer.stream_id);
-        replacedTold = false;
       }
       const floor = (answer.consumer_start ?? 0) - 1;
       if (answer.stream_id === streamID) {
@@ -811,7 +810,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             "retention_gap",
             () => {
               if (gapGeneration === epoch) {
-                if (canSetFloor) {
+                if (canSetFloor && pendingFloor === floor) {
                   gapFloor = floor;
                   pendingFloor = undefined;
                 }
@@ -821,6 +820,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             () => {
               if (gapGeneration === epoch) {
                 pendingFloor = undefined;
+                gapPending = true;
                 gapRestored = true;
                 persist();
               }
@@ -843,7 +843,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             gapPending = true;
             gapRestored = true;
           }
-        } else if (!replacedTold && repeated && gapPending) {
+        } else if (!replacedTold && repeated && gapRestored) {
           const epoch = ++gapGeneration;
           const retell = tellGap(
             "retention_gap",
@@ -872,14 +872,18 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         }
         gapTold = true;
       } else {
+        const hadPending = pendingFloor !== undefined;
         pendingFloor = undefined;
-        ++gapGeneration;
         if (gapRestored && gapPending) {
+          const epoch = gapGeneration;
           const retell = tellGap(
             "retention_gap",
             undefined,
             () => {
-              gapRestored = true;
+              if (gapGeneration === epoch) {
+                gapRestored = true;
+                persist();
+              }
             },
             undefined,
             gapFloor,
@@ -891,7 +895,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           } else if (retell === "pending") {
             gapRestored = false;
           }
-        } else if (!(gapPending && gapFloor !== undefined)) {
+        } else if (!hadPending && !(gapPending && gapFloor !== undefined)) {
           gapPending = false;
           gapFloor = undefined;
         }
