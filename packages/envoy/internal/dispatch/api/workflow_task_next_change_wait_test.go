@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -24,15 +25,18 @@ import (
 // The fault it catches is a ready-slot condition that reads only the slot's own inputs and ignores the
 // current change's unfinished and waiting tasks.
 func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
-	for _, waits := range []bool{true, false} {
-		name := "a current task is unfinished and another waits"
-		if !waits {
-			name = "control: every current task finished"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name               string
+		waiting, openRetro bool
+	}{
+		{name: "a current task is unfinished and another waits", waiting: true},
+		{name: "only the generated retro is unfinished", openRetro: true},
+		{name: "control: every current task finished"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			const repo = mergewindowtest.Repo
 			current := []map[string]any{joinedTask(), reviewOfJoin("review")}
-			if waits {
+			if test.waiting {
 				current = append(current,
 					map[string]any{"id": "c", "role": "reviewer"},
 					map[string]any{"id": "w", "role": "reviewer", "needs": []string{"c"}})
@@ -54,29 +58,112 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 			if got := taskAttemptIn(t, f.workflow(t), joined); !got.Delivered {
 				t.Fatalf("UNKNOWN: setup did not deliver the join: %+v", got)
 			}
+			var retro, retroBinding string
+			var retroWorker tourCaller
+			if test.openRetro {
+				generated := generatedRoleSlots(f.workflow(t), "join", "review")
+				index := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" })
+				if index < 0 || !generated[index].Ready {
+					t.Fatalf("the delivered work must have a ready retro: %+v", generated)
+				}
+				retro = takeGeneratedRolesTask(t, f, generated[index])
+				retroWorker = f.worker(t, "session-next-change-retro")
+				retroBinding = f.confirm(t, retro, f.team, retroWorker)
+			}
 			late := f.reportReview(t, review, binding, reviewer, "fail")
 			closeReportedTask(t, f, "review", review)
 			recorded := f.workflow(t)
 			if !slices.ContainsFunc(recorded.Defects, func(d report.TaskDefect) bool { return d.Attempt == joined && d.Receipt == late.ID }) {
 				t.Fatalf("UNKNOWN: the failed review of delivered work recorded no defect: %+v", recorded.Defects)
 			}
-			if waits {
+			if test.waiting {
 				if c, w := taskSlotIn(t, recorded, "c"), taskSlotIn(t, recorded, "w"); c.Attempt != "" || w.Ready || w.Attempt != "" {
 					t.Fatalf("UNKNOWN: setup wants c unfinished and w waiting, got c %+v, w %+v", c, w)
+				}
+			}
+			if test.openRetro {
+				held := taskAttemptIn(t, recorded, retro)
+				if !held.Current || held.Report != nil || len(held.Launches) != 1 || held.Launches[0].Retired ||
+					held.Launches[0].Session != retroWorker.Token {
+					t.Fatalf("the defect must leave the original retro running: %+v", held)
+				}
+				if reviewSlot := taskSlotIn(t, recorded, "review"); reviewSlot.ClosedAt == nil {
+					t.Fatalf("the reported review must be closed before measuring the retro: %+v", reviewSlot)
 				}
 			}
 			f.setPlan(t, append(slices.Clone(current), map[string]any{"id": "x", "role": "reviewer", "fixes_defect": late.ID})...)
 			x := taskSlotIn(t, f.workflow(t), "x")
 			t.Logf("after the next change: x ready %t, launch-ready %t, attempt %q", x.Ready, x.LaunchReady, x.Attempt)
-			if waits && (x.Ready || x.LaunchReady || x.Attempt != "") {
-				t.Errorf("the next change's x is ready %t, launch-ready %t, attempt %q while c is unfinished and w waits; want it held until the current tasks finish (R22)",
-					x.Ready, x.LaunchReady, x.Attempt)
+			if test.waiting || test.openRetro {
+				if x.Ready || x.LaunchReady || x.Attempt != "" {
+					t.Errorf("the next change became ready before the current task finished: %+v", x)
+				}
+			} else if !x.Ready {
+				t.Errorf("control: with every current task finished the next change is not ready: %+v", x)
 			}
-			if !waits && !x.Ready {
-				t.Errorf("control: with every current task finished the next change's x is not ready: %+v", x)
+			if test.openRetro {
+				f.reportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the delivered work"})
+				ready := taskSlotIn(t, f.workflow(t), "x")
+				if !ready.Ready || ready.Attempt != "" {
+					t.Errorf("the original retro's report must make the next change ready: %+v", ready)
+				}
 			}
 		})
 	}
+}
+
+func TestARemedyRetroDoesNotHoldAnotherTaskOfTheSameRemedy(t *testing.T) {
+	t.Parallel()
+	f, defect := newRemedyCustodyFixture(t)
+	selectRemedyCustodyPlan(t, f, defect, 2, map[string]any{
+		"id": "fix", "role": "implementer", "merges": true, "fixes_defect": defect.Receipt,
+	})
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	const fixPull = settlementPull + 1
+	head, merge := lifecycleNextHead, strings.Repeat("d", 40)
+	f.serveTaskPullIdentity(settlementRepo, fixPull)
+	recordPull := func(state string) {
+		t.Helper()
+		if state == "open" {
+			writeHead(t, f.database, settlementRepo, fixPull, head, "open", f.issue.Key)
+		} else {
+			writeKnownMergeOnBase(t, f.database, settlementRepo, fixPull, head, f.issue.Key, "main", merge)
+		}
+		verifyFixturePullRepository(t, f.database, settlementRepo, fixPull)
+		seedExec(t, f.database, "complete attribution of the corrective pull", `
+			update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, settlementRepo, fixPull)
+	}
+	recordPull("open")
+	fix := f.take(t, "fix", f.team)
+	worker := f.worker(t, "session-first-fix")
+	f.reportFor(t, fix, f.confirm(t, fix, f.team, worker), worker, report.Facts{
+		Summary: "Delivered part of the repair", Body: "{}", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: fixPull},
+	})
+	recordPull("merged")
+	delivered := f.workflow(t)
+	if !taskAttemptIn(t, delivered, fix).Delivered || !taskSlotIn(t, delivered, "x").Ready {
+		t.Fatal("the first fix must deliver while the other corrective task is ready")
+	}
+	fixKey := taskAttemptIn(t, delivered, fix).TaskKey
+	slots := generatedRoleSlots(delivered, "join", "review", "fix", "x")
+	index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool {
+		return slot.Role == "retro" && slot.Serves != nil && *slot.Serves == fixKey
+	})
+	if index < 0 || !slots[index].Ready {
+		t.Fatalf("the delivered fix must have a ready retro: %+v", slots)
+	}
+	retro := takeGeneratedRolesTask(t, f, slots[index])
+	f.confirm(t, retro, f.team, f.worker(t, "session-corrective-retro"))
+	during := f.workflow(t)
+	if held := taskAttemptIn(t, during, retro); !held.Current || held.Report != nil || len(held.Launches) != 1 {
+		t.Fatalf("before taking the second fix the original retro must still be running: %+v", held)
+	}
+	if next := taskSlotIn(t, during, "x"); !next.Ready || next.Attempt != "" {
+		t.Fatalf("the first fix's retro delayed the other task for the same defect: %+v", next)
+	}
+	next := f.take(t, "x", f.team)
+	f.confirmRevision(t, next, f.worker(t, "session-second-fix"), taskWorkflowHead)
 }
 
 func TestDefectRemedyCannotBeTakenDuringOutsideTaskRelease(t *testing.T) {
