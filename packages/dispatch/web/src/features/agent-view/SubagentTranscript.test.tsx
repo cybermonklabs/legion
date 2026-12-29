@@ -348,6 +348,15 @@ describe("a subagent's transcript", () => {
     expect(await within(child).findByText("No transcript is recorded.")).toBeVisible();
   });
 
+  test("a running subagent with no recorded turns that leaves the list no longer says that its turns will show", async () => {
+    const view = openLiveView(() => page([]));
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    await within(child).findByText(/No transcript is recorded yet/u);
+    view.frame(subagents(2));
+    expect(await within(child).findByText("No transcript is recorded.")).toBeVisible();
+  });
+
   test("in a list whose other subagents carry a transcript, a subagent with none says that no transcript is recorded", async () => {
     const view = openLiveView(() => page([]));
     view.frame(subagents(1, scout(), writer({ transcriptCursor: undefined })));
@@ -428,7 +437,7 @@ describe("a subagent's transcript", () => {
         ...ENTRIES,
         {
           pathname: `/agents/${SESSION}/live`,
-          state: { agentSubagent: { id: "Scout", session: SESSION } },
+          state: { agentSubagent: [{ id: "Scout", session: SESSION }] },
         },
       ]
     );

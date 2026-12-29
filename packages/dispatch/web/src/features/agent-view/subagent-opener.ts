@@ -10,6 +10,8 @@ import {
 } from "react";
 import { NavigationType, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
+import { PANE_ATTRIBUTE } from "./workspace-focus";
+
 export type OpenSubagent = (subagent: AgentStreamSubagent, from: HTMLElement) => void;
 
 export const SubagentOpener = createContext<OpenSubagent | null>(null);
@@ -30,9 +32,27 @@ function stateFields(state: unknown): Readonly<Record<string, unknown>> {
   return typeof state === "object" && state !== null ? (state as Record<string, unknown>) : {};
 }
 
+interface ChildMark {
+  readonly id: string;
+  readonly session: string;
+}
+
+function marks(state: unknown): readonly ChildMark[] {
+  const listed = stateFields(state)[CHILD_MARK];
+  if (!Array.isArray(listed)) return [];
+  return listed.flatMap((mark: unknown) => {
+    const { id, session } = stateFields(mark);
+    return typeof id === "string" && typeof session === "string" ? [{ id, session }] : [];
+  });
+}
+
 function markedChild(state: unknown, sessionId: string): string | undefined {
-  const mark = stateFields(stateFields(state)[CHILD_MARK]);
-  return mark.session === sessionId && typeof mark.id === "string" ? mark.id : undefined;
+  return marks(state).find(({ session }) => session === sessionId)?.id;
+}
+
+function inScope(root: HTMLElement | null, target: EventTarget | null): boolean {
+  const scope = root?.closest(`[${PANE_ATTRIBUTE}]`) ?? root;
+  return target instanceof Node && scope?.contains(target) === true;
 }
 
 export interface OpenedSubagent {
@@ -77,21 +97,40 @@ export function useOpenedSubagent({
       parentLine.current ??= holdParent() ?? null;
       setChild(subagent);
       const { hash, pathname, search, state } = location;
+      const shown = marks(state);
+      const own = shown.find(({ session }) => session === sessionId);
+      if (own?.id === subagent.id) return;
+      const next =
+        own === undefined
+          ? [...shown, { id: subagent.id, session: sessionId }]
+          : shown.map((mark) => (mark === own ? { id: subagent.id, session: sessionId } : mark));
       void navigate(
         { hash, pathname, search },
-        {
-          replace: stateFields(state)[CHILD_MARK] !== undefined,
-          state: { ...stateFields(state), [CHILD_MARK]: { id: subagent.id, session: sessionId } },
-        }
+        { replace: own !== undefined, state: { ...stateFields(state), [CHILD_MARK]: next } }
       );
     },
     [holdParent, location, navigate, sessionId]
   );
 
   const back = useCallback(() => {
-    if (child !== null && markedChild(location.state, sessionId) === child.id) void navigate(-1);
-    else setChild(null);
-  }, [child, location.state, navigate, sessionId]);
+    const shown = marks(location.state);
+    const own = shown.find(({ session }) => session === sessionId);
+    if (child === null || own?.id !== child.id) {
+      setChild(null);
+    } else if (shown.at(-1) === own) {
+      void navigate(-1);
+    } else {
+      setChild(null);
+      const { hash, pathname, search, state } = location;
+      void navigate(
+        { hash, pathname, search },
+        {
+          replace: true,
+          state: { ...stateFields(state), [CHILD_MARK]: shown.filter((mark) => mark !== own) },
+        }
+      );
+    }
+  }, [child, location, navigate, sessionId]);
 
   const seenKey = useRef(location.key);
   useEffect(() => {
@@ -110,11 +149,11 @@ export function useOpenedSubagent({
   useEffect(() => {
     if (!opened || !front) return;
     const note = (event: Event) => {
-      used.current = event.target instanceof Node && root.current?.contains(event.target) === true;
+      used.current = inScope(root.current, event.target);
     };
     const leave = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      const inView = event.target instanceof Node && root.current?.contains(event.target) === true;
+      const inView = inScope(root.current, event.target);
       if (!inView && !(event.target === document.body && used.current)) return;
       event.preventDefault();
       backNow.current();

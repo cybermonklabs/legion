@@ -6,7 +6,7 @@ import {
 import type { AgentStreamSubagent } from "@legion/contracts";
 import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream";
 import { Button, TextButton } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useMemo } from "react";
+import { type ReactNode, type Ref, type RefObject, useMemo } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -19,6 +19,7 @@ import { AgentTranscript } from "./AgentThread";
 import { ranWords } from "./activity";
 import { toThreadMessages } from "./conversation";
 import { dispatchMetadata, messageKey } from "./dispatch-marks";
+import type { LineHold } from "./use-live-follow";
 import { type SubagentRead, useSubagentTranscript } from "./useSubagentTranscript";
 
 const READ_WORDS: Readonly<Record<Exclude<SubagentRead, "read">, string>> = {
@@ -50,6 +51,7 @@ function LockMark(): ReactNode {
 export function SubagentTranscript({
   back,
   front,
+  lineHold,
   listed,
   sessionId,
   subagent,
@@ -57,6 +59,7 @@ export function SubagentTranscript({
 }: {
   back: () => void;
   front: boolean;
+  lineHold: Ref<LineHold>;
   listed: boolean;
   sessionId: string;
   subagent: AgentStreamSubagent & { readonly transcriptCursor: string };
@@ -128,7 +131,7 @@ export function SubagentTranscript({
             {title}
           </TruncatedText>
         </span>
-        <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
+        <span className={`min-w-0 text-xs ${textMutedOnCanvas}`}>
           {agent === undefined ? null : `${agent} · `}
           {known ? <span className={look.tone}>{look.word}</span> : null}
           {ran === undefined ? null : ` ${ran}`}
@@ -141,9 +144,10 @@ export function SubagentTranscript({
             contentIds={contentIds}
             earlierIds={historyMessages}
             earlierTurns={transcript.earlierTurns}
-            empty={emptyWords(transcript.read, ended)}
+            empty={emptyWords(transcript.read, ended || !listed)}
             front={front}
             historyPages={transcript.pages}
+            lineHold={lineHold}
             initialPlace={null}
             notice={undefined}
             onPlace={noPlace}
