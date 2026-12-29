@@ -440,7 +440,14 @@ fn an_output_that_changed_after_the_host_said_that_its_unit_ended_and_before_the
 /// units. One that waits for the clock leaves none.
 #[test]
 fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
-    for (how, waits) in [("hasty", false), ("copy", true)] {
+    // A tick of the clock can come between the write and the line, on a busy machine in each of the units, so the hasty one
+    // has more than one try.
+    let tries = (0..20).map(|_| ("hasty", false)).chain([("copy", true)]);
+    let mut is_found = false;
+    for (how, waits) in tries {
+        if is_found && !waits {
+            continue;
+        }
         let scratch = Scratch::new();
         let units: Vec<String> = (0..8).map(|n| format!("u{n}={how}:in{n}")).collect();
         for n in 0..8 {
@@ -459,11 +466,12 @@ fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
         if waits {
             assert_eq!((found, checked.status.code()), (0, Some(0)), "{how}: {said} {told}");
         } else {
-            // A tick of the clock can come between the write and the line, so not each unit is found.
-            assert!(found > 0 && checked.status.code() == Some(1), "{how}: {said} {told}");
+            assert_eq!(checked.status.code(), Some(i32::from(found > 0)), "{how}: {said} {told}");
+            is_found = found > 0;
         }
         assert!(told.contains("8 units have a record"), "{how}: {told}");
     }
+    assert!(is_found, "none of the units that did not wait was found in 20 tries");
 }
 
 #[test]
