@@ -15,7 +15,7 @@ import (
 
 func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing.T) {
 	t.Parallel()
-	const edge, otherEdge = "_INBOX_envoy_edge_m", "_INBOX_envoy_edge_n"
+	const edge, otherEdge, listener = "_INBOX_envoy_edge_m", "_INBOX_envoy_edge_n", "_INBOX_envoy.listener.m.notifications"
 	_, uri := testnats.Start(t)
 	owner, err := ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -32,6 +32,7 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 	for i, c := range []struct {
 		name    string
 		prefix  string
+		adopts  string
 		held    string
 		adopted bool
 	}{
@@ -41,11 +42,18 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 		{name: "a candidate under another edge machine's prefix", prefix: edge, held: otherEdge + ".PRECREATED"},
 		{name: "two tokens under the edge client's own prefix", prefix: edge, held: edge + ".PRECREATED.TWO"},
 		{name: "control: an edge candidate at a default client", held: edge + ".PRECREATED"},
+		{name: "a durable of the release before at a listener", prefix: listener, adopts: "_INBOX", held: "_INBOX.PRECREATED", adopted: true},
+		{name: "a listener with a candidate of its own", prefix: listener, adopts: "_INBOX", held: listener + ".PRECREATED", adopted: true},
+		{name: "an edge candidate at a listener", prefix: listener, adopts: "_INBOX", held: edge + ".PRECREATED"},
+		{name: "two tokens under the prefix of the release before", prefix: listener, adopts: "_INBOX", held: "_INBOX.PRECREATED.TWO"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var options []ConnectOption
 			if c.prefix != "" {
 				options = append(options, WithInboxPrefix(c.prefix))
+			}
+			if c.adopts != "" {
+				options = append(options, WithAdoptedInbox(c.adopts))
 			}
 			client, err := Connect([]string{uri}, options...)
 			if err != nil {

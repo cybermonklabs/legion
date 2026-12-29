@@ -110,6 +110,8 @@ type connectOpts struct {
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	unreadable                  unreadableSeries
+	watchPrefix                 func(stream string) (string, error)
+	adoptedInbox                string
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -265,6 +267,14 @@ func WithWriteDeadline(d time.Duration) DialOption {
 
 func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
+}
+
+func WithAdoptedInbox(prefix string) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.adoptedInbox = prefix })
+}
+
+func WithWatchPrefix(of func(stream string) (string, error)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.watchPrefix = of })
 }
 
 func WithRemoteNATSAuthorization(authorized bool) DialOption {
@@ -463,6 +473,8 @@ type Client struct {
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
+	watchPrefix             func(stream string) (string, error)
+	adoptedInbox            string
 
 	recovering int32
 	stopCh     chan struct{}
@@ -656,6 +668,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
 		unreadable:                  opts.unreadable,
+		watchPrefix:                 opts.watchPrefix,
+		adoptedInbox:                opts.adoptedInbox,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
@@ -1140,6 +1154,8 @@ func (c *Client) Connection() *nats.Conn {
 	defer c.mu.Unlock()
 	return c.Conn
 }
+
+func (c *Client) NewInbox() string { return c.Connection().NewInbox() }
 
 func (c *Client) ConnectionChanged() <-chan struct{} {
 	c.mu.Lock()
