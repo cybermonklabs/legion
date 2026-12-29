@@ -98,6 +98,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
+  The document ledger keeps each pending anchor's state, write policy and event builder together for comments and asks.
+  Refresh enumeration and event payloads read that same record, including before a new row exists.
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
 
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.

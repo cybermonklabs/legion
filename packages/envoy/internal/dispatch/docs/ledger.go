@@ -295,10 +295,6 @@ type PendingAnchor struct {
 }
 
 func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
-	if row.Kind == MarkAsk {
-		l.Asks.KeepAnchor(row.ID, row.Anchor)
-		return
-	}
 	artifactID := row.Anchor.ArtifactID
 	if l.anchors == nil {
 		l.anchors = make(map[string][]*PendingAnchor)
@@ -326,11 +322,7 @@ func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 	if ledger == nil || ledger.writes.Sealed() {
 		return nil
 	}
-	pending := slices.Clone(ledger.anchors[artifactID])
-	for _, ask := range ledger.Asks.Anchors(artifactID) {
-		pending = append(pending, &PendingAnchor{ID: ask.ID, Kind: MarkAsk, Anchor: ask.Anchor, Open: true})
-	}
-	return pending
+	return slices.Clone(ledger.anchors[artifactID])
 }
 
 func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.DocumentAddress) {

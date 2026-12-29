@@ -143,8 +143,4 @@ func TestWithoutAQueueUnsentRefusesAPlanAndKeepsNothing(t *testing.T) {
 	if _, err := unsent.PlanSettle(context.Background(), "ask", Reopened()); !errors.Is(err, writequeue.ErrNoQueue) {
 		t.Fatalf("plan a settlement: %v, want ErrNoQueue", err)
 	}
-	unsent.KeepAnchor("ask", model.Anchor{ArtifactID: "document"})
-	if kept := unsent.Anchors("document"); len(kept) != 0 {
-		t.Fatalf("anchors kept without a queue: %v", kept)
-	}
 }

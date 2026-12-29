@@ -2,7 +2,6 @@ package asks
 
 import (
 	"context"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,13 +22,6 @@ type Unsent struct {
 	parts       map[string]refs.ItemIndex
 	partReads   map[string]*refs.ItemIndexRead
 	references  map[string][]refs.Target
-	anchors     map[string][]UnsentAnchor
-}
-
-// UnsentAnchor is the anchor of an open ask as a queued refresh leaves it.
-type UnsentAnchor struct {
-	ID     string
-	Anchor model.Anchor
 }
 
 // NewUnsent returns the unsent asks of a transaction whose writes wait in writes.
@@ -238,28 +230,4 @@ func (u *Unsent) KeepReferences(askID string, held []refs.Target) {
 		u.references = make(map[string][]refs.Target)
 	}
 	u.references[askID] = held
-}
-
-// KeepAnchor records the anchor of an open ask as the queue leaves it.
-func (u *Unsent) KeepAnchor(id string, anchor model.Anchor) {
-	if u == nil {
-		return
-	}
-	if u.anchors == nil {
-		u.anchors = make(map[string][]UnsentAnchor)
-	}
-	kept := u.anchors[anchor.ArtifactID]
-	if at := slices.IndexFunc(kept, func(ask UnsentAnchor) bool { return ask.ID == id }); at >= 0 {
-		kept[at].Anchor = anchor
-		return
-	}
-	u.anchors[anchor.ArtifactID] = append(kept, UnsentAnchor{ID: id, Anchor: anchor})
-}
-
-// Anchors returns the kept anchors on a document.
-func (u *Unsent) Anchors(artifactID string) []UnsentAnchor {
-	if u == nil {
-		return nil
-	}
-	return u.anchors[artifactID]
 }
