@@ -40,6 +40,17 @@ fn work(name: &str, how: &str, what: &str) -> Value {
     let text = |found: std::io::Result<String>| found.unwrap_or_else(|error| error.kind().to_string());
     let found = match how {
         "read" => text(std::fs::read_to_string(what)),
+        // Reads the whole path that stands in the file `what`, as work that knows where the project is.
+        "follow" => {
+            let at = text(std::fs::read_to_string(what));
+            text(std::fs::read_to_string(at.trim()))
+        }
+        // The same with a whole path that it puts together: the file holds the root without its first slash, so no file
+        // holds the path that the call gets, and none holds the root as it stands.
+        "pieces" => {
+            let part = text(std::fs::read_to_string(what));
+            text(std::fs::read_to_string(format!("/{}/data/target.txt", part.trim())))
+        }
         "list" => text(names(what)),
         "told" | "asks" => what.to_owned(),
         "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),

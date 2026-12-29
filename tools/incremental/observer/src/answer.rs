@@ -633,6 +633,8 @@ pub fn now(ask: &Ask) -> Got {
         Ask::May(path, what) => may(path.as_bytes(), what),
         Ask::Variable(name) => variable(name),
         Ask::Host(what) => host(what),
+        // Only the client knows where a place is.
+        Ask::Place(_) => Got::Unknown,
     }
 }
 

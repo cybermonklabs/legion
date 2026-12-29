@@ -224,6 +224,19 @@ impl World {
         let target = state.spans.target(tid);
         state.spans.note(target, Item::Host(what), UNKNOWN);
     }
+
+    /// The work named this path by a whole path. Where it leads below the root, the work can know where the root is: a
+    /// result of it holds in that checkout alone ([`Ask::Place`]). The client decides what follows from that: a tool that
+    /// makes whole paths of its own tells it nothing.
+    fn whole(&self, tid: i32, path: &[u8]) {
+        if !below(path, self.settings.root.as_os_str().as_encoded_bytes()) {
+            return;
+        }
+
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        state.spans.targets[target].note(Item::Whole);
+    }
 }
 
 impl State {
@@ -1087,8 +1100,8 @@ impl World {
         let tid = call.tid;
         let ends_in_slash = Cell::new(false);
         let at = |dir: u64, path: u64| match mem::path(tid, dir as i32, path) {
-            Ok((path, _)) if path.is_empty() => Some(path),
-            Ok((path, ends)) => {
+            Ok((path, ..)) if path.is_empty() => Some(path),
+            Ok((path, ends, is_whole)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
                     self.state().spans.look(tid, &path);
@@ -1103,7 +1116,11 @@ impl World {
                     self.gap(tid, "name", format!("{}: a path that is not UTF-8", answer::text(&path)));
                     return None;
                 }
-                self.own_view(tid, &path)
+                let path = self.own_view(tid, &path)?;
+                if is_whole {
+                    self.whole(tid, &path);
+                }
+                Some(path)
             }
             Err(error) => {
                 self.unread(call, error);
@@ -1376,8 +1393,12 @@ impl World {
                 Ok(_) => self.lock(call, ![F_SETLKW, F_OFD_SETLKW].contains(&(args[1] as i32))),
                 Err(error) => self.unread(call, error),
             },
+            // It gives the work the whole path of the directory that it is in.
             SYS_getcwd => match mem::cwd(tid) {
-                Ok(path) => self.look(tid, &path),
+                Ok(path) => {
+                    self.whole(tid, &path);
+                    self.look(tid, &path);
+                }
                 Err(error) => self.unread(call, error),
             },
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
@@ -1711,6 +1732,10 @@ impl World {
                 }
                 Item::Variable(name) => {
                     facts.push((Ask::Variable(name.clone()), self.given.get(name).cloned().unwrap_or(Got::Unknown)));
+                    continue;
+                }
+                Item::Whole => {
+                    facts.push((Ask::Place(String::new()), Got::Unknown));
                     continue;
                 }
                 Item::Path(place, kind) => (*place, *kind),

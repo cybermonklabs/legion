@@ -744,6 +744,7 @@ impl Today {
                     }
                     let mut places = search.found();
                     places.extend(from.world.places().named_by(&rests_on));
+                    places.extend(from.world.in_values(&rests_on));
                     let number = |one| from.store.facts.questions.number(one);
                     let rests_on = rests_on.into_iter().chain(places.into_iter().map(Question::Place));
                     let rests_on: Vec<QuestionNo> = rests_on.map(number).collect();

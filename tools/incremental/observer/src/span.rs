@@ -98,6 +98,8 @@ pub enum Item {
     Host(&'static str),
     /// A variable that the work was given.
     Variable(String),
+    /// The work named a path below the root by its whole path, so it knows where the root is.
+    Whole,
 }
 
 /// What is at the end of a path, with its content.
