@@ -1,0 +1,13 @@
+# nats-session-path-client-admission-resets-nothing: an admission does not reset the count of refusals.
+# package: ./natscred/
+# must fail: TestASessionAsksForATokenAtItsSecondRefusalOnceUntilItIsAdmitted
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -131,7 +131,6 @@
+ 
+ func (c *sessionCredential) admit() {
+ 	c.mu.Lock()
+-	c.refusals = sessionRefusals{}
+ 	c.mu.Unlock()
+ 	c.admitted()
+ }

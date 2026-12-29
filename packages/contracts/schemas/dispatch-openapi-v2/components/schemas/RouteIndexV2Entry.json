@@ -1,0 +1,82 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "auth": {
+      "type": "string"
+    },
+    "cross_project": {
+      "type": "boolean"
+    },
+    "description": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "list": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/RouteIndexList"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "method": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "position": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/RouteIndexPosition"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "resource": {
+      "type": "string"
+    },
+    "scopes": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "time_fields": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "method",
+    "path",
+    "auth",
+    "scopes",
+    "description",
+    "resource",
+    "kind",
+    "key",
+    "time_fields",
+    "position",
+    "list",
+    "cross_project"
+  ],
+  "type": "object"
+}

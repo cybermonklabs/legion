@@ -1,0 +1,48 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261124162631_messages_deleted.up.sql sha256:7fa1a62eded79dcbd2bd70ce751cc8fd39bb2429093f15ee4fa0e61538d7ba74
+-- replaces: 20261124162631_messages_deleted.up.sql sha256:b8cf9068de60f04f48c4c6541ed11dd234d694b5b46f569c65b827e0d4bb4250
+--
+-- 20261124162631_messages_deleted.up.sql: the index of the deleted messages, through which a
+-- keyword search at a cut leaves out a deleted issue message without reading the message's row,
+-- built concurrently.
+--
+-- Why it exists. A message that has a present deleted_at gives no hit at any cut (decision 14 of
+-- INFRA-4620's plan). A keyword search at a cut that narrows by no status, author or time, and
+-- whose query has a word to rank by, ranks each kind's matched posts by their rank alone first,
+-- and reads a post's own columns and its issue at the cut only for the posts that can take one of
+-- the kind's places (internal/dispatch/api, searchAsOfBoundedPosts). A deleted message must take
+-- no place in that ranking, and reading each matched message's row to test its deleted_at is the
+-- read the ranking exists to avoid: on a copy of production's event log (29,642 messages,
+-- 2026-11-24), the search for `issue` at the copy's newest event matched 13,376 messages. This
+-- index holds the ids of deleted messages alone. The anti-join tests `d.deleted_at is not null`,
+-- which implies the predicate, so it can read the deleted ids without fetching the matching
+-- messages. 20261124162630_comments_deleted is the same index for comments. The measured copy had
+-- no deleted messages.
+--
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- The build reads the heap of messages twice. On the measured copy the heap was 27 MB, and one
+-- read of it for this predicate took 0.03 s. Inserting a new message adds no index entry. A
+-- delete adds one and already changes the message's indexed search vector. This index does not
+-- prevent heap-only updates that leave id and deleted_at unchanged.
+--
+-- Why it is built concurrently. A plain build takes SHARE on messages for one read of the table,
+-- which blocks every write of a message, a direct message's included. A migration whose first line
+-- is `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction
+-- (pgmigrate/nontransactional.go, concurrentIndex). The build takes SHARE UPDATE EXCLUSIVE on
+-- messages, which no ordinary read or write of messages waits on. It waits for each older snapshot
+-- between its two reads of the table.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
+-- can go on updating it on each write. A search at a cut stays correct, but its anti-join has
+-- to find the deleted ids without the index. The runner records the version only after
+-- a build that finished. At the next boot it drops the invalid index with DROP INDEX CONCURRENTLY
+-- and builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover).
+-- Do not drop it by hand.
+create index concurrently if not exists messages_deleted
+    on messages (id)
+    where deleted_at is not null;

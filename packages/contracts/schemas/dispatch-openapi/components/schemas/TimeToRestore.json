@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "median_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    }
+  },
+  "required": [
+    "median_minutes"
+  ],
+  "type": "object"
+}

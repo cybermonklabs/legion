@@ -1,0 +1,72 @@
+package outbox
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// SendTimeMetric is the histogram of the time from an event's created_at to the moment the outbox
+// reads that one of its sends reached its destination, by the destination's kind.
+const SendTimeMetric = "envoy_dispatch_outbox_send_seconds"
+
+// EventsPublishedMetric is the counter of the events whose record moved published_at from null to
+// set (recordBatch): each unique Envoy message the outbox closed.
+const EventsPublishedMetric = "envoy_dispatch_outbox_events_published_total"
+
+const (
+	sendOwnerTopic  = "owner_topic"
+	sendSession     = "session"
+	sendRoleForward = "role_forward"
+	sendRoleKept    = "role_kept"
+)
+
+// SendTimes is SendTimeMetric's series, one for each destination kind (Deps.SendTimes). A nil one
+// observes nothing.
+type SendTimes struct {
+	ownerTopic, session, roleForward, roleKept *metrics.HistogramSeries
+}
+
+// NewSendTimes registers SendTimeMetric on registry.
+func NewSendTimes(registry *metrics.Registry) *SendTimes {
+	histogram := registry.NewHistogram(SendTimeMetric,
+		"The time from an event's created_at, the start of the transaction that wrote it, to the moment the outbox reads that a send of it reached a destination, by the destination's kind: owner_topic, session, role_forward (a forward to a role's holder, a kept copy's handover among them) or role_kept (a copy kept on a role's kept lane). What the transaction took to commit is in it, and it is never below 0.",
+		metrics.LimitBuckets)
+	series := func(kind string) *metrics.HistogramSeries {
+		return histogram.Series([2]string{"destination", kind})
+	}
+	return &SendTimes{
+		ownerTopic: series(sendOwnerTopic), session: series(sendSession),
+		roleForward: series(sendRoleForward), roleKept: series(sendRoleKept),
+	}
+}
+
+func (s *SendTimes) series(kind string) *metrics.HistogramSeries {
+	switch kind {
+	case sendOwnerTopic:
+		return s.ownerTopic
+	case sendSession:
+		return s.session
+	case sendRoleForward:
+		return s.roleForward
+	default:
+		return s.roleKept
+	}
+}
+
+func plainSendKind(subject string) string {
+	if destinationKey(subject) == ownerTopicKey {
+		return sendOwnerTopic
+	}
+	return sendSession
+}
+
+func (d Deps) observeSend(kind string, created, read time.Time) {
+	if d.SendTimes == nil {
+		return
+	}
+	d.SendTimes.series(kind).Observe(max(read.Sub(created), 0).Seconds())
+}
+
+func eventCreatedAt(item contracts.Envelope) time.Time { return time.UnixMilli(item.IssuedAt) }

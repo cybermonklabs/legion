@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "auth": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "method": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "scopes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "method",
+    "path",
+    "auth",
+    "description"
+  ],
+  "type": "object"
+}
