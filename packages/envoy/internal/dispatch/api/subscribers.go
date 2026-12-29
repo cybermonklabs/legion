@@ -447,14 +447,13 @@ func (s *server) recordUnsubscribeRequest(
 			return model.Event{}, err
 		}
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil))
+	})
 	if err != nil {
 		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
-		return model.Event{}, err
-	}
 	requests, err := unsubscribeRequests(ctx, tx, column, value)
 	if err != nil {
 		return model.Event{}, err
