@@ -703,17 +703,25 @@ func TestASendPastTheHoldsDeadlineCountsAsNoTry(t *testing.T) {
 	if intent := intentsOfPost(t, rig.database, post.id)[0]; intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.LastError != nil || intent.FirstTriedAt != nil {
 		t.Errorf("the comment's intent reads %+v, want it pending with no first try or retry counted", intent)
 	}
+	sentComment, sentEvent := false, false
 	for _, request := range rig.told.requests() {
 		if request.Deadline == nil {
 			t.Errorf("the request %s has no deadline", request.PublicationID)
 			continue
 		}
 		if request.Envelope.SourceEventID == "dispatch-post:comment:"+post.id {
+			sentComment = true
 			if left := time.Until(request.Deadline()); left <= 0 || left > model.IntentMaxRetryAge {
 				t.Errorf("the comment's send has %s left, want its first-day limit", left)
 			}
-		} else if !request.Deadline().Equal(openDeadline) {
-			t.Errorf("the event's request %s has the wrong deadline, want the hold's", request.PublicationID)
+		} else {
+			sentEvent = sentEvent || request.Envelope.SourceEventID == fmt.Sprint(event.ID)
+			if !request.Deadline().Equal(openDeadline) {
+				t.Errorf("the event's request %s has the wrong deadline, want the hold's", request.PublicationID)
+			}
 		}
+	}
+	if !sentComment || !sentEvent {
+		t.Errorf("the role service saw comment=%v event=%v, want both requests", sentComment, sentEvent)
 	}
 }

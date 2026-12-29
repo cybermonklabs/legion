@@ -58,18 +58,15 @@ func decidePostIntentCopy(
 	if err != nil {
 		return false, "", err
 	}
-	seenNewest, seenOfEvent := map[string]bool{}, map[string]bool{}
+	seenOfEvent := map[string]bool{}
 	taken, pending := false, false
 	var failed mentionAttempt
 	for _, read := range attempts {
 		if model.DeliveryTaken(read.state) {
 			taken = true
 		}
-		if !seenNewest[read.target] {
-			seenNewest[read.target] = true
-			if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
-				pending = true
-			}
+		if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
+			pending = true
 		}
 		if read.ofEvent && !seenOfEvent[read.target] {
 			seenOfEvent[read.target] = true

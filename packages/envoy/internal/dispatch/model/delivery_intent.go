@@ -60,11 +60,10 @@ type DeliveryIntent struct {
 	// the same value the attempt row's claimed_at carries.
 	ClaimedAt *time.Time
 	// FirstTriedAt is when the relay first tried the intent: the try that finds it null writes it
-	// right before its listener send, and no try writes it again. A try includes looking up the
-	// session, so one that the look-up's answer ends has a first try and no send. It is nil while
-	// no try has come so far, so an intent that ends without one keeps none. The listener
-	// take-over window is counted from it, which an intent held behind an earlier event of its
-	// owner reaches long after its creation.
+	// right before its send. An unsent try clears only the time it wrote while its publisher hold
+	// still stands. A try includes looking up the session, so one that the look-up's answer ends has
+	// a first try and no send. The listener take-over window is counted from it, which an intent
+	// held behind an earlier event of its owner reaches long after its creation.
 	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string
@@ -72,13 +71,14 @@ type DeliveryIntent struct {
 	CreatedAt time.Time
 	SettledAt *time.Time
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
-	// when it selects an intent (IntentBoundSQL), and the relay checks the clock again before
-	// sending (RetryDeadline). The relay also sets it when it cannot decode the intent's post,
-	// attempt or event IntentMaxRetryAge after its commit.
+	// when it selects an intent (IntentBoundSQL). The relay decides expiry (RetryDeadline) from the
+	// first-try time its claim returns, since an unsent try may have cleared the time the selection
+	// read. The relay also sets it when it cannot decode the intent's post, attempt or event
+	// IntentMaxRetryAge after its commit.
 	PastBound bool
 }
 
-// GivesUp reports PastBound: the relay ends the intent without sending it.
+// GivesUp reports PastBound; the relay confirms the bound against its claim before ending the intent.
 func (intent DeliveryIntent) GivesUp() bool {
 	return intent.PastBound
 }
@@ -213,10 +213,11 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // relay settled it (Settled true, State one of the settled Intent* constants), or a retryable
 // failure (Retry true, Error the last error text) that the outbox backs the intent off for and
 // tries again. When Settled and Retry are both false, the intent is left pending without counting a
-// failure: another sender holds its attempt, such as one that claimed it after a lapse.
+// failure: another sender holds its attempt, such as one that claimed it after a lapse, before this
+// relay's claim or between that claim and the send.
 //
-// AwaitsRoleService says of a retry that the role service did not take the message: a wait, and no
-// failure of the event that carries the intent.
+// AwaitsRoleService says of a retry that no message left: the role service did not take it, or the
+// send window passed before publication. It waits without counting a failure of the carrying event.
 type IntentOutcome struct {
 	Settled           bool
 	State             string

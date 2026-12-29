@@ -188,7 +188,7 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 	}
 }
 
-func TestAFindingForARoleIsRefusedBeforeAnySend(t *testing.T) {
+func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	t.Parallel()
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("owed"))
 	joiner := f.reportJoin(t, f.take(t, "join", f.team), taskWorkflowHead, taskWorkflowHead)
@@ -217,7 +217,7 @@ func TestAFindingForARoleIsRefusedBeforeAnySend(t *testing.T) {
 	}{
 		{"a finding addressed to a role", "role:" + servedRole, servedRole, model.IntentRefused, 0},
 		{"the check passes", "role:" + servedRole, joiner.Token, model.IntentSent, 1},
-		{"the check refuses an unresolved role", "role:unheld", joiner.Token, model.IntentFailed, 0},
+		{"the role lookup finds no holder", "role:unheld", joiner.Token, model.IntentFailed, 0},
 		{"a finding addressed to a session", "session:" + joiner.Token, joiner.Token, model.IntentSent, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -544,9 +544,17 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				rig.reads.set(nobodyHolds)
 				rig.sender.tell(unavailable("maybe_stored"), rolesend.Answer{Outcome: rolesend.Stored})
 				requireRelayed(t, rig.server, post.ID)
-				expire(t, post, rig.sender.requests()[0].Envelope.EventID)
+				requests := rig.sender.requests()
+				if len(requests) != 1 {
+					t.Fatalf("the relay made %d sends before expiry, want one: %+v", len(requests), requests)
+				}
+				expire(t, post, requests[0].Envelope.EventID)
 				requireRelayed(t, rig.server, post.ID)
-				want := recordedAttempt{state: "queued", envelope: rig.sender.requests()[1].Envelope.EventID}
+				requests = rig.sender.requests()
+				if len(requests) != 2 {
+					t.Fatalf("the relay made %d sends after expiry, want two: %+v", len(requests), requests)
+				}
+				want := recordedAttempt{state: "queued", envelope: requests[1].Envelope.EventID}
 				if got := attemptOfPost(t, rig.database, post, 1); got != want {
 					t.Errorf("the attempt is\n%+v, want\n%+v", got, want)
 				}
@@ -557,9 +565,17 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				rig.reads.set(nobodyHolds)
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Stored}, rolesend.Answer{Outcome: rolesend.Stored})
 				post := rig.create(t, kind)
-				expire(t, post, rig.sender.requests()[0].Envelope.EventID)
+				requests := rig.sender.requests()
+				if len(requests) != 1 {
+					t.Fatalf("the relay made %d sends before expiry, want one: %+v", len(requests), requests)
+				}
+				expire(t, post, requests[0].Envelope.EventID)
 				rig.retry(t, post)
-				want := recordedAttempt{state: "queued", envelope: rig.sender.requests()[1].Envelope.EventID}
+				requests = rig.sender.requests()
+				if len(requests) != 2 {
+					t.Fatalf("the relay made %d sends after the Retry, want two: %+v", len(requests), requests)
+				}
+				want := recordedAttempt{state: "queued", envelope: requests[1].Envelope.EventID}
 				if got := attemptOfPost(t, rig.database, post, 2); got != want {
 					t.Errorf("the Retry's attempt is\n%+v, want\n%+v", got, want)
 				}

@@ -3070,10 +3070,13 @@ intent holds, and the event's own dedupe key for an event's copy. A copy that is
 publication id of its own (`bus.KeptAttemptMsgID`).
 A Retry of a mention stores a key of its own, so the session can receive it even after an earlier
 attempt reached that same session.
+Both send paths recheck release ownership and the delivery's limit after their last database write before sending.
+The claim's current first-try time decides the retry window, since an unsent send may have cleared the time that an earlier read found.
 For a post, the role sender's deadline is the earlier of the current publisher hold and the post's retry limit, converted from the database clock to the remaining process time.
 A send that never leaves clears only the first-try time it wrote, and only while its process still has the publisher hold; it then recomputes that limit.
 A process that lost the hold leaves the time, since the next holder may have sent under it.
-An untried post that crosses its first day keeps its 72-hour window; while the publisher hold remains valid, that wait stops only its lane.
+An untried post that crosses its first day keeps its 72-hour window, except a message meant only for a running session, which ends at 24 hours.
+While the publisher hold remains valid, a send stopped by its earlier limit waits only its lane.
 An event's copy uses the publisher hold's deadline.
 The answer decides:
 

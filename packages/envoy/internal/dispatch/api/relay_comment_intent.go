@@ -316,17 +316,13 @@ func (c *commentRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 	return err
 }
 
-func (c *commentRelay) undoStopped(ctx context.Context) error {
-	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
+func (c *commentRelay) undoStopped(ctx context.Context, fence model.Fence) error {
+	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded, c.renewed, fence)
 }
 
 func (c *commentRelay) stampFirstTry(ctx context.Context, state relayAttemptState) (*time.Time, error) {
-	tried := state.firstTry(c.intent)
-	if !c.firstTry {
-		return tried, nil
-	}
 	var stamped *time.Time
-	err := c.s.deps.Store.Pool.QueryRow(ctx, stampFirstTrySQL, c.intent.ID, tried).Scan(&stamped)
+	err := c.s.deps.Store.Pool.QueryRow(ctx, stampFirstTrySQL, c.intent.ID, state.firstTried, c.renewed.claimedAt).Scan(&stamped)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -345,7 +341,7 @@ func (c *commentRelay) clearFirstTry(ctx context.Context, untried relayAttemptSt
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents set first_tried_at = $3, comment_relay_first_tried_at = null
 		where id = $1 and state = 'pending' and first_tried_at = $2
-	`, c.intent.ID, written, untried.firstTry(c.intent)); err != nil {
+	`, c.intent.ID, written, untried.firstTried); err != nil {
 		return err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
@@ -599,7 +595,7 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 }
 
 func (s *server) undoStoppedMentionResolution(
-	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,
+	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery, claim attemptClaim, fence model.Fence,
 ) error {
 	if read.Delivery == recorded.Delivery && equalStringPointers(read.SessionID, recorded.SessionID) &&
 		equalStringPointers(read.ResolveError, recorded.ResolveError) {
@@ -619,10 +615,13 @@ func (s *server) undoStoppedMentionResolution(
 			set delivery = $4, session_id = $5, resolve_error = $6
 			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and accepted_at is null
 			  and delivery = $7 and session_id is not distinct from $8 and resolve_error is not distinct from $9
-			  and `+intentClaimHeldHere("$10"),
+			  and claimed_at = $10`,
 			intent.PostID, intent.Target, intent.Attempt, read.Delivery, read.SessionID, read.ResolveError,
-			recorded.Delivery, recorded.SessionID, recorded.ResolveError, intent.ID,
+			recorded.Delivery, recorded.SessionID, recorded.ResolveError, claim.claimedAt,
 		); err != nil {
+			return err
+		}
+		if err := fence.Lock(ctx, tx); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
