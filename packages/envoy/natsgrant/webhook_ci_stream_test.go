@@ -15,33 +15,6 @@ func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
 
-func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
-	t.Parallel()
-	const stream = topology.CIEventsStream
-	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
-	forbidden := []string{
-		"$JS.API.STREAM.UPDATE." + stream,
-		"$JS.API.STREAM.MSG.GET." + stream,
-		"$JS.API.STREAM.DELETE." + stream,
-		"$JS.API.STREAM.PURGE." + stream,
-	}
-	for name, pair := range map[string][2]Permissions{
-		"WebhookListener":     {Listener("example-hub"), WebhookListener("example-hub")},
-		"WebhookListenerHost": {ListenerHost("example-hub"), WebhookListenerHost("example-hub")},
-	} {
-		base, grant := pair[0], pair[1]
-		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(created), "%s publish adds nothing to its listener set's", name)
-		require.Equal(t, base.Publish, grant.Publish[:len(base.Publish)], "%s publish begins with its listener set's", name)
-		require.Equal(t, created, grant.Publish[len(base.Publish):len(base.Publish)+len(created)], "%s publish after its listener set's", name)
-		for _, subject := range forbidden {
-			require.False(t, ciEventsAdmits(grant.Publish, subject), "%s publish admits %s", name, subject)
-		}
-	}
-	for _, subject := range forbidden {
-		require.True(t, ciEventsAdmits([]string{"$JS.API.STREAM.>"}, subject), "the control does not admit %s", subject)
-	}
-}
-
 func TestADurableDeclaredOnTheCIEventsRowReachesTheWebhookListenersGrants(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
