@@ -76,6 +76,8 @@ const (
 	//go:fix inline
 	callerLegionDaemon = CallerLegionDaemon
 	//go:fix inline
+	callerFenceRaiser = CallerFenceRaiser
+	//go:fix inline
 	callerRoleHolderDaemon = CallerRoleHolderDaemon
 	//go:fix inline
 	callerNoticeDaemon = CallerNoticeDaemon
