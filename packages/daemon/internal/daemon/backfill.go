@@ -246,7 +246,7 @@ func workspaceElsewhere(workspaces map[string]string, resolved, named ghrepo.Rep
 
 func recordedSpelling(renames ghrepo.Renames, recorded string, github ghrepo.Repository) ghrepo.Repository {
 	if partner, paired := renames.Partner(github.String()); paired && strings.EqualFold(partner.String(), recorded) {
-		return partner
+		return github
 	}
 	return github
 }

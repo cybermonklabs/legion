@@ -329,3 +329,47 @@ func (t servedOwnerTokens) Token(ctx context.Context, role appauth.AppRole, owne
 	}
 	return t.roleTokens.Token(ctx, role, owner)
 }
+
+func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	github := newNamedGitHub(t, map[string]string{renameFrom: "301 " + renameTo, renameTo: renameTo + "@main"})
+	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-1", ResolvedRepo: renameFrom}}}
+
+	for _, tc := range []struct {
+		name, repo, branch string
+	}{
+		{name: "a shared clone on the former name"},
+		{name: "a record on the former name", repo: renameFrom, branch: "main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
+				values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $1, $2)`, tc.repo, tc.branch); err != nil {
+				t.Fatal(err)
+			}
+			repos := newRepositories("LEGION", transferredLegion)
+			repos.fill(ghrepo.MustParse(renameTo))
+			records := projectRecords{Store: record.NewStore(), project: "LEGION"}
+			w := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
+			named := newDefaultBranches(servedOwnerTokens{owner: ghrepo.MustParse(renameTo).Owner()}, repos, github.url, defaultBranchTTL, time.Now)
+			state := t.TempDir()
+			if tc.repo == "" {
+				clone, err := workspace.Location(state, ghrepo.MustParse(renameFrom), "LEGION-1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(clone.Clone, ".git"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if left, logged := backfillLogged(t, pool, records, client, state, named, transferredLegion); left {
+				t.Fatalf("configured rename left the issue unfilled:\n%s", logged)
+			}
+			got := recordedIssue(t, w, "LEGION-1")
+			if got.Repo != renameFrom || got.DefaultBranch != "main" || got.GitHubRepo != renameFrom {
+				t.Fatalf("filled issue = %s@%s (GitHub %s), want %s@main (GitHub %s)", got.Repo, got.DefaultBranch, got.GitHubRepo, renameFrom, renameFrom)
+			}
+		})
+	}
+}
