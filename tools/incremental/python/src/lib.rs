@@ -11,9 +11,7 @@ use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
 use incremental::hidden::Key;
-use incremental::message::{
-    Answer, Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Use, Why,
-};
+use incremental::message::{Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Use, Why};
 use incremental::plugin::{Event, Plugin, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
