@@ -238,14 +238,16 @@ export function takePage(
     state.store !== undefined && state.store !== page.mailbox_id
       ? move(state, page.mailbox_id)
       : state;
-  if (
+  const { answered } = current;
+  const isOutdated =
     from === undefined &&
-    current.answered !== undefined &&
-    page.copies.some(
-      (copy) => copy.seq <= (current.answered?.seq ?? 0n) && !current.done.has(copy.message_id)
-    )
-  ) {
-    const { answered, ...unanswered } = current;
+    answered !== undefined &&
+    (through.seq < answered.seq ||
+      page.copies.some(
+        ({ seq, message_id }) => seq <= answered.seq && !current.done.has(message_id)
+      ));
+  if (isOutdated) {
+    const { answered: _, ...unanswered } = current;
     current = unanswered;
   }
   const number = from === undefined || through.seq > current.number.seq ? through : current.number;
@@ -303,21 +305,21 @@ export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
   return { ...state, done };
 }
 
-export function place(state: Mailbox): Spot | undefined {
+export function standingPlace(state: Mailbox): Spot | undefined {
   if (state.reading === "none") return undefined;
-  let previous: Spot | undefined;
-  for (const copy of state.copies) {
-    if (copy.seq > state.number.seq) break;
-    if (!state.done.has(copy.message_id)) {
-      return previous !== undefined &&
-        (state.answered === undefined || previous.seq > state.answered.seq)
-        ? previous
-        : undefined;
-    }
-    previous = { seq: copy.seq, log_seq: copy.log_seq, log_id: copy.log_id };
+  let at = state.answered;
+  for (const { seq, log_seq, log_id, message_id } of state.copies) {
+    if (seq > state.number.seq) break;
+    if (!state.done.has(message_id)) return at;
+    at = { seq, log_seq, log_id };
   }
-  return state.answered === undefined || state.number.seq > state.answered.seq
-    ? state.number
+  return at === undefined || state.number.seq > at.seq ? state.number : at;
+}
+
+export function place(state: Mailbox): Spot | undefined {
+  const at = standingPlace(state);
+  return at !== undefined && (state.answered === undefined || at.seq > state.answered.seq)
+    ? at
     : undefined;
 }
 
@@ -346,7 +348,9 @@ export function isSafe(
   const own =
     candidate.seq === state.number.seq
       ? state.number
-      : state.copies.find((copy) => copy.seq === candidate.seq);
+      : candidate.seq === state.answered?.seq
+        ? state.answered
+        : state.copies.find((copy) => copy.seq === candidate.seq);
   if (own === undefined || own.log_seq !== candidate.log_seq || own.log_id !== candidate.log_id)
     return false;
   for (const copy of state.copies)
@@ -374,8 +378,7 @@ export function acknowledge(
   if (store !== state.store) return state;
   const next = {
     ...state,
-    answered:
-      state.answered !== undefined && state.answered.seq > answered.seq ? state.answered : answered,
+    answered,
     savedGaps: state.savedGaps.filter((saved) => !gaps.some((gap) => sameGap(saved, gap))),
     confirmedInRead: readOpen ? [...state.confirmedInRead, ...gaps] : [],
   };

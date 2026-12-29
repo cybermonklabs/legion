@@ -138,11 +138,12 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
 export function nextList(state: Follows, now: number): ListCall | undefined {
   if (state.endIsOut || state.open !== undefined) return undefined;
   const restoring = typeof state.whole === "object" ? state.whole : undefined;
+  const isMarkBeingSaved = state.news.some(({ news }) => news.listWasAsked);
   if (
     state.due === "whole" &&
-    restoring === undefined &&
-    state.whole !== "ready-empty" &&
-    state.whole !== "ready-list"
+    (restoring === undefined
+      ? state.whole !== "ready-empty" && state.whole !== "ready-list"
+      : isMarkBeingSaved)
   )
     return undefined;
   let changes: readonly PendingChange[] = [];
@@ -245,6 +246,7 @@ export function saveNews(state: Follows, id: number): Follows {
       : { pathChangeSaved: entry.news.pathChangeSaved }),
     news: state.news.slice(1),
     ...(entry.news.followsGone ? { whole: "ready-empty" as const } : {}),
+    ...(entry.news.listWasAsked ? { listWasAsked: true } : {}),
     ...(entry.news.listAskIsOver ? { listWasAsked: false } : {}),
   };
 }

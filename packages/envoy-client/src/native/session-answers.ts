@@ -66,6 +66,10 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     const before = turn.state.mailbox.store;
     restore(turn, refusal.mailbox_id);
     if (before === undefined) movedStore(turn);
+    if (attempt.kind === "mail") {
+      remove(turn, "mail", attempt.call);
+      lane(turn, "mail", {});
+    }
     return;
   }
   if (refusal.code === "list_too_large" && attempt.kind === "list") {
@@ -156,7 +160,7 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
         malformed(turn, call);
         return;
       }
-      remove(turn, "mail");
+      remove(turn, "mail", call);
       lane(turn, "mail", {});
       if (next.kind === "stale") return;
       update(turn, {
@@ -196,7 +200,6 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
       }
       const first = firstPage(turn.state.follows, next.gaps.length > 0);
       update(turn, { follows: first.state });
-      ingest(turn, next.copies, page.mailbox_id);
       queueGaps(
         turn,
         next.gaps.map((gap) => ({
@@ -205,6 +208,7 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
           ...(first.followsSlept ? { followsSlept: true as const } : {}),
         }))
       );
+      ingest(turn, next.copies, page.mailbox_id);
       for (const mail of page.copies) reapply(turn, mail, page.mailbox_id);
       update(turn, {
         counters: { ...turn.state.counters, page: turn.state.counters.page + next.copies.length },
@@ -238,7 +242,8 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
           spot.seq > (turn.state.mailbox.answered?.seq ?? 0n) ? turn.now : turn.state.movedAt,
       });
       remove(turn, "receipt", call);
-      lane(turn, "receipt", {});
+      const sentPlace = attempt.request.places.get(turn.state.name)?.seq ?? 0n;
+      if (spot.seq >= sentPlace) lane(turn, "receipt", {});
       fit(turn, "receipt");
       return;
     }

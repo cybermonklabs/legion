@@ -57,8 +57,11 @@ function splitCall(state: Follows, call: ListCall): Follows {
 
 function askWhole(state: Follows, { base, topics }: ListCall): Follows {
   if (base !== null) {
+    const { firstPageHadGap, ...asked } = state;
     const at = { logId: base.log_id, listSeq: base.list_seq };
-    return { ...state, due: "whole", whole: { at, topics } };
+    const isMarked = state.listWasAsked && !state.news.some(({ news }) => news.listAskIsOver);
+    const next: Follows = { ...asked, due: "whole", whole: { at, topics } };
+    return isMarked ? next : queueNews(next, { listWasAsked: true });
   }
   const { base: lost, ...rest } = state;
   return { ...rest, due: "whole", whole: "wanted" };

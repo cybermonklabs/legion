@@ -1,5 +1,5 @@
 import { endSent, retryList, startList } from "./follows";
-import { handled, isSafe, place, readWanted, reread } from "./mailbox";
+import { handled, isSafe, place, readWanted, reread, standingPlace } from "./mailbox";
 import { forget, hostIsDone } from "./row";
 import { free, hasWaiting } from "./session-delivery";
 import {
@@ -59,6 +59,7 @@ export function callRead(turn: Turn): void {
     return;
   }
   const { version, otherStore, ...request } = demand;
+  update(turn, { attempts: turn.state.attempts.filter(({ kind }) => kind !== "mail") });
   const call = send(turn, { verb: "mail", request }, { kind: "mail", read: demand });
   waiting(turn, "mail", call);
   const reason =
@@ -89,7 +90,7 @@ export function receiptOf(state: Session) {
   const fresh = newest !== state.handledAnswered ? newest : null;
   if (spot === undefined && fresh === null && state.mailbox.savedGaps.length === 0)
     return undefined;
-  return { spot, handled: fresh, gaps: state.mailbox.savedGaps };
+  return { spot: standingPlace(state.mailbox), handled: fresh, gaps: state.mailbox.savedGaps };
 }
 export function owed(state: Session): boolean {
   return (
@@ -105,7 +106,7 @@ export function callReceipt(turn: Turn): void {
     turn.state.mailbox.reading === "none" ||
     turn.state.follows.due !== undefined ||
     turn.state.mailbox.store === undefined ||
-    (turn.state.end !== undefined && turn.now >= turn.state.end.sendAt) ||
+    turn.state.end?.sent ||
     !can(turn, turn.state.lanes.receipt)
   )
     return;
@@ -141,7 +142,7 @@ export function callRefusals(turn: Turn): void {
   if (
     turn.state.mailbox.reading === "none" ||
     turn.state.follows.due !== undefined ||
-    (turn.state.end !== undefined && turn.now >= turn.state.end.sendAt)
+    turn.state.end?.sent
   )
     return;
   const pending = new Map(turn.state.refusals.pending);
@@ -170,6 +171,10 @@ export function callEnds(turn: Turn): void {
   let end = turn.state.end;
   if (end === undefined || turn.now >= end.last) return;
   if (!end.sent) {
+    if (turn.state.up && turn.now >= end.sendAt) {
+      callReceipt(turn);
+      callRefusals(turn);
+    }
     if (turn.now < end.sendAt && (!hostIsDone(turn.state.row) || owed(turn.state))) {
       later(turn, end.sendAt);
       return;

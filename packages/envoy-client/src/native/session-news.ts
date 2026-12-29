@@ -32,6 +32,7 @@ export interface SessionNews {
   }[];
   readonly followsGone?: true;
   readonly pathChangeSaved?: string;
+  readonly listWasAsked?: true;
   readonly listAskIsOver?: true;
 }
 

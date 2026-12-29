@@ -38,8 +38,7 @@ export function movedStore(turn: Turn): void {
     atHost: 0n,
     handledAnswered: null,
     gapDemand: undefined,
-    attempts: turn.state.attempts.filter(({ kind }) => kind === "list" || kind === "end"),
-    lanes: { ...turn.state.lanes, mail: reconnect(turn.state.lanes.mail, turn.now), receipt: reconnect(turn.state.lanes.receipt, turn.now) },
+    attempts: turn.state.attempts.filter(({ kind }) => kind !== "refuse"),
   });
 }
 export function restore(turn: Turn, store: string): void {
@@ -53,7 +52,16 @@ export function refuse(
   store: string,
   reason: SessionRefuseReason
 ): void {
-  update(turn, { refusals: remember(turn.state.refusals, mail.message_id, store, mail, reason) });
+  let refusals = remember(turn.state.refusals, mail.message_id, store, mail, reason);
+  if (store !== turn.state.mailbox.store) {
+    refusals = restoreRefusals(refusals, turn.state.mailbox.store ?? "");
+    let current: (typeof turn.state.mailbox.copies)[number] | undefined;
+    for (const copy of turn.state.mailbox.copies)
+      if (copy.message_id === mail.message_id) current = copy;
+    if (current !== undefined && turn.state.mailbox.store !== undefined)
+      refusals = seen(refusals, mail.message_id, turn.state.mailbox.store, current);
+  }
+  update(turn, { refusals });
 }
 export function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
   if (!turn.state.mailbox.done.has(mail.message_id))
