@@ -16,10 +16,15 @@ body: |-
   scan read it again, and a NATS reconnect adds no debt of its own. Races that add one read or
   lookup: a join while an older discovery is in flight, a topic whose discovery was pending at the
   start, a start with no topic record whose first scan runs after the 90-second lease, and a
-  conflict confirmation in flight at the start. A new session, a conflict's confirmation, retries
-  and each further start still add reads. At its first query sent to GitHub 10 minutes or more after
-  its window began, the merge-state reader logs `merge state read counts`: its queries and reads,
-  split by record and by what GitHub answered.
+  conflict confirmation in flight at the start. While one record of a topic cannot be written, a
+  scan that runs after another record's lease lapsed reads that record once more, at most once per
+  lease period of the failure. The listener now groups a topic's records and finds a record's
+  sessions without regard to letter case, as discovery matches them, so a session whose topic
+  spells the owner or name in another case gets its reads. A discovery that outlived its topic
+  record no longer settles or delays the record a new session made again. A new session, a
+  conflict's confirmation, retries and each further start still add reads. At its first query sent
+  to GitHub 10 minutes or more after its window began, the merge-state reader logs
+  `merge state read counts`: its queries and reads, split by record and by what GitHub answered.
 time: 2026-12-28T19:13:15Z
 custom:
   Issue: INFRA-3663

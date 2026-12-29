@@ -262,7 +262,11 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   standing conflict included, owes one read at the first scan that sees its subscriber. The
   races that add one read or lookup: a join while an older discovery is in flight; a topic whose
   discovery was pending at the start; a start with no topic record whose first scan runs after
-  the lease of the record it read; a conflict confirmation in flight at the start. A NATS
+  the lease of the record it read; a conflict confirmation in flight at the start. A failed record
+  write has its own limit: while one record of a topic cannot be written, the topic record stays
+  missing, and each scan that runs only after another record's lease lapsed reads that record
+  once more, at most once per lease period of the failure and never while the scans run on time
+  (`TestASiblingWriteFailureReadsARecordAgainOnlyAfterItsLeaseLapsed`). A NATS
   reconnect adds no debt of its own. Confirmation of a returning conflict restores `Standing`
   even when that head's original session was told.
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
@@ -286,10 +290,14 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   not repeat the catalog lookup. A newly observed session refreshes discovery, so an earlier
   catalog snapshot cannot hide a repository added later. A standing conflict with no unread
   trigger needs no extra GitHub merge-state read. The discovery record expires after departure.
-  An older resolution cannot settle or delay a newer request. A canonical record that discovery
-  creates takes the topic's observed sessions and interest lease; an existing one keeps its own,
-  which the listener's scans write. Retirement rechecks the current revision;
-  an expired discovery finishing resolution cannot make an unsubscribed GitHub read.
+  An older resolution cannot settle or delay a newer request, also one that a scan made again
+  after it removed the topic record: each topic record a scan makes has its own incarnation. A
+  canonical record that discovery creates takes the topic's observed sessions and interest lease;
+  an existing one keeps its own, which the listener's scans write. The listener groups a topic's
+  records, and finds a record's sessions, with discovery's own match (`mergestate.SameTopic`), so
+  a topic spelled in another letter case than GitHub's gets the same reads. Retirement rechecks
+  the current revision; an expired discovery finishing resolution cannot make an unsubscribed
+  GitHub read.
 - Configured former repository names are normalized before discovery. Recipient collection
   unions former-name and current-name subscriptions and deduplicates session IDs; records,
   GraphQL requests, payloads and notification identities retain the current canonical name.
