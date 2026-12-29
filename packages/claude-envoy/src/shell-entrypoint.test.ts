@@ -717,7 +717,9 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
 
     const hookTaken = await takeInbox(inboxDir, "hook")
     expect(hookTaken).toHaveLength(1)
-    const item = hookTaken[0]?.item
+    const taken = hookTaken[0]
+    if (taken === undefined) throw new Error("expected hookTaken[0]")
+    const item = taken.item
     expect(item.status).toBe(true)
 
     const modelContext = inboxContext([item])
@@ -1039,7 +1041,7 @@ interface NativeAppProcess {
   readonly stdin: {
     write(data: string): void
     flush(): number | Promise<number>
-    end(): Promise<void>
+    end(): number | Promise<number>
   }
   readonly stdout: ReadableStream<Uint8Array>
   readonly stderr: ReadableStream<Uint8Array>

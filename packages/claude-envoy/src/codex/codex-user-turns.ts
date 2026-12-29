@@ -117,14 +117,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               if (outcome === undefined) return
               const commandOutcome =
                 outcome.refusal !== undefined ? "refused" : outcome.started ? "ran" : "refused"
-              await postThenRecordTake(
+              await writes.answer(
                 () =>
                   options.reply(
                     delivery,
                     { body: outcome.report, command_outcome: commandOutcome },
                     acceptingSessionId,
                   ),
-                () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
+                { sessionId: acceptingSessionId, messageId: delivery.id },
               )
             })().catch((error: unknown) => {
               warn(replyWarning(delivery.id, error))
