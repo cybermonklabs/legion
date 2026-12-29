@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -522,6 +524,10 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		served.beforeSearchAskStates = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
 		requireEnded(path + plain)
 		served.beforeSearchAskStates = nil
+	}
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
+	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{}, model.BrowserActor("alice"))(t.Context(), `"quillmotor gearbox"`); !errors.Is(err, errSearchTimedOut) {
+		t.Errorf("the answerer's search whose small read the server ended: %v, want it to say that the search timed out", err)
 	}
 	seedExec(t, base, "end the read of how far the keyword table is filled", `
 		create function ended_words.ended_reach(event_id bigint) returns bigint language plpgsql as $$
