@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -1136,7 +1137,7 @@ func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.SetImageDispatchPlugin(tc.imageCarries)
+			r.InstallProbeReport(bootprobe.ImageReport{DispatchPlugin: tc.imageCarries})
 			spec := workerSpec(t)
 			spec.Plugins = tc.plugins
 			l, err := r.prepare(spec)
@@ -1178,27 +1179,37 @@ func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
 func TestABlockWorkLaunchUsesItsOwnImageDispatchResult(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                        string
-		defaultCarries, blockCarries bool
-		want                        bool
+		name        string
+		workerImage string // empty => omitted, testImage => identical explicit, testWorkDiskWorkerImage => distinct
+		report      bootprobe.ImageReport
+		want        bool
 	}{
-		{name: "default only", defaultCarries: true},
-		{name: "block-work only", blockCarries: true, want: true},
-		{name: "both carry", defaultCarries: true, blockCarries: true, want: true},
-		{name: "neither carries"},
+		{name: "omitted WorkerImage with dispatch",
+			report: bootprobe.ImageReport{DispatchPlugin: true, BlockWorkDispatchPlugin: true}, want: true},
+		{name: "omitted WorkerImage without dispatch",
+			report: bootprobe.ImageReport{}},
+		{name: "identical explicit WorkerImage with dispatch", workerImage: testImage,
+			report: bootprobe.ImageReport{DispatchPlugin: true, BlockWorkDispatchPlugin: true}, want: true},
+		{name: "distinct images default only", workerImage: testWorkDiskWorkerImage,
+			report: bootprobe.ImageReport{DispatchPlugin: true}},
+		{name: "distinct images block-work only", workerImage: testWorkDiskWorkerImage,
+			report: bootprobe.ImageReport{BlockWorkDispatchPlugin: true}, want: true},
+		{name: "distinct images both carry", workerImage: testWorkDiskWorkerImage,
+			report: bootprobe.ImageReport{DispatchPlugin: true, BlockWorkDispatchPlugin: true}, want: true},
+		{name: "distinct images neither carries", workerImage: testWorkDiskWorkerImage,
+			report: bootprobe.ImageReport{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			vm := testMicroVM()
-			vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
+			vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: tc.workerImage}
 			opts := goldenOptions()
 			opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.SetImageDispatchPlugin(tc.defaultCarries)
-			r.SetBlockWorkDispatchPlugin(tc.blockCarries)
+			r.InstallProbeReport(tc.report)
 			spec := workerSpec(t)
 			l, err := r.prepare(spec)
 			if err != nil {
@@ -1216,5 +1227,53 @@ func TestABlockWorkLaunchUsesItsOwnImageDispatchResult(t *testing.T) {
 				t.Fatalf("block-work launch loads pi-dispatch: %v, want %v (argv extensions with pi-dispatch: %q)", got, tc.want, dispatch)
 			}
 		})
+	}
+}
+
+func TestImageReportRoundTripPreservesBlockWorkDispatchPlugin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		report bootprobe.ImageReport
+	}{
+		{name: "both present",
+			report: bootprobe.ImageReport{ModelFallback: "off", DispatchPlugin: true, BlockWorkDispatchPlugin: true}},
+		{name: "only default",
+			report: bootprobe.ImageReport{ModelFallback: "off", DispatchPlugin: true}},
+		{name: "only block-work",
+			report: bootprobe.ImageReport{ModelFallback: "off", BlockWorkDispatchPlugin: true}},
+		{name: "neither",
+			report: bootprobe.ImageReport{ModelFallback: "off"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data, err := json.Marshal(tc.report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got bootprobe.ImageReport
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.report {
+				t.Fatalf("round trip: got %+v, want %+v (json: %s)", got, tc.report, data)
+			}
+		})
+	}
+}
+
+func TestOldVerdictWithoutBlockWorkDispatchPluginDefaultsToFalse(t *testing.T) {
+	t.Parallel()
+	// An old verdict lacks BlockWorkDispatchPlugin; JSON unmarshal gives the zero value (false).
+	old := `{"ModelFallback":"off","CapacityWaits":0,"CapacityReason":"","DispatchPlugin":true}`
+	var got bootprobe.ImageReport
+	if err := json.Unmarshal([]byte(old), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.DispatchPlugin {
+		t.Fatal("DispatchPlugin should be true from old verdict")
+	}
+	if got.BlockWorkDispatchPlugin {
+		t.Fatal("BlockWorkDispatchPlugin should default to false from old verdict")
 	}
 }

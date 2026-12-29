@@ -136,14 +136,15 @@ func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.Image
 		}
 		if probe.image == r.image {
 			report = got
-			r.imageDispatchPlugin.Store(got.DispatchPlugin)
-		} else if probe.blockWork {
-			r.blockWorkDispatchPlugin.Store(got.DispatchPlugin)
+		}
+		if probe.blockWork {
+			report.BlockWorkDispatchPlugin = got.DispatchPlugin
 		}
 		waits += got.CapacityWaits
 		reason = cmp.Or(got.CapacityReason, reason)
 	}
 	report.CapacityWaits, report.CapacityReason = waits, reason
+	r.installProbeReport(report)
 	return report, nil
 }
 

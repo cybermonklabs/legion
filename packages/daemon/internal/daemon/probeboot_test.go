@@ -273,6 +273,79 @@ func TestBootProbeVerdictOnlyReplacesTheMatchingRecentProbe(t *testing.T) {
 	}
 }
 
+func TestBootProbeVerdictPreservesBlockWorkDispatchPlugin(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	key := bootProbeIdentity{
+		Project: "VLX", Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
+		Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
+		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion", Contract: 396,
+	}
+	for _, tc := range []struct {
+		name   string
+		report bootprobe.ImageReport
+	}{
+		{name: "both dispatch flags",
+			report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff, DispatchPlugin: true, BlockWorkDispatchPlugin: true}},
+		{name: "only block-work dispatch",
+			report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff, BlockWorkDispatchPlugin: true}},
+		{name: "only default dispatch",
+			report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff, DispatchPlugin: true}},
+		{name: "neither dispatch flag",
+			report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "verdict.json")
+			if err := writeProbeVerdict(path, key, tc.report, now); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readProbeVerdict(path, key, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.report {
+				t.Fatalf("verdict round trip: got %+v, want %+v", got, tc.report)
+			}
+		})
+	}
+}
+
+func TestOldVerdictLackingBlockWorkDispatchPluginDefaultsToFalse(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	key := bootProbeIdentity{
+		Project: "VLX", Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
+		Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
+		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion", Contract: 396,
+	}
+	// An old verdict written without BlockWorkDispatchPlugin in its JSON.
+	old := bootProbeVerdict{
+		bootProbeIdentity: key, Format: 1, CompletedAt: now,
+		Report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff, DispatchPlugin: true},
+	}
+	raw, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remove the BlockWorkDispatchPlugin field if present to simulate an old writer.
+	// Since omitempty on a false bool omits it, the marshal already omits it.
+	path := filepath.Join(t.TempDir(), "verdict.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readProbeVerdict(path, key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.DispatchPlugin {
+		t.Fatal("DispatchPlugin should be true from old verdict")
+	}
+	if got.BlockWorkDispatchPlugin {
+		t.Fatal("BlockWorkDispatchPlugin should default to false from old verdict, not guess it present")
+	}
+}
+
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootWritesNoVerdictWhenTheWorkerProbeFails(t *testing.T) {
 	var mu sync.Mutex

@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -1435,10 +1436,11 @@ func (r *Runtime) deleteFencedOrRefuse(ctx context.Context, s *sandbox, msg stri
 	return nil
 }
 
-// SetImageDispatchPlugin records whether the default worker image's probe found pi-dispatch beside
-// pi-envoy, so that a launch from the image's own plugin roots loads it.
-func (r *Runtime) SetImageDispatchPlugin(present bool) { r.imageDispatchPlugin.Store(present) }
+// installProbeReport stores the dispatch plugin flags the image probe or its cached verdict found.
+func (r *Runtime) installProbeReport(report bootprobe.ImageReport) {
+	r.imageDispatchPlugin.Store(report.DispatchPlugin)
+	r.blockWorkDispatchPlugin.Store(report.BlockWorkDispatchPlugin)
+}
 
-// SetBlockWorkDispatchPlugin records whether the block-work worker image's probe found pi-dispatch
-// beside pi-envoy. A block-work launch uses this instead of the default image's result.
-func (r *Runtime) SetBlockWorkDispatchPlugin(present bool) { r.blockWorkDispatchPlugin.Store(present) }
+// InstallProbeReport is installProbeReport for the daemon's cached-verdict path and for tests.
+func (r *Runtime) InstallProbeReport(report bootprobe.ImageReport) { r.installProbeReport(report) }

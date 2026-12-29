@@ -189,7 +189,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 			return probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, live)
 		}()
 		if err == nil {
-			sandboxed.SetImageDispatchPlugin(report.DispatchPlugin)
+			sandboxed.InstallProbeReport(report)
 		}
 		return report, err
 	}
