@@ -155,7 +155,8 @@ asks, and choosing either of those takes **Blocked on you** off.
 **Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
 Project and Assignee. Each opens a list you can search, and every value in it carries how many
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
-reads 3 has three rows behind it, and picking it never empties the list.
+reads 3 has three rows behind it unless the search text hides them, and one that reads 0 empties the
+list.
 
 Type offers four choices: Question, Decision, Approval and Threads. An ask's thread keeps its
 ask type after the answer. **Threads** includes comment threads, messages on issues and direct
@@ -169,6 +170,7 @@ At any width, open **Filter** to see every chip and remove one at a time with it
 Dispatch saves your field filters, sort, and grouping for your sign-in in this browser.
 Opening the plain Inbox address restores that view, and the drawer uses the same choices.
 A shared Inbox address opens the view in the link and keeps your saved choices for your next visit.
+When your filters leave nothing to show, the list says `Nothing matches these filters`, with its own **Clear filters** button under that line at every width.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
@@ -181,9 +183,10 @@ type the code the machine shows and approve or deny it
 passed before anybody decided it stays in the list, marked **Expired** with its deadline, with no
 link, until you click **Dismiss**; nobody can decide it, so it counts toward neither number. The
 Inbox says `Nothing needs you` only when your own list holds no ask and no credential request still
-waiting on a decision; with the filter on someone else it says `Nothing matches this filter`, and
-with the filter cleared, `Nothing needs anyone`. An open Inbox picks up a new request, or one that
-is no longer pending, within moments on its own - no reload needed.
+waiting on a decision; with a field filter on, or the assignee filter on someone else, it says
+`Nothing matches these filters`, and with the assignee filter cleared, `Nothing needs anyone`. An
+open Inbox picks up a new request, or one that is no longer pending, within moments on its own -
+no reload needed.
 
 The list does not move under a moving pointer. If the Inbox refreshes while your pointer travels
 across it, the rows stay put until the pointer rests, leaves the list, or you click.

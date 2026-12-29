@@ -1351,7 +1351,7 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     }
 
     await navigateInApp(page, "/?assignee=nobody@example.invalid");
-    await expect(page.getByText("Nothing matches this filter")).toBeVisible();
+    await expect(page.getByText("Nothing matches these filters")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(page);
     await expect(assigneeFilter(page)).toHaveText("Assignee · nobody@example.invalid");
@@ -1400,7 +1400,7 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(inboxRow(page, hersAsk.id)).toBeVisible();
 
     await page.goto("/?assignee=unassigned");
-    await expect(page.getByText("Nothing matches this filter")).toBeVisible();
+    await expect(page.getByText("Nothing matches these filters")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
 
     await navigateInApp(page, "/?assignee=everyone");
