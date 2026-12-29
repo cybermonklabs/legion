@@ -7,7 +7,7 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/lens_schema?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] [DEV_SIGNIN_LOGIN=alice] lens-schema.sh
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] lens-schema.sh
        (DATABASE_URL names an empty database on this machine, which the server migrates)
 USAGE
 }
@@ -210,10 +210,10 @@ jq -e 'length > 0' "$work/migrations-before.json" >/dev/null ||
   fail S3 "schema_migrations holds the migrations the server ran at boot" "it holds $(<"$work/migrations-before.json")"
 DATABASE_URL="$database_url" "$server_bin" lens-kind-add --id "$added_kind" --words "the data-ink check" \
   --source "$kind_source" --reference "$kind_reference" >"$work/kind.out" 2>&1 ||
-  fail S3 "envoy-dispatch lens-kind-add --id $added_kind adds the kind" "it exited $?: $(<"$work/kind.out")"
+  fail S3 "lens-kind-add --id $added_kind adds the kind" "it exited $?: $(<"$work/kind.out")"
 grep -q "^lens-kind-add: added dispatch://lens_kind/$added_kind, held to its source dispatch://constraint/" "$work/kind.out" ||
-  fail S3 "envoy-dispatch lens-kind-add --id $added_kind adds the kind" "it printed: $(<"$work/kind.out")"
-pass S3 "envoy-dispatch lens-kind-add added $added_kind: $(<"$work/kind.out")"
+  fail S3 "lens-kind-add --id $added_kind adds the kind" "it printed: $(<"$work/kind.out")"
+pass S3 "lens-kind-add added $added_kind: $(<"$work/kind.out")"
 query S3 "read the rows of schema_migrations after the add" "$migrations_sql"
 printf '%s' "$answer" >"$work/migrations-after.json"
 changed="$(jq -cn --slurpfile b "$work/migrations-before.json" --slurpfile a "$work/migrations-after.json" \

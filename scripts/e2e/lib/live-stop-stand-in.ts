@@ -1,12 +1,7 @@
 import { readFileSync } from "node:fs";
 import { clearInterval, setInterval } from "node:timers";
-import {
-  type JetStreamManager,
-  type NatsConnection,
-  NatsError,
-  StringCodec,
-  type Subscription,
-} from "nats";
+import type { JetStreamManager } from "@nats-io/jetstream";
+import type { NatsConnection, Subscription } from "@nats-io/nats-core";
 import {
   type AgentStreamFrame,
   type AgentStreamInterruptAnswer,
@@ -24,9 +19,6 @@ import { RelayHeader } from "../../../packages/envoy-client/src/relay-frame";
 import { createEnvoyClient } from "../../../packages/envoy-client/src/transport";
 
 const STREAM = "ENVOY_NOTIFICATIONS";
-const codec = StringCodec();
-const received = codec.encode("received");
-const done = codec.encode("done");
 
 interface StoredSend {
   id: string;
@@ -104,8 +96,8 @@ export class StandIn {
               standIn.#error = error;
               return;
             }
-            if (message.headers?.get(RelayHeader.probe) !== "1") message.respond(received);
-            message.respond(done);
+            if (message.headers?.get(RelayHeader.probe) !== "1") message.respond("received");
+            message.respond("done");
           },
         })
       );
@@ -133,19 +125,18 @@ export class StandIn {
             return;
           }
           if (!message.reply) return;
-          const body = JSON.parse(codec.decode(message.data));
+          const body = message.json<{ readonly type?: unknown; readonly v?: unknown } | null>();
           if (body?.type === "replay" && body.v === v) {
             const replay: AgentStreamReplay = {
               frames: [...this.#messages, this.#turn],
               session_id: this.id,
               v,
             };
-            message.respond(codec.encode(JSON.stringify(replay)));
+            message.respond(JSON.stringify(replay));
             return;
           }
           const stop = parseAgentStreamInterrupt(body);
-          if (stop !== null)
-            message.respond(codec.encode(JSON.stringify(this.interrupt(stop.turnId))));
+          if (stop !== null) message.respond(JSON.stringify(this.interrupt(stop.turnId)));
         },
       })
     );
@@ -174,7 +165,7 @@ export class StandIn {
   }
 
   async #publish(frame: AgentStreamFrame): Promise<void> {
-    this.connection.publish(agentStreamFramesSubject(this.id), codec.encode(JSON.stringify(frame)));
+    this.connection.publish(agentStreamFramesSubject(this.id), JSON.stringify(frame));
     await this.connection.flush();
   }
 
@@ -183,17 +174,14 @@ export class StandIn {
     const found: StoredSend[] = [];
     const last = (await this.js.streams.info(STREAM)).state.last_seq;
     for (let seq = this.#firstStored; seq <= last; seq += 1) {
-      const message = await this.js.streams.getMessage(STREAM, { seq }).catch((error: unknown) => {
-        if (error instanceof NatsError && error.code === "404") return undefined;
-        throw error;
-      });
-      if (message === undefined) continue;
+      const message = await this.js.streams.getMessage(STREAM, { seq });
+      if (message === null) continue;
       if (
         !message.subject.startsWith(AGENT_TOPIC_PREFIX) ||
         !message.subject.endsWith(`.${this.id}`)
       )
         continue;
-      const envelope = JSON.parse(codec.decode(message.data));
+      const envelope = message.json<{ readonly source?: unknown; readonly payload?: unknown }>();
       if (envelope.source !== "dispatch" || typeof envelope.payload !== "string") continue;
       const { event } = JSON.parse(envelope.payload);
       if (

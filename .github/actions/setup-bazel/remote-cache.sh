@@ -181,7 +181,7 @@ start() {
     nohup "$binary" \
       --dir="$RUNNER_TEMP/bazel-remote" --max_size=6 --storage_mode=zstd \
       --grpc_address="$grpc" --http_address="$http" --num_uploaders=16 \
-      --s3.auth_method=access_key --s3.region=auto \
+      --s3.auth_method=access_key --s3.region=auto --s3.max_idle_conns=1024 \
       --s3.bucket="$LEGION_CACHE_R2_BUCKET" --s3.endpoint="$LEGION_CACHE_R2_ENDPOINT" --s3.prefix="$prefix" \
       </dev/null >"$log" 2>&1 &
   pid=$!
@@ -326,7 +326,7 @@ report() {
   echo "${level}setup-bazel: calls bazel-remote refused because --max_size left no room: $refused"
   size=$(timeout "$seconds" du -sm -- "$RUNNER_TEMP/bazel-remote" 2>/dev/null | cut -f1) || true
   if [ -n "$size" ]; then size+=" MiB"; fi
-  echo "setup-bazel: bazel-remote's folder: ${size:-not measured within $seconds s}"
+  echo "setup-bazel: bazel-remote's folder: ${size:-not measured}"
 }
 
 capture() {
