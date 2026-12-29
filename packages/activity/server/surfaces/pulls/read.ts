@@ -307,11 +307,16 @@ export function pulledCut(db: Database) {
     preparation?.generation == null
       ? null
       : db
-          .query<PulledCut, [string]>("SELECT captured FROM pulls_cut WHERE generation = ?")
-          .get(preparation.generation);
+          .query<PulledCut & { from: number | null; to: number | null }, [number | null, string]>(
+            `SELECT captured, window_from AS "from", window_to AS "to"
+             FROM pulls_cut LEFT JOIN pulls_newest_cut ON observed_at = ?
+             WHERE generation = ?`
+          )
+          .get(preparation.observedAt, preparation.generation);
   if (!row || preparation?.observedAt == null)
     throw new HttpError(503, "pulls_unavailable", "The pull request refresh has not finished.");
-  return { ...row, observedAt: preparation.observedAt, preparation };
+  const window = row.from !== null && row.to !== null ? { from: row.from, to: row.to } : null;
+  return { captured: row.captured, observedAt: preparation.observedAt, preparation, window };
 }
 
 const partial =

@@ -59,9 +59,41 @@ function pullObservation(db: Database, url: URL, read: SelectionRead) {
       `The observation time must be at or before ${iso(read.observedAt)}.`
     );
   const cut = pulledCut(db);
+  if (cut.window === null && cut.preparation.generation !== read.receipt.generation)
+    throw new HttpError(
+      503,
+      "pulls_unavailable",
+      "The saved pull request refresh has no recorded window. Try again after a successful refresh."
+    );
+  const window = cut.window ?? read;
+  const from = Math.max(read.from, window.from);
+  const to = Math.min(read.to, window.to);
+  if (from >= to)
+    throw new HttpError(
+      416,
+      "window_unavailable",
+      `The saved pull request data covers ${iso(window.from)} to ${iso(window.to)}.`
+    );
+  const receipt =
+    from !== read.from || to !== read.to
+      ? {
+          ...read.receipt,
+          window: { from: iso(from), to: iso(to) },
+          coverage: [
+            ...read.receipt.coverage,
+            {
+              source: "Pull request window",
+              host: null,
+              through: iso(window.to),
+              state: "partial" as const,
+              detail: `The available pull request window is ${iso(from)} to ${iso(to)}.`,
+            },
+          ],
+        }
+      : read.receipt;
   return {
     cut,
-    read: { ...read, observedAt: cut.observedAt },
+    read: { ...read, from, to, receipt, observedAt: cut.observedAt },
     observed: Math.min(observed, cut.observedAt),
   };
 }

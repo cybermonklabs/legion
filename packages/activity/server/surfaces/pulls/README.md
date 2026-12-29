@@ -18,6 +18,9 @@ The activity window selects a unit by its native GitHub time.
 The window includes its start and excludes its end.
 The observation cutoff selects what the store had received at that instant.
 A receipt at exactly the cutoff is in.
+The list and detail read the intersection of the requested window and the last successful Pulls window, at or before that refresh's observation.
+The receipt shows the bounds read and reports partial coverage if Pulls clipped the window.
+A request outside the saved window returns `416 window_unavailable`.
 A record with no native time (an unresolved check, a dismissal, a queue action) uses its receipt time for the window.
 An unresolved check and a dismissal count only as unresolved.
 A link affects a historical read only after the store received both sides of the link.

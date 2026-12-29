@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { openModel, type SurfacePreparation } from "../../model";
+import { openModel, type ReadModel, type SurfacePreparation } from "../../model";
 import { readFailureCause } from "../../model/surface-steps";
+import { withSelection } from "../../selection";
 import { type StoreReader, StoreResponseError } from "../../sources/store";
-import { pullsDetailSchema, pullsListSchema } from "./contract";
+import { pullsCoverageSources, pullsDetailSchema, pullsListSchema } from "./contract";
+import { readPullHolds } from "./holds";
 import { routes } from "./index";
 import { migrations } from "./schema";
 import { decode, queries } from "./source";
@@ -929,12 +931,16 @@ describe("the surface step contract", () => {
     const id = `job:${future.job}`;
     const next = { ...saved.cut, to: future.received + 60_000 };
     let refused = false;
+    let model: ReadModel | undefined;
     const writer = pullsWriter(
       (state) => (sql, params) => {
         if (refused && sql === queries.changed) throw new StoreRefusal("241");
         return states(state)(sql, params);
       },
-      routes
+      (deps) => {
+        model = deps.model;
+        return routes(deps);
+      }
     );
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
     try {
@@ -1001,6 +1007,103 @@ describe("the surface step contract", () => {
           outcome: null,
         });
       }
+      if (!model) throw new Error("The fixture must register routes with a read model.");
+      const holds = withSelection(
+        model,
+        {
+          scope: { kind: "roots", roots: ["DEMO-1"] },
+          window: { from: iso(next.from), to: iso(next.to) },
+        },
+        (read) => readPullHolds(writer.db, read, { observedAt: core.observedAt })
+      );
+      expect(
+        holds.coverage.find(({ source }) => source === pullsCoverageSources.jobs)
+      ).toMatchObject({ through: iso(received.received) });
+    } finally {
+      errors.mockRestore();
+      await writer.close();
+    }
+  });
+
+  test("a refused Pulls refresh clips expanded windows to the saved preparation on both routes", async () => {
+    const [wide, kept] = storageSequences["same-observation window change"];
+    if (!wide || !kept) throw new Error("The fixture needs a wide and a narrowed preparation.");
+    const writer = pullsWriter(states, routes);
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const initial = await writer.publish(wide);
+      const pull = { repo, number: "78" };
+      const wideDetail = pullsDetailSchema.parse(
+        await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", wide.cut, {
+          ...pull,
+          generation: initial.id,
+        })
+      );
+      expect(wideDetail.pull.counts.jobs).toBe(1);
+      expect(wideDetail.events).toContainEqual(expect.objectContaining({ id: "job:90178" }));
+      const saved = await writer.publish(kept);
+      const savedWindow = { from: iso(kept.cut.from), to: iso(kept.cut.to) };
+      const savedList = await pullsPage(writer, "DEMO-1", kept.cut);
+      const savedDetail = pullsDetailSchema.parse(
+        await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", kept.cut, {
+          ...pull,
+          generation: saved.id,
+        })
+      );
+      expect(savedList.rows.some(({ number }) => number === 78)).toBe(true);
+      expect(savedDetail.events.some(({ id }) => id === "job:90178")).toBe(false);
+      const expanded = { from: wide.cut.from, to: at(190) };
+      const core = await writer.publish({ ...kept, cut: expanded, pullsFails: true });
+      const list = await pullsPage(writer, "DEMO-1", expanded);
+      const detail = pullsDetailSchema.parse(
+        await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", expanded, {
+          ...pull,
+          generation: core.id,
+        })
+      );
+      expect([list.receipt.window, detail.receipt.window]).toEqual([savedWindow, savedWindow]);
+      for (const receipt of [list.receipt, detail.receipt])
+        expect(receipt.coverage).toContainEqual(
+          expect.objectContaining({ source: "Pull request window", state: "partial" })
+        );
+      expect(list.rows).toEqual(savedList.rows);
+      expect(detail.pull).toEqual(savedDetail.pull);
+      expect(detail.events).toEqual(savedDetail.events);
+      for (const path of ["/api/pulls", "/api/pulls/detail"]) {
+        for (const outside of [
+          { from: wide.cut.from, to: kept.cut.from },
+          { from: kept.cut.to, to: expanded.to },
+        ]) {
+          const query = new URLSearchParams({
+            root: "DEMO-1",
+            from: iso(outside.from),
+            to: iso(outside.to),
+            ...(path.endsWith("/detail") ? pull : {}),
+            generation: core.id,
+          });
+          const response = await writer.fetch(
+            new Request(`http://localhost${path}?${query}`, {
+              headers: { "Tailscale-User-Login": "fixture@example.com" },
+            })
+          );
+          expect(response.status).toBe(416);
+          expect(await response.json()).toMatchObject({
+            error: {
+              code: "window_unavailable",
+              message: expect.stringContaining(savedWindow.from),
+            },
+          });
+        }
+      }
+      writer.db.run("UPDATE pulls_newest_cut SET window_from = NULL, window_to = NULL");
+      const unscoped = new URLSearchParams({ root: "DEMO-1", ...savedWindow });
+      const response = await writer.fetch(
+        new Request(`http://localhost/api/pulls?${unscoped}`, {
+          headers: { "Tailscale-User-Login": "fixture@example.com" },
+        })
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { code: "pulls_unavailable" } });
     } finally {
       errors.mockRestore();
       await writer.close();
