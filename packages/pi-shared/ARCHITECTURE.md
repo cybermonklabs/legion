@@ -74,6 +74,7 @@ This file owns the interface between those two plugins and the rules both follow
 - The agent stream's publisher asks its host from which sessions the transcript comes at each state frame, replay and history answer it sends, never once for all: a branch or a late read changes the answer under a live publisher.
   The host is required to give one, so a new host cannot leave it out; one that cannot tell gives `UNKNOWN_TRANSCRIPT_SOURCES`.
   Where the answer changes while a viewer watches, the host has the state sent again.
+  A source-only announcement for a transcript switch does not resend the lists of the transcript that was left; a full state announcement still sends work before its replay-needed notice.
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 

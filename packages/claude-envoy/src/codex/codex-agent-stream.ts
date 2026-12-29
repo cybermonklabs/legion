@@ -18,7 +18,7 @@ import {
 import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
-  event(event: CodexTranscriptEvent, read?: RolloutRead): void
+  event(event: CodexTranscriptEvent, read?: RolloutRead, owner?: CodexRollout): void
   attachRollout(rollout: CodexRollout): () => void
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
@@ -190,10 +190,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       return page === undefined ? undefined : JSON.stringify(page)
     },
   })
+  let statedSources: TranscriptSources | undefined
+  let clearingSources: TranscriptSources | undefined
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
-    transcriptSources: () => options.transcriptSources(session),
+    transcriptSources: () => {
+      if (clearingSources !== undefined) return clearingSources
+      statedSources = options.transcriptSources(session)
+      return statedSources
+    },
   })
   const hold = new WorkHold((plan, subagents) => {
     publisher.setPlan(framesSubject(), plan)
@@ -365,8 +371,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
 
   return {
-    event(event, read) {
-      if (control.stopped) return
+    event(event, read, owner) {
+      if (control.stopped || (owner !== undefined && owner !== rollout)) return
       try {
         work.event(event)
       } catch (error) {
@@ -392,21 +398,32 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     },
     attachRollout(next) {
       if (control.stopped) return () => undefined
+      clearingSources = statedSources
+      try {
+        work.reset()
+        hold.release()
+      } finally {
+        clearingSources = undefined
+      }
       hold.hold()
       forget()
       publisher.resetConversation()
-      work.reset()
       rollout = next
       publisher.attachHistory(session, next)
-      publisher.publishState(framesSubject())
+      publisher.publishSources(framesSubject())
       return () => {
         if (rollout === next) hold.release()
       }
     },
     rebind(next) {
       if (control.stopped || next === session) return
-      work.stop(now())
-      hold.release()
+      clearingSources = statedSources
+      try {
+        work.stop(now())
+        hold.release()
+      } finally {
+        clearingSources = undefined
+      }
       session = next
       publisher.reset()
       forget()

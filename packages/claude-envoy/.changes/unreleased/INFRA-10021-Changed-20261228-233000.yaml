@@ -12,6 +12,9 @@ body: |-
   `--input-format stream-json` or into which `/teleport` pulled a cloud session, a Codex session of
   a release before 0.155.0, of a pre-release or after `/clear`, and every fork of one of these.
   A viewer who keeps watching receives the updated source state before a fork's copied to-do list.
+  A switch clears the previous transcript's work before naming the next one's sources, and a late
+  read of the previous transcript cannot publish into the next one. Source entries are synced
+  before the SessionStart hook returns.
   Nothing uses the statement yet, and nothing changes on a page.
 time: 2026-12-28T23:30:00Z
 custom:

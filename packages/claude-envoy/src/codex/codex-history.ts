@@ -332,7 +332,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
       const where = rollout?.line(at, events)
       for (const event of events) {
         options.onEvent?.(event)
-        stream?.event(event, where)
+        stream?.event(event, where, rollout)
       }
     },
     {

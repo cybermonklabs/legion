@@ -4182,11 +4182,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
     signal: booting.signal,
   })
   const servedSources = claudeTranscriptSources(receiptConfigDir)
-  const transcriptSources = (session: string): TranscriptSources =>
+  const transcriptSources = (session: string, runtimeSession?: string): TranscriptSources =>
     servedSources(
-      configuredValue(overrideSessionId) === undefined
-        ? session
-        : (modLink?.sessionId() ?? claudeRuntimeId),
+      runtimeSession ??
+        (configuredValue(overrideSessionId) === undefined
+          ? session
+          : (modLink?.sessionId() ?? claudeRuntimeId)),
       session,
     )
   const capabilities = (): readonly DeliveryCapability[] =>

@@ -136,6 +136,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It holds one line for each start that says something new, and the hook never writes the file again: two hooks can run on one transcript at one moment, and each would drop the other's session.
   The list is all of its lines together, and it is whole only where each of them is.
   So a line that an earlier start with the same id left can name a session too many, and can never hide one.
+  A successful source-entry write waits for `datasync` before the hook returns and the host can write later transcript words; the launcher's retained transcript relies on that ordering, and a failed recording keeps the hook's warning-only behavior.
 
 - Words that the host itself carries over make a source, and words that somebody writes anew are a message.
   A fork, a branch, an import, a pulled cloud session, a resume with a history and a plan that is approved into a new session go on with the text of another session as it stood.
@@ -163,6 +164,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Its `history_base` has to name the parent too: a fork that copies rows has none, and one that goes on from another rollout, as after `thread/revert`, holds words that the list beside the parent's first rollout does not cover.
 
 - A Codex pod serves every thread as one Envoy session, so it speaks for the rollout that its live view follows, and it sends its state before the first row of the next one, for a viewer who keeps watching.
+  A switch clears the previous transcript's to-do list and subagents under its own source statement before stating the next transcript's sources, and a read owned by the previous transcript cannot publish into the next one.
 
 - A Claude Code session began in itself where the hook's source is `startup`, the process has served no other session, the transcript has no row yet, and each option of its command line is one that is known to open no conversation (`src/claude-launch.ts`, from the `--help` of 2.1.311 and 2.1.358).
   `--continue`, `--resume`, `--fork-session`, `--from-pr` and `--teleport` are missing there because they open a conversation, `--cloud`, `--environment`, `--desktop` and `--background` because they hand it to another process, and `--input-format` because a client can then write another agent's answers.
@@ -193,8 +195,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   So no list can say it, and the server looks for that mark in a transcript whose list is whole, as does the hook in the transcript of a parent.
   A mark that the server found counts for as long as it serves the session, also where the transcript is lost, and a file that took the transcript's place is read from its start.
   The server reads only what the transcript gained since its last statement, for 50 milliseconds at a time, and says `incomplete` until it has read to the end.
-  While somebody watches, the live view asks for the statement before each row or work list that it shows, whichever way it comes, and sends its state first where the statement changed.
-  It asks for no update of an answer that is still being written, and for no row that it lets go as it leaves a transcript, since the server may answer for the next one by then.
+  While somebody watches, the live view asks for the statement of its held transcript before each row or work list that it shows, whichever way it comes, and sends its state first where the statement changed.
+  A work list released by a switch or a failed read carries its own transcript's sources without a preceding source-only announcement.
+  It asks for no update of an answer that is still being written, and for no row that it lets go as it leaves a transcript.
 
 - The server keeps the place of a list only once the transcript is written there: a list can stand alone where an earlier start with the same id was left before its first prompt, and the transcript then comes in another folder.
   Until then it searches every project's folder again, but once for all the frames of one turn of the event loop.

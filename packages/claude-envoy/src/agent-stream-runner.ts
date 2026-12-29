@@ -81,7 +81,7 @@ export interface AgentStreamOptions {
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
-  readonly transcriptSources: (session: string) => TranscriptSources
+  readonly transcriptSources: (session: string, runtimeSession?: string) => TranscriptSources
 }
 
 export interface AgentStreamRunner {
@@ -150,7 +150,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
-    transcriptSources: () => options.transcriptSources(session),
+    transcriptSources: () => options.transcriptSources(session, runtimeSession),
   })
   const stateBeforeRows = (): void => {
     if (publisher.watched && transcript !== undefined) stateChangedSources(framesSubject())
@@ -296,7 +296,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let reannounce = false
   let primed = false
 
-  const stopTranscript = (): void => {
+  const stopTranscript = (replacing = false): void => {
     const owner = transcript
     const read = journalRead
     transcript = undefined
@@ -305,6 +305,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
         placement.releaseHeld()
+        if (replacing) work.reset(now())
         hold.release()
       }
     } finally {
@@ -352,7 +353,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   }
 
   function stateChangedSources(subject: string): void {
-    const sources = options.transcriptSources(session)
+    const sources = options.transcriptSources(session, runtimeSession)
     if (isDeepStrictEqual(statedSources, sources)) return
     statedSources = sources
     publisher.publishState(subject)
@@ -579,7 +580,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const moveTo = (next: string): void => {
     if (control.stopped || next === runtimeSession) return
     const sameSubject = !options.followsSessionId
-    stopTranscript()
+    stopTranscript(sameSubject)
     if (!sameSubject) work.stop(now())
     runtimeSession = next
     options.paneCards?.move(next)
@@ -601,8 +602,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
       publishSettings()
       publishCommands()
+      work.reset(now())
     }
-    work.reset(now())
     if (options.followsSessionId) control.moved()
     attachTranscript(sameSubject)
     follow()
