@@ -52,43 +52,6 @@ export const TOOL_RESULT_NAME = "Tool call result";
 
 const preClasses = `max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
-const OTHER_MARK = ["M3.5 8h.01", "M8 8h.01", "M12.5 8h.01"];
-
-const KIND_MARKS: Partial<Record<AgentStreamToolKind, readonly string[]>> = {
-  edit: ["M10.5 2.5l3 3L6 13H3v-3z", "M9 4l3 3"],
-  execute: ["M2.5 3.5h11v9h-11z", "M5 6.5l2 1.5-2 1.5", "M8.5 10h2.5"],
-  fetch: ["M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z", "M2 8h12", "M8 2c2 2 2 10 0 12c-2-2-2-10 0-12"],
-  other: OTHER_MARK,
-  question: [
-    "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z",
-    "M6.3 6.3a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1v.4",
-    "M8 11.5h.01",
-  ],
-  read: ["M4 2.5h5.5l2.5 2.5v8.5H4z", "M9.5 2.5V5H12", "M6 8h4", "M6 10.5h4"],
-  search: ["M7 3a4 4 0 1 0 0 8a4 4 0 0 0 0-8z", "M10 10l3.5 3.5"],
-};
-
-export function KindMark({ kind }: { kind: AgentStreamToolKind | undefined }): ReactNode {
-  const paths = (kind === undefined ? undefined : KIND_MARKS[kind]) ?? OTHER_MARK;
-  return (
-    <svg
-      aria-hidden="true"
-      className="size-4 shrink-0"
-      data-kind-mark={kind ?? "other"}
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="1.5"
-      viewBox="0 0 16 16"
-    >
-      {paths.map((path) => (
-        <path d={path} key={path} />
-      ))}
-    </svg>
-  );
-}
-
 function useRunningTime(tool: RowFacts): string | undefined {
   const running = tool.status === "in_progress" && tool.startedAt !== undefined;
   const now = useNow(running);
@@ -142,7 +105,6 @@ function ToolRow({
       defaultOpen={defaultOpen}
       duration={duration}
       facts={facts}
-      icon={<KindMark kind={tool.kind} />}
       kind={tool.kind}
       status={{
         failed: tool.status === "failed",
@@ -334,7 +296,7 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
         </p>
       )}
       {question.choices.length === 0 ? null : (
-        <ul className="list-disc ps-5">
+        <ul className="list-disc ps-4">
           {question.choices.map((choice, index) => (
             <li className="[overflow-wrap:anywhere]" key={`${index}-${choice}`}>
               {choice}
