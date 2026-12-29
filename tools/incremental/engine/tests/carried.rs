@@ -551,8 +551,8 @@ fn without_the_word_a_record_is_written_as_before_it() {
     let run = |name: &str| done(name, vec![Asked::Alone(file("a")), got(own("decl", "f"), "x")]);
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     scratch.drive(&mut plugin);
-    // Written by the same test on d34d83cdf02, before the word.
-    assert_eq!(written_anew(&scratch), "1e3ffc7a6f4080374c4c7d20a009e3efbea8f6661ad20127305d3d721ce2bda8");
+    // Written by the same test on ff37d003d07, before the word and with what a unit sees in part.
+    assert_eq!(written_anew(&scratch), "8d55f42d6d571dfe0e2cc5157b5088405698f92ba386f75010165e17ede56796");
 }
 
 /// What the record of `u` carries after one more run of it.

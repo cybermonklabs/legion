@@ -1,0 +1,14 @@
+name = "native"
+defaultTargets = ["Fast", "Use", "Top"]
+
+# Its modules are compiled to native code, which the compiles of their importers load.
+[[lean_lib]]
+name = "Fast"
+precompileModules = true
+
+# Runs code of `Fast` while it compiles.
+[[lean_lib]]
+name = "Use"
+
+[[lean_lib]]
+name = "Top"

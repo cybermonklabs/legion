@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::Scratch;
+use common::{Scratch, engine_program};
 use incremental::message::Question;
 use incremental::store::{Maker, OLDER_PARTS, Store};
 use incremental::world::digest;
@@ -43,7 +43,7 @@ impl Project {
     }
 
     fn command(&self, extra: &[&str]) -> Command {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.arg("run").arg("--store").arg(self.scratch.store_dir()).arg("--root").arg(self.scratch.path(""));
         engine.args(["--maker", "loader=1"]).args(extra).env("INCREMENTAL_PROFILE", "1");
         engine.args(["--", env!("CARGO_BIN_EXE_loader-plugin"), "--load"]);
@@ -79,7 +79,7 @@ impl Project {
 
     /// What `incremental-engine` with these words printed, with the plug-in started with these arguments.
     fn printed(&self, words: &[&str], plugin: &[&str]) -> String {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.args(words).arg("--store").arg(self.scratch.store_dir()).arg("--root").arg(self.scratch.path(""));
         let done = engine.arg("--").arg(env!("CARGO_BIN_EXE_loader-plugin")).args(plugin).output().unwrap();
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
@@ -480,7 +480,7 @@ fn an_older_store_with_a_held_load_and_sets_fails_nothing_and_is_not_believed() 
         (project.scratch.read("out/a.txt"), project.scratch.read("out/b.txt")),
         ("one2in".into(), "two2in".into())
     );
-    let mut collect = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+    let mut collect = engine_program();
     let collected = collect.arg("collect").arg("--store").arg(&store).output().unwrap();
     assert!(collected.status.success(), "{}", String::from_utf8_lossy(&collected.stderr));
     for part in OLDER_PARTS {

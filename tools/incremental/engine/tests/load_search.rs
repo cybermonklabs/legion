@@ -31,6 +31,8 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![allow(missing_docs)]
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -322,12 +324,9 @@ impl State {
     /// What each unit of the project at this root writes if it runs now (`loadgen-plugin expect`), with the variables
     /// that the plug-in gets, as [`Search::outputs`] gives it.
     fn expect(&self, root: &Path) -> Result<BTreeMap<String, String>, String> {
-        let mut expect = Command::new(env!("CARGO_BIN_EXE_loadgen-plugin"));
+        let mut expect = common::program(env!("CARGO_BIN_EXE_loadgen-plugin"));
         expect.arg("expect").current_dir(root);
-        match self.variable.filter(|_| self.give != 2) {
-            Some(value) => expect.env("V", value),
-            None => expect.env_remove("V"),
-        };
+        expect.envs(self.variable.filter(|_| self.give != 2).map(|value| ("V", value)));
         let done = expect.output().map_err(|error| format!("loadgen-plugin expect: {error}"))?;
         let all: BTreeMap<String, (String, Option<String>)> = serde_json::from_slice(&done.stdout)
             .map_err(|error| format!("loadgen-plugin expect: {error}: {}", String::from_utf8_lossy(&done.stderr)))?;
@@ -367,7 +366,7 @@ impl State {
 
     /// The engine for this project and these options.
     fn command(&self, root: &Path, store: &Path, verb: &str, words: &[String], jobs: usize) -> Command {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = common::engine_program();
         engine.arg(verb).arg("--store").arg(store).arg("--root").arg(root);
         engine.args(["--maker", "loadgen=1", "--jobs", &jobs.to_string()]);
         for name in [&[][..], &["V"], &["W"]][self.give] {
@@ -382,10 +381,7 @@ impl State {
         let temporary = root.with_file_name("tmp");
         let _ = fs::create_dir_all(&temporary);
         engine.env("TMPDIR", temporary);
-        match self.variable {
-            Some(value) => engine.env("V", value),
-            None => engine.env_remove("V"),
-        };
+        engine.envs(self.variable.map(|value| ("V", value)));
         engine
     }
 }

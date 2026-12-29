@@ -13,7 +13,7 @@
 use crate::message::{Answer, Complete, Given, Load, Question};
 use crate::plugin::Program;
 use crate::start::Seen;
-use crate::world::{Moment, Stamps, digest};
+use crate::world::{Moment, Stamps, digest, path_of};
 use std::path::Path;
 
 /// Starts the load program, with the digests that the engine knows.
@@ -70,20 +70,6 @@ pub fn read(seen: Seen, root: &Path, leaves_out: &[String]) -> Vec<(Question, An
     read.sort();
     read.dedup();
     read
-}
-
-/// The path that a question names, where it names one.
-fn path_of(question: &Question) -> Option<&str> {
-    match question {
-        Question::File(path)
-        | Question::Link(path)
-        | Question::Dir(path)
-        | Question::DirWithout(path, _)
-        | Question::OthersIn(path, _)
-        | Question::May(path, _)
-        | Question::Tree(path) => Some(path),
-        _ => None,
-    }
 }
 
 /// The answer of the load program, as the engine keeps an answer of the plug-in, or why it is none that can be compared.

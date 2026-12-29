@@ -13,8 +13,9 @@ The field is incremental computation, and the method is called dynamic, fine-gra
 ## What to read
 
 `Incremental/Rule.lean` holds the rule, what it relies on and what is proved of it.
-It is the only file that a person has to read to know what is claimed.
-`Incremental/RuleProof.lean` holds the proofs.
+`Incremental/Seen.lean` holds a second rule in the same way, for work that uses a small part of something large.
+A person has to read only these two files to know what is claimed.
+`Incremental/RuleProof.lean` and `Incremental/SeenProof.lean` hold the proofs.
 
 The questions, the answers and the results are the caller's own types.
 Nothing here records, looks anything up, stores or runs.
@@ -38,6 +39,21 @@ A tool has to bring it about by how it works, and to test that it does.
 A list of what is found today can hold two answers to one question.
 `Tool.check` refuses such a list, and the tool then runs the work.
 
+### For work that uses a small part of something large
+
+Such work sees a list of questions with their answers, and looks there under keys, such as names.
+Its run says which keys it used, and a plug-in says under which keys two answers give something else.
+The result is used again only when the run used none of these, and when no two answers that give something where it looked changed places.
+Two more things have to be so:
+
+- **The run says each key that it looked under, also where it found nothing, and whether it used the list itself.**
+  Where it puts together what several keys give, the rule has to count these keys as one for answers that changed places.
+
+- **The plug-in names each key under which the two answers do not give the same, also one that is gone.**
+  Nothing but the question and its answer decides what is under a key.
+
+Two keys that are written as one number can cost a run, and never a wrong result.
+
 ## Cases
 
 `cases.json` holds small cases as plain data, for a program in any language.
@@ -53,6 +69,7 @@ Its first key says how to read them.
 ## Build and use
 
 `lake build` in this directory checks the proofs, that each statement has one, that none needs an axiom beyond those of Lean's own library, and that the rule gives the verdict of each case.
+For the second rule, `IncrementalCheck/Seen.lean` shows on a small language that a result is used again rightly, and that the rule is wrong without any one of its reasons to run.
 
 `Incremental` needs nothing but Lean, and its files are `module`s, so a `module` can import them.
 Another Lake package takes it with this in its `lakefile.toml`, and `import Incremental`:
@@ -66,6 +83,6 @@ rev = "<commit>"
 ```
 
 Lake then clones all of this repository.
-A project that does not want that copies `Incremental/Rule.lean` and `Incremental/RuleProof.lean` as they are.
+A project that does not want that copies `Incremental/Rule.lean` and `Incremental/RuleProof.lean` as they are, and `Incremental/Seen.lean` and `Incremental/SeenProof.lean` too if it uses the second rule.
 Beside the copy it writes the commit they came from and the SHA-256 of each file, and one of its own tests compares the files with those hashes, so nobody changes the copy in place.
-To update, it copies both files from a newer commit and writes the new hashes.
+To update, it copies the files from a newer commit and writes the new hashes.

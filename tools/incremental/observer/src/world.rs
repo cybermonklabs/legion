@@ -25,7 +25,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -892,7 +892,7 @@ impl World {
                     }
                 }
             }
-            Peer::Abstract(name) => match net::abstracts(&call.tid.to_string(), name) {
+            Peer::Abstract(name) => match net::abstracts(&self.tables(call), name) {
                 Ok(who) => {
                     let state = self.state();
                     let who: Vec<u64> =
@@ -907,13 +907,13 @@ impl World {
                         own => own.ok_or_else(|| "what it answers is not in the record".to_owned()),
                     }
                 }
-                Err(error) => Err(format!("error {error} at the question who listens there")),
+                Err(error) => Err(net::why(error)),
             },
             Peer::Inet(address) if !net::is_here(address.ip()) => {
                 Err("what it answers is not in the record".to_owned())
             }
             Peer::Inet(address) => {
-                let there = self.listeners(call, *address);
+                let there = self.sockets(call, *address, net::listeners);
                 let mut state = self.state();
                 match there {
                     // It was the work's own and is closed. That nobody has it now is no answer from outside.
@@ -932,7 +932,7 @@ impl World {
                         }
                         own
                     }
-                    Err(error) => Err(format!("error {error} at the question who listens there")),
+                    Err(error) => Err(net::why(error)),
                 }
             }
         };
@@ -1422,6 +1422,10 @@ impl World {
                     let state = self.state();
                     who.iter().all(|one| state.own_sockets.contains_key(one))
                 }
+                Err(EAGAIN) => {
+                    let what = format!("{}: {}", self.named_peer(peer), net::why(EAGAIN));
+                    return self.gap(tid, "network", what);
+                }
                 Err(error) => return self.unread(call, error),
             },
             None => true,
@@ -1435,26 +1439,38 @@ impl World {
         }
     }
 
+    /// Where the kernel lists the sockets of the network that this thread is in.
+    fn tables(&self, call: &Call) -> PathBuf {
+        let planted = self.settings.sockets.clone();
+        planted.unwrap_or_else(|| PathBuf::from(format!("/proc/{}/net", call.tid)))
+    }
+
     /// The kernel's numbers of the sockets that have this address.
     fn holders(&self, call: &Call, peer: &Peer) -> Result<Vec<u64>, i32> {
-        let who = call.tid.to_string();
         match peer {
             Peer::Unix(_) => Ok(Vec::new()),
-            Peer::Abstract(name) => Ok(net::abstracts(&who, name)?.into_iter().map(|(inode, _)| inode).collect()),
+            Peer::Abstract(name) => {
+                Ok(net::abstracts(&self.tables(call), name)?.into_iter().map(|(inode, _)| inode).collect())
+            }
             Peer::Inet(address) if address.port() == 0 => Ok(Vec::new()), // the kernel picks a free one
-            Peer::Inet(address) => self.listeners(call, *address),
+            Peer::Inet(address) => self.sockets(call, *address, net::holders),
         }
     }
 
-    /// The kernel's numbers of the sockets that answer at this address.
-    fn listeners(&self, call: &Call, address: SocketAddr) -> Result<Vec<u64>, i32> {
-        let who = call.tid.to_string();
+    /// The kernel's numbers of the sockets that `of` finds for this address, under the protocol of the call's own socket.
+    fn sockets(
+        &self,
+        call: &Call,
+        address: SocketAddr,
+        of: fn(&Path, i32, SocketAddr) -> Result<Vec<u64>, i32>,
+    ) -> Result<Vec<u64>, i32> {
+        let tables = self.tables(call);
         match mem::socket_protocol(call.tid, call.args[0] as i32) {
-            Ok(protocol) => net::listeners(&who, protocol, address),
+            Ok(protocol) => of(&tables, protocol, address),
             // gVisor does not say it. Then whoever has the port under either protocol can be the one.
             Err(EOPNOTSUPP) => {
-                let mut all = net::listeners(&who, IPPROTO_TCP, address)?;
-                all.extend(net::listeners(&who, IPPROTO_UDP, address)?);
+                let mut all = of(&tables, IPPROTO_TCP, address)?;
+                all.extend(of(&tables, IPPROTO_UDP, address)?);
                 Ok(all)
             }
             Err(error) => Err(error),
