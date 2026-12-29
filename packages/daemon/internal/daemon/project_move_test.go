@@ -20,19 +20,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, left []idleRigIssue, refusedImage bool) {
+func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, refusedImage bool) {
 	t.Helper()
 	r := m.rig
 	release := rd.release
 	if release.FinishedAt == nil || release.ID == 0 {
 		t.Fatalf("the %s release %+v did not finish", rd.name, release)
 	}
-	wantCode := 0
-	if len(left) > 0 {
-		wantCode = 1
-	}
-	if rd.command.code != wantCode {
-		t.Errorf("the %s release exited %d, want %d", rd.name, rd.command.code, wantCode)
+	if rd.command.code != 0 {
+		t.Errorf("the %s release exited %d, want 0", rd.name, rd.command.code)
 	}
 	bound := release.BoundAt
 	asked := func(issue idleRigIssue, line api.ReleasedSandbox, answered bool) {
@@ -89,29 +85,17 @@ func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, left []idleRigIss
 	if controllers != 1 {
 		t.Errorf("the %s release names %d controller Sandboxes, want the one", rd.name, controllers)
 	}
-	var wantLeft []string
-	for _, issue := range left {
-		wantLeft = append(wantLeft, issue.pod)
-		if line := releaseLine(t, release, issue.pod); line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, "operator") {
-			t.Errorf("the line of %s is %+v, want left for the operator's suspension", issue.name, line)
-		}
-		if !strings.Contains(rd.command.stderr, issue.pod) {
-			t.Errorf("the %s release's command said %q, which names no left pod %s", rd.name, rd.command.stderr, issue.pod)
-		}
-	}
-	slices.Sort(wantLeft)
 	var gotLeft []string
 	for _, line := range release.Result.Sandboxes {
 		if line.Outcome == api.ReleaseLeft {
 			gotLeft = append(gotLeft, line.Name)
 		}
 	}
-	slices.Sort(gotLeft)
-	if !slices.Equal(gotLeft, wantLeft) {
-		t.Errorf("the %s release left %v, want %v", rd.name, gotLeft, wantLeft)
+	if len(gotLeft) != 0 {
+		t.Errorf("the %s release left %v, want no pod left", rd.name, gotLeft)
 	}
-	if got := r.aimed().sandboxNames(); !slices.Equal(got, wantLeft) {
-		t.Errorf("the cluster holds the Sandboxes %v after the %s release, want only the left %v", got, rd.name, wantLeft)
+	if got := r.aimed().sandboxNames(); len(got) != 0 {
+		t.Errorf("the cluster holds the Sandboxes %v after the %s release, want none", got, rd.name)
 	}
 
 	m.checkAsks(t, rd)
@@ -140,12 +124,13 @@ func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, left []idleRigIss
 			continue
 		}
 		c := stored[line.Token]
-		if line.Session != was.session || (line.Session == "" && idleRigWorking(was.state)) ||
-			line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !line.BootStarts {
+		if line.Session != was.session || (line.Session == "" && idleRigRunningWord(was.state)) ||
+			line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 			t.Errorf("the %s release's line of %s is %+v, want its session %q, ended project_release, which the boot starts", rd.name, line.Token, line, was.session)
 		}
-		if c.State != string(supervise.StateSuspended) || c.SuspendedBy != string(supervise.SuspendedByProjectRelease) || c.UpdateRound != "" {
-			t.Errorf("the claim %s is stored %s by %q in round %q, want suspended by project_release in no round", line.Token, c.State, c.SuspendedBy, c.UpdateRound)
+		if marked := r.claimReleaseStopped(line.Token); c.State != string(api.ClaimQueued) || !marked || c.UpdateRound != "" {
+			t.Errorf("the claim %s is stored %s with the release mark %t in round %q, want queued with the project release's mark in no round",
+				line.Token, c.State, marked, c.UpdateRound)
 		}
 	}
 	m.checkNoCharge(t, rd.before, "the "+rd.name+" release")
@@ -241,7 +226,7 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 		now := m.claimsNow()
 		for _, token := range rd.stopped {
 			c := now[token]
-			if !idleRigWorking(c.state) || !strings.HasPrefix(c.pod, cluster.prefix) || c.registered <= rd.before[token].registered {
+			if !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, cluster.prefix) || c.registered <= rd.before[token].registered {
 				return false
 			}
 		}
@@ -308,8 +293,15 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		role := claim.Role(agent)
 		key := idleRigKey(c.issue, string(role))
 		rows := starts[key]
+		held, retried := rd.retried[token]
+		if retried {
+			rows = append([]idleRigStart{held}, rows...)
+		}
 		if len(rows) != 1 {
 			t.Errorf("%s was given %d starts from the %s release to the boot's, want one: %+v", key, len(rows), rd.name, rows)
+			continue
+		}
+		if retried {
 			continue
 		}
 		start := rows[0]
@@ -383,26 +375,6 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	}
 }
 
-func (m *projectMove) checkLeft(t *testing.T, cluster *issueSandboxAPI) {
-	t.Helper()
-	if cluster.sandbox(m.held.pod) == nil || !cluster.disk(m.held.pod) {
-		t.Errorf("the left pod %s is gone from the cluster %s or lost its disk", m.held.pod, cluster.prefix)
-	}
-	claims := m.rig.claimsByToken()
-	if c := claims[m.rig.token(m.held)]; c.State != string(supervise.StateSuspended) || c.SuspendedBy != string(supervise.SuspendedByOperator) {
-		t.Errorf("the left pod's claim is %s by %q, want held as an operator's suspension", c.State, c.SuspendedBy)
-	}
-	for token, c := range claims {
-		if c.Issue != m.held.key {
-			continue
-		}
-		if c.UpdateRound != "" || c.UpdateHead != "" || c.State != string(supervise.StateSuspended) || c.SuspendedBy != string(supervise.SuspendedByOperator) {
-			t.Errorf("the left pod's claim %s is %s by %q in the update round %q with the head %q, want held as an operator's suspension in no round",
-				token, c.State, c.SuspendedBy, c.UpdateRound, c.UpdateHead)
-		}
-	}
-}
-
 func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 	began := time.Now()
 	m := newProjectMove(t)
@@ -420,10 +392,9 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				m.deliverRoleMessage(t)
 				rd.entryTask = m.raiseEntry(t, m.silent)
 			})
-			m.checkMove(t, rd, []idleRigIssue{m.held}, true)
+			m.checkMove(t, rd, true)
 			m.checkCutShort(t, rd, m.unstarted, false)
 			m.checkCutShort(t, rd, m.restarting, true)
-			m.checkLeft(t, first)
 			m.awaitHeldStart(t, rd)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
@@ -442,45 +413,24 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.checkStartedAgain(t, second, rd, m.restarting)
 			m.checkDelivery(t, rd)
 			m.checkRoleMessage(t, rd)
-			m.checkLeft(t, first)
-			if names := first.sandboxNames(); !slices.Equal(names, []string{m.held.pod}) {
-				t.Errorf("the first cluster holds %v after the move, want only the left pod %s", names, m.held.pod)
+			if names := first.sandboxNames(); len(names) != 0 {
+				t.Errorf("the first cluster holds %v after the move, want none", names)
 			}
 		}},
-		{"the move back recovers the left pod: a release in the second cluster and a restart on the first's give the move's outcomes there", func(t *testing.T) {
+		{"the move back: a release in the second cluster and a restart on the first's give the move's outcomes there", func(t *testing.T) {
 			m.leaveWork(t, "back")
 			rd := m.release(t, "back", []idleRigIssue{m.silent, m.turn}, nil)
-			m.checkMove(t, rd, nil, false)
+			m.checkMove(t, rd, false)
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
-			m.checkLeft(t, first)
 			if names := second.sandboxNames(); len(names) != 0 {
 				t.Errorf("the second cluster holds %v after the move back, want none", names)
-			}
-		}},
-		{"the operator resumes the left pod's claims, and a release in the first cluster asks its roles and deletes it", m.recover},
-		{"a restart on the first cluster's configuration ends that release and starts its claims there", func(t *testing.T) {
-			rd := m.recovered
-			if rd == nil {
-				t.Fatal("the recovery's step made no release for this restart to end")
-			}
-			m.restartOn(t, first, rd, false)
-			ended, _ := r.readRelease()
-			if ended.ID != rd.release.ID || ended.EndedBy != store.ProjectReleaseEndedByBoot {
-				t.Errorf("the recovery's release reads %+v after the restart, want it ended by a boot", ended)
-			}
-			m.checkNoCharge(t, rd.before, "the restart after the recovery")
-			now := m.claimsNow()
-			for _, token := range rd.stopped {
-				if now[token].session != rd.before[token].session {
-					t.Errorf("the claim %s runs on session %q, want %q", token, now[token].session, rd.before[token].session)
-				}
 			}
 		}},
 		{"a release in the first cluster and a restart on the same configuration give the move's outcomes with each claim again there", func(t *testing.T) {
 			m.leaveWork(t, "again")
 			rd := m.release(t, "again", []idleRigIssue{m.silent, m.turn}, nil)
-			m.checkMove(t, rd, nil, false)
+			m.checkMove(t, rd, false)
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
 		}},
@@ -500,24 +450,28 @@ func (m *projectMove) checkCutShort(t *testing.T, rd *moveRelease, issue idleRig
 	r := m.rig
 	token := r.token(issue)
 	was := rd.before[token]
-	if was.state != string(supervise.StateLaunching) || (was.session != "") != ran || (was.registered > 0) != ran {
+	if was.state != string(api.ClaimStarting) || (was.session != "") != ran || (was.registered > 0) != ran {
 		t.Errorf("the claim of %s stood %+v at the %s release, want a launch in flight of a claim that ran before=%v", issue.name, was, rd.name, ran)
 	}
 	if line := releaseLine(t, rd.release, issue.pod); line.Outcome != api.ReleaseDeletedUnread || line.Commits != nil || line.Refusal != "" || len(line.Asked) != 0 {
 		t.Errorf("the line of the pod of %s is %s, want deleted_unread with no read and nobody asked: no role process and no launcher of it runs", issue.name, lineJSON(line))
 	}
-	if line := releaseClaimLine(t, rd.release, token); line.Session != was.session || line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !line.BootStarts {
+	if line := releaseClaimLine(t, rd.release, token); line.Session != was.session || line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 		t.Errorf("the %s release's line of the claim of %s, whose launch it cut short, is %+v, want the session %q, ended project_release, which the boot starts",
 			rd.name, issue.name, line, was.session)
 	}
 	if seen := r.agents.role(issue.key, string(issue.role)); seen.Registered != was.registered {
 		t.Errorf("the role process of %s registered %d times by the end of the %s release, want the %d before it", issue.name, seen.Registered, rd.name, was.registered)
 	}
+	answered, asked := m.retries[issue.name]
+	if !asked {
+		return
+	}
 	select {
-	case answer := <-m.resumes[issue.name]:
-		t.Logf("the operator's resume of %s, whose launch the %s release cut short, exited %d; stdout %q; stderr %q", token, rd.name, answer.code, answer.stdout, answer.stderr)
+	case answer := <-answered:
+		t.Logf("the operator's retry of %s, whose launch the %s release cut short, exited %d; stdout %q; stderr %q", token, rd.name, answer.code, answer.stdout, answer.stderr)
 	case <-time.After(testwait.Remaining(t)):
-		t.Errorf("the operator's resume of %s was not answered by the test binary's deadline after the %s release, which stopped its claim", token, rd.name)
+		t.Errorf("the operator's retry of %s was not answered by the test binary's deadline after the %s release, which stopped its claim", token, rd.name)
 	}
 }
 
@@ -527,7 +481,7 @@ func (m *projectMove) checkStartedAgain(t *testing.T, cluster *issueSandboxAPI, 
 	token := r.token(issue)
 	c := m.claimsNow()[token]
 	seen := r.agents.role(issue.key, string(issue.role))
-	if want := rd.before[token].registered + 1; !idleRigWorking(c.state) || !strings.HasPrefix(c.pod, cluster.prefix) ||
+	if want := rd.before[token].registered + 1; !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, cluster.prefix) ||
 		seen.Registered != want || seen.RegisteredAt.Before(rd.restarted) {
 		t.Errorf("the claim of %s, whose launch the %s release cut short, stands %+v, its role process registered %d times, last at %s; want it running in the cluster %s on registration %d, made after the restart at %s",
 			issue.name, rd.name, c, seen.Registered, seen.RegisteredAt, cluster.prefix, want, rd.restarted)
@@ -583,9 +537,6 @@ func (m *projectMove) dryRun(t *testing.T) {
 			t.Errorf("the dry run names the claims %+v, want among them %s, whose launch is in flight", dry.Result.Claims, token)
 		}
 	}
-	if line := releaseLine(t, dry, m.held.pod); line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, "operator") {
-		t.Errorf("the dry run's line of the operator's pod is %+v, want left for the operator's suspension", line)
-	}
 	for _, line := range dry.Result.Sandboxes {
 		if line.Name != m.old.pod && line.OtherImage {
 			t.Errorf("the dry run marks %s as running another image: %+v", line.Name, line)
@@ -608,34 +559,6 @@ func (m *projectMove) dryRun(t *testing.T) {
 	}
 }
 
-func (m *projectMove) recover(t *testing.T) {
-	r := m.rig
-	token := r.token(m.held)
-	resumed := r.legion(m.legion, append([]string{"claims", "resume", "--claim", string(token)}, r.operatorFlags()...)...)
-	if resumed.code != 0 {
-		t.Fatalf("legion claims resume %s exited %d: %s %s", token, resumed.code, resumed.stdout, resumed.stderr)
-	}
-	moveEventually(t, "the left pod's claim running again in its pod", func() bool {
-		return idleRigWorking(r.api.claim(token).State)
-	})
-	rd := m.release(t, "recovery", []idleRigIssue{m.turn}, nil)
-	if rd.command.code != 0 || rd.release.FinishedAt == nil {
-		t.Fatalf("the recovery's release exited %d with %+v, want 0 and finished", rd.command.code, rd.release)
-	}
-	line := releaseLine(t, rd.release, m.held.pod)
-	if line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 1 || line.Asked[0].AnsweredAt == nil {
-		t.Errorf("the recovery's line of the once-left pod is %+v, want its role asked, answered, and the pod deleted with nothing unpushed", line)
-	}
-	if !r.work.remoteHolds(t, m.held.key, "held-unpushed.txt") {
-		t.Errorf("the remote's legion/%s lacks the work its role pushed when the recovery's release asked", m.held.key)
-	}
-	if names := r.kube.sandboxNames(); len(names) != 0 {
-		t.Errorf("the first cluster holds %v after the recovery's release, want none", names)
-	}
-	m.checkNoCharge(t, rd.before, "the recovery's release")
-	m.recovered = rd
-}
-
 func (m *projectMove) restartDuringRelease(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "late")
@@ -646,13 +569,13 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 		release, _ := r.readRelease()
 		return release.ID > previous.ID
 	})
-	for _, issue := range []idleRigIssue{m.clean, m.push, m.answer, m.held, m.old, m.unstarted, m.restarting} {
+	for _, issue := range []idleRigIssue{m.clean, m.push, m.answer, m.old, m.unstarted, m.restarting} {
 		m.awaitLine(t, issue.pod, api.ReleaseDeleted)
 	}
 	now := m.claimsNow()
 	for _, issue := range []idleRigIssue{m.silent, m.turn} {
 		token := r.token(issue)
-		if !idleRigWorking(now[token].state) || r.kube.sandbox(issue.pod) == nil {
+		if !idleRigRunningWord(now[token].state) || r.kube.sandbox(issue.pod) == nil {
 			t.Fatalf("the pod of %s is not still running under the release: %+v", issue.name, now[token])
 		}
 	}
@@ -660,12 +583,12 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	var stopped []claim.Token
 	for _, token := range rd.stopped {
 		switch c := now[token]; {
-		case c.state == string(supervise.StateSuspended) && c.suspendedBy == string(supervise.SuspendedByProjectRelease):
+		case c.state == string(api.ClaimQueued) && c.releaseStopped:
 			stopped = append(stopped, token)
-		case idleRigWorking(c.state):
+		case idleRigRunningWord(c.state):
 			unreached[token] = c
 		default:
-			t.Fatalf("the claim %s stands %s by %q under the unfinished release, neither stopped by it nor running", token, c.state, c.suspendedBy)
+			t.Fatalf("the claim %s stands %s (release mark %t) under the unfinished release, neither stopped by it nor running", token, c.state, c.releaseStopped)
 		}
 	}
 	if len(stopped) == 0 || len(unreached) < 2 {
@@ -692,13 +615,13 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	moveEventually(t, "the claims the unfinished release stopped running again, and the pods it had not reached adopted", func() bool {
 		now := m.claimsNow()
 		for token, was := range unreached {
-			if c := now[token]; !idleRigWorking(c.state) || c.pod != was.pod {
+			if c := now[token]; !idleRigRunningWord(c.state) || c.pod != was.pod {
 				return false
 			}
 		}
 		for _, token := range stopped {
 			c := now[token]
-			if !idleRigWorking(c.state) || c.registered <= rd.before[token].registered {
+			if !idleRigRunningWord(c.state) || c.registered <= rd.before[token].registered {
 				return false
 			}
 		}
@@ -743,7 +666,7 @@ func (m *projectMove) handDeletion(t *testing.T) {
 	moveEventually(t, "the claim of the pod with an unpushed commit running again in the second cluster", func() bool {
 		live, ok := r.work.running(m.silent.pod)
 		c := m.claimsNow()[token]
-		return ok && live.cluster == r.second.prefix && idleRigWorking(c.state) && strings.HasPrefix(c.pod, r.second.prefix)
+		return ok && live.cluster == r.second.prefix && idleRigRunningWord(c.state) && strings.HasPrefix(c.pod, r.second.prefix)
 	})
 	if r.work.holds(t, m.silent.pod, "silent-hand.txt") {
 		t.Errorf("the workspace of %s holds its unpushed commit after the hand deletion, which no move made so keeps", m.silent.name)
@@ -753,7 +676,7 @@ func (m *projectMove) handDeletion(t *testing.T) {
 func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigWith(t, idleRigOptions{
-		holdAPIPort: true, Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
+		Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
 		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
 		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{poll: movePoll},
 	},
@@ -795,7 +718,7 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		now := m.claimsNow()
 		for _, line := range printed {
 			c := now[line.Token]
-			if !idleRigWorking(c.state) || !strings.HasPrefix(c.pod, rig.kube.prefix) || c.registered <= before[line.Token].registered {
+			if !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, rig.kube.prefix) || c.registered <= before[line.Token].registered {
 				return false
 			}
 		}

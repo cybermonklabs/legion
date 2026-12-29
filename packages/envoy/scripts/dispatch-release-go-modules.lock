@@ -1,11 +1,11 @@
-digest 18827bc89c10888ebb6afdca9a75fa0e55e34cfecbd966d21b5ea3ba152bfb9d
+digest a7b0b4ff0ce222645e5f84fac64af5ffcc1069863a9fe7bbb5685e76bff46b3f
 commit 4803fa099a4d9cf439f8814daa4d8f76bdf4ff65
 commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461
+commit 5d31354332e46caf706d01c6787d93132781d175
 commit 62110c253b58ea2c852b60b85a7cd371f4951eac
 commit 62dcd0c3176ca25911611e2bb32d07d3f7bd01de
 commit 6cece6d2631cdcae657df24b08c873a9acc6e08d
 commit 7e7470c1d1fd957c2e0db0681af8c98e9bfc1891
-commit 854c264ee3aa8477c7c4077acd9e76796c06094d
 commit 8d2eb38266121b187acf5710b430b5fb2e18a838
 commit 91be99d7ce574e3befc05583bf6e5f4df7208314
 commit edb69e0d7588ec037847182e74a04a343a0664c9
@@ -556,14 +556,22 @@ file 5e0454241c257b4c4f9dbddc84e78e99e29c5275b3cfaee8afd2bb476e724897 github.com
 file dcbf69760cc1a8b32384495438e1086e4c3d669b2ebc0debd92e1865ffd6be60 github.com/aymerick/douceur/@v/v0.2.0.zip
 file 963215560d40b8b6b6363b343e042a84389b76ec6ca6ff4b1322038f42ee95de github.com/bahlo/generic-list-go/@v/v0.2.0.mod
 file e773fa812176a62f1d27d7a1e7589683f5e5af2d36628fa6a5a522e59474c504 github.com/bahlo/generic-list-go/@v/v0.2.0.zip
+file 07bf6292ce307261f66bba080ce021f635c56e8d9cbf6cfac46548d6d41b4ea2 github.com/bazel-contrib/bazel-gazelle/v2/@v/v2.0.0-3.0.20260903201314-ed9d0f2d1594.mod
+file dd5789f11d45ce7ec8b54126dc9ba544744bb536d3ae78c076eba23ac465887a github.com/bazel-contrib/bazel-gazelle/v2/@v/v2.0.0-3.0.20260903201314-ed9d0f2d1594.zip
+file 41ee3d9c845fcc1be23a99b8ca8abf94efb900a71db91d728a83e370ea285f6d github.com/bazelbuild/bazel-gazelle/@v/v0.54.0.mod
+file 2bbf5c85bd60c5d7fdf902e6b7461741ec0d570b26b64393bc45d8c190232605 github.com/bazelbuild/bazel-gazelle/@v/v0.54.0.zip
 file 85e60cfccacc5e14a84b15b4187fb2b23e8a1ad87207465c2587644330f500a1 github.com/bazelbuild/buildtools/@v/v0.0.0-20260211083412-859bfffeef82.mod
 file 2adef2149fffd5875a800f444caa6ad1fde5190f3bd15557893cb747a7a4a921 github.com/bazelbuild/buildtools/@v/v0.0.0-20260211083412-859bfffeef82.zip
+file 0b9731f8776f4cc4ff619589d15a10209e591e41556c3fb9667b1e4148ad2799 github.com/bazelbuild/rules_go/@v/v0.59.0.mod
+file 9fdc3c7ee2a4655628562f5a11c82d8e034203eafd611dc55195016043371457 github.com/bazelbuild/rules_go/@v/v0.59.0.zip
 file c870b3fe50b6944fab095b06208d9c8898763e9173cb1eed3258c3d58309ba66 github.com/beorn7/perks/@v/v1.0.1.mod
 file 25bd9e2d94aca770e6dbc1f53725f84f6af4432f631d35dd2c46f96ef0512f1a github.com/beorn7/perks/@v/v1.0.1.zip
 file e1d76f51cb52ad77a366c14e391f29ff1adba192135a9a4cbeca5e87ad7e41fd github.com/bits-and-blooms/bitset/@v/v1.24.6.mod
 file 755718ffe81e5e54a3f15e46ca3573e0d52fdfbcdcbe40ecc7021834d80f57df github.com/bits-and-blooms/bitset/@v/v1.24.6.zip
 file 63bdcb88b2383e6591a1dcf521494c732b28c7abe8d9b18c21671efe23d7ba78 github.com/blang/semver/@v/v3.5.1+incompatible.mod
 file 8d032399cf835b93f7cf641b5477a31a002059eed7888a775f97bd3e9677ad3c github.com/blang/semver/@v/v3.5.1+incompatible.zip
+file 4eeea45a0d1d95576ac99c9adddecd77878b98445bf679d3f193a51669bd1450 github.com/bmatcuk/doublestar/v4/@v/v4.9.1.mod
+file d9c1833d792a45226a3e76b1a562221e0584a294d9311fc994baa887f10757a6 github.com/bmatcuk/doublestar/v4/@v/v4.9.1.zip
 file 47c6e79a0285fbacce06096f0f8e7d730aa1491d5b7b015c3198ba0b80647570 github.com/bodgit/plumbing/@v/v1.3.0.mod
 file 15c80dc98fd6b972798a6c24a002f6fb00b28abdc9928185206a5abc5e56a089 github.com/bodgit/plumbing/@v/v1.3.0.zip
 file ed08c69752f998a59ef087f7ff1737bda1c84e283553a1784a4461b0c82e3a49 github.com/bodgit/sevenzip/@v/v1.6.0.mod
@@ -676,8 +684,8 @@ file 49e53106dd7898b3ef37f032ea81cbe8a7c6f4cd44c8fd9f3acee7bb406b9d54 github.com
 file 538ac3dc17972f26d2fe07672dfa81cf10111701e3348c43c023557f99fe865c github.com/cybermonklabs/ygo/@v/v1.55.1-legion.17.zip
 file 49e53106dd7898b3ef37f032ea81cbe8a7c6f4cd44c8fd9f3acee7bb406b9d54 github.com/cybermonklabs/ygo/@v/v1.55.1-legion.20.mod
 file da17545e098e62000f5c82bfda804da910972f70cf86d79355e105ca611b61a1 github.com/cybermonklabs/ygo/@v/v1.55.1-legion.20.zip
-file 49e53106dd7898b3ef37f032ea81cbe8a7c6f4cd44c8fd9f3acee7bb406b9d54 github.com/cybermonklabs/ygo/@v/v1.55.1-legion.26.mod
-file f83305b742d6d24196fb252824c7621e21bec08fbc2ba901e84cc2418d9c6379 github.com/cybermonklabs/ygo/@v/v1.55.1-legion.26.zip
+file 49e53106dd7898b3ef37f032ea81cbe8a7c6f4cd44c8fd9f3acee7bb406b9d54 github.com/cybermonklabs/ygo/@v/v1.55.1-legion.28.mod
+file b8cb9b5dec11c7318595730f0861d00e2d1c8584719e5da0bcb43e7f4ed5bb65 github.com/cybermonklabs/ygo/@v/v1.55.1-legion.28.zip
 file 49e53106dd7898b3ef37f032ea81cbe8a7c6f4cd44c8fd9f3acee7bb406b9d54 github.com/cybermonklabs/ygo/@v/v1.55.1-legion.7.mod
 file 83e93a9b7ead49c68da1affbbab25beb8933ea677df14970533613104882abce github.com/cybermonklabs/ygo/@v/v1.55.1-legion.7.zip
 file 0da1a0531b12cdb5b287c8512072ffe3ee2dda3a03bd7c391697ad8185510221 github.com/cyphar/filepath-securejoin/@v/v0.3.6.mod
@@ -2123,6 +2131,8 @@ file 0995d960f35334cd5c1caa9748e280ce531f2e06fe092466c77817ceb7a32f08 golang.org
 file b2389159ddd768c6bd83a0cc92bbf9be01c32ca973c366fc224b79762d90dd79 golang.org/x/tools/go/expect/@v/v0.1.1-deprecated.zip
 file f61084d3a3625bc96725aaf19c6a0341ea42715254bc1e617943d2ff836383fd golang.org/x/tools/go/packages/packagestest/@v/v0.1.1-deprecated.mod
 file 15792a78ef9338b2c08d5010b24211f85c4d39e8c31db316f1ca4a891605ed01 golang.org/x/tools/go/packages/packagestest/@v/v0.1.1-deprecated.zip
+file 51d8a765cfab38341546dd91b51fad7b792f0ae0306ba8b7212b2c1d5ba76704 golang.org/x/tools/go/vcs/@v/v0.1.0-deprecated.mod
+file ab155d94f90a98a5112967b89bfcd26b5825c1cd6875a5246c7905a568387260 golang.org/x/tools/go/vcs/@v/v0.1.0-deprecated.zip
 file 0fefa061aa050cabd4421cf627c0b9320d9bcb7160d1d520e3cc29149365f138 golang.org/x/tools/godoc/@v/v0.1.0-deprecated.mod
 file 70ba09baef991067b3eb8f36df3e6e9b25417349295f5d475cdcf049b8343cff golang.org/x/tools/godoc/@v/v0.1.0-deprecated.zip
 file aa5e3ec9bb7b9f681609efac019d9de1a7ba7719248ff1eaa27e78882db3d7f5 golang.org/x/xerrors/@v/v0.0.0-20190717185122-a985d3407aa7.mod
@@ -2255,6 +2265,8 @@ file 69aa2c57344f551512cc2e3d0d9eac8ca364334963f952ca4fb152e07239b1c4 google.gol
 file a14bebefbac1ec115d9e1f8042006c185d65adf43a91644f3e58df0688831b95 google.golang.org/grpc/@v/v1.84.0.zip
 file cefeec472544b4affa46dcf08a02af961f421f57d4514373713a2d7fd54dcaed google.golang.org/grpc/@v/v1.85.0.mod
 file bd1ce651075f55e5bad492f9e1ee7cc013f1b96770981556d2a9cb5ee2c31e1e google.golang.org/grpc/@v/v1.85.0.zip
+file 268767904e62a76df06367941406f04e00b4d52c001b8497b57fe67f749febd0 google.golang.org/grpc/cmd/protoc-gen-go-grpc/@v/v1.5.1.mod
+file 997320e3e21562ef67d72888c0b1506d1c2a0255baac7227a9b191a15627a8b2 google.golang.org/grpc/cmd/protoc-gen-go-grpc/@v/v1.5.1.zip
 file 1f4e83da0c5655a5e2af50932e305287660fab15e336c2be1232e548ba81f992 google.golang.org/grpc/examples/@v/v0.0.0-20250407062114-b368379ef8f6.mod
 file 7f99ecc459343dcf71e72cb08b334a107e0b095432c03f3c38794bf60e40bd75 google.golang.org/grpc/examples/@v/v0.0.0-20250407062114-b368379ef8f6.zip
 file f83ac6ec18ee16ea5fdc2152460bd7f7b8958fe7079443e4d0768b9a2688f299 google.golang.org/grpc/gcp/observability/@v/v1.0.1.mod

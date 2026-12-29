@@ -54,6 +54,7 @@
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "INTERNAL": 500,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,

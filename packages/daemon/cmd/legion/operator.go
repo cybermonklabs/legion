@@ -56,10 +56,14 @@ func (c *operatorCall) bound(ctx context.Context) (context.Context, context.Canc
 
 func newOperatorCall(cmd *cobra.Command, tokenUsage string, stdout, stderr io.Writer) *operatorCall {
 	flags := cmd.Flags()
+	tokenFile := new(string)
+	if tokenUsage != "" {
+		tokenFile = flags.String("operator-token-file", "", tokenUsage)
+	}
 	return &operatorCall{
 		cmd:        cmd,
 		flags:      flags,
-		tokenFile:  flags.String("operator-token-file", "", tokenUsage),
+		tokenFile:  tokenFile,
 		configPath: flags.String("config", "", "path to legion.yaml (default "+clicmd.DefaultConfigPath+")"),
 		port:       flags.Int("port", 0, "port to reach, overriding the configured one"),
 		stdout:     stdout,

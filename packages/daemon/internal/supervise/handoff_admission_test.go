@@ -20,7 +20,7 @@ type lostBeforeItsWrite struct {
 
 func (c lostBeforeItsWrite) Prompt(context.Context, runtime.Send, string) error { return c.err }
 
-func TestASendLostBeforeItsWriteUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
+func TestASendLostBeforeItsWriteUnderTheHandoffStaysOwedThroughAnotherTurn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -56,14 +56,8 @@ func TestASendLostBeforeItsWriteUnderTheHandoffStaysOwedThroughAnotherTurnAndAnI
 		t.Fatalf("compact: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByReleased})
-	h.wantState(StateSuspended)
-
-	if p := h.claim().Pending; p == nil || p.Task != "the task" || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the claim holds %+v, want the task still owed and unconfirmed", p)
-	}
 	if stored := h.store.load(h.token).Pending; stored == nil || stored.Task != "the task" || !stored.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the store holds %+v, want the task still owed and unconfirmed", stored)
+		t.Fatalf("after the compaction the store holds %+v, want the task still owed and unconfirmed", stored)
 	}
 	h.wantPrompts(0)
 }
@@ -250,7 +244,7 @@ func TestARefusalOfThePromptTheHandoffHeldTakesTheTaskBackAtOnce(t *testing.T) {
 				t.Fatalf("after the refusal the held prompt still stands; want it answered by its refusal")
 			}
 			busy := tc.outcome == runtime.OutcomeAgentBusy
-			wantTakenBack(t, c, before, busy)
+			wantTakenBack(t, c, before)
 			if busy {
 				if got := h.state(); got != StateWorking {
 					t.Fatalf("the claim is %s after the busy refusal, want working for the turn the agent is in", got)
@@ -269,14 +263,12 @@ func TestARefusalOfThePromptTheHandoffHeldTakesTheTaskBackAtOnce(t *testing.T) {
 	}
 }
 
-func wantTakenBack(t *testing.T, c Claim, before Budgets, busy bool) {
+func wantTakenBack(t *testing.T, c Claim, before Budgets) {
 	t.Helper()
 	want := before
-	if !busy {
-		want.PromptFailures++
-	}
+	want.PromptFailures = 0
 	if c.Budgets != want {
-		t.Fatalf("budgets %+v after the refusal, were %+v; want %+v: one prompt failure for a refusal that is not busy, nothing for a busy one",
+		t.Fatalf("budgets %+v after the refusal, were %+v; want %+v: a refusal, busy or not, is an answer, which charges nothing and ends the run of silent charges",
 			c.Budgets, before, want)
 	}
 }
@@ -339,7 +331,7 @@ func TestARefusalOfAnEarlierSendOfTheHeldDeliveryLeavesTheHeldPrompt(t *testing.
 			if c.Pending == nil || c.Pending.ID != sent || !c.Pending.DeliveredAt.IsZero() {
 				t.Fatalf("after the held send's own refusal the claim holds %+v, want the task taken back unread under its own id %s", c.Pending, sent)
 			}
-			wantTakenBack(t, c, before, tc.outcome == runtime.OutcomeAgentBusy)
+			wantTakenBack(t, c, before)
 			if _, held := h.m.heldPrompt(); held {
 				t.Fatalf("after the held send's own refusal the held prompt still stands; want it answered by its refusal")
 			}
@@ -383,7 +375,7 @@ func TestTheHeldSendsRefusalAfterAnEarlierAcknowledgedSendTakesTheTaskBackAtOnce
 			if c.Pending == nil || c.Pending.ID != sent || !c.Pending.DeliveredAt.IsZero() {
 				t.Fatalf("after the held send's refusal the claim holds %+v, want the task taken back unread under its own id %s", c.Pending, sent)
 			}
-			wantTakenBack(t, c, before, tc.outcome == runtime.OutcomeAgentBusy)
+			wantTakenBack(t, c, before)
 		})
 	}
 }

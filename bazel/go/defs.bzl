@@ -24,6 +24,12 @@ Each also declares its package's sleep_rule test, once, where it holds a TypeScr
 sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
 package that gains its first such file gets the test with no edit.
 
+A go_library's or go_test's `cdeps` apply only where rules_go compiles Go with cgo. On a platform
+with @rules_go//go/toolchain:cgo_off, such as the darwin_arm64 vet's (bazel/go/vet.bzl), rules_go
+compiles without cgo and never reads them, while analyzing them would still need a C/C++ toolchain
+for that platform, and the repository registers none. So these rules give `cdeps` as a select that
+is empty there, and vet_targets refuses a vetted Go target whose cdeps apply on every platform.
+
 Go tests compile their `srcs`; only `data` makes a source file available to read at runtime.
 Set `package_test_files = False` when `data` names the test's runtime files. Otherwise the
 test also receives `test_files` (the package's Go files and `testdata/`), declared on demand.
@@ -87,6 +93,7 @@ load(
     _go_test_binary = "go_test_binary",
 )
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
@@ -173,13 +180,13 @@ def _services_of(test):
         services.append(names[key])
     return services
 
-def all_files(include_sleep_rule = True):
-    """Declare a package's local filegroups and source checks."""
+def all_files(include_sleep_rule = True, exclude = []):
+    """Declare a package's local filegroups and source checks, excluding the given paths."""
     graph_only = ["test-case-exceptions.tsv"] if native.package_name() == "bazel" else []
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
-            srcs = native.glob(["**"], exclude = graph_only),
+            srcs = native.glob(["**"], exclude = exclude + graph_only),
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("gazelle_files"):
@@ -207,7 +214,7 @@ def all_files(include_sleep_rule = True):
                     "**/default.pgo",
                     "**/go.mod",
                 ],
-                exclude = ["**/testdata/**/*.go"],
+                exclude = ["**/testdata/**/*.go"] + exclude,
                 allow_empty = True,
             ),
             visibility = ["//:__pkg__"],
@@ -217,13 +224,13 @@ def all_files(include_sleep_rule = True):
     if not native.existing_rule("go_files"):
         native.filegroup(
             name = "go_files",
-            srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
+            srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"] + exclude, allow_empty = True),
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("go_import_files"):
         native.filegroup(
             name = "go_import_files",
-            srcs = native.glob(["**/*.go", "**/go.mod"], allow_empty = True),
+            srcs = native.glob(["**/*.go", "**/go.mod"], exclude = exclude, allow_empty = True),
             visibility = ["//visibility:public"],
         )
         _go_tree_srcs(
@@ -241,7 +248,7 @@ def all_files(include_sleep_rule = True):
         sleep_rule_test()
     daemon_source_checks()
     envoy_source_checks()
-    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
+    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_test"):
         tools_source_checks()
 
 def _vet_package_inputs():
@@ -281,9 +288,59 @@ _go_tree_srcs = macro(
     doc = "The go_srcs over the package's go_binary targets, or its go_library targets without one.",
 )
 
-def go_library(**kwargs):
+def _control_selects(name, srcs, embedsrcs):
+    """srcs and embedsrcs, each a select of its control-patched copy (control_sources, in
+    bazel/control/defs.bzl) when //bazel/control:library names this target, as a
+    go_control_run_test's transition sets it, and of the sources as given otherwise."""
+    match = name + "_control_enabled"
+    mutant = name + "_control_sources"
+    native.config_setting(
+        name = match,
+        flag_values = {"//bazel/control:library": _label(name)},
+        visibility = ["//visibility:private"],
+    )
+    control_sources(
+        name = mutant,
+        srcs = srcs,
+        embedsrcs = embedsrcs,
+        tags = ["manual"],
+        visibility = ["//visibility:private"],
+    )
+    original = {"srcs": srcs, "embedsrcs": embedsrcs}
+    selected = {}
+    for attr_name, sources in original.items():
+        patched = mutant + "_" + attr_name
+        native.filegroup(
+            name = patched,
+            srcs = [":" + mutant],
+            output_group = attr_name,
+            tags = ["manual"],
+            visibility = ["//visibility:private"],
+        )
+        if type(sources) == "select":
+            group = name + "_original_" + attr_name
+            native.filegroup(name = group, srcs = sources, visibility = ["//visibility:private"])
+            sources = [":" + group]
+        selected[attr_name] = select({
+            ":" + match: [":" + patched],
+            "//conditions:default": sources,
+        })
+    return selected
+
+_CGO_OFF = Label("@rules_go//go/toolchain:cgo_off")
+
+def _cgo_cdeps(name, kwargs):
+    """kwargs with cdeps left out on a platform where rules_go compiles without cgo (the module docstring)."""
+    cdeps = kwargs.get("cdeps")
+    if not cdeps:
+        return kwargs
+    if type(cdeps) == "select":
+        fail("%s: give cdeps as a list; the rule selects it per platform" % name)
+    return kwargs | {"cdeps": select({_CGO_OFF: [], "//conditions:default": cdeps})}
+
+def go_library(name, srcs = [], embedsrcs = [], **kwargs):
     all_files()
-    _go_library(**kwargs)
+    _go_library(name = name, **(_cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)))
 
 def go_binary(**kwargs):
     all_files()
@@ -300,7 +357,7 @@ def _with_package_test_files(data):
 
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, shard_check_tags = [], race_memory_limit_kb = None, package_test_files = True, case_caps = None, fixture_binary = False, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, shard_check_tags = [], race_memory_limit_kb = None, package_test_files = True, case_caps = None, fixture_binary = False, control_sources = False, **kwargs):
     """A Go test. Set package_test_files = False when data lists its runtime fixtures.
 
     The public shell test runs one ci-inner Go test. case_caps is a target-local fragment label;
@@ -323,10 +380,16 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     leg as it places any test, where Bazel's shard_count would run every shard of one target in one
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh).
-    shard_check_tags applies to that check alone, not to the test shards."""
+    shard_check_tags applies to that check alone, not to the test shards.
+
+    control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
+    test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
+    its parts and tagged tests, which compile those sources, take the same patch. A test without it
+    keeps its sources as given."""
     if shard_check_tags and not shards:
         fail("%s: shard_check_tags requires shards" % name)
     all_files()
+    kwargs = _cgo_cdeps(name, kwargs)
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     data = _with_package_test_files(data) if package_test_files else data
@@ -337,6 +400,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
             fail("%s: fixture_binary cannot set runner attributes" % name)
         _go_test(name = name, data = data, tags = tags, **kwargs)
         return
+    if control_sources:
+        kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
     _go_test_or_wrapper(
         name = name,
         data = data,

@@ -161,6 +161,21 @@ function pane(
   return { claim, context, claims, exits, exited: exited.promise, reached: reached.promise };
 }
 
+it("exposes only the issue and session ID as registration metadata", async () => {
+  const { claim, context } = pane();
+  jest.useFakeTimers();
+  try {
+    await claim.bootstrap(context);
+
+    const registered = claim.registered();
+    expect(Object.keys(registered ?? {}).sort()).toEqual(["issue", "sessionID"]);
+    expect(registered).toEqual({ issue: "LEGION-208", sessionID: PANE_SESSION });
+  } finally {
+    claim.stop();
+    jest.useRealTimers();
+  }
+});
+
 describe("a claim whose session's stop has begun", () => {
   it("is not made once the session's shutdown stopped the claim session, and exits nothing", async () => {
     const { claim, context, claims, exits } = pane();

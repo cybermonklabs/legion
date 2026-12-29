@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -82,46 +80,6 @@ func suspendedPods(rig *idleRig) int {
 	return suspended
 }
 
-func idleReleaseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome) {
-	t.Helper()
-	rig := newIdleRig(t)
-	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
-	read(rig.rt.Runtime, rig.issue.Key, readerPod)
-	rig.w.releaseIdlePods(context.Background())
-	rig.drain(t)
-	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 || reads[0].Token != mustClaimToken(t, rig.issue.Key, claim.RoleImplementer) {
-		t.Fatalf("the release read the workspace %+v, want once through its live implementer", reads)
-	}
-	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
-}
-
-func unownedReleaseOverRead(t *testing.T, read readerRead) readerOutcome {
-	t.Helper()
-	rig, _ := noRoleRig(t, false)
-	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
-	read(rig.rt.Runtime, rig.issue.Key, readerPod)
-	rig.w.releaseUnownedPods(context.Background())
-	rig.drain(t)
-	if launcher, role := launcherReads(rig), roleReads(rig); launcher != 1 || role != 0 {
-		t.Fatalf("the release read %d times through the launcher and %d through a role, want once through the launcher", launcher, role)
-	}
-	return readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
-}
-
-func unusedReleaseOverRead(t *testing.T, read readerRead) readerOutcome {
-	t.Helper()
-	rig := newIdleRig(t)
-	pausedUnusedPod(t, rig)
-	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
-	read(rig.rt.Runtime, rig.issue.Key, readerPod)
-	rig.w.releaseUnownedPods(context.Background())
-	rig.drain(t)
-	if reads := rig.rt.CallsOf("PodWorkspaceWork"); len(reads) != 1 || !reads[0].AllHeads {
-		t.Fatalf("the post-pause release read %+v, want one read of every head through the launcher", reads)
-	}
-	return readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
-}
-
 func leftPodCloseRig(t *testing.T) *idleRig {
 	t.Helper()
 	rig := newLeftPodRig(t, false)
@@ -146,7 +104,7 @@ func leftPodCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcom
 	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > parked)
 }
 
-func launcherCloseOverRead(t *testing.T, read readerRead) readerOutcome {
+func launcherCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome) {
 	t.Helper()
 	rig, _ := noRoleRig(t, true)
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
@@ -156,7 +114,7 @@ func launcherCloseOverRead(t *testing.T, read readerRead) readerOutcome {
 	if launcher, role := launcherReads(rig), roleReads(rig); launcher != 1 || role != 0 {
 		t.Fatalf("the close read %d times through the launcher and %d through a role, want once through the launcher", launcher, role)
 	}
-	return readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
+	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 }
 
 func roundActed(rig *podUpdateRig) bool {
@@ -196,7 +154,7 @@ func launchRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	const launching = claim.RoleTester
 	rig := newPodUpdateRig(t, controllers(releasedUnasked(launching)), controllers(answeredThenSuspended(claim.RoleImplementer)),
-		controllers(podlessMember(claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased, false)))
+		controllers(podlessMember(claim.RoleReviewer, supervise.StateQueued, false)))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	read(rig.rt, podUpdateIssue, podUpdatePod)
 	rig.intoRoundPod(launching)
@@ -204,33 +162,6 @@ func launchRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	rig.awaitClaim(launching, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 	if reads := rig.rt.CallsOf("PodWorkspaceWork"); len(reads) != 1 {
 		t.Fatalf("the launcher read the workspace %d times, want once before the launch decided", len(reads))
-	}
-	return readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
-}
-
-func heldWaitingLaunchRig(t *testing.T, read readerRead) *podUpdateRig {
-	t.Helper()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	read(rig.rt, podUpdateIssue, podUpdatePod)
-	rig.drifts(podUpdateExchangeDrift)
-	rig.refuseUntilReplaced(claim.RoleImplementer)
-	pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
-	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
-	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
-	rig.diesRefused(claim.RoleImplementer)
-	return rig
-}
-
-func heldRoundOverRead(t *testing.T, read readerRead) readerOutcome {
-	t.Helper()
-	rig := heldWaitingLaunchRig(t, read)
-	rig.tick()
-	rig.awaitSwept(claim.RoleImplementer, "the round to read the held pod's disk and end",
-		func(c supervise.Claim) bool {
-			return len(rig.rt.CallsOf("PodWorkspaceWork")) == 1 && c.UpdateRound == ""
-		})
-	if reads := rig.rt.CallsOf("PodWorkspaceWork"); !reads[0].AllHeads {
-		t.Fatalf("the held pod's disk was read %+v, want a read of every head", reads)
 	}
 	return readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 }
@@ -266,20 +197,19 @@ func TestWorkspaceReaderLifecycleInventory(t *testing.T) {
 		breaking bool
 		run      func(t *testing.T, read readerRead) readerOutcome
 	}{
-		{name: "idle_release_through_a_role", act: store.PodReleaseIdleRelease, pod: readerPod,
-			run: func(t *testing.T, read readerRead) readerOutcome { _, out := idleReleaseOverRead(t, read); return out }},
-		{name: "idle_release_through_a_launcher_with_no_role", act: store.PodReleaseIdleRelease, pod: readerPod, run: unownedReleaseOverRead},
 		{name: "left_pod_close_through_a_role", act: store.PodReleaseLeftPodClose, pod: readerPod,
 			run: func(t *testing.T, read readerRead) readerOutcome { _, out := leftPodCloseOverRead(t, read); return out }},
-		{name: "left_pod_close_through_a_launcher", act: store.PodReleaseLeftPodClose, pod: readerPod, run: launcherCloseOverRead},
+		{name: "left_pod_close_through_a_launcher", act: store.PodReleaseLeftPodClose, pod: readerPod,
+			run: func(t *testing.T, read readerRead) readerOutcome {
+				_, out := launcherCloseOverRead(t, read)
+				return out
+			}},
 		{name: "nonbreaking_controller_round_through_a_role", act: store.PodReleaseUpdateRound, pod: podUpdatePod,
 			run: func(t *testing.T, read readerRead) readerOutcome {
 				_, out := controllersRoundOverRead(t, read)
 				return out
 			}},
 		{name: "nonbreaking_round_through_a_launcher_for_a_waiting_launch", act: store.PodReleaseUpdateRound, pod: podUpdatePod, run: launchRoundOverRead},
-		{name: "unused_post_pause_all_heads_release", act: store.PodReleaseIdleRelease, pod: readerPod, run: unusedReleaseOverRead},
-		{name: "unused_post_pause_all_heads_round", act: store.PodReleaseUpdateRound, pod: podUpdatePod, run: heldRoundOverRead},
 		{name: "the_reviewer_selecting_the_issue_workspace", act: store.PodReleaseUpdateRound, pod: podUpdatePod, run: reviewersRoundOverRead},
 		{name: "control:_a_breaking_round", act: store.PodReleaseUpdateRound, pod: podUpdatePod, breaking: true, run: breakingRoundOverRead},
 	} {
@@ -325,24 +255,13 @@ func TestWorkspaceReaderLifecycleInventory(t *testing.T) {
 	}
 }
 
-func TestIdleReleaseDeletesAfterCompatibleFallback(t *testing.T) {
-	t.Parallel()
-	rig, out := idleReleaseOverRead(t, readsClean)
-	if !out.acted || out.reason != "" {
-		t.Fatalf("the release deleted the pod %t and the decline reads %q, want the pod released over the clean fallback read", out.acted, out.reason)
-	}
-	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-		t.Fatalf("teardowns asked = %v, want the release's", asked)
-	}
-}
-
 func TestLeftPodCloseDeletesAfterCompatibleFallback(t *testing.T) {
 	t.Parallel()
 	rig, out := leftPodCloseOverRead(t, readsClean)
 	if !out.acted || out.reason != "" {
 		t.Fatalf("the close suspended the pod %t and the decline reads %q, want the pod closed over the clean fallback read", out.acted, out.reason)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the planner = %s, want it stopped by the close", got.State)
 	}
 }
@@ -355,14 +274,6 @@ func TestNonbreakingRoundDeletesAfterCompatibleFallback(t *testing.T) {
 	}
 	if calls := rig.replacements(); len(calls) != 1 {
 		t.Fatalf("the pod was replaced %+v, want once through a process", calls)
-	}
-}
-
-func TestIdleReleaseKeepsFallbackUnpushedWork(t *testing.T) {
-	t.Parallel()
-	_, out := idleReleaseOverRead(t, readsUnpushed)
-	if out.acted || out.reason != pods.DeclineUnpushedWork || out.pod == "" {
-		t.Fatalf("the release deleted the pod %t and the decline reads %q of pod %q, want the pod kept under %s", out.acted, out.reason, out.pod, pods.DeclineUnpushedWork)
 	}
 }
 

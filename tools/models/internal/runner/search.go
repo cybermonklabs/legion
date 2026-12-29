@@ -27,6 +27,7 @@ type search struct {
 	faultModule                          *faultModule
 	backed                               func(manifest.Property) bool
 	decided                              func(name string, row *report.Row)
+	inductive                            []manifest.Property
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
@@ -223,6 +224,7 @@ type searchStages struct {
 	model    selection.Model
 	props    []manifest.Property
 	sim, tlc *search
+	ind      *inductive
 	tree     string
 	backed   func(manifest.Property) bool
 	base     *baselines
@@ -238,7 +240,7 @@ type baselines struct {
 func newBaselines(props []manifest.Property) *baselines {
 	b := &baselines{rows: map[[2]string]report.Row{}, done: map[[2]string]chan struct{}{}, closed: map[[2]string]bool{}}
 	for _, p := range props {
-		for _, stage := range []string{"simulate", "exhaustive"} {
+		for _, stage := range []string{"inductive", "simulate", "exhaustive"} {
 			b.done[[2]string{stage, p.Name}] = make(chan struct{})
 		}
 	}
@@ -276,6 +278,9 @@ func (b *baselines) row(stage, name string) report.Row {
 }
 
 func (st *searchStages) decided(p manifest.Property) <-chan struct{} {
+	if p.Stage == "inductive" {
+		return st.base.done[[2]string{"inductive", p.Name}]
+	}
 	all := make(chan struct{})
 	go func() {
 		defer close(all)
@@ -319,12 +324,19 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 			return nil, err
 		}
 	}
-	backed := func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }
+	ind, err := s.newInductive(ctx, m, d, props)
+	if err != nil {
+		return nil, err
+	}
+	backed := func(p manifest.Property) bool {
+		return p.Stage == "inductive" || manifest.SimulationBacked(m.Quint, d, m.Stages, p)
+	}
 	if sim != nil {
 		sim.backed = backed
+		sim.inductive = slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return !p.ChecksStage("inductive") })
 	}
-	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, backed: backed, base: newBaselines(props)}
-	if sim == nil && tlc == nil {
+	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, ind: ind, backed: backed, base: newBaselines(props)}
+	if sim == nil && tlc == nil && ind == nil {
 		return st, nil
 	}
 	if st.tree, err = s.quintTree(ctx, m.Model, treeOptions{}); err != nil {
@@ -399,24 +411,39 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
-		if i < 0 || st.sim != nil && st.sim.faultModule.decides(f) {
+		if i < 0 || f.InTest() || st.sim != nil && st.sim.faultModule.decides(f) {
 			continue
 		}
 		p := st.props[i]
-		if stage := cmp.Or(f.Stage, p.Stage); stage != "" && !slices.Contains(st.model.Stages, stage) {
+		inductive := p.Stage == "inductive"
+		stage := cmp.Or(f.Stage, p.Stage)
+		if inductive {
+			stage = f.Stage
+		}
+		if stage != "" && !slices.Contains(st.model.Stages, stage) || inductive && st.ind == nil {
+			continue
+		}
+		simulates := st.sim != nil && manifest.SimulatesFault(p, f)
+		searches := st.tlc != nil && manifest.SearchesFault(p, f, "exhaustive")
+		if inductive && !simulates && !searches && st.ind.checks(f) {
 			continue
 		}
 		ready[f.Name] = st.decided(p)
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			simulated, exhaustive := st.base.row("simulate", p.Name), st.base.row("exhaustive", p.Name)
-			if st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p) {
+			switch {
+			case inductive:
+				<-st.base.done[[2]string{"inductive", p.Name}]
+				simulated = st.base.row("inductive", p.Name)
+				exhaustive = simulated
+			case st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p):
 				exhaustive = simulated
 			}
 			var eligible []faultSearch
-			if st.sim != nil && manifest.SimulatesFault(p, f) {
+			if simulates {
 				eligible = append(eligible, faultSearch{st.sim.forProperty(p), simulated.Verdict})
 			}
-			if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
+			if searches {
 				eligible = append(eligible, faultSearch{st.tlc.forProperty(p), exhaustive.Verdict})
 			}
 			return s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p))

@@ -197,20 +197,20 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
 	nonMinters := map[string]bool{
 		"AddIssueLabel": true, "AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"BranchRuleChecks": true, "BranchRuleset": true, "CommitOnBranch": true,
+		"BranchRuleChecks": true, "BranchRuleset": true, "CommitOnBranch": true, "MergeBase": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "GraphQLTimed": true, "HasCommit": true,
 		"Repository": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true, "RemoveIssueLabel": true,
 		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"PullRequestCommitMessages": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "ScanCommitCheckRuns": true, "CommitStatuses": true,
+		"PullRequestCommits": true, "CompareCommits": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "ScanCommitCheckRuns": true, "CommitStatuses": true,
 		"Ref": true, "RegisterInstallationToken": true, "ReportCallerHold": true, "RepositoryInstallation": true, "RequestDeadline": true,
 		"SecondaryUntil": true, "SeeInstallation": true, "TokenScope": true, "UpdateCheckRunOutput": true, "WorkflowPath": true,
-		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
+		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true, "CheckRunAnnotations": true,
 		"CheckRunJSON": true, "CheckSuiteJSON": true, "WorkflowRunJSON": true, "WorkflowRunAttemptJSON": true,
-		"WorkflowJobJSON":        true,
-		"SuiteCheckRunsPageJSON": true, "StatusContextJSON": true, "CommitStatusList": true,
+		"WorkflowJobJSON":    true,
+		"ListSuiteCheckRuns": true, "StatusContextJSON": true, "CommitStatusList": true,
 		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }

@@ -48,6 +48,9 @@
     "id": {
       "type": "string"
     },
+    "issue": {
+      "type": "string"
+    },
     "kind": {
       "type": "string"
     },
@@ -71,6 +74,21 @@
     "placement_seq": {
       "type": "integer"
     },
+    "plan_cycle": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "plan_done": {
+      "type": "integer"
+    },
+    "plan_position": {
+      "type": "integer"
+    },
+    "plan_start": {
+      "type": "integer"
+    },
     "rank": {
       "type": [
         "null",
@@ -83,7 +101,8 @@
     "role": {
       "enum": [
         "tree",
-        "context"
+        "context",
+        "query"
       ],
       "type": "string"
     },

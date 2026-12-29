@@ -65,7 +65,7 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 					t.Fatal(err)
 				}
 			})
-			token := putWorkerClaim(t, pool, key, key, role, generation, supervise.StateFailed, "")
+			token := putWorkerClaim(t, pool, key, key, role, generation, supervise.StateFailed)
 			execSweepFixture(t, pool, `update claims set given_entry = $2, served_entry = $2 where token = $1`, token, int64(entry))
 			raised, completedAt := fixedNow.Add(-time.Minute), fixedNow
 			if tc.earlierRound {

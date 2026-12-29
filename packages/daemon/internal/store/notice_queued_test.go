@@ -135,17 +135,12 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 	}
 }
 
-func TestADeclinesNoticeIsLoggedOnlyOnceItsCancelCommits(t *testing.T) {
+func TestADeclinesNoticeIsLoggedOnlyOnceItsTransactionCommits(t *testing.T) {
 	t.Parallel()
-	const (
-		first, boundary, last = 18, 20, 22
-		queued                = "outbox notice queued"
-	)
+	const queued = "outbox notice queued"
 	st := migratedStore(t)
 	log := captureLog(t, st.pool)
 	openRunningTree(t, st)
-	markRelease(t, st, first, boundary, last, 0, claim.RoleArchitect)
-	releasedClaim(t, st, claim.RoleArchitect)
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	m, err := record.NewOutboxRow(rootIssue, record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
 		Reason: "The daemon keeps the pod of " + rootIssue + " (pod pod-a) for its disk."}, at)
@@ -155,19 +150,9 @@ func TestADeclinesNoticeIsLoggedOnlyOnceItsCancelCommits(t *testing.T) {
 	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
 		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, Message: &IdleReleaseRow{Kind: string(m.Kind), Payload: m.Payload}}
 
-	refused := errors.New("the resume could not be encoded")
-	if _, err := st.DeclineIssueRelease(context.Background(), "legion", rootIssue, decline, func(claim.Token, claim.Role, IssueRun, DroppedWake) (IdleReleaseRow, error) {
-		return IdleReleaseRow{}, refused
-	}, record.OutOfWorkflow, ReleaseCancelPause{At: at}); !errors.Is(err, refused) {
-		t.Fatalf("a decline whose resume could not be built = %v, want %v", err, refused)
-	}
-	if n := logged(log, queued); n != 0 {
-		t.Fatalf("after a decline whose cancel rolled back the log holds %d lines %q, want none: nothing committed", n, queued)
-	}
-
-	declined, err := st.DeclineIssueRelease(context.Background(), "legion", rootIssue, decline, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: at})
-	if err != nil || !declined.Declined {
-		t.Fatalf("decline the release = %+v, %v; want it declined", declined, err)
+	told, err := st.DeclineLeftPodClose(context.Background(), "legion", rootIssue, decline)
+	if err != nil || !told {
+		t.Fatalf("decline the close = %t, %v; want the architect told", told, err)
 	}
 	fields := []string{"kind=" + string(record.WorkspaceKeptNotice), "issue=" + rootIssue}
 	if n := logged(log, `msg="`+queued+`"`, fields...); n != 1 {

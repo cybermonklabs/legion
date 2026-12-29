@@ -160,7 +160,12 @@ function describe(
                 event,
                 "payload.ask_question",
                 event.payload.ask_question,
-                textSourceOf("ask", event.payload.ask_id, event.issue_key)
+                textSourceOf(
+                  "ask",
+                  event.payload.ask_id,
+                  event.issue_key,
+                  event.ask_question_document
+                )
               ),
               "”",
             ];
@@ -231,7 +236,7 @@ function describe(
           event,
           "payload.rewrite.original.body",
           event.payload.rewrite.original.body,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
         "”",
       ];

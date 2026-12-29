@@ -57,8 +57,14 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		rules = []branchRule{}
 	}
 	r.MainRules = &rules
+	protection, err := readMainProtection(ctx, c, o.repo)
+	if err != nil {
+		return err
+	}
+	r.MainProtection = &protection
 	var unmet result
 	checkStackRules(&unmet, r.MainRules)
+	checkStackProtection(&unmet, r.MainProtection)
 	if len(unmet.unknown) > 0 {
 		return fmt.Errorf("the rules on main are not the route's: %s", strings.Join(unmet.unknown, "; "))
 	}
@@ -69,7 +75,6 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	if len(unmet.unknown) > 0 {
 		return fmt.Errorf("the bot's token may bypass main's rules: %s", strings.Join(unmet.unknown, "; "))
 	}
-	required := requiredChecks(rules)
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
@@ -85,7 +90,7 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		}
 	}
 	r.Group = &stackGroup{}
-	if err := c.landGroup(ctx, &author, &reviewer, o, prefix+"/group", required, r); err != nil {
+	if err := c.landGroup(ctx, &author, &reviewer, o, prefix+"/group", r); err != nil {
 		return err
 	}
 	if o.fault != "" {
@@ -93,7 +98,7 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	}
 	for _, name := range negativeCases {
 		r.Negatives = append(r.Negatives, negativeCase{Name: name})
-		if err := c.runNegative(ctx, &author, &reviewer, o.repo, prefix+"/"+name, required, &r.Negatives[len(r.Negatives)-1]); err != nil {
+		if err := c.runNegative(ctx, &author, &reviewer, o.repo, prefix+"/"+name, &r.Negatives[len(r.Negatives)-1]); err != nil {
 			return err
 		}
 	}
@@ -131,7 +136,7 @@ func (w *writeRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, o options, prefix string, required []requiredCheck, r *githubStackRecord) error {
+func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, o options, prefix string, r *githubStackRecord) error {
 	repo, g := o.repo, r.Group
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
@@ -159,9 +164,6 @@ func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, 
 		return err
 	}
 	pulls := append([]pullRequest{plain.pullRequest}, testedPulls(g.Stack)...)
-	if err := c.awaitRequiredChecks(ctx, repo, required, pulls); err != nil {
-		return err
-	}
 	g.Reviews = []stackReview{}
 	for _, pr := range pulls {
 		if err := reviewer.approve(ctx, repo, pr.Number, pr.Head, &g.Reviews); err != nil {
@@ -237,7 +239,7 @@ func (c *apiClient) moveTopLayer(ctx context.Context, author *apiClient, repo, p
 	return moved, read, err
 }
 
-func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient, repo, prefix string, required []requiredCheck, n *negativeCase) error {
+func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient, repo, prefix string, n *negativeCase) error {
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
 		return err
@@ -247,9 +249,6 @@ func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient
 	stack, number, _, err := author.openStack(ctx, repo, prefix, base, baseTree, 2)
 	n.Stack, n.StackNumber = stack, number
 	if err != nil {
-		return err
-	}
-	if err := c.awaitRequiredChecks(ctx, repo, required, testedPulls(n.Stack)); err != nil {
 		return err
 	}
 	n.Reviews = []stackReview{}
@@ -266,11 +265,6 @@ func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient
 		}
 		heads[1] = n.MovedHead
 		if err := reviewer.approve(ctx, repo, top.Number, n.MovedHead, &n.Reviews); err != nil {
-			return err
-		}
-		moved := top.pullRequest
-		moved.Head = n.MovedHead
-		if err := c.awaitRequiredChecks(ctx, repo, required, []pullRequest{moved}); err != nil {
 			return err
 		}
 	}
@@ -741,53 +735,6 @@ func (c *apiClient) mergeCommit(ctx context.Context, repo, sha string) (mergeCom
 		out.Parents = append(out.Parents, parent.SHA)
 	}
 	return out, nil
-}
-
-func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, required []requiredCheck, prs []pullRequest) error {
-	var checks []requiredCheck
-	for _, check := range required {
-		if check.Context != checknames.MergeBotCheck {
-			checks = append(checks, check)
-		}
-	}
-	bounded, cancel := context.WithTimeout(ctx, requiredChecksWait)
-	defer cancel()
-	for _, pr := range prs {
-		for {
-			missing := ""
-			runs, err := c.checks(bounded, repo, pr.Head)
-			if err != nil && bounded.Err() == nil {
-				return err
-			}
-			for _, want := range checks {
-				seen, allPassed := false, true
-				for _, run := range runs {
-					if run.Name != want.Context || run.HeadSHA != pr.Head || (want.IntegrationID != nil && run.App.ID != *want.IntegrationID) {
-						continue
-					}
-					seen = true
-					allPassed = allPassed && run.Status == "completed" && runPassed(run)
-				}
-				if !seen || !allPassed {
-					missing = want.Context
-					break
-				}
-			}
-			if err == nil && missing == "" {
-				break
-			}
-			select {
-			case <-bounded.Done():
-				return fmt.Errorf("#%d: required check %s did not succeed at head %s within %s, so the checker went no further", pr.Number, missing, pr.Head, requiredChecksWait)
-			case <-time.After(githubStackPoll):
-			}
-		}
-	}
-	return nil
-}
-
-func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, error) {
-	return pageList[checkRun](ctx, c, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs")
 }
 
 func runPassed(run checkRun) bool {

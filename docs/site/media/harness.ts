@@ -156,14 +156,11 @@ Each run starts from an empty database, so no run reads what the run before it l
 
 export async function seedDispatchWorkspace(): Promise<DispatchWorkspace> {
   const { seedWorkspace } = await import("@legion/dispatch-e2e/workspace");
-  const { seedMeasuresFixture, seedPipelineRows } = await import(
-    "@legion/dispatch-e2e/delivery-seed"
-  );
+  const { seedDeliverySettings } = await import("@legion/dispatch-e2e/delivery-seed");
   const { createComment, editArtifact, getIssue, getIssueCoverage } = await dispatchApi();
   const seedBoundMs = 15_000;
   const seeded = await seedWorkspace({ boundMs: seedBoundMs });
-  await seedMeasuresFixture();
-  await seedPipelineRows();
+  await seedDeliverySettings();
   const spec = (await getIssue(seeded.issues.workflow)).primary_artifact_id;
   await editArtifact(spec, {
     ops: [

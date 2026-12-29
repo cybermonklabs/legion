@@ -9,6 +9,7 @@ import { SignInsSection } from "../credentials/SignInsSection";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
+import { AnswerCardPreference } from "../search/AnswerCardPreference";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
@@ -102,12 +103,18 @@ export function SettingsPage(): ReactNode {
             Delivery timeline
           </h2>
           <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-            Which repository deploys, and whose merged pull requests the Delivery page counts.
-            Saving verifies the Dispatch GitHub App can read the deploy repository.
+            Which repository deploys, and whose merged pull requests count. Saving verifies the
+            Dispatch GitHub App can read the deploy repository.
           </p>
           <DeliverySettingsForm />
         </section>
-        <IssuePagePreference />
+        <section aria-labelledby="preview-heading">
+          <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="preview-heading">
+            Preview
+          </h2>
+          <IssuePagePreference />
+          <AnswerCardPreference />
+        </section>
         <LegionDaemonsSection />
         <Suspense fallback={null}>
           <PhoneNotifications />

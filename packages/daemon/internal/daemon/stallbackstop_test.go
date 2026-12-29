@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,10 +13,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -155,7 +158,13 @@ func (r *backstopRig) settled(c supervise.Claim) {
 	}
 	testwait.Eventually(r.t, "the claim to answer a close posted behind the sweep's own events", func() bool {
 		m, ok := r.sup.Machine(c.Token)
-		return !ok || m.Claim().State == supervise.StateRetired
+		if !ok {
+			if !c.Over {
+				r.t.Fatalf("the supervisor holds no machine of %s, whose claim is not over, after the close posted behind the sweep's own events", c.Token)
+			}
+			return true
+		}
+		return m.Claim().State == supervise.StateQueued
 	})
 }
 
@@ -670,41 +679,6 @@ func TestTheStallBackstopTellsNobodyOfATurnItDidNotEnd(t *testing.T) {
 	}
 }
 
-func TestTheStallBackstopTellsASuspendedEndAsSuspended(t *testing.T) {
-	t.Parallel()
-	rig := newBackstopRig(t)
-	stalled := rig.claim(claim.RoleImplementer, "LEGION-222", backstopBound+time.Hour, true)
-	claims := rig.supervising(stalled)
-	m, ok := rig.sup.Machine(stalled.Token)
-	if !ok {
-		t.Fatal("the stalled claim is not supervised")
-	}
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
-	}
-
-	rig.sweep(claims)
-
-	testwait.Eventually(t, "the held suspension to end the stalled turn", func() bool {
-		return m.Claim().State == supervise.StateSuspended
-	})
-	notices := rig.awaitNotices("LEGION-222", 1)
-	if resumes := rig.resumes(stalled.Token); len(resumes) != 0 {
-		t.Fatalf("resumes = %d, want none: the held suspension ended the process rather than replacing it", len(resumes))
-	}
-	for _, want := range []string{"still owed", "a suspension that was already waiting for this claim ran instead of a replacement",
-		"the claim is suspended with nothing queued for it", "what it waits on is a resume, or a close that retires it (its tree's, or, for a claim of a child, that child's close as done)",
-		stallProcessStopped} {
-		if !strings.Contains(notices[0].Reason, want) {
-			t.Errorf("the notice says %q, which does not carry %q", notices[0].Reason, want)
-		}
-	}
-	if strings.Contains(notices[0].Reason, "brought back") {
-		t.Errorf("the notice says the session was brought back, and none was: %q", notices[0].Reason)
-	}
-}
-
 func TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite(t *testing.T) {
 	t.Parallel()
 	rig := newBackstopRig(t)
@@ -732,7 +706,7 @@ func TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite(t *testing.T)
 		"the launch that replaces it has not started",
 		"either its write was refused, which the daemon tries again at its probe interval",
 		"or the daemon's own shutdown cut the launch short, which the daemon's next start takes up",
-		"leaves it suspended or failed with nothing started for it instead", "nothing was charged to the claim",
+		"leaves it queued or failed with nothing started for it instead", "nothing was charged to the claim",
 		stallProcessStopped} {
 		if !strings.Contains(notices[0].Reason, want) {
 			t.Errorf("the notice says %q, which does not carry %q", notices[0].Reason, want)
@@ -750,21 +724,13 @@ func TestTheStallBackstopTellsAStopTheRuntimeWouldNotMake(t *testing.T) {
 	rig := newBackstopRig(t)
 	stalled := rig.claim(claim.RoleImplementer, "LEGION-227", backstopBound+time.Hour, true)
 	claims := rig.supervising(stalled)
-	m, ok := rig.sup.Machine(stalled.Token)
-	if !ok {
-		t.Fatal("the stalled claim is not supervised")
+	for range rig.sup.deps.Limits.LaunchFailures {
+		rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the replacement would not start")})
 	}
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: stalled.Token,
-		By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("a suspension mid-turn = %v, want it held for the turn", err)
-	}
-	rig.rt.FailSuspend(errors.New("the pod would not stop"))
+	rig.rt.FailStop(errors.New("the pod would not stop"))
 
 	rig.sweep(claims)
 
-	testwait.Eventually(t, "the held suspension to end the stalled turn", func() bool {
-		return m.Claim().State == supervise.StateSuspended
-	})
 	notices := rig.awaitNotices("LEGION-227", 1)
 	if !strings.Contains(notices[0].Reason, stallStopRefused) {
 		t.Errorf("the notice says %q, which does not carry %q", notices[0].Reason, stallStopRefused)
@@ -800,7 +766,7 @@ func TestTheStallBackstopTellsTheOwnerOfAnEndThatFailedTheClaim(t *testing.T) {
 	for _, want := range []string{"still owed", "every try at the replacement was refused",
 		"the claim is failed and nothing is queued for it",
 		"what it waits on is a retry, a later start of its role (a child's next phase start starts that child's failed architect again), " +
-			"or a close that retires it (its tree's, or, for a claim of a child, that child's close as done)",
+			"or a close that makes it queued (its tree's close, or, for a claim of a child, that child's close as done)",
 		fmt.Sprintf("the %d launch failures the replacement charged are what it was charged", rig.sup.deps.Limits.LaunchFailures),
 		stallProcessStopped} {
 		if !strings.Contains(notices[0].Reason, want) {
@@ -915,7 +881,6 @@ func TestTheStallBackstopTellsAParkedRelaunchAsWhatParkTimeSettles(t *testing.T)
 		"for example a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later",
 		"What the park settled is that launch queued and the claim waiting on it until the pacing lets it out",
 		"What the pacing lets out then may be nothing at all, or not the launch the park queued",
-		"a suspension waiting for this claim",
 		"the lifecycle recheck every launch makes refusing this one",
 		"the tree's close dropping the queued launch",
 		"a take-back the store refuses when that launch comes due",
@@ -951,7 +916,7 @@ func TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod(t *testing.T) {
 	ctx := context.Background()
 	tester := mustClaimToken(t, issue, claim.RoleTester)
 	loading, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		Role: claim.RoleTester, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the tester: %v", err)
 	}
@@ -976,11 +941,11 @@ func TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod(t *testing.T) {
 		t.Fatalf("the claim is %s with locator %+v, want it launching with no process while its replacement waits at the gate", c.State, c.Locator)
 	}
 	var stopped bool
-	for _, call := range rig.rt.CallsOf("Suspend") {
+	for _, call := range rig.rt.CallsOf("Stop") {
 		stopped = stopped || call.Locator == *stalled.Locator
 	}
 	if !stopped {
-		t.Fatalf("the runtime's stops = %+v, want the stalled process stopped where its replacement parked", rig.rt.CallsOf("Suspend"))
+		t.Fatalf("the runtime's stops = %+v, want the stalled process stopped where its replacement parked", rig.rt.CallsOf("Stop"))
 	}
 	for _, want := range []string{
 		"the daemon ended the implementer's turn and queued the replacement launch at its issue's start gate",
@@ -1111,4 +1076,132 @@ func TestTheNoticeHasWordsForEveryEndThatTellsItsOwner(t *testing.T) {
 func rigClaim() supervise.Claim {
 	return supervise.Claim{Token: "legion-legion-legion-225-implementer", Project: "legion", Tree: "LEGION-225",
 		Issue: "LEGION-225", Role: claim.RoleImplementer, State: supervise.StateWorking}
+}
+
+func TestATaskThatKeepsFailingWithAnAnswerIsToldAsAWorkerStalledNotice(t *testing.T) {
+	t.Parallel()
+	rig := newBackstopRig(t)
+	c := rig.claim(claim.RoleImplementer, "LEGION-219", time.Minute, false)
+	const reason = "The implementer claim did not get its task: 3 sends of this task have failed with an answer since it was queued."
+
+	told, err := rig.s.promptAnswersReached(context.Background(), c, reason)
+	if err != nil || !told {
+		t.Fatalf("promptAnswersReached = %t, %v; want the notice told", told, err)
+	}
+
+	notices := rig.awaitNotices("LEGION-219", 1)
+	if n := notices[0]; n.Kind != stallBackstopNotice || n.Role != claim.RoleImplementer || n.Reason != reason {
+		t.Fatalf("notice = %+v, want one %s notice of the implementer carrying the machine's reason", n, stallBackstopNotice)
+	}
+	if rows := rig.written("LEGION-219"); len(rows) != 1 {
+		t.Fatalf("rows = %+v, want the one notice for the issue's architect", rows)
+	}
+}
+
+func TestTheDaemonsSupervisionTellsTheArchitectOfAnsweredSends(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(ctx, isolatedOutboxPool(t).Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	cfg := config.Config{Project: "T" + randomSuffix(t)[:9], StateDir: shortTempDir(t), Runtime: config.Runtime{Name: "tmux"},
+		WorkerRPCTimeout: 5 * time.Second}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := strings.ToUpper(cfg.Project) + "-219"
+	token, err := claim.NewToken(project, issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	rows := map[string][]record.OutboxPayload{}
+	var refuse error
+	s, err := openSupervision(ctx, cfg, quietLogger(), plan{
+		project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
+		newRuntime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, release: &projectRelease{},
+		enqueue: func(_ context.Context, key string, payloads ...record.OutboxPayload) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if refuse != nil {
+				return false, refuse
+			}
+			rows[key] = append(rows[key], payloads...)
+			return true, nil
+		},
+	}, st, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+	if err != nil {
+		t.Fatalf("openSupervision: %v", err)
+	}
+	t.Cleanup(s.stop)
+
+	answered := s.supervisor.deps.PromptAnswersReached
+	if answered == nil {
+		t.Fatalf("openSupervision leaves the machines' Deps.PromptAnswersReached nil: a pending task whose sends keep failing with an answer is told to nobody")
+	}
+	implementer := supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+		Generation: 1, State: supervise.StateQueued}
+	d := supervise.Delivery{ID: "outbox:7", Task: "Implement " + issue + ".", Generation: 1, QueuedAt: time.Now().UTC(), AnsweredFailures: 3}
+	if _, err := st.PutClaim(ctx, implementer); err != nil {
+		t.Fatalf("put the claim: %v", err)
+	}
+	if err := st.PutDelivery(ctx, token, d); err != nil {
+		t.Fatalf("put its pending task: %v", err)
+	}
+	storedTold := func() bool {
+		t.Helper()
+		c, found, err := st.ReadClaim(ctx, token)
+		if err != nil || !found || c.Pending == nil || c.Pending.ID != d.ID {
+			t.Fatalf("read the claim = %+v, %t, %v; want it holding %s", c, found, err, d.ID)
+		}
+		return c.Pending.AnsweredTold
+	}
+	written := func() []record.OutboxPayload {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(rows[issue])
+	}
+	const reason = "The implementer claim did not get its task: 3 sends of this task have failed with an answer since it was queued."
+	told := false
+	tell := func() (bool, error) {
+		return s.supervisor.deps.Store.TellAnsweredFailures(ctx, token, d, func(ctx context.Context) error {
+			var err error
+			told, err = answered(ctx, implementer, reason)
+			return err
+		})
+	}
+
+	refused := errors.New("the notice row was refused")
+	mu.Lock()
+	refuse = refused
+	mu.Unlock()
+	if marked, err := tell(); !errors.Is(err, refused) || marked {
+		t.Fatalf("the tell over a refused notice row = %t, %v; want the refusal", marked, err)
+	}
+	if storedTold() {
+		t.Fatal("the delivery is marked told though its notice row was refused: the notice would never be told again")
+	}
+	mu.Lock()
+	refuse = nil
+	mu.Unlock()
+
+	for i := range 3 {
+		told = false
+		if marked, err := tell(); err != nil || marked != (i == 0) || told != (i == 0) {
+			t.Fatalf("tell %d = marked %t, told %t, %v; want the first marked and told and none after it", i+1, marked, told, err)
+		}
+	}
+	got := written()
+	if len(got) != 1 {
+		t.Fatalf("rows on %s = %+v, want exactly one notice for the life of the task", issue, got)
+	}
+	if n, ok := got[0].(record.Notice); !ok || n.Kind != stallBackstopNotice || n.Role != claim.RoleImplementer || n.Reason != reason {
+		t.Fatalf("row = %+v, want a %s notice of the implementer carrying the machine's reason", got[0], stallBackstopNotice)
+	}
+	if !storedTold() {
+		t.Fatal("the delivery is not marked told after its notice row was written")
+	}
 }

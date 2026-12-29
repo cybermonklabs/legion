@@ -30,6 +30,7 @@ import {
   isRandomId,
   isWellFormedText,
   isWholeNumber,
+  pageTake,
   RANDOM_ID_HEX_LENGTH,
   readNativeJson,
   wholeNumberText,
@@ -1342,14 +1343,5 @@ export function storedReadPageTake(
   if (!Number.isSafeInteger(maxItems) || maxItems < 1 || maxItems > STORED_READ_PAGE_MAX_ITEMS) {
     throw new RangeError(`max ${maxItems} is not from 1 to ${STORED_READ_PAGE_MAX_ITEMS}`);
   }
-  let used = STORED_READ_PAGE_METADATA_MAX_BYTES;
-  let taken = 0;
-  for (const bytes of itemBytes) {
-    if (taken === maxItems) break;
-    const next = used + bytes + (taken === 0 ? 0 : 1);
-    if (next > budgetBytes) break;
-    used = next;
-    taken += 1;
-  }
-  return taken;
+  return pageTake(itemBytes, STORED_READ_PAGE_METADATA_MAX_BYTES, budgetBytes, maxItems);
 }

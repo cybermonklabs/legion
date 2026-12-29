@@ -1,0 +1,221 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// A cache none of whose reads could complete - each one's read of the newest record of its keys
+// from the bucket stream's leader fails - for longer than the copy's stale bound is degraded on
+// /healthz: 200, naming that cache's KV read and the error. Within the bound the listener is still
+// healthy, since its copy is still served (kvwatch.Watcher.Servable) and a blip of the bucket
+// repairs itself. Degraded and not unhealthy: a read that completes repairs the copy, so a 503
+// would take a serving listener out of service for a state that repairs itself. The role claim
+// cache is left out (listenerCache.readsReportedApart), since the role claim view's own rows
+// report its reads: past the bound, while that view answers and its repair is not late, /healthz
+// stays healthy.
+func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		cache, watcher string
+		degraded       bool
+	}{
+		{cache: "session", watcher: "session registry", degraded: true},
+		{cache: "role claim", watcher: "role claims"},
+	} {
+		t.Run(row.cache, func(t *testing.T) {
+			t.Parallel()
+			const consumer = "listener-healthz-incomplete-read"
+			client := setupTestNATS(t)
+			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+			if err != nil {
+				t.Fatalf("open interest registry: %v", err)
+			}
+			t.Cleanup(registry.StopWatch)
+			sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+			if err != nil {
+				t.Fatalf("open session registry: %v", err)
+			}
+			t.Cleanup(sessions.StopWatch)
+			readyCtx := testwait.Context(t)
+			if err := registry.WaitForCacheReady(readyCtx); err != nil {
+				t.Fatalf("wait for the registry's caches: %v", err)
+			}
+			if err := sessions.WaitForCacheReady(readyCtx); err != nil {
+				t.Fatalf("wait for the session cache: %v", err)
+			}
+
+			clock := &listenerClock{now: time.Now()}
+			waits := &kvwatchtest.HeldWaits{}
+			incomplete := incompleteReadWatcher(t, client, row.watcher, clock.Now, waits)
+			caches := listenerCaches(registry, sessions, nil, nil)
+			for i := range caches {
+				if caches[i].name == row.cache {
+					caches[i].cache = incompleteReads{kvCache: caches[i].cache, watcher: incomplete}
+				}
+			}
+			var state atomic.Pointer[listenerDeps]
+			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: caches, consumer: consumer})
+			get := func(when string) (int, map[string]any) {
+				t.Helper()
+				recorder := httptest.NewRecorder()
+				healthzHandler(&state, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				t.Logf("%s: /healthz answered %d %s", when, recorder.Code, strings.TrimSpace(recorder.Body.String()))
+				var body map[string]any
+				_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+				return recorder.Code, body
+			}
+
+			incomplete.Start()
+			waitFor(t, "the first read that could not complete", func() bool { return waits.Rereads() > 0 })
+			if code, body := get("after the first failed read"); code != http.StatusOK || body["status"] != "healthy" {
+				t.Fatalf("/healthz within the stale bound = %d %v, want 200 healthy", code, body)
+			}
+			clock.Advance(2*time.Minute - time.Second)
+			if code, body := get("a second before the 2m stale bound"); code != http.StatusOK || body["status"] != "healthy" {
+				t.Fatalf("/healthz a second before the stale bound = %d %v, want 200 healthy", code, body)
+			}
+			clock.Advance(2 * time.Second)
+			code, body := get("past the stale bound")
+			if !row.degraded {
+				if code != http.StatusOK || body["status"] != "healthy" {
+					t.Fatalf("/healthz past the stale bound = %d %v, want 200 healthy: the %s cache's reads are reported by its view's rows", code, body, row.cache)
+				}
+				return
+			}
+			reported, _ := body["error"].(string)
+			if code != http.StatusOK || body["status"] != "degraded" ||
+				!strings.HasPrefix(reported, "session KV read unavailable: "+row.watcher+" (KV bucket healthz-incomplete-read): "+kvwatch.ErrReadIncomplete.Error()) ||
+				!strings.Contains(reported, natsgo.ErrConnectionClosed.Error()) {
+				t.Fatalf("/healthz past the stale bound = %d %v, want 200 degraded naming the session KV read and its watcher's bucket, %q and the reads' own %q",
+					code, body, kvwatch.ErrReadIncomplete, natsgo.ErrConnectionClosed)
+			}
+		})
+	}
+}
+
+// The known-session store is none of the listener's caches, so its reads that cannot complete for
+// longer than the store's stale bound are reported apart: 200 "degraded", naming the store's KV
+// read, its watcher and its bucket, with the healthy answer's fields kept. The store is on a server
+// of its own, whose user may do everything the store does except read a message of the bucket's
+// stream ($JS.API.STREAM.MSG.GET), as a grant that leaves that read out refuses it in production.
+// The bucket's stream ends past every record it holds, its one record purged, so each read then
+// reads the newest record of its keys from the stream's leader, which is refused. The bucket is
+// made first with a maximum age of 2 s, which the store keeps, so the stale bound is 1 s and the
+// answer comes on the first read that fails.
+func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBound(t *testing.T) {
+	t.Parallel()
+	const consumer = "listener-healthz-known-read"
+	client := setupTestNATS(t)
+	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open interest registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	readyCtx := testwait.Context(t)
+	if err := registry.WaitForCacheReady(readyCtx); err != nil {
+		t.Fatalf("wait for the registry's caches: %v", err)
+	}
+	if err := sessions.WaitForCacheReady(readyCtx); err != nil {
+		t.Fatalf("wait for the session cache: %v", err)
+	}
+
+	stream := "KV_" + bus.KnownSessionBucket
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream)
+	admin := bustest.Fixture(testnats.Connect(t, uri))
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	kv, err := bus.EnsureKeyValue(t.Context(), admin, js, &natsgo.KeyValueConfig{Bucket: bus.KnownSessionBucket, TTL: 2 * time.Second, Storage: natsgo.MemoryStorage})
+	if err != nil {
+		t.Fatalf("make the known-session bucket with a 2 s maximum age: %v", err)
+	}
+	if _, err := kv.Put("ses_purged", []byte("{}")); err != nil {
+		t.Fatalf("put the record the purge removes: %v", err)
+	}
+	if err := js.PurgeStream(stream); err != nil {
+		t.Fatalf("purge the bucket's stream: %v", err)
+	}
+	storeClient, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect as the user who may not read a message of the bucket's stream: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, storeClient) })
+	known, err := session.OpenKnownSessions(t.Context(), storeClient.Conn, session.WithKnownSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the known-session store: %v", err)
+	}
+	t.Cleanup(known.StopWatch)
+
+	var state atomic.Pointer[listenerDeps]
+	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, known: known,
+		caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer})
+	var code int
+	var body map[string]any
+	waitFor(t, "/healthz to report the known-session store's reads", func() bool {
+		recorder := httptest.NewRecorder()
+		healthzHandler(&state, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		code, body = recorder.Code, nil
+		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+		return body["status"] != "healthy"
+	})
+	reported, _ := body["error"].(string)
+	want := "known session KV read unavailable: known session store (KV bucket " + bus.KnownSessionBucket + "): " + kvwatch.ErrReadIncomplete.Error()
+	if code != http.StatusOK || body["status"] != "degraded" || !strings.HasPrefix(reported, want) {
+		t.Fatalf("/healthz once the known-session store's reads failed past its bound = %d %v, want 200 degraded starting %q", code, body, want)
+	}
+	if _, kept := body["num_pending"]; !kept {
+		t.Fatalf("the degraded answer %v dropped the healthy answer's fields", body)
+	}
+}
+
+type incompleteReads struct {
+	kvCache
+	watcher *kvwatch.Watcher
+}
+
+func (c incompleteReads) ReadErr() error { return c.watcher.ReadErr() }
+
+func incompleteReadWatcher(t *testing.T, client *bus.Client, name string, now func() time.Time, waits *kvwatchtest.HeldWaits) *kvwatch.Watcher {
+	t.Helper()
+	const bucket = "healthz-incomplete-read"
+	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	if _, err := kv.Put("purged", []byte("{}")); err != nil {
+		t.Fatalf("put the record the purge removes: %v", err)
+	}
+	if err := client.JS().PurgeStream("KV_" + bucket); err != nil {
+		t.Fatalf("purge the bucket's stream: %v", err)
+	}
+	handle := bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), kvwatchtest.ClosedLeaderReads(t, kv.Streams()))
+	w := kvwatch.New(name, handle, discardingCache{}, kvwatch.WithNow(now), kvwatch.WithAfterFunc(waits.After),
+		kvwatch.WithStreamProbeInterval(0))
+	t.Cleanup(w.Stop)
+	return w
+}

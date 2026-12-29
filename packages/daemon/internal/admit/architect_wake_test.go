@@ -84,7 +84,7 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 	if !f.claimed {
 		return
 	}
-	token := putWorkerClaim(t, pool, f.key, f.key, claim.RoleArchitect, f.generation, f.state, "")
+	token := putWorkerClaim(t, pool, f.key, f.key, claim.RoleArchitect, f.generation, f.state)
 	if f.given != 0 {
 		markGivenEntry(t, pool, token, f.given)
 	}
@@ -641,29 +641,28 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 		lease    time.Duration
 		awaiting *record.Awaiting
 		woken    bool
-		stranded bool
 		why      string
 	}{
-		{name: "a retired claim with a start of its run queued", state: supervise.StateRetired, queued: architectWakeGeneration,
-			why: "the queued start relaunches the retired claim on its kept session"},
-		{name: "a retired claim with no start queued", state: supervise.StateRetired, woken: true, stranded: true,
-			why: "nothing the daemon has queued will relaunch the retired claim"},
-		{name: "a retired claim with a start of an earlier run queued", state: supervise.StateRetired, queued: architectWakeGeneration - 1,
-			woken: true, stranded: true,
-			why: "a start of the run before reaches no claim of this run"},
+		{name: "a queued claim with a start of its run queued", state: supervise.StateQueued, queued: architectWakeGeneration,
+			why: "the queued start relaunches the queued claim on its kept session"},
+		{name: "a queued claim with no start queued", state: supervise.StateQueued,
+			why: "a message wakes a queued claim, which holds its role: only a wake that failed shows in state"},
+		{name: "a queued claim with a start of an earlier run queued", state: supervise.StateQueued, queued: architectWakeGeneration - 1,
+			why: "a message wakes a queued claim, which holds its role: only a wake that failed shows in state"},
+		{name: "a queued claim whose own start has run against it and ended without success", state: supervise.StateQueued,
+			queued: architectWakeGeneration, ran: true, attempts: 3, woken: true,
+			why: "the wake failed: the start ran against the claim and ended without success, refused or failed to start"},
 		{name: "a failed claim with a start of its run queued", state: supervise.StateFailed, queued: architectWakeGeneration,
 			why: "the queued start relaunches the failed claim on its kept session"},
-		{name: "a failed claim with no start queued", state: supervise.StateFailed, woken: true, stranded: true,
+		{name: "a failed claim with no start queued", state: supervise.StateFailed, woken: true,
 			why: "nothing the daemon has queued will relaunch the failed claim"},
-		{name: "a retired claim of a root waiting on a person", state: supervise.StateRetired,
-			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
-			why: "the root is in the workflow and no start the daemon has queued relaunches the retired claim, while workflow.Stranded " +
-				"leaves the claim out because the answer to the wait will start it"},
+		{name: "a queued claim of a root waiting on a person", state: supervise.StateQueued,
+			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
+			why:      "the answer to the wait sends the queued claim a start, which wakes it: no wake has failed"},
 		{name: "a failed claim of a root waiting on a person", state: supervise.StateFailed,
 			awaiting: &record.Awaiting{Ask: "ask-q", Since: seqMark(10)}, woken: true,
-			why: "the root is in the workflow and no start the daemon has queued relaunches the failed claim, while workflow.Stranded " +
-				"leaves the claim out because the answer to the wait will start it"},
-		{name: "a retired claim whose start is in its first run against it", state: supervise.StateRetired,
+			why: "the root is in the workflow and no start the daemon has queued relaunches the failed claim"},
+		{name: "a queued claim whose start is in its first run against it", state: supervise.StateQueued,
 			queued: architectWakeGeneration, ran: true, lease: time.Minute,
 			why: "the outbox records the start on the claim before it relaunches the claim, so that start is still the daemon's next move"},
 		{name: "a failed claim whose start is in its first run against it", state: supervise.StateFailed,
@@ -672,17 +671,16 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 		{name: "a failed claim whose start no run has ended yet, though it stands as the claim's last start", state: supervise.StateFailed,
 			queued: architectWakeGeneration, ran: true,
 			why: "no run of the start has ended without success, so nothing says it failed against the claim, and it was queued inside the bound"},
-		{name: "a retired claim whose start the outbox is running now, after an earlier run of it waited", state: supervise.StateRetired,
+		{name: "a queued claim whose start the outbox is running now, after an earlier run of it waited", state: supervise.StateQueued,
 			queued: architectWakeGeneration, ran: true, attempts: 1, lease: time.Minute,
 			why: "a lane holds the start under a live lease, so the outbox is relaunching the claim now, whatever the earlier run that waited added to its attempts"},
 		{name: "a failed claim whose own start has run against it and left it failed", state: supervise.StateFailed,
 			queued: architectWakeGeneration, ran: true, attempts: 3, woken: true,
-			why: "the outbox only runs that start again on its backoff, which cures nothing, so the arm shows in state, " +
-				"while Stranded leaves the claim out because that start will run again"},
+			why: "the outbox only runs that start again on its backoff, which cures nothing, so the arm shows in state"},
 		{name: "a failed claim whose own start left it failed, under the lapsed lease of a lane that died", state: supervise.StateFailed,
 			queued: architectWakeGeneration, ran: true, attempts: 3, lease: -5 * time.Minute, woken: true,
 			why: "a lapsed lease holds nothing, as the outbox's own due predicate reads it, so that start is one the outbox only runs " +
-				"again on its backoff, which cures nothing; Stranded leaves the claim out because that start will run again"},
+				"again on its backoff, which cures nothing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -729,19 +727,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 				})
 			}
 
-			claims := storedClaims(t, pool)
-			var named []supervise.Claim
-			inTx(t, pool, func(tx pgx.Tx) {
-				var err error
-				named, err = workflow.Stranded(ctx, tx, record.NewStore(), testProject, nil, claims, nil, fixedNow)
-				if err != nil {
-					t.Fatalf("read the stranded claims: %v", err)
-				}
-			})
-			stranded := len(named) == 1 && named[0].Token == token
-			if stranded != tc.stranded || (!stranded && len(named) != 0) {
-				t.Fatalf("the stranded claims = %+v, want the %s architect claim of %s named = %t: %s", named, tc.state, root, tc.stranded, tc.why)
-			}
 			var want []record.ArchitectStallArm
 			if tc.woken {
 				want = []record.ArchitectStallArm{record.ArchitectClaimUnreachable}

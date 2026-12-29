@@ -40,6 +40,9 @@ type checkWordsMemo struct {
 func (m *checkWordsMemo) annotate(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) error {
 	for index := range check.Results {
 		result := &check.Results[index]
+		if result.CheckWordsMoved != nil {
+			continue
+		}
 		moved, err := m.checkWordsMoved(ctx, q, check, result)
 		if err != nil {
 			return err

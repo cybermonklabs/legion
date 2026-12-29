@@ -69,27 +69,19 @@ func (s *switchStore) CheckLaunch(ctx context.Context, c supervise.Claim) error 
 	return s.now().CheckLaunch(ctx, c)
 }
 
-func (s *switchStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *switchStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	return s.now().PutClaim(ctx, c)
-}
-
-func (s *switchStore) StampStop(ctx context.Context, token claim.Token, mark int64) (bool, error) {
-	return s.now().StampStop(ctx, token, mark)
-}
-
-func (s *switchStore) NextRetirementMark(ctx context.Context) (int64, error) {
-	return s.now().NextRetirementMark(ctx)
 }
 
 func (s *switchStore) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
 	return s.now().PutDelivery(ctx, token, d)
 }
 
-func (s *switchStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+func (s *switchStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	return s.now().PutClaimAndDelivery(ctx, c, d)
 }
 
-func (s *switchStore) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
+func (s *switchStore) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
 	return s.now().RetireDelivery(ctx, c, deliveryID)
 }
 
@@ -117,7 +109,7 @@ func (s *switchStore) ClaimHolds(ctx context.Context, project string, token clai
 	return s.now().ClaimHolds(ctx, project, token)
 }
 
-func (s *switchStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *switchStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.now().ReleaseHolds(ctx, c, holds)
 }
 
@@ -125,35 +117,55 @@ func (s *switchStore) ReadClaim(ctx context.Context, token claim.Token) (supervi
 	return s.now().ReadClaim(ctx, token)
 }
 
+func (s *switchStore) TellAnsweredFailures(ctx context.Context, token claim.Token, d supervise.Delivery, tell func(context.Context) error) (bool, error) {
+	return s.now().TellAnsweredFailures(ctx, token, d, tell)
+}
+
 type detachedWrites struct{ supervise.Store }
 
-func (s detachedWrites) PutClaim(ctx context.Context, c supervise.Claim) error {
-	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.PutClaim(ctx, c) })
+func (s detachedWrites) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
+	var over bool
+	err := withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) (err error) {
+		over, err = s.Store.PutClaim(ctx, c)
+		return err
+	})
+	return over, err
 }
 
 func (s detachedWrites) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
 	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.PutDelivery(ctx, token, d) })
 }
 
-func (s detachedWrites) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
-	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.PutClaimAndDelivery(ctx, c, d) })
+func (s detachedWrites) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	var over bool
+	err := withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) (err error) {
+		over, err = s.Store.PutClaimAndDelivery(ctx, c, d)
+		return err
+	})
+	return over, err
 }
 
-func (s detachedWrites) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
-	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.RetireDelivery(ctx, c, deliveryID) })
+func (s detachedWrites) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
+	var over bool
+	err := withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) (err error) {
+		over, err = s.Store.RetireDelivery(ctx, c, deliveryID)
+		return err
+	})
+	return over, err
 }
 
 func (s detachedWrites) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
 	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.MarkDeliveryRan(ctx, token, deliveryID) })
 }
 
-func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	var freed []supervise.Hold
+	var over bool
 	err := withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) (err error) {
-		freed, err = s.Store.ReleaseHolds(ctx, c, holds)
+		freed, over, err = s.Store.ReleaseHolds(ctx, c, holds)
 		return err
 	})
-	return freed, err
+	return freed, over, err
 }
 
 func withoutTheClaimWriteDeadline(ctx context.Context, call func(context.Context) error) error {
@@ -174,23 +186,23 @@ type claimWriteFault struct {
 	fault func(context.Context) error
 }
 
-func (s *claimWriteFault) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *claimWriteFault) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	if c.Token == s.token {
-		return s.fault(ctx)
+		return false, s.fault(ctx)
 	}
 	return s.Store.PutClaim(ctx, c)
 }
 
-func (s *claimWriteFault) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+func (s *claimWriteFault) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	if c.Token == s.token {
-		return s.fault(ctx)
+		return false, s.fault(ctx)
 	}
 	return s.Store.PutClaimAndDelivery(ctx, c, d)
 }
 
-func (s *claimWriteFault) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
+func (s *claimWriteFault) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
 	if c.Token == s.token {
-		return s.fault(ctx)
+		return false, s.fault(ctx)
 	}
 	return s.Store.RetireDelivery(ctx, c, deliveryID)
 }
@@ -243,23 +255,23 @@ func (s slowClaimWrite) wait(ctx context.Context, token claim.Token) error {
 	return err
 }
 
-func (s slowClaimWrite) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s slowClaimWrite) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	if err := s.wait(ctx, c.Token); err != nil {
-		return err
+		return false, err
 	}
 	return s.Store.PutClaim(ctx, c)
 }
 
-func (s slowClaimWrite) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+func (s slowClaimWrite) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	if err := s.wait(ctx, c.Token); err != nil {
-		return err
+		return false, err
 	}
 	return s.Store.PutClaimAndDelivery(ctx, c, d)
 }
 
-func (s slowClaimWrite) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
+func (s slowClaimWrite) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
 	if err := s.wait(ctx, c.Token); err != nil {
-		return err
+		return false, err
 	}
 	return s.Store.RetireDelivery(ctx, c, deliveryID)
 }

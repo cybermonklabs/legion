@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A review step of a role of the plan keeps the head its completion names in a SHA-256 repository,
+  64 lower-case hex digits, as it keeps a SHA-1 repository's 40: the step's reviewed head and its
+  review history hold it, and its next brief names it ("Last reviewed commit"). The completion went
+  through and the head was dropped, so the step's next round named no commit it had read. The
+  daemon also reads that sentence back at either length when it delivers the task again.
+time: 2026-12-24T17:58:29Z
+custom:
+  Issue: INFRA-9191

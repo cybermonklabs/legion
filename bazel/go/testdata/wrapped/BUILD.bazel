@@ -48,7 +48,10 @@ go_test(
     ],
     args = ["-test.v=false"],
     check = ":case_cap_check",
-    deps = ["//packages/envoy/testwait"],
+    deps = [
+        "//packages/envoy/testwait",
+        "//packages/envoy/testwait/slotwait",
+    ],
 )
 
 sh_binary(

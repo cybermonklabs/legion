@@ -22,7 +22,7 @@ func TestARetryOfAClaimNamesTheClaimOfItsStep(t *testing.T) {
 			grant := controllerGrant(t, h).GrantID
 			const controllerRetry = "/legion/v1/agents/retry"
 			refused(t, h.request(http.MethodPost, controllerRetry, ClaimRequest{GrantID: grant, Issue: retryIssue, Role: string(claim.RoleReviewer)}, nil),
-				http.StatusConflict, "TASK_REQUIRED")
+				http.StatusConflict, "CLAIM_REQUIRED")
 			if applied, starts := facts.recorded(), retryStarts(t, h); len(applied) != 0 || len(starts) != 0 {
 				t.Fatalf("ambiguous retry applied %#v and queued %+v, want neither", applied, starts)
 			}

@@ -56,6 +56,26 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 }
 
 func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, repo string, id int64) ([]string, error) {
+	annotations, err := c.CheckRunAnnotations(ctx, token, owner, repo, id)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]string, len(annotations))
+	for i, annotation := range annotations {
+		messages[i] = annotation.Message
+	}
+	return messages, nil
+}
+
+// CheckRunAnnotation is one annotation of a check run, as GitHub lists it: its level (notice,
+// warning or failure) and its message.
+type CheckRunAnnotation struct {
+	Level, Message string
+}
+
+// CheckRunAnnotations lists every annotation of check run id of owner/repo, in GitHub's order, via
+// GET /repos/{owner}/{repo}/check-runs/{id}/annotations.
+func (c *Client) CheckRunAnnotations(ctx context.Context, token, owner, repo string, id int64) ([]CheckRunAnnotation, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
@@ -64,7 +84,7 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 	}
 	repoFull := owner + "/" + repo
 	path := RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations"
-	var messages []string
+	var annotations []CheckRunAnnotation
 	err := c.walkPages(path, pageWalk{perPage: 100}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
 		if err == nil {
@@ -74,20 +94,21 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 			return nil, false, err
 		}
 		var page []struct {
+			Level   string `json:"annotation_level"`
 			Message string `json:"message"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return nil, false, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
 		}
 		for _, annotation := range page {
-			messages = append(messages, annotation.Message)
+			annotations = append(annotations, CheckRunAnnotation{Level: annotation.Level, Message: annotation.Message})
 		}
 		return response, len(page) == 0, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return messages, nil
+	return annotations, nil
 }
 
 type CheckRunPost struct {
@@ -229,14 +250,29 @@ func (c *Client) WorkflowJobJSON(ctx context.Context, token, owner, repo string,
 	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/jobs/"+strconv.FormatInt(jobID, 10), responseLimit)
 }
 
-// SuiteCheckRunsPageJSON reads page page of a check suite's runs of its newest attempt, 100 to a
-// page (`GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs?filter=latest&per_page=100&page=N`).
-// filter=latest lists only the runs of the suite's newest attempt, which is what the repair counts.
-// Its limit is PollResponseLimit, since a page of 100 runs at GitHub's output caps is about 13 MB.
-func (c *Client) SuiteCheckRunsPageJSON(ctx context.Context, token, owner, repo string, suite int64, page int) ([]byte, int, error) {
-	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) +
-		"/check-runs?filter=latest&per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(page)
-	return c.rawCIRead(ctx, token, path, PollResponseLimit)
+// ListSuiteCheckRuns lists a check suite's runs of its newest attempt, 100 to a page
+// (`GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs?filter=latest`), following the next
+// page GitHub names in Link, at most maxPages pages. filter=latest lists only the runs of the
+// suite's newest attempt, which is what the repair counts. Each page is read as ReadWithin reads it,
+// within PollResponseLimit, since a page of 100 runs at GitHub's output caps is about 13 MB, and
+// visit gets GitHub's body and status, or the read's error. A page that is not a 200, a read that
+// failed, or visit's stop ends the listing, and so does maxPages, with no error.
+func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo string, suite int64, maxPages int, visit func(body []byte, status int, err error) (bool, error)) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) + "/check-runs?filter=latest"
+	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages}, func(target string, _ int) (*github.Response, bool, error) {
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
+		stop, visitErr := visit(body, status, err)
+		if visitErr != nil {
+			return nil, false, visitErr
+		}
+		if err != nil || status != http.StatusOK || stop {
+			return nil, true, nil
+		}
+		return response, false, nil
+	})
 }
 
 const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`

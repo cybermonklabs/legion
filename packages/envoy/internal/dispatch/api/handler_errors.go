@@ -413,7 +413,6 @@ func init() {
 		(*server).writeClaimError,
 		(*server).writeEnvoyError,
 		(*server).writeIDPrefixError,
-		(*server).writeSessionGroupError,
 		(*server).writeUploadDocumentError,
 		(*server).writeTextRefusal,
 		(*server).writeBrokerLookupError,
@@ -485,4 +484,10 @@ func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string
 		Code:       code,
 		Error:      message,
 	})
+}
+
+type ambiguousIDError struct {
+	Candidates []refs.Candidate `json:"candidates"`
+	Code       string           `json:"code"`
+	Error      string           `json:"error"`
 }

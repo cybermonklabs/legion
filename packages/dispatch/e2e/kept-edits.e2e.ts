@@ -698,12 +698,14 @@ test("safe delete: rows: an interrupted replay leaves each edit in a saved row o
     const x = await alice.newPage();
     const records = await recordDocumentSockets(x);
     await x.addInitScript(() => {
-      window.__dispatchReplayPause = (applied) => {
-        if (applied !== 1) return Promise.resolve();
-        const { promise, resolve } = Promise.withResolvers<void>();
-        Object.assign(window, { __resumeReplay: resolve });
-        return promise;
-      };
+      Object.assign(window, {
+        __dispatchReplayPause: (applied: number) => {
+          if (applied !== 1) return Promise.resolve();
+          const { promise, resolve } = Promise.withResolvers<void>();
+          Object.assign(window, { __resumeReplay: resolve });
+          return promise;
+        },
+      });
     });
     await x.goto(document.path);
     await expect

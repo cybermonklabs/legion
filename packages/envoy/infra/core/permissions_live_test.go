@@ -456,15 +456,14 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 
 func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
 		select {
 		case <-process.Exited:
 			return process.Output, true
 		default:
 		}
-		probe, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		status, body, err := healthz(probe, port)
-		cancel()
+		status, body, err := healthz(ctx, port)
 		if err == nil && listenerHealthy(status, body) {
 			t.Fatalf("the listener answered \"healthy\": %s", body)
 		}

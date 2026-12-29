@@ -86,8 +86,8 @@ func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim
 			return nil, supervise.Claim{}, false
 		}
 		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(session))
-		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(session)
-		if (failed || retired) && provesTerminalClaim(c, secret) {
+		ended := found && c.State == supervise.StateQueued && c.Session != "" && c.HoldsSession(session)
+		if (failed || ended) && provesTerminalClaim(c, secret) {
 			s.writeAnswer(w, r, answer, http.StatusOK, nothing)
 			return nil, supervise.Claim{}, false
 		}

@@ -286,6 +286,9 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	text(")")
 	party("dispatch://role/legion-legion-legion-1-tester", true)
 	text("'s.")
+	text(" Ask [@O'Connor](")
+	party("dispatch://person/o'connor@example.co.uk", false)
+	text(")now.")
 	const moved = "Legion moved this issue from testing back to implementing at the tester's request: "
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: moved + wrote.String()}, now))
@@ -538,11 +541,11 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
-	r.moveClaim(tester, "retired")
+	r.moveClaim(tester, "failed")
 	r.enqueue(issue)
 	run()
 	if got := holders(); len(got) != 0 {
-		t.Fatalf("after the tester retired, Dispatch lists %+v, want no holder", got)
+		t.Fatalf("after the tester failed, Dispatch lists %+v, want no holder", got)
 	}
 
 	r.seedClaim(issue, claim.RoleReviewer, "ses reviewer", "ready", time.Minute)
@@ -635,14 +638,14 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	if role, _ := recordPass("while the claim holds its role"); role != "tester" {
 		t.Fatalf("while the tester's ready claim is published, the pass was stored with role %q, want tester", role)
 	}
-	r.moveClaim(tester, "retired")
-	if role, _ := recordPass("after the retirement, before its publication"); role != "tester" {
-		t.Fatalf("control: before the retirement was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
+	r.moveClaim(tester, "failed")
+	if role, _ := recordPass("after the failure, before its publication"); role != "tester" {
+		t.Fatalf("control: before the failure was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
 	}
 	publish()
-	role, line := recordPass("after the retirement was published")
+	role, line := recordPass("after the failure was published")
 	if role != "" || !strings.Contains(line, "recorded with no role of the issue.") {
-		t.Fatalf("after the retirement was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
+		t.Fatalf("after the failure was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
 	}
 }
 

@@ -54,8 +54,6 @@ var DaemonClient = sync.OnceValue(func() *http.Client {
 type Operator struct {
 	Base   string
 	Bearer string
-
-	OnSuccess func(http.Header)
 }
 
 // Do is one request to the daemon: body as JSON when it is not nil, the bearer as its
@@ -91,9 +89,6 @@ func (op Operator) Do(ctx context.Context, method, path string, body any) (int, 
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the answer to %s %w", method, redact.RequestError(DaemonServer, route, err))
-	}
-	if response.StatusCode/100 == 2 && op.OnSuccess != nil {
-		op.OnSuccess(response.Header)
 	}
 	return response.StatusCode, answer, nil
 }

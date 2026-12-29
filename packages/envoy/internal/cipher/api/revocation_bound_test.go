@@ -113,14 +113,17 @@ type presentation struct {
 }
 
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveAtOnce(t *testing.T) {
+	t.Parallel()
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 0)
 }
 
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveThreeSecondsLate(t *testing.T) {
+	t.Parallel()
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 3*time.Second)
 }
 
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArrive4900MillisecondsLate(t *testing.T) {
+	t.Parallel()
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 4900*time.Millisecond)
 }
 

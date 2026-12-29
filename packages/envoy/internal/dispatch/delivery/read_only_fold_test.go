@@ -22,6 +22,7 @@ type resultsHeadsRead struct {
 
 var resultsHeadsReads = []resultsHeadsRead{
 	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
+	{read: "sharedPullRequestHeadRepoQuery", function: "Attributor.HeadsAttributedTo", statement: "sharedPullRequestHeadRepoQuery", text: sharedPullRequestHeadRepoQuery},
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
 	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
 	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
@@ -77,6 +78,38 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+	t.Run("stored-only shared head read", func(t *testing.T) {
+		t.Parallel()
+		index := slices.IndexFunc(resultsHeadsReads, func(read resultsHeadsRead) bool {
+			return read.read == "sharedPullRequestHeadRepoQuery"
+		})
+		if index < 0 {
+			t.Fatal("resultsHeadsReads does not name the stored pair read")
+		}
+		registered := resultsHeadsReads[index]
+		stored := timed(credited(foldHead("Acme/Widgets", 5, sha("1")), foldIssue), at(1), read(10))
+		pushed := timed(credited(foldHead("Acme/Widgets", 5, sha("2")), foldIssue), at(2), read(20))
+		pushed.FromEvent, pushed.Before = true, sha("1")
+		pool, ctx, _ := foldSetup(t, []foldStep{delivered(stored), delivered(pushed)})
+		recorder := &storetest.StatementRecorder{}
+		traced := storetest.Traced(t, pool, recorder, nil)
+		attributor := NewAttributor()
+		for _, commits := range [][2]string{{sha("1"), sha("2")}, {sha("2"), sha("1")}} {
+			before := len(recorder.Statements())
+			repo, err := attributor.SharedPullRequestHeadRepo(ctx, traced, foldIssue, commits[0], commits[1])
+			if err != nil || repo != "Acme/Widgets" {
+				t.Errorf("shared head repository = %q, %v; want %q, nil", repo, err, "Acme/Widgets")
+			}
+			sent := recorder.Statements()[before:]
+			if len(sent) != 1 || !strings.HasSuffix(sent[0], registered.text) {
+				t.Fatalf("shared head read sent %d statements: %q; want one, %s (resultsHeadsReads)", len(sent), sent, registered.statement)
+			}
+			if strings.HasSuffix(sent[0], headsAttributedQuery) {
+				t.Fatalf("the stored pair read sent the ordinary heads statement without the pair filter: %q", sent[0])
+			}
+			t.Logf("one statement; SQL after the stored heads read: %s", strings.TrimPrefix(sent[0], "with attributed as ("+headsAttributedWriterRead))
 		}
 	})
 }
@@ -446,6 +479,8 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	var questions []foldQuestion
 	for _, read := range resultsHeadsReads {
 		switch read.read {
+		case "sharedPullRequestHeadRepoQuery":
+			continue // The stored pair read refuses request answers.
 		case "headsAttributedQuery", "mergeOfIssueQuery", "NewestPullRequestHead":
 			for _, issue := range []string{foldIssue, foldLinkingIssue} {
 				questions = append(questions, foldQuestion{read: read.read, args: []string{issue}})
@@ -560,7 +595,7 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":
-		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil)
+		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil, nil)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
 		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)

@@ -45,6 +45,8 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { ClaimChip } from "../../components/list/holder";
+import { PriorityEditor } from "../../components/list/priority";
 import { withoutEllipsis } from "../../components/tooltips";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -53,12 +55,10 @@ import { liveTextQueryOptions } from "../doc/ProofDocument";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
-import { ClaimChip } from "../issue/ClaimChip";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import { UnreachableRouteMarker, UnresponsiveRouteMarker } from "../issue/RouteReach";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
@@ -603,6 +603,56 @@ test("inRow draws no label and the words of Details", async () => {
   }
 });
 
+const DETAILS_CHIP =
+  "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
+
+test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
+  const mainChip =
+    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
+  const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";
+  const labels = (chip: "details" | undefined) => (
+    <IssueLabels
+      chip={chip}
+      disabled={false}
+      externalLinks={[]}
+      labels={["api", "frontend"]}
+      onSave={async () => undefined}
+      project="CORE"
+      saving={false}
+      variant="rail"
+    />
+  );
+
+  for (const surface of ["outside", "inside"] as const) {
+    const view = draw(labels("details"), surface);
+    try {
+      const rail = within(view.container).getByTestId("issue-labels");
+      expect(classOf(rail)).toContain("flex-wrap");
+      expect(classOf(rail)).not.toContain("flex-nowrap");
+      for (const label of ["api", "frontend"]) {
+        const chip = within(rail).getByText(label);
+        expect(chip.getAttribute("class")).toBe(
+          surface === "outside"
+            ? `inline-flex shrink-0 items-center whitespace-nowrap ${DETAILS_CHIP}`
+            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${DETAILS_CHIP}`
+        );
+      }
+    } finally {
+      undraw(view);
+    }
+  }
+
+  const plain = draw(labels(undefined), "outside");
+  try {
+    const rail = within(plain.container).getByTestId("issue-labels");
+    expect(rail.getAttribute("class")).toBe(mainRail);
+    for (const label of ["api", "frontend"]) {
+      expect(within(rail).getByText(label).getAttribute("class")).toBe(mainChip);
+    }
+  } finally {
+    undraw(plain);
+  }
+});
 test("inside NoTooltips the empty labels control says Add a label", () => {
   for (const variant of ["default", "rail"] as const) {
     for (const surface of ["inside", "outside"] as const) {

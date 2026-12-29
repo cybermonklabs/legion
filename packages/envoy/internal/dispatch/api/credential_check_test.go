@@ -236,20 +236,41 @@ func socketChecksResolve(t *testing.T, served *server, reads *verifierClock, fir
 	}
 }
 
-func socketClosesAtNext(t *testing.T, reads *verifierClock, next time.Time, check time.Duration, open func() bool, what string) {
+func socketClosesAtNext(t *testing.T, reads *verifierClock, next time.Time, what string, open func() (bool, string)) {
 	t.Helper()
 	awaitArmedAt(t, reads.fake, "the check of "+what+" at its entry's end", next)
 	release := reads.hold(t, next)
+	before := reads.reads.Load()
 	reads.fake.Set(next)
-	after := next.Add(check)
-	armed := testwait.Until(t, "the check after the one at the end of "+what+"'s entry armed for "+after.Format(time.RFC3339Nano)+", or the socket's end (the deadlines armed)", func() ([]time.Time, bool) {
-		armed := reads.fake.Armed()
-		return armed, !open() || slices.ContainsFunc(armed, after.Equal)
+	at := next.Format(time.RFC3339Nano)
+	testwait.Until(t, fmt.Sprintf("the check of %s at %s to read the held clock, or the socket's end", what, at), func() (int64, bool) {
+		read := reads.reads.Load()
+		isOpen, _ := open()
+		return read, !isOpen || read > before
 	})
-	if !open() {
-		t.Fatalf("%s ended before the check at the end of its caller's entry (deadlines armed: %v): an earlier check closed it", what, armed)
+	if isOpen, how := open(); !isOpen {
+		t.Fatalf("%s ended (%s) before its check at %s read the held clock, want it open until that check: an earlier check closed it", what, how, at)
 	}
 	release()
+}
+
+func liveSocketOpen(client *socketClient) func() (bool, string) {
+	return func() (bool, string) {
+		if client.open() {
+			return true, ""
+		}
+		return false, fmt.Sprint(client.err)
+	}
+}
+
+func documentSocketOpen(peer *syncedPeer) func() (bool, string) {
+	connection := peer.connection()
+	return func() (bool, string) {
+		if !ended(connection.Ended) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("close frame %d", connection.CloseFrame())
+	}
 }
 
 func checksWhileOpen(t *testing.T, fake *clocktest.Fake, reads *verifierClock, first time.Time, n int, check time.Duration, open func() bool, what string) {
@@ -446,7 +467,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		revoke(t, pair)
 		next := opened.Add(entry)
 		socketChecksResolve(t, pair.b.served, pair.b.reads, opened.Add(check), next, check)
-		socketClosesAtNext(t, pair.b.reads, next, check, client.open, "the live socket")
+		socketClosesAtNext(t, pair.b.reads, next, "the live socket", liveSocketOpen(client))
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the live socket closed with %d %q at the first check after its caller's entry ended, want 1008", closed.Code, closed.Text)
 		}
@@ -464,7 +485,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		end(t, pair)
 		next := opened.Add(identity.IdentityCacheTTL)
 		socketChecksResolve(t, pair.b.served, pair.b.reads, opened.Add(check), next, check)
-		socketClosesAtNext(t, pair.b.reads, next, check, func() bool { return !ended(peer.connection().Ended) }, "the document socket")
+		socketClosesAtNext(t, pair.b.reads, next, "the document socket", documentSocketOpen(peer))
 		testwait.Receive(t, "the document socket's close at the first check after its cookie's entry ended", peer.connection().Ended)
 		if _, err := replaceDocumentText(pair.b.database, pair.b.documents, artifactID, "written after the close", model.Actor{Kind: "user", ID: "another@d.example"}); err != nil {
 			t.Fatalf("edit the document after the close: %v", err)
@@ -578,7 +599,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		hold := brokerAnswerHolds()
 		next := opened.Add(hold)
 		socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), next, check)
-		socketClosesAtNext(t, rig.verifierClock, next, check, client.open, "the broker token's live socket")
+		socketClosesAtNext(t, rig.verifierClock, next, "the broker token's live socket", liveSocketOpen(client))
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the broker token's live socket closed with %d %q, want 1008", closed.Code, closed.Text)
 		}

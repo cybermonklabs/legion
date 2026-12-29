@@ -111,17 +111,6 @@ func backendPID(t *testing.T, ctx context.Context, tx pgx.Tx) uint32 {
 	return uint32(pid)
 }
 
-func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid uint32) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("backend %d to queue behind held lock", pid), func() (bool, bool) {
-		queued, err := storetest.QueuedBehind(context.Background(), holder, pid)
-		if err != nil {
-			t.Fatalf("QueuedBehind(%d): %v", pid, err)
-		}
-		return queued, queued
-	})
-}
-
 func seedProjectAndIssues(t *testing.T, ctx context.Context, db *store.Store, project string, issues ...string) {
 	t.Helper()
 	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
@@ -226,6 +215,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("begin tx2: %v", err)
 			}
 			defer tx2.Rollback(context.Background())
+			tx2PID := backendPID(t, ctx, tx2)
 			if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_inserted immediate`); err != nil {
 				t.Fatalf("tx2 set constraints immediate: %v", err)
 			}
@@ -250,7 +240,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			})
 			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+			storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 			if err := tx1.Commit(ctx); err != nil {
 				t.Fatalf("commit tx1: %v", err)
@@ -340,6 +330,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("begin tx2: %v", err)
 			}
 			defer tx2.Rollback(context.Background())
+			tx2PID := backendPID(t, ctx, tx2)
 
 			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_inserted, events_issue_sessions_updated immediate`); err != nil {
 				t.Fatalf("tx1 set constraints immediate: %v", err)
@@ -363,7 +354,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			}
 			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+			storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 			if err := tx1.Commit(ctx); err != nil {
 				t.Fatalf("commit tx1: %v", err)
@@ -421,6 +412,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("begin tx2: %v", err)
 		}
 		defer tx2.Rollback(context.Background())
+		tx2PID := backendPID(t, ctx, tx2)
 		if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_deleted immediate`); err != nil {
 			t.Fatalf("tx2 set constraints immediate: %v", err)
 		}
@@ -433,7 +425,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		})
 		defer wg.Wait()
 
-		storetest.WaitForLockWaiters(t, tx1, 1)
+		storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 		if err := tx1.Commit(ctx); err != nil {
 			t.Fatalf("commit tx1: %v", err)
@@ -493,6 +485,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("begin tx2: %v", err)
 			}
 			defer tx2.Rollback(context.Background())
+			tx2PID := backendPID(t, ctx, tx2)
 
 			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_updated, events_issue_sessions_deleted immediate`); err != nil {
 				t.Fatalf("tx1 set constraints immediate: %v", err)
@@ -525,7 +518,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			}
 			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+			storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 			if err := tx1.Commit(ctx); err != nil {
 				t.Fatalf("commit tx1: %v", err)
@@ -583,6 +576,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("begin tx2: %v", err)
 			}
 			defer tx2.Rollback(context.Background())
+			tx2PID := backendPID(t, ctx, tx2)
 
 			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_updated, events_issue_sessions_deleted immediate`); err != nil {
 				t.Fatalf("tx1 set constraints immediate: %v", err)
@@ -615,7 +609,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			}
 			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+			storetest.WaitForEachQueuedBehind(t, tx1, tx2PID)
 
 			if err := tx1.Commit(ctx); err != nil {
 				t.Fatalf("commit tx1: %v", err)
@@ -687,6 +681,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("begin tx1: %v", err)
 		}
 		defer tx1.Rollback(context.Background())
+		tx1PID := backendPID(t, ctx, tx1)
 		if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_updated immediate`); err != nil {
 			t.Fatalf("tx1 set constraints immediate: %v", err)
 		}
@@ -699,7 +694,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		})
 		defer wg.Wait()
 
-		storetest.WaitForLockWaiters(t, gate, 1)
+		storetest.WaitForEachQueuedBehind(t, gate, tx1PID)
 
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1130)
 
@@ -787,6 +782,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("begin tx2: %v", err)
 		}
 		defer tx2.Rollback(context.Background())
+		tx2PID := backendPID(t, ctx, tx2)
 		if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_deleted immediate`); err != nil {
 			t.Fatalf("tx2 set constraints immediate: %v", err)
 		}
@@ -799,7 +795,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		})
 		defer wg.Wait()
 
-		storetest.WaitForLockWaiters(t, gate, 1)
+		storetest.WaitForEachQueuedBehind(t, gate, tx2PID)
 
 		tx1, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -908,6 +904,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("begin tx2: %v", err)
 		}
 		defer tx2.Rollback(context.Background())
+		tx2PID := backendPID(t, ctx, tx2)
 		if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_updated immediate`); err != nil {
 			t.Fatalf("tx2 set constraints immediate: %v", err)
 		}
@@ -920,7 +917,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		})
 		defer wg.Wait()
 
-		storetest.WaitForLockWaiters(t, gate, 1)
+		storetest.WaitForEachQueuedBehind(t, gate, tx2PID)
 
 		tx1, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -1035,7 +1032,7 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 		})
 
 		storetest.WaitForLockWaiters(t, holder, 2)
-		waitForPIDQueuedBehind(t, holder, writerPID)
+		storetest.WaitForEachQueuedBehind(t, holder, writerPID)
 
 		probe, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -1132,7 +1129,7 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 		defer wg.Wait()
 
 		storetest.WaitForLockWaiters(t, batch1, 1)
-		waitForPIDQueuedBehind(t, batch1, writerPID)
+		storetest.WaitForEachQueuedBehind(t, batch1, writerPID)
 
 		batch2, err := db.Pool.Begin(ctx)
 		if err != nil {
@@ -1151,7 +1148,7 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 		}
 
 		storetest.WaitForLockWaiters(t, batch2, 1)
-		waitForPIDQueuedBehind(t, batch2, writerPID)
+		storetest.WaitForEachQueuedBehind(t, batch2, writerPID)
 
 		if _, err := batch2.Exec(ctx, `update issue_sessions_fill set issue_key = 'P-2', seq = 2`); err != nil {
 			t.Fatalf("batch 2 advance cursor: %v", err)
@@ -1254,7 +1251,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		wg.Go(func() { commitDone <- writer.Commit(ctx) })
 
 		storetest.WaitForLockWaiters(t, holder, 2)
-		waitForPIDQueuedBehind(t, holder, writerPID)
+		storetest.WaitForEachQueuedBehind(t, holder, writerPID)
 
 		requireNoWaitCycle(t, ctx, db, "while the writer's commit waits on batch 1")
 
@@ -1310,7 +1307,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		wg.Go(func() { commitDone <- writer.Commit(ctx) })
 
 		storetest.WaitForLockWaiters(t, holder, 2)
-		waitForPIDQueuedBehind(t, holder, writerPID)
+		storetest.WaitForEachQueuedBehind(t, holder, writerPID)
 
 		requireNoWaitCycle(t, ctx, db, "while the writer's commit waits on batch 1")
 
@@ -1373,7 +1370,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		}()
 
 		storetest.WaitForLockWaiters(t, holder, 2)
-		waitForPIDQueuedBehind(t, holder, truncPID)
+		storetest.WaitForEachQueuedBehind(t, holder, truncPID)
 
 		requireNoWaitCycle(t, ctx, db, "while the truncate waits on batch 1's ACCESS SHARE on events")
 
@@ -1470,7 +1467,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		defer wg.Wait()
 
 		storetest.WaitForLockWaiters(t, ctrlBatch, 1)
-		waitForPIDQueuedBehind(t, ctrlBatch, truncPID)
+		storetest.WaitForEachQueuedBehind(t, ctrlBatch, truncPID)
 
 		_, batchErr := ctrlBatch.Exec(ctx, `lock table events in access share mode`)
 		if batchErr != nil {

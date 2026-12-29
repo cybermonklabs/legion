@@ -14,6 +14,7 @@ import {
   freshAnswer,
   GOING_STREAM_REOPEN_MS,
   GOING_STREAM_REOPENS,
+  type ShortGoingEvent,
   streamGoingAnswer,
   withFrame,
 } from "./useGoingAnswer";
@@ -26,18 +27,18 @@ const item = {
 } satisfies Extract<GoingEvent, { event: typeof GOING_EVENT_ITEM }>["data"];
 
 test("an item the stream names twice is one source of the answer", () => {
-  const frames: readonly GoingEvent[] = [
+  const frames: readonly ShortGoingEvent[] = [
     { data: item, event: GOING_EVENT_ITEM },
     { data: { text: "DEMO\\-12" }, event: GOING_EVENT_TEXT },
     { data: item, event: GOING_EVENT_ITEM },
   ];
-  const answer = frames.reduce(withFrame, freshAnswer("q", false, "run-1"));
+  const answer = frames.reduce(withFrame, freshAnswer("q", "run-1"));
   expect(answer.items).toEqual([item]);
   expect(answer.state).toBe("streaming");
 });
 
 test("an error frame fails the answer with its code, and an end frame ends it with its counts", () => {
-  const asked = freshAnswer("q", false, "run-1");
+  const asked = freshAnswer("q", "run-1");
   const failed = withFrame(asked, {
     data: { code: GOING_ERROR_ANSWER_FAILED },
     event: GOING_EVENT_ERROR,
@@ -83,6 +84,25 @@ test("the card reads its run's stream from the first frame and hands on each fra
   expect(frames).toEqual(["text", "item", "end"]);
   expect(opens).toEqual([{ lastEventId: "0", path: "/api/v2/going-requests/run%201/stream" }]);
   spy.mockRestore();
+});
+
+test("the short stream ignores a block frame and still delivers subsequent text and the end", async () => {
+  const { opens, spy } = serve(
+    'id: 1\nevent: block\ndata: {"kind":"metric","value":42}\n\n' +
+      'id: 2\nevent: text\ndata: {"text":"Forty two."}\n\n' +
+      endFrame
+  );
+  const frames: GoingEvent[] = [];
+  try {
+    await streamGoingAnswer("run-1", (frame) => frames.push(frame), new AbortController().signal);
+    expect(frames).toEqual([
+      { data: { text: "Forty two." }, event: GOING_EVENT_TEXT },
+      { data: { items: 1, words: 1 }, event: GOING_EVENT_END },
+    ]);
+    expect(opens).toHaveLength(1);
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test("a stream that drops before its end frame reads on from its last frame, repeating none", async () => {

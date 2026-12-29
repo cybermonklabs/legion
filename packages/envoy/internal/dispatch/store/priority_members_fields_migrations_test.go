@@ -238,7 +238,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		}
 	}
 
-	db.locking = threeAttempts
+	db.locking.RetryBudget = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string
@@ -257,7 +257,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
-				err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
+				_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 				attempted <- attempt{migration.Name, number, err}
 				return err
 			})
@@ -281,9 +281,9 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $1::int[])
-		`, writers).Scan(&waits); err != nil {
-			t.Fatalf("read whether a migration waits behind the writes: %v", err)
+			select exists (select 1 from pg_stat_activity where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $2::int[])
+		`, migrationLockKey, writers).Scan(&waits); err != nil {
+			t.Fatalf("read whether the runner's migration waits behind the writes: %v", err)
 		}
 		if waits {
 			return "a migration waits behind the writes of issues", true
@@ -464,9 +464,9 @@ func requireTheConcurrentBuildHoldsOffNoWrite(t *testing.T, build concurrentBuil
 		var pid int
 		if err := db.Pool.QueryRow(ctx, `
 			select coalesce((select pid from pg_stat_activity
-			                 where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
-			                 limit 1), 0)`, olderPID).Scan(&pid); err != nil {
-			t.Fatalf("read which backend waits behind the older write: %v", err)
+			                 where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and $2 = any(pg_blocking_pids(pid))
+			                 limit 1), 0)`, migrationLockKey, olderPID).Scan(&pid); err != nil {
+			t.Fatalf("read whether the runner's build waits behind the older write: %v", err)
 		}
 		return pid, pid != 0
 	})

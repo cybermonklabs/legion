@@ -7,7 +7,8 @@
 #       -test.run <the tag's tests> before its other arguments; a refusal fails the test, and no
 #       test runs.
 #   --shard <index> <count>
-#       runs the inner as shard <index> (counted from 0) of <count>: it exports
+#       runs the inner as shard <index> (counted from 0) of <count> unless the caller
+#       selects tests by name. For a shard run it exports
 #       TEST_TOTAL_SHARDS=<count>, TEST_SHARD_INDEX=<index> and TEST_SHARD_STATUS_FILE, a file under
 #       TEST_TMPDIR, which rules_go's test main reads (testsInShard in its generated main): of the
 #       binary's tests, in the order the binary lists them, it runs those whose position modulo
@@ -75,6 +76,35 @@ fi
 inner=$1
 shift
 
+find_run_filter() {
+  count=${LEGION_GO_TARGET_ARG_COUNT:-0}
+  [ "$#" -gt "$count" ] || return 0
+  shift "$count"
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --|-) break ;;
+      -test.run|--test.run)
+        [ "$#" -ge 2 ] || break
+        shift
+        run_filter=$1 run_flag=1 ;;
+      -test.run=*|--test.run=*) run_filter=${1#*=} run_flag=1 ;;
+    esac
+    shift
+  done
+}
+
+shard_filter='' run_filter='' run_flag=0
+if [ -n "$shards" ]; then
+  find_run_filter "$@"
+  if [ "$run_flag" = 1 ]; then
+    shard_filter=$run_filter
+  else
+    case ,${TESTBRIDGE_TEST_ONLY:-} in
+      *,[!,-]*) shard_filter=$TESTBRIDGE_TEST_ONLY ;;
+    esac
+  fi
+fi
+
 if [ -n "$tag" ]; then
   if ! pattern=$("$tagged_tests" --tag "$tag" "$package"); then
     echo "wrapper.sh: tagged-tests refused the tests of $package tagged $tag, so no test ran" >&2
@@ -98,16 +128,21 @@ if [ -n "$shards" ]; then
     echo "wrapper.sh: Bazel shards this target too (TEST_TOTAL_SHARDS=$TEST_TOTAL_SHARDS), so its shards would be shards of shards: give it shards or shard_count, not both" >&2
     exit 2
   fi
+fi
+
+if [ -n "$shard_filter" ]; then
+  export LEGION_GO_SHARD_FILTER="$shard_filter"
+elif [ -n "$shards" ]; then
   lists=${TEST_UNDECLARED_OUTPUTS_DIR:-${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}}
   mkdir -p "$lists"
-  export TEST_SHARD_STATUS_FILE=${TEST_TMPDIR:-$lists}/wrapper-shard-status
-  export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
+  export TEST_SHARD_STATUS_FILE="${TEST_TMPDIR:-$lists}/wrapper-shard-status"
+  export GO_TEST_SHARD_TESTS="$lists/shard-tests.txt" GO_TEST_DECLARED_TESTS="$lists/declared-tests.txt"
   list_race=${GORACE:+$GORACE }atexit_sleep_ms=0
   if ! GO_TEST_WRAP=0 GORACE="$list_race" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
     exit 1
   fi
-  export TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$shard
+  export TEST_TOTAL_SHARDS="$shards" TEST_SHARD_INDEX="$shard"
   if ! GO_TEST_WRAP=0 GORACE="$list_race" "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed as shard $shard of $shards, so its tests could not be named and none ran" >&2
     exit 1
@@ -159,8 +194,23 @@ run_inner() {
   fi
 }
 
+check_case_records() {
+  "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
+  if [ -n "$shard_filter" ]; then
+    IFS= read -r first_record < "$record"
+    if [ "$first_record" = '{"complete":true}' ]; then
+      echo "wrapper.sh: $target: no tests matched filter $shard_filter" >&2
+      return 1
+    fi
+  fi
+}
+
 if [ -z "$check" ]; then
   run_inner "$@" || exit "$?"
+  if [ -n "$shard_filter" ]; then
+    check_case_records
+    exit $?
+  fi
   exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
 fi
 
@@ -177,7 +227,7 @@ tee_status=0
 read -r status < "$status_file" || case_error "$target: could not read Go converter status"
 [ "$status" -eq 0 ] || exit "$status"
 [ "$tee_status" -eq 0 ] || exit "$tee_status"
-"$checker" --runner go --target "$target" --caps "$caps" --records "$record"
+check_case_records
 # Required-case checks use this to decide whether XML contains passing cases.
 export GO_TEST_WRAP_TESTV=1
 check_status=0

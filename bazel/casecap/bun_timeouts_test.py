@@ -6,7 +6,6 @@ from pathlib import Path
 from unittest import TestCase, main
 
 from bazel_patterns import RuleGraph
-
 from casecap.bun_timeouts import (
     apply_bootstrap_bounds,
     command_timeout,
@@ -74,6 +73,11 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(self.compare(base, "\n\n" + base), [])
         for operand in ("", ", 2000", ", delay()", ", {retry: 1}"):
             self.assertTrue(self.compare(base, imports + f"row('legacy', () => {{}}{operand});"))
+
+    def test_literal_on_a_direct_dynamic_import(self):
+        source = 'const { test: row } = await import("bun:test"); row("legacy", () => {}, 5000);'
+        self.assertEqual(self.compare(source, source), [])
+        self.assertIn("timeout rose from 5000 to 6000", self.compare(source, source.replace("5000", "6000"))[0])
 
     def test_default_and_namespace_hook(self):
         imports = 'import * as runner from "bun:test";'

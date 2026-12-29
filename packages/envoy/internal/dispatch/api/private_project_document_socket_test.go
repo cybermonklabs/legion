@@ -284,7 +284,11 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	})
 
 	between := int((roomReadInterval - 1) / check)
+	started := rig.served.roomReadsStarted.Load()
 	reaching := checkedThrough(t, rig.served, fake, opened.Add(check), between, check, 1)
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 0 {
+		t.Fatalf("the %d checks before %s had passed since the upgrade started %d project reads, want none: a socket reads its project once each roomReadInterval", between, roomReadInterval, reads)
+	}
 	select {
 	case <-peer.Ended:
 		t.Fatalf("the socket closed before %s had passed since its upgrade", roomReadInterval)

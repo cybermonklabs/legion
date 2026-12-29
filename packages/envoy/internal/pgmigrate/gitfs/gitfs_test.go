@@ -1,7 +1,6 @@
 package gitfs
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,22 +17,49 @@ const fileCount = 20
 func TestReadFetchesTheBlobsAPartialCloneLacksInOneFetch(t *testing.T) {
 	src, base := history(t)
 	clone := partialClone(t, src)
-	before := fetches(t, clone)
+	assertReadsTheBaseInOneFetch(t, clone, base)
+}
 
-	files, err := Read(clone, base, "migrations")
+func TestReadReadsARepositoryThatIsNoPartialClone(t *testing.T) {
+	src, base := history(t)
+	files, err := Read(src, base, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertBaseFiles(t, files)
-	if got := fetches(t, clone) - before; got != 1 {
-		t.Fatalf("Read made %d fetches for the %d blobs the clone lacked, want 1", got, fileCount)
-	}
+}
 
-	files, err = Read(src, base, "migrations")
-	if err != nil {
-		t.Fatalf("read a repository that is no partial clone: %v", err)
+func TestReadReadsNoDiffOrderFile(t *testing.T) {
+	src, base := history(t)
+	clone := partialClone(t, src)
+	gitIn(t, clone, "config", "diff.orderFile", filepath.Join(t.TempDir(), "absent"))
+	assertReadsTheBaseInOneFetch(t, clone, base)
+}
+
+func TestReadNamesTheDirectoryAndGitsReasonWhenAGitCommandFails(t *testing.T) {
+	src, base := history(t)
+	for _, command := range []string{"ls-tree", "hash-object", "diff-tree", "cat-file"} {
+		t.Run(command, func(t *testing.T) {
+			reason := "refused " + command
+			gitOnPath(t, fmt.Sprintf("if [ \"$1\" = %s ]; then echo %q >&2; exit 1; fi", command, reason))
+			_, err := Read(src, base, "migrations")
+			if err == nil || !strings.Contains(err.Error(), "migrations at "+base) || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("Read where git %s fails: err = %v, want an error naming migrations at %s and %q", command, err, base, reason)
+			}
+			if got := strings.Count(err.Error(), "git "); got != 1 {
+				t.Fatalf("Read where git %s fails: err = %v, which names git %d times, want once", command, err, got)
+			}
+		})
 	}
-	assertBaseFiles(t, files)
+}
+
+func TestReadNamesTheFileWhoseBlobGitDoesNotAnswer(t *testing.T) {
+	src, base := history(t)
+	blob := gitIn(t, src, "rev-parse", base+":migrations/03.up.sql")
+	gitOnPath(t, fmt.Sprintf("if [ \"$1\" = cat-file ]; then sed 's/^%s$/%s/' | \"$installed\" \"$@\"; exit; fi", blob, strings.Repeat("0", len(blob))))
+	if _, err := Read(src, base, "migrations"); err == nil || !strings.Contains(err.Error(), "migrations/03.up.sql") {
+		t.Fatalf("Read where git answers no blob for migrations/03.up.sql: err = %v, want an error naming it", err)
+	}
 }
 
 func history(t *testing.T) (string, string) {
@@ -86,6 +112,19 @@ func assertBaseFiles(t *testing.T, files fstest.MapFS) {
 	}
 }
 
+func assertReadsTheBaseInOneFetch(t *testing.T, clone, base string) {
+	t.Helper()
+	before := fetches(t, clone)
+	files, err := Read(clone, base, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBaseFiles(t, files)
+	if got := fetches(t, clone) - before; got != 1 {
+		t.Fatalf("Read made %d fetches for the %d blobs the clone lacked, want 1", got, fileCount)
+	}
+}
+
 func partialClone(t *testing.T, src string) string {
 	t.Helper()
 	clone := filepath.Join(t.TempDir(), "clone")
@@ -109,13 +148,23 @@ func commit(t *testing.T, repository, message string) {
 
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	var stderr bytes.Buffer
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := git(dir, nil, args...)
 	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, stderr.Bytes())
+		t.Fatal(err)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func gitOnPath(t *testing.T, line string) {
+	t.Helper()
+	installed, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ninstalled=%q\n%s\nexec \"$installed\" \"$@\"\n", installed, line)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

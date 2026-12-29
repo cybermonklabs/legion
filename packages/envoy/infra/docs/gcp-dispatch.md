@@ -99,8 +99,9 @@ RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two D
 remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
 input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
 `<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and `DISPATCH_PUSH_VAPID_KEY`.
-It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`, and
-`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` with `eventStore`.
+It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`,
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` with `eventStore`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` with
+its read login.
 It holds no sign-in client secret because the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
