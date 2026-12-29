@@ -344,6 +344,45 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	}
 }
 
+// TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue: a list of hundreds of issues at a cut reads no
+// more rows of asks and of artifacts once issues that it does not list have thousands more of them.
+// For so many issues the planner can take a read of a whole table to be the cheaper join.
+func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
+	t.Parallel()
+	recorder := &eventReads{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, tracer: recorder})
+	const project, other = "AOLQ", "AOLR"
+	for key, name := range map[string]string{project: "A project with a long list", other: "The project of the other issues"} {
+		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": name}, "alice")
+	}
+	createAtCutIssue(t, handler, project, "A listed issue", nil)
+	asked := createAtCutIssue(t, handler, other, "An issue with every other ask", nil)
+	cut := cutAfterSettling(t, database, func() {
+		t.Helper()
+		asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+		awaitBackgroundWrites(t, served)
+		safeHorizon(t, served)
+	})
+	template := readCutBulkTemplate(t, database)
+	standing := []cutBulkState{{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`}}
+	cutBulk{project: project, first: 1001, count: 300, title: `'A listed issue ' || n`, states: standing}.write(t, database, template)
+	next := 1001
+	lists := "/api/v1/issues?project=" + project
+	requireNoMoreWork(t, []string{lists + "&limit=250", lists}, 0, func(target string) rowsRead {
+		return recorder.readAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
+	}, func() {
+		cutBulk{project: other, first: next, count: 4000, title: `'An unlisted issue ' || n`, states: standing}.write(t, database, template)
+		seedExec(t, database, "their documents", `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+			select key, project_key, 'spec', 'spec.md', 'doc', true, created_by, created_at from issues where project_key = $1 and number >= $2`, other, next)
+		seedExec(t, database, "asks", askedQuestions, asked, 4000, cut.Time().Add(-2*time.Hour), "another-agent", false)
+		next += 4000
+		vacuumCutTables(t, database)
+		if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) asks, artifacts`); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)

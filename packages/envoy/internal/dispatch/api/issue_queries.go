@@ -478,11 +478,12 @@ func issueMovedJoinWhere(moved string) string {
 	return backlogMoveLateral("i", moved+`::boolean and i.status in (`+store.QuoteLiterals(priorityBacklogStatuses)+`)`)
 }
 
-const issueSummaryPrimaryArtifactJoin = `left join (
-		select a.issue_key, a.id::text as id
+const issueSummaryPrimaryArtifactJoin = `left join lateral (
+		select a.id::text as id
 		from artifacts a
-		where a.is_primary
-	) spec on spec.issue_key = i.key`
+		where a.issue_key = i.key and a.is_primary
+		limit 1
+	) spec on true`
 
 func pageBlockerTerms(issueKeyIn string) string {
 	return `page_links as materialized (
@@ -517,12 +518,11 @@ func issueSummaryJoins(values listingValues, progress, moved string) string {
 
 var issueSubjectsJoins = issueSummaryBlockersJoin + `
 	` + issueSummaryPrimaryArtifactJoin + `
-	left join (
-		select a.issue_key, count(*) as total
+	left join lateral (
+		select count(*) as total
 		from asks a
-		where a.state = 'open' and a.issue_key in (select key from subjects)
-		group by a.issue_key
-	) open_asks on open_asks.issue_key = i.key`
+		where a.issue_key = i.key and a.state = 'open'
+	) open_asks on true`
 
 const (
 	maxRepoLabel16      = len(repoLabelPrefix) + 39 + 1 + 100
