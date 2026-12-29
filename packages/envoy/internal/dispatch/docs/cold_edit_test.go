@@ -121,8 +121,11 @@ type insideFirstLoadStore struct {
 	during func()
 }
 
-func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom is the room's own load and the cold read behind a socket's admission, and loadForEdit
+// a cold write's, which is where the window this store holds opens; Load, ygo's, runs through
+// LoadRoom so a cold write's read lands in the same window.
+func (s *insideFirstLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	s.afterRead(room, err)
 	return result, err
 }
@@ -137,6 +140,14 @@ func (s *insideFirstLoadStore) afterRead(room string, err error) {
 	if err == nil && room == s.room && s.armed.CompareAndSwap(true, false) {
 		s.during()
 	}
+}
+
+func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
@@ -259,7 +270,7 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	write := &liveWrite{artifactID: artifactID, clientID: client, state: newRoomState()}
 	var fork *crdt.Doc
 	var err error
-	forked := allocated(func() { fork, err = service.coldFork(context.Background(), write, versions, 0) })
+	forked := allocated(func() { fork, err = service.coldFork(context.Background(), write, historyHead{head: versions}, 0) })
 	if err != nil || fork == nil || !write.cold {
 		t.Fatalf("fork the stored document: %v (cold %t)", err, write.cold)
 	}

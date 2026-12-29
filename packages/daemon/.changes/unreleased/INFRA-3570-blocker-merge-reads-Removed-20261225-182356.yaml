@@ -1,0 +1,9 @@
+kind: Removed
+body: >-
+  The daemon reads no blocker's pull requests from GitHub. `blocker_merge_ends_wait` is a key the
+  configuration accepts and warns about, and a `blocked_by` link waits for its blocker to be done,
+  as it did before that key existed; the blocker-merge acceptance, its reads and its records are
+  gone with it (entry 20261225153747, blocker-merge-reads-removed).
+time: '2026-12-25T18:23:56Z'
+custom:
+    Issue: INFRA-3570

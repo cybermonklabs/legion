@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -181,6 +182,15 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	got := testwait.Receive(t, "the title change's answer", answered)
 	if got.err != nil || got.status != http.StatusOK {
 		t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
+	}
+	var lines []string
+	for _, line := range accesslogtest.Lines(process.Output.String()) {
+		if accesslogtest.Field(line, "method") == http.MethodPatch && accesslogtest.Field(line, "path") == "/api/v1/issues/"+key {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 || accesslogtest.Field(lines[0], "status") != "200" {
+		t.Errorf("the title change that Dispatch answered after SIGTERM has the request lines %q, want one with status 200", lines)
 	}
 	var title string
 	if err := database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, key).Scan(&title); err != nil {

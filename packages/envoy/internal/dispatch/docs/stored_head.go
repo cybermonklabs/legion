@@ -82,10 +82,13 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool, written *crdt.Doc) ([]int, error) {
 	room := write.artifactID
-	if live := s.residentRoomAt(room, write.deletes); live != nil {
+	if live := s.residentRoomForWrite(write); live != nil {
 		current := true
 		if others {
 			outcome, err := s.catchUpRoom(ctx, rooms, room, live)
+			if outcome == catchUpReplaced {
+				s.catchUps.request(room, catchUpAsked)
+			}
 			current = err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		}
 		if current {
@@ -100,11 +103,11 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
 		}
 	}
 	if written != nil && len(write.versions) > 0 {
-		head, deletes, err := currentHeadAndDeletes(ctx, rooms, room)
+		stored, deletes, err := currentHistoryHead(ctx, rooms, room)
 		if err != nil {
 			return nil, err
 		}
-		if head == int64(write.versions[len(write.versions)-1]) && deletes == write.deletes {
+		if stored.head == int64(write.versions[len(write.versions)-1]) && stored.generation == write.generation && deletes == write.deletes {
 			return write.loss.lost(written)
 		}
 	}

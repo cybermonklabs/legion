@@ -13,11 +13,16 @@ import (
 
 type forkHistoryStore struct {
 	VersionedStore
-	update []byte
+	update     []byte
+	generation int64
 }
 
 func (p *forkHistoryStore) Load(context.Context, string) (persistence.LoadResult, error) {
 	return persistence.LoadResult{Update: p.update, Version: 1}, nil
+}
+
+func (p *forkHistoryStore) LoadRoom(context.Context, string) (StoredLoad, error) {
+	return StoredLoad{Update: p.update, Version: 1, Generation: p.generation}, nil
 }
 
 type forkHistoryEditStore struct {
@@ -26,7 +31,7 @@ type forkHistoryEditStore struct {
 
 func (p *forkHistoryEditStore) loadForEdit(ctx context.Context, _ string, client crdt.ClientID) (LoadedDocument, error) {
 	doc, err := editDocument(memoryUpdates(ctx, [][]byte{p.update}), client, maxUpdateItems)
-	return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}}, err
+	return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}, Generation: p.generation}, err
 }
 
 func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
@@ -37,7 +42,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			room.Transact(typeParagraph(room, "old"))
 			service := &Service{srv: newRoomServer(websocket.NewServer())}
 			write := &liveWrite{artifactID: "r", clientID: 7, state: newRoomState()}
-			history := forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil)}
+			history := forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil), generation: 3}
 			var forked *crdt.Doc
 			var err error
 			switch fork {
@@ -45,10 +50,10 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 				forked, err = service.warmFork(write, room)
 			case "cold":
 				service.persistence = &history
-				forked, err = service.coldFork(context.Background(), write, 1, 0)
+				forked, err = service.coldFork(context.Background(), write, historyHead{head: 1, generation: history.generation}, 0)
 			default:
 				service.persistence = &forkHistoryEditStore{forkHistoryStore: history}
-				forked, err = service.coldFork(context.Background(), write, 1, 0)
+				forked, err = service.coldFork(context.Background(), write, historyHead{head: 1, generation: history.generation}, 0)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -58,6 +63,9 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			}
 			if write.clientID != forked.ClientID() {
 				t.Fatalf("write client ID = %d, fork client ID = %d", write.clientID, forked.ClientID())
+			}
+			if fork != "warm" && write.generation != history.generation {
+				t.Fatalf("the cold write's history generation = %d, want its load's %d", write.generation, history.generation)
 			}
 			forked.Transact(typeParagraph(forked, "new"))
 			tracked, err := pmdoc.AuthoredTextRuns(forked.GetXmlFragment(fragmentName), write.clientID, 0, nil)

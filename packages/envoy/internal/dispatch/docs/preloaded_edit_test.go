@@ -165,13 +165,28 @@ func historyBounds(t *testing.T, database *store.Store, artifactID string) (low,
 
 func TestAColdEditLoadsItsDocumentOnceAndNotUnderTheLock(t *testing.T) {
 	t.Parallel()
-	service, database, loads, artifactID := newPreloadService(t, preloadedText)
-	loaded := loadBeforeTheLock(t, service, loads, artifactID)
-	outcome, underLock := editUnderTheLock(t, service, loads, loaded, artifactID, replaceOp("Bravo", "Baker"), nil)
-	if underLock != 0 {
-		t.Errorf("the edit loaded the stored document %d times under the lock, want none: it had loaded it before", underLock)
+	for _, raised := range []bool{false, true} {
+		name := "the original generation"
+		if raised {
+			name = "a raised generation"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, database, loads, artifactID := newPreloadService(t, preloadedText)
+			if raised {
+				head := storedHead(t, database, artifactID)
+				if err := service.persistence.PruneAfter(context.Background(), artifactID, persistence.Version(head), nil); err != nil {
+					t.Fatalf("raise the history generation before the load: %v", err)
+				}
+			}
+			loaded := loadBeforeTheLock(t, service, loads, artifactID)
+			outcome, underLock := editUnderTheLock(t, service, loads, loaded, artifactID, replaceOp("Bravo", "Baker"), nil)
+			if underLock != 0 {
+				t.Errorf("the edit loaded the stored document %d times under the lock, want none: it had loaded it before", underLock)
+			}
+			requireEditStored(t, database, artifactID, outcome, "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n")
+		})
 	}
-	requireEditStored(t, database, artifactID, outcome, "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n")
 }
 
 func TestACompactionBetweenTheLoadAndTheLock(t *testing.T) {
@@ -213,6 +228,49 @@ func TestACompactionBetweenTheLoadAndTheLock(t *testing.T) {
 				t.Errorf("the edit loaded the stored document %d times under the lock, want %d", underLock, want)
 			}
 			requireEditStored(t, database, artifactID, outcome, "Able paragraph.\n\nBaker paragraph.\n\nChandler paragraph.\n")
+		})
+	}
+}
+
+func TestAHistoryReplacedBetweenTheLoadAndTheLockAtTheLoadsHeadIsLoadedAgain(t *testing.T) {
+	t.Parallel()
+	for _, replacement := range []struct {
+		name    string
+		replace func(t *testing.T, service *Service, artifactID string, head int64)
+	}{
+		{"a prune", func(t *testing.T, service *Service, artifactID string, head int64) {
+			if err := service.persistence.PruneAfter(context.Background(), artifactID, persistence.Version(head-1), nil); err != nil {
+				t.Fatalf("prune the edit before the load: %v", err)
+			}
+		}},
+		{"a delete", func(t *testing.T, service *Service, artifactID string, _ int64) {
+			if err := service.persistence.Delete(context.Background(), artifactID); err != nil {
+				t.Fatalf("delete the stored history: %v", err)
+			}
+			seedServiceText(t, service, artifactID, preloadedText)
+		}},
+	} {
+		t.Run(replacement.name, func(t *testing.T) {
+			t.Parallel()
+			service, database, loads, artifactID := newPreloadService(t, preloadedText)
+			if _, err := joinedApplyOps(service, artifactID, replaceOp("Alpha", "Able"), preloadedAgent, nil); err != nil {
+				t.Fatalf("the edit before the load: %v", err)
+			}
+			loaded := loadBeforeTheLock(t, service, loads, artifactID)
+			generation, head := docRoomStateRow(t, database, artifactID)
+			replacement.replace(t, service, artifactID, head)
+			if _, err := joinedApplyOps(service, artifactID, replaceOp("Bravo", "Baker"), preloadedAgent, nil); err != nil {
+				t.Fatalf("the edit after %s: %v", replacement.name, err)
+			}
+			if now, at := docRoomStateRow(t, database, artifactID); now <= generation || at != head {
+				t.Fatalf("%s and the edit after it left the row (%d, %d), want a generation past %d at the load's head %d: nothing here is tested unless the load's head is reused", replacement.name, now, at, generation, head)
+			}
+
+			outcome, underLock := editUnderTheLock(t, service, loads, loaded, artifactID, replaceOp("Charlie", "Chandler"), nil)
+			if underLock != 1 {
+				t.Errorf("the edit loaded the stored document %d times under the lock, want once: %s replaced the history it loaded before the lock", underLock, replacement.name)
+			}
+			requireEditStored(t, database, artifactID, outcome, "Alpha paragraph.\n\nBaker paragraph.\n\nChandler paragraph.\n")
 		})
 	}
 }
@@ -401,21 +459,35 @@ func TestEditsWithoutAPreconditionLoadOneAtATime(t *testing.T) {
 
 func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
 	t.Parallel()
-	for _, late := range []bool{false, true} {
-		name := "the head is the edit's own append"
-		if late {
-			name = "a write lands after the edit's append"
-		}
-		t.Run(name, func(t *testing.T) {
+	const (
+		own      = "the head is the edit's own append"
+		late     = "a write lands after the edit's append"
+		replaced = "a prune and a write reuse the edit's append's version"
+	)
+	for _, after := range []string{own, late, replaced} {
+		t.Run(after, func(t *testing.T) {
 			t.Parallel()
 			service, database, loads, artifactID := newPreloadService(t, preloadedText)
-			if late {
-				service.beforePublish = func(*liveWrite) {
-					if err := AppendStoredChangeForTest(context.Background(), database, artifactID, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-						fragment.Delete(txn, 1, 1)
-						return nil
-					}); err != nil {
-						t.Errorf("the write after the edit's append: %v", err)
+			removeBaker := func() {
+				if err := AppendStoredChangeForTest(context.Background(), database, artifactID, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+					fragment.Delete(txn, 1, 1)
+					return nil
+				}); err != nil {
+					t.Errorf("the write after the edit's append: %v", err)
+				}
+			}
+			switch after {
+			case late:
+				service.beforePublish = func(*liveWrite) { removeBaker() }
+			case replaced:
+				service.beforePublish = func(write *liveWrite) {
+					appended := int64(write.versions[len(write.versions)-1])
+					if err := service.persistence.PruneAfter(context.Background(), artifactID, persistence.Version(appended-1), nil); err != nil {
+						t.Errorf("prune the edit's append: %v", err)
+					}
+					removeBaker()
+					if generation, head := docRoomStateRow(t, database, artifactID); generation <= write.generation || head != appended {
+						t.Errorf("the prune and the write left the row (%d, %d), want a generation past the edit's %d at its append's version %d: nothing here is tested unless the version is reused", generation, head, write.generation, appended)
 					}
 				}
 			}
@@ -427,7 +499,7 @@ func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
 			}
 			afterCommit := loads.loads.Load() - committed
 			lost, verdict := ledger.LostOps(artifactID)
-			if !late {
+			if after == own {
 				if afterCommit != 0 {
 					t.Errorf("the check after the commit loaded the stored document %d times, want none: the stored head is the edit's own append, so the document the edit wrote is the stored one", afterCommit)
 				}
@@ -437,7 +509,7 @@ func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
 				return
 			}
 			if afterCommit != 1 {
-				t.Errorf("the check after the commit loaded the stored document %d times, want once: a write landed after the edit's append", afterCommit)
+				t.Errorf("the check after the commit loaded the stored document %d times, want once: %s", afterCommit, after)
 			}
 			if !verdict || !slices.Equal(lost, []int{0}) {
 				t.Fatalf("the edit's lost operations = %v (verdict %t), want [0]: the write after its append removed its text", lost, verdict)
