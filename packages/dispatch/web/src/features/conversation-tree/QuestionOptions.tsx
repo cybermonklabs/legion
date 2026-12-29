@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
+import { useAnswerPick } from "../inbox/answer-drafts";
 
 export const OPTION_PICK = "data-tree-pick";
 
@@ -9,26 +10,65 @@ export function QuestionOptions({
   askId,
   issueKey,
   pickable,
+  answering,
 }: {
   readonly askId: string;
   readonly issueKey: string;
   readonly pickable: boolean;
+  readonly answering: boolean;
 }): ReactNode {
   const asks = useQuery(issueAsksQuery(issueKey));
+  const [pick, setPick] = useAnswerPick(askId);
   const ask = asks.data?.find((row) => row.id === askId);
   const options = ask?.options ?? [];
   if (ask === undefined || options.length === 0) return null;
-  const chosen = new Set(ask.answer?.selected ?? []);
+  const choosing = answering && ask.state === "open";
+  const chosen = new Set(choosing ? pick.selected : (ask.answer?.selected ?? []));
+  const choose = (label: string) =>
+    setPick((current) => {
+      const has = current.selected.includes(label);
+      const selected = ask.multiple
+        ? has
+          ? current.selected.filter((each) => each !== label)
+          : [...current.selected, label]
+        : [label];
+      return { ...current, other: false, selected };
+    });
+  const keyDown = (event: KeyboardEvent<HTMLLIElement>, label: string) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    choose(label);
+  };
   return (
-    <ul className="mt-1 text-sm text-page-muted" data-tree-options={askId}>
+    <ul
+      className="mt-1 text-sm text-page-muted"
+      data-tree-options={askId}
+      {...(choosing
+        ? { "aria-label": ask.question, role: ask.multiple ? "group" : "radiogroup" }
+        : {})}
+    >
       {options.map((option) => {
         const picked = chosen.has(option.label);
         return (
           <li
-            className={`${picked ? "font-semibold text-page-decision" : ""} ${pickable ? "cursor-pointer hover:text-page-ink" : ""}`}
+            className={`${picked ? "font-semibold text-page-decision" : ""} ${pickable || choosing ? "cursor-pointer hover:text-page-ink" : ""}`}
             data-tree-option={picked ? "chosen" : ""}
             key={option.label}
-            {...(pickable ? { [OPTION_PICK]: option.label } : {})}
+            {...(choosing
+              ? {
+                  "aria-checked": picked,
+                  onClick: (event: { stopPropagation: () => void }) => {
+                    event.stopPropagation();
+                    choose(option.label);
+                  },
+                  onKeyDown: (event: KeyboardEvent<HTMLLIElement>) => keyDown(event, option.label),
+                  role: ask.multiple ? "checkbox" : "radio",
+                  tabIndex: 0,
+                }
+              : pickable
+                ? { [OPTION_PICK]: option.label }
+                : {})}
           >
             <span
               aria-hidden

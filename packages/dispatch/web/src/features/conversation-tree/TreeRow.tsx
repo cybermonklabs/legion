@@ -10,11 +10,11 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { AskInPlace } from "./AskInPlace";
 import { isProposalKind, type TreeRow as Row, type RowKind } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
 import { QuestionOptions } from "./QuestionOptions";
+import { TreeAnswer } from "./TreeAnswer";
 import { TREE_WORDS } from "./tree-words";
 
 export type RowAct = "accept" | "edit" | "reject";
@@ -24,6 +24,7 @@ export interface RowHands {
   answer(id: string, label: string): void;
   draft(id: string, text: string): void;
   leave(id: string): void;
+  stopAnswer(id: string): void;
 }
 
 export interface ServedRow {
@@ -486,11 +487,19 @@ function TreeRowView({
         ) : (
           <Words issueKey={issueKey} near={isNear} row={row} />
         )}
-        {row.kind === "question" && !answering ? (
+        {row.kind === "question" ? (
           <QuestionOptions
+            answering={answering}
             askId={row.node.id}
             issueKey={issueKey}
             pickable={!decided && row.state !== "gone" && mayWrite}
+          />
+        ) : null}
+        {answering ? (
+          <TreeAnswer
+            askId={row.node.id}
+            issueKey={issueKey}
+            onClose={() => hands.stopAnswer(row.id)}
           />
         ) : null}
       </div>
@@ -523,11 +532,6 @@ function TreeRowView({
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
         </div>
       </div>
-      {answering ? (
-        <div className="col-start-2 -col-end-1 row-start-3 min-w-0">
-          <AskInPlace askId={row.node.id} issueKey={issueKey} />
-        </div>
-      ) : null}
     </div>
   );
 }

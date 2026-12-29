@@ -348,8 +348,13 @@ export default function ConversationTreeTab({
         select(id, false);
         setAnswering(id);
       },
+      stopAnswer: (id: string) => {
+        setAnswering((now) => (now === id ? null : now));
+        setSelected(id);
+        requestAnimationFrame(() => focusRow(id, false));
+      },
     }),
-    [acts, save, select, startEdit]
+    [acts, focusRow, save, select, startEdit]
   );
 
   useEffect(() => () => window.clearTimeout(pause.current), []);

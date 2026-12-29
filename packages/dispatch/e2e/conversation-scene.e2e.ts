@@ -4,6 +4,7 @@
  *  person answers, accepts, edits, rejects with a reason and opens a new branch, and every act is
  *  a write the server stores, all on one page load */
 
+import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -118,6 +119,15 @@ function act(row: Locator, name: "Accept" | "Edit" | "Reject"): Locator {
   return row.getByRole("button", { exact: true, name });
 }
 
+async function optionBoxes(row: Locator): Promise<readonly { x: number; y: number }[]> {
+  return row.locator("[data-tree-options] li").evaluateAll((items) =>
+    items.map((item) => {
+      const box = item.getBoundingClientRect();
+      return { x: Math.round(box.left), y: Math.round(box.top) };
+    })
+  );
+}
+
 async function storedNode(
   key: string,
   find: (node: ReadNode) => boolean,
@@ -143,6 +153,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
   page,
 }) => {
   await page.setViewportSize(DESK);
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
   await createProject({ key: PROJECT, name: "A log in order" });
   const issue = await createIssue({ project: PROJECT, title: "Keep the log in order" });
   const key = issue.key;
@@ -186,17 +197,34 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
       await expect(question).toHaveAttribute("data-tree-parent", `comment/${post.id}`);
       await expect(question).toHaveAttribute("data-tree-here", "");
       await expect(tree.locator("[data-tree-here]")).toHaveCount(1);
+      await expect(question.locator('[data-tree-field="by"]')).toContainText("Architect");
+      await expect(question.locator('[data-tree-field="by"]')).not.toContainText("session:");
       return id;
     });
 
   const question = rowOf(page, `ask/${firstAsk}`);
 
-  await test.step("3: Enter on the question opens its answer in place; the person picks and writes", async () => {
-    await question.getByText(WORDS.firstQuestion).click();
-    await expect(question).toHaveAttribute("aria-selected", "true");
-    await page.keyboard.press("Enter");
-    await question.getByRole("radio", { name: "Write order" }).check();
-    await question.locator("[data-ask-answer]").fill(WORDS.answer);
+  await test.step("3: pressing an option opens the answer in place with it chosen; the options stay where they were, and the field comes under them", async () => {
+    const options = question.locator("[data-tree-options] li");
+    await expect(options).toHaveCount(2);
+    const before = await optionBoxes(question);
+    await options.filter({ hasText: "Write order" }).click();
+    const field = question.locator("[data-ask-answer]");
+    await expect(field).toBeFocused();
+    await expect(question.getByRole("radio", { name: "Write order" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(await optionBoxes(question), "the options did not move").toEqual(before);
+    const lastOption = await options.last().boundingBox();
+    const fieldBox = await field.boundingBox();
+    expect(fieldBox?.y ?? 0).toBeGreaterThanOrEqual(
+      (lastOption?.y ?? 0) + (lastOption?.height ?? 0)
+    );
+    await question.getByRole("radio", { name: "Clock order" }).click();
+    expect(await optionBoxes(question), "a second pick moves nothing").toEqual(before);
+    await question.getByRole("radio", { name: "Write order" }).click();
+    await field.fill(WORDS.answer);
     await question.locator("[data-ask-action]").click();
     const answered = await storedNode(
       key,
