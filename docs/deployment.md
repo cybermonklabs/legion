@@ -1109,9 +1109,9 @@ gh workflow run test-target.yaml --ref <workflow-ref> \
 Leave `request_id` unset when using Legion's workflow relay so that the relay supplies the key and finds the run by its title.
 The input accepts whitespace-separated explicit `//package:target` labels, including `//:target`, but no patterns, queries, flags, test suites or aliases.
 An invalid request fails without a whole-suite fallback.
-The workflow sets no `LEGION_BASE_SHA`, so a test that needs the commit a change lands on, such as `TestTheAddedAndMergedMigrationsAgreeInBothOrders`, fails there: [run it with that variable set](testing/running-tests-with-bazel.md) instead.
+The workflow sets no `LEGION_BASE_SHA`, so a test that needs the commit a change lands on, such as `TestTheAddedAndMergedMigrationsAgreeInBothOrders`, fails there: run it with `legion-remote-test.sh --bazel`, which sets the base, or as the top of [`bazel/change_base.bzl`](../bazel/change_base.bzl) says.
 A skipped case in the `test.xml` of a requested target refuses the whole request and turns the run red, although Bazel reports the target as passed.
-Send such a target in a request of its own.
+Send such a target in a request of its own: that run is still red, but it does not refuse the other targets.
 The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$' --jobs=64` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
 With the shared build cache, Bazel fetches only the outputs that an action or a test on the runner reads, and each test's log, report and undeclared outputs.
 The pattern names those because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran, and retained diagnostics live under `test.outputs` and `test.outputs_manifest`.

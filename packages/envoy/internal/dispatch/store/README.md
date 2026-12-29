@@ -234,7 +234,7 @@ An edit that only the removal makes true stays with the removal, and so does eac
 
 Look for the readers that no check above sees.
 A job outside this repository, such as an export of the database, can name the object in a list: change that job before the merge.
-A function, a view or a trigger of the database can use the object too: read their definitions in a migrated database for its name.
+A function of the database can name the object in its body, and a drop does not fail on that: search `pg_proc.prosrc` of a migrated database for the name.
 
 The lint and the runner's bounds do not check whether the previous build's queries still answer against the new schema, so the author must; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema where `DISPATCH_PREVIOUS_BUILD` is set, and skip without it.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.
@@ -486,7 +486,7 @@ A physical streaming replica replays the primary's write-ahead log in order.
 It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
-The down files of `20261221100612` and `20261221120305`, which drop the covering indexes, serve only a rollback below the rollback floor.
+The down files of `20261221100612` and `20261221120305`, which drop the covering indexes, serve only a rollback below the rollback floor, which is not supported.
 
 ## Repacking search_items after a bm25 index build
 
