@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -394,6 +396,26 @@ func TestACallersBatchRefusesARequirement(t *testing.T) {
 	}
 	if _, found, err := graphstore.ReadAnyNode(f.ctx, f.database.Pool, graphstore.KindRequirement, id); err != nil || found {
 		t.Errorf("the refused requirement is stored: %t, %v", found, err)
+	}
+}
+
+func TestEveryAttributeOfARequirementOrACheckHasAPlaceInTheRecord(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{graphstore.KindRequirement, graphstore.KindCheck} {
+		attributes, known := pmdoc.BlockTypeAttributes(kind)
+		if !known {
+			t.Fatalf("the block schema has no %s block", kind)
+		}
+		order := specquery.AttributeOrder(kind)
+		if len(attributes) == 0 || len(order) == 0 {
+			t.Fatalf("the %s block has %d attributes and the record orders %d: the check reads nothing", kind, len(attributes), len(order))
+		}
+		for _, attribute := range attributes {
+			if !slices.Contains(order, attribute.Name) {
+				t.Errorf("the %s attribute %s has no place in specquery.AttributeOrder: append it there, after the attributes the order already holds, so no record that holds none of its values changes",
+					kind, attribute.Name)
+			}
+		}
 	}
 }
 

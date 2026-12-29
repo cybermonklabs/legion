@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -41,6 +40,20 @@ const (
 
 var baseAttributes = []string{"visibility", "state", "project", "parties"}
 
+// AttributeOrder is the order of a kind's values in Definition's record: the block schema's order
+// of the requirement and check attributes when the definition was set, so a later reorder of the
+// schema moves no digest. A new attribute is appended, which leaves every record that holds no
+// value of it as it was; any other change of this order is a new Definition.
+func AttributeOrder(kind string) []string { return slices.Clone(attributeOrder[kind]) }
+
+var attributeOrder = map[string][]string{
+	kindRequirement: {"kind", "under", "supports", "about", "base", "removes"},
+	kindCheck: {
+		"serves", "surface", "run", "when", "negative_control", "ci_check", "subject", "program", "ci_repo", "branches",
+		"statement", "procedure", "runner", "selector", "job", "time_limit", "base", "removes",
+	},
+}
+
 // Value is one value a node holds now, by its attribute's name.
 type Value struct{ Name, Value string }
 
@@ -49,9 +62,9 @@ type Tuple struct{ Kind, ToKind, ToID string }
 
 // Node is one requirement or check of an issue that is not gone, as the store holds it now: its
 // state and supertag, the node it stands under, its rank among its siblings and its text, every
-// other value it holds, in its block type's attribute order and then by name, and every tuple out
-// of it but its values, by kind, then far end. Created is the time of its of_issue tuple, which
-// never changes, and ParentCreated the time its parent was made, nil where the store keeps none.
+// other value it holds, in AttributeOrder and then by name, and every tuple out of it but its
+// values, by kind, then far end. Created is the time of its of_issue tuple, which never changes,
+// and ParentCreated the time its parent was made, nil where the store keeps none.
 type Node struct {
 	Kind, ID, State, Supertag string
 	ParentKind, ParentID      string
@@ -219,12 +232,10 @@ func parentsMade(ctx context.Context, q store.Queryer, kinds, ids []string) (map
 }
 
 func sortValues(node *Node) {
-	attributes, _ := pmdoc.BlockTypeAttributes(node.Kind)
+	attributes := attributeOrder[node.Kind]
 	place := func(name string) int {
-		for index, attribute := range attributes {
-			if attribute.Name == name {
-				return index
-			}
+		if index := slices.Index(attributes, name); index >= 0 {
+			return index
 		}
 		return len(attributes)
 	}
