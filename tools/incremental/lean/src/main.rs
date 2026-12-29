@@ -93,6 +93,7 @@ fn run(options: Options) -> Result<bool> {
         eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
     }
     let graph = Graph::find(&project, &options.cache)?;
+    project.end_lakeside();
     let compiler: Box<dyn Compiler> = match options.taken {
         Some(from) => Box::new(Taken { from }),
         None => Box::new(Lean),

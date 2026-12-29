@@ -195,10 +195,10 @@ pub struct Project {
     /// What the native compiles and links use.
     pub native: Option<crate::native::Tools>,
     names: HashMap<String, usize>,
-    side: Mutex<Side>,
+    side: Mutex<Option<Side>>,
 }
 
-/// The program `lakeside`, for as long as the project is needed.
+/// The program `lakeside`, until [`Project::end_lakeside`].
 struct Side {
     child: Child,
     to: Option<ChildStdin>,
@@ -317,8 +317,13 @@ impl Project {
             native: of.native,
             modules: of.modules,
             names,
-            side: Mutex::new(side),
+            side: Mutex::new(Some(side)),
         })
+    }
+
+    /// Ends `lakeside` and waits for it, so that what it cost counts as this program's. Nothing can be asked of it after that.
+    pub fn end_lakeside(&self) {
+        drop(self.side.lock().unwrap_or_else(PoisonError::into_inner).take());
     }
 
     /// The place of the module with this name in [`Project::modules`].
@@ -365,6 +370,7 @@ impl Project {
             return Ok(Vec::new());
         }
         let mut side = self.side.lock().unwrap_or_else(PoisonError::into_inner);
+        let side = side.as_mut().ok_or_else(|| Error::new("lakeside has ended"))?;
         let all: All = side.ask(&json!({"headers": sources}))?;
         if all.headers.len() != sources.len() {
             return Err(Error::new("lakeside did not answer for each source"));
