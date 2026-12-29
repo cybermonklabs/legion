@@ -344,7 +344,7 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `select session from oauth_session_bindings
-		where expires_at = `+heldByConfiguration+` and session <> all($1) order by session for update`, sessions)
+		where expires_at = `+heldByConfiguration+` and session <> all($1) order by session`, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("reserve the session names the configuration fixes: lock the other holds: %w", err)
 	}
