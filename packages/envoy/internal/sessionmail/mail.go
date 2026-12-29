@@ -286,8 +286,8 @@ func (f *Failure) Error() string {
 	}
 }
 
-// MayHaveTakenEffect reports whether the read service can have carried out the request that ended
-// in err. Only a repeat with the same request id is safe then.
+// MayHaveTakenEffect reports whether the read service can have carried out the try that ended in err.
+// Only a repeat with the same request id is safe then. It says nothing of an earlier try with that id.
 func MayHaveTakenEffect(err error) bool {
 	var failure *Failure
 	if !errors.As(err, &failure) {

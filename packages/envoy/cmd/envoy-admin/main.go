@@ -6,10 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -127,46 +125,42 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	}
 	var why string
 	hub.Servers, _, why = natsurl.Check(strings.Split(servers, ","))
-	if why != "" || len(hub.Servers) == 0 || slices.ContainsFunc(natsurl.Named(hub.Servers), namesNoHub) {
+	if why != "" || !sessionmail.NamesHub(hub.Servers) {
 		return wrong("--servers must name the hub's hosts as nats, tls, ws or wss URLs")
+	}
+	failed := func(err error) int {
+		fmt.Fprintln(stderr, "envoy-admin:", err)
+		if action == "give-again" && (requestID != "" || sessionmail.MayHaveTakenEffect(err)) {
+			fmt.Fprintf(stderr, "This request, or an earlier try with its id, may have taken effect.\nRepeat the same request:\n%s\nLeaving --request-id out is a new wish.\n", repeatCommand(request, hub))
+		}
+		return sessionmail.ExitCode(err)
 	}
 	client, err := open(hub)
 	if err != nil {
-		return fail(stderr, err)
+		return failed(err)
 	}
 	defer client.Close()
 	if action == "report" {
 		report, err := client.Report(ctx, session)
 		if err != nil {
-			return fail(stderr, err)
+			return failed(err)
 		}
 		fmt.Fprint(stdout, sessionmail.ReportText(report))
 		return 0
 	}
-	fmt.Fprintf(stderr, "request_id: %s\n", request.RequestID)
+	if _, err := fmt.Fprintf(stderr, "request_id: %s\n", request.RequestID); err != nil {
+		fmt.Fprintln(stdout, "envoy-admin: the request id could not be printed, so the request was not sent")
+		return 1
+	}
 	outcome, err := client.GiveAgain(ctx, request)
 	if err != nil {
-		code := fail(stderr, err)
-		if sessionmail.MayHaveTakenEffect(err) {
-			fmt.Fprintf(stderr, "The request may have taken effect.\nRepeat the same request:\n%s\nLeaving --request-id out is a new wish.\n", repeatCommand(request, hub))
-		}
-		return code
+		return failed(err)
 	}
 	fmt.Fprint(stdout, sessionmail.OutcomeText(outcome))
 	if outcome.ReportErr != nil {
-		return fail(stderr, fmt.Errorf("the report after the mark: %w", outcome.ReportErr))
+		fmt.Fprintln(stderr, "envoy-admin: the report after the mark:", outcome.ReportErr)
 	}
 	return outcome.ExitCode()
-}
-
-func fail(stderr io.Writer, err error) int {
-	fmt.Fprintln(stderr, "envoy-admin:", err)
-	return sessionmail.ExitCode(err)
-}
-
-func namesNoHub(server string) bool {
-	parsed, err := url.Parse(server)
-	return err != nil || parsed.Hostname() == "" || !slices.Contains([]string{"nats", "tls", "ws", "wss"}, parsed.Scheme)
 }
 
 func repeatCommand(request sessionmail.GiveRequest, hub sessionmail.Hub) string {
