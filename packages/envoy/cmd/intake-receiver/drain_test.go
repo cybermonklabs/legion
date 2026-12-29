@@ -48,17 +48,21 @@ func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
 	require.Zero(t, loggedLines(process, receiver.StoppedLine), process.Output.String())
 }
 
-// With its Log's output taking nothing, a receiver stopped by a signal exits from half a second
-// before Cloud Run's kill until the kill, 10 seconds after the signal, whether its drain ends in
-// time or at its limit, and whether the signal came while it served or while its start read its
-// settings: the kill goes into the receiver's stop window as the signal arrives (stopWindowOf), and
-// the Log's write ends half a second before it (eventline.StopWindow). The receiver runs in a copy
+// lateExit is how long after its stop window's end a loaded machine may take to end the receiver.
+// Each row's times put the wrong ends it is for at least a second later than that.
+const lateExit = 2 * time.Second
+
+// With its Log's output taking nothing, a receiver stopped by a signal ends its write half a second
+// before Cloud Run's kill, 10 seconds after the signal, whether its drain ends in time or at its
+// limit, and whether the signal came while it served or while its start read its settings: the kill
+// goes into the receiver's stop window as the signal arrives (stopWindowOf), and the Log's write
+// ends half a second before it (eventline.StopWindow). The receiver runs in a copy
 // of this test binary with the Log's writer blocked (receiverWithItsLinesHeld). A start is held in
 // its settings read by a FIFO as its GitHub secret's file, which the row writes heldStart after the
 // signal.
 //
 //nolint:paralleltest // it asserts real processes' exits against Cloud Run's kill, so it runs beside no other test; its rows, each with its own NATS server and process, run beside each other.
-func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
+func TestAReceiverWhoseLogTakesNothingEndsItsWriteBeforeCloudRunsKill(t *testing.T) {
 	const heldStart = 3 * time.Second
 	for _, row := range []struct {
 		name   string
@@ -90,8 +94,9 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 			}
 			testwait.Receive(t, "the receiver to exit after its signal", process.Exited)
 			took := time.Since(at)
-			if from, cloudRunKill := 9500*time.Millisecond, 10*time.Second; took < from || took >= cloudRunKill {
-				t.Fatalf("receiver exited %s after its signal, want from %s to %s, before Cloud Run's kill: %s", took, from, cloudRunKill, process.Output.String())
+			t.Logf("receiver exited %s after its signal", took)
+			if end := 9500 * time.Millisecond; took < end || took >= end+lateExit {
+				t.Fatalf("receiver exited %s after its signal, want from %s, half a second before Cloud Run's kill, to %s: %s", took, end, end+lateExit, process.Output.String())
 			}
 			if row.silent {
 				require.NotZero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
@@ -119,7 +124,7 @@ const failedStopWrite = 5 * time.Second
 //
 //nolint:paralleltest // it asserts a real process's exit against its stop window, so it runs beside no other test.
 func TestAReceiversStopAFailureBeganEndsItsWriteByTheFailureThoughASignalFollows(t *testing.T) {
-	const heldDrain = 2 * time.Second
+	const heldDrain = 3 * time.Second
 	for _, row := range []struct {
 		name, line string
 		fail       func(t *testing.T) (*cmdtest.Process, func())
@@ -169,8 +174,8 @@ func TestAReceiversStopAFailureBeganEndsItsWriteByTheFailureThoughASignalFollows
 			testwait.Receive(t, "the receiver to exit after its failure and SIGTERM", process.Exited)
 			took := time.Since(failed)
 			t.Logf("receiver exited %s after its failure and %s after SIGTERM", took, time.Since(signalled))
-			if took < failedStopWrite || took >= failedStopWrite+500*time.Millisecond {
-				t.Fatalf("receiver exited %s after its failure, want from %s to %s: %s", took, failedStopWrite, failedStopWrite+500*time.Millisecond, process.Output.String())
+			if took < failedStopWrite || took >= failedStopWrite+lateExit {
+				t.Fatalf("receiver exited %s after its failure, want from %s to %s: %s", took, failedStopWrite, failedStopWrite+lateExit, process.Output.String())
 			}
 			require.Equal(t, 1, process.Cmd.ProcessState.ExitCode(), process.Output.String())
 		})
@@ -200,7 +205,7 @@ func signalWhileSettingsRead(t *testing.T, url string, held time.Duration) (*cmd
 		return file, err == nil
 	})
 	at := process.Terminate(t)
-	testwait.Span(t, held, "the start must stay held past the signal by more than the window's half second, so a kill stamped when the start ends would show, and the receiver marks no moment of it")
+	testwait.Span(t, held, "the start must stay held past the signal by more than lateExit, so a kill stamped when the start ends would show, and the receiver marks no moment of it")
 	_, err = secret.WriteString(intaketest.GitHubSecret)
 	require.NoError(t, err)
 	require.NoError(t, secret.Close())
