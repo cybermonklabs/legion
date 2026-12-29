@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -38,7 +39,12 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 	if err != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
-	return streamEpochAnswer(stream, reply.Data)
+	epoch, err := streamEpochAnswer(stream, reply.Data)
+	eventline.APIError("StreamEpochFromLeader", "STREAM.INFO", err)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return 0, nil
+	}
+	return epoch, err
 }
 
 func streamEpochAnswer(stream string, data []byte) (int64, error) {
@@ -51,10 +57,6 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
 	if answer.Error != nil {
-		eventline.APIErrorCode("StreamEpochFromLeader", "STREAM.INFO", int(answer.Error.ErrorCode))
-		if answer.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {
-			return 0, nil
-		}
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
 	}
 	if err := answeredByLeader(answer.Cluster); err != nil {
