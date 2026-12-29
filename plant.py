@@ -20,7 +20,7 @@ def texts(some, common, new):
     versions = [k for k in chosen if k != 'document']
     if versions: parts.append(f"""select 'v' as source, s.kind, s.id, s.event_seq from public.search_text_versions s where s.kind in ({','.join(map(quote, versions))}) and s.started_at <= {cut} {of} {match}
         and not exists (select from public.search_text_versions n where n.kind = s.kind and n.id = s.id and n.event_seq > s.event_seq and n.started_at <= {cut}) and not exists (select from public.search_text_versions_spec p where p.id = s.id and s.kind = 'issue')""")
-    if 'document' in chosen: parts.append(f"""select 'd', 'document', s.artifact_id::text, 0 from public.document_search s join public.artifacts a on a.id = s.artifact_id left join public.issues i on i.key = a.issue_key
+    if 'document' in chosen: parts.append(f"""select 'd' as source, 'document' as kind, s.artifact_id::text as id, 0 as event_seq from public.document_search s join public.artifacts a on a.id = s.artifact_id left join public.issues i on i.key = a.issue_key
         where s.created_at <= {cut} {of.replace('s.project_key', 'coalesce(i.project_key, a.project_key)')} {match}""")
     return ' union all '.join(parts)
 planted = topped = kept = 0
