@@ -89,13 +89,15 @@ func (w *world) goesBeside(l, verb string) bool {
 	case o.body == native.RoleCallVerbRelease:
 		return time.Since(r.notAllowedAt) < firstWait
 	}
-	return time.Since(r.supersededAt) < firstWait && (o.body == native.RoleCallVerbClaim || o.at.Before(r.supersededAt))
+	return time.Since(r.supersededAt) < firstWait && o.at.Before(r.supersededAt)
 }
 
 func (w *world) placeIsOver(l, verb string) bool {
+	const read = native.RoleCallVerbRead
 	body := w.of[l].holdOpen.body
 	since, open := w.of[l].unanswered[key(body, l, "")]
-	return verb == native.RoleCallVerbRead && body != native.RoleCallVerbRead && open && time.Since(since) >= firstWait
+	leaves := verb == read && body != read || verb == native.RoleCallVerbRelease && body == read
+	return leaves && open && time.Since(since) >= firstWait
 }
 
 func (w *world) copyIn(c call) *stored {
@@ -266,7 +268,8 @@ func (w *world) hasNoAnswer(l, verb string, atMost time.Duration) bool {
 
 func (w *world) releaseWaits(l string) bool {
 	claim := native.RoleCallVerbClaim
-	return w.hasNoAnswer(l, claim, longestWait) || time.Now().Before(w.mayWait[key(claim, l, "")]) || w.hasNoAnswer(l, native.RoleCallVerbRead, firstWait)
+	since, open := w.of[l].unanswered[key(native.RoleCallVerbRead, l, "")]
+	return w.hasNoAnswer(l, claim, longestWait) || time.Now().Before(w.mayWait[key(claim, l, "")]) || open && time.Since(since) < firstWait
 }
 
 func (w *world) endsFirst(l string) bool {
@@ -474,7 +477,11 @@ func (w *world) failUnlessBeat(at time.Time, what string) {
 func (w *world) spin(key, what string, causes int) {
 	now := time.Now()
 	last, went := w.sentAt[key]
-	if went && now.Sub(last.at) < pause && last.used == causes {
+	least := pause
+	if w.stopping && strings.HasPrefix(key, native.RoleCallVerbRead) {
+		least = pause / 4
+	}
+	if went && now.Sub(last.at) < least && last.used == causes {
 		w.failUnlessBeat(last.at.Add(-time.Millisecond), fmt.Sprintf("the same %s goes again after %v, and nothing had moved", what, now.Sub(last.at)))
 	}
 	w.sentAt[key] = going{at: now, used: causes}

@@ -118,7 +118,6 @@ type call struct {
 	words  int
 	timer  *time.Timer
 	since  time.Time
-	sent   time.Time
 }
 
 func start(broken string) rolemailruns.Start {
@@ -206,7 +205,6 @@ func (c *sample) send(k *call) *call {
 	if k.since.IsZero() {
 		k.since = time.Now()
 	}
-	k.sent = time.Now()
 	if k.verb == native.RoleCallVerbRead {
 		c.later(5*time.Second, k.r.step)
 	}
@@ -346,7 +344,7 @@ func (h *held) step() {
 		return
 	}
 	due := h.release != 0 && (len(h.ends)+len(h.open) == 0 || !time.Now().Before(h.releaseBy) && !c.breaks("waits without end with a release") || c.breaks("releases before the open calls end"))
-	if k := h.asking; k != nil && k.verb == native.RoleCallVerbRead && due && time.Since(k.sent) >= 5*time.Second && !c.breaks("lets its release wait behind a read") {
+	if k := h.asking; k != nil && k.verb == native.RoleCallVerbRead && due && time.Since(k.since) >= 5*time.Second && !c.breaks("lets its release wait behind a read") {
 		k.end()
 		h.sendRelease()
 		h.who = h.why
@@ -897,9 +895,12 @@ func (h *held) superseded(epoch uint64) {
 	h.who = "lost"
 	switch k := h.asking; {
 	case k == nil:
-	case k.verb == native.RoleCallVerbRead && h.c.breaks(beside):
+	case k.verb == native.RoleCallVerbRead && (h.c.breaks(beside) || h.c.breaks("asks twice after a loss")):
 		k.end()
 		h.asking = nil
+		if !h.c.breaks(beside) {
+			h.c.later(50*time.Millisecond, func() { h.lookBeside("lost") })
+		}
 	case k.verb == native.RoleCallVerbClaim && (!h.hard || h.c.breaks(beside)) && !h.c.breaks("waits for its claim before it asks who holds the role"):
 		h.lookBeside("lost")
 	}
@@ -1266,7 +1267,7 @@ func (c *sample) beat() {
 		for _, h := range c.order {
 			recent := time.Since(h.lastClaim) < 12*time.Minute && !c.breaks("asks only for the roles that it holds")
 			switch k := h.asking; {
-			case k != nil && k.verb == native.RoleCallVerbClaim && time.Since(k.since) >= 5*time.Second && (c.breaks(beside) || c.breaks("repeats its claim beside its own look")):
+			case k != nil && time.Since(k.since) >= 5*time.Second && (c.breaks(beside) && k.verb != native.RoleCallVerbRead || c.breaks("repeats its claim beside its own look") && k.verb == native.RoleCallVerbClaim):
 				h.lookBeside("heartbeat")
 				if !c.breaks(beside) {
 					c.later(time.Second, func() {
@@ -1309,6 +1310,12 @@ func (c *sample) Claim(r rolemailruns.Role, byForce bool) {
 		h.tell(rolemailruns.ToldHeld)
 	}
 	h.step()
+	if h.reading != nil && c.breaks("reads the mail anew at each word of the host") {
+		h.reading.end()
+		h.reading = nil
+		h.readStart()
+		h.step()
+	}
 	if c.breaks("sends a claim beside another call on the holder") && h.asking != nil && h.asking.verb != native.RoleCallVerbClaim {
 		h.sendClaim()
 	}
@@ -1482,7 +1489,13 @@ func (c *sample) Stop(within time.Duration) {
 			h.releaseEpoch(h.epoch, false)
 			h.step()
 		}
-		if c.breaks(beside) {
+		if c.breaks(beside) || c.breaks("asks without a pause at the end") {
+			if h.release != 0 && len(h.open)+len(h.ends) == 0 && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) {
+				if h.asking != nil {
+					h.asking.end()
+				}
+				h.sendRelease()
+			}
 			h.askAtTheEnd()
 		}
 	}
@@ -1515,7 +1528,14 @@ func (h *held) askAtTheEnd() {
 			}
 			return true
 		}})
-	c.later(time.Second, h.askAtTheEnd)
+	every := time.Second
+	if c.within > 0 {
+		every = min(every, c.within/4)
+	}
+	if c.breaks("asks without a pause at the end") {
+		every = 50 * time.Millisecond
+	}
+	c.later(every, h.askAtTheEnd)
 }
 
 func (c *sample) finishStop() {
