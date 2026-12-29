@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Stream the caller's run frames after Last-Event-ID. The stream closes after the run ends or after five minutes with no frame.",
+    "description": "Stream the caller's run frames after Last-Event-ID. The stream closes after the run ends or after five minutes with no frame. When the caller can no longer see something that Dispatch read for the run, one reply frame with a fixed sentence and no id stands for all that Dispatch said in it; its plan, row and end frames still come.",
     "operationId": "getApiV2GoingRunsByIdEvents",
     "parameters": [
       {

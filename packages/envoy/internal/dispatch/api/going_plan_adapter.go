@@ -158,11 +158,11 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
-	reply, err := goingrun.LastReply(ctx, pool, id)
+	reply, err := goingrun.Replies(ctx, pool, id)
 	if err == nil && reply != "" {
-		var reader *planBackend
-		if reader, err = s.goingPlanReader(ctx, pool, caller); err == nil {
-			reply, err = reader.readableReply(ctx, reply, run.Words)
+		var hidden bool
+		if hidden, err = s.hidesRunWords(ctx, caller, id); hidden {
+			reply = goingWordsHidden
 		}
 	}
 	if err != nil {

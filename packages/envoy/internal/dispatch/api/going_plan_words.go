@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
-	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -17,36 +15,7 @@ const (
 	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
 )
 
-var (
-	goingWordsKey     = regexp.MustCompile(text.IssueKeyShape)
-	goingWordsProject = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
-)
-
-func (b *planBackend) readableReply(ctx context.Context, reply, words string) (string, error) {
-	typed := strings.ToUpper(words)
-	typedIssues, typedProjects := goingWordsKey.FindAllString(typed, -1), goingWordsProject.FindAllString(typed, -1)
-	issues := slices.DeleteFunc(goingWordsKey.FindAllString(reply, -1), func(key string) bool { return slices.Contains(typedIssues, key) })
-	projects := slices.DeleteFunc(goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(reply, " "), -1),
-		func(key string) bool { return slices.Contains(typedProjects, key) })
-	titles, err := b.visibleTitles(ctx, issues)
-	if err != nil {
-		return "", err
-	}
-	for _, key := range issues {
-		if _, visible := titles[key]; !visible {
-			return "", nil
-		}
-	}
-	if len(projects) == 0 {
-		return reply, nil
-	}
-	var hidden bool
-	if err := b.q.QueryRow(ctx, `select exists (select from projects p where p.key = any($1::text[]) and not `+
-		access.ProjectClause("p.key", "$2")+`)`, projects, b.visibility).Scan(&hidden); err != nil || hidden {
-		return "", err
-	}
-	return reply, nil
-}
+var goingWordsKey = regexp.MustCompile(text.IssueKeyShape)
 
 func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 	landings, err := goingplan.Landings(ctx, b.q, plan.Run)

@@ -19,6 +19,13 @@ func barRunSays(t *testing.T, as http.Handler, run string) string {
 	return res.Body.String()
 }
 
+func barRunReply(t *testing.T, as http.Handler, run string) string {
+	t.Helper()
+	res := dispatchRequest(t, as, http.MethodGet, commandBarRuns+"/"+run, nil, "")
+	requireCommandStatus(t, "read the run", res, http.StatusOK)
+	return decodeBody[struct{ Reply string }](t, res).Reply
+}
+
 func barRunEnds(t *testing.T, as http.Handler, run string) string {
 	t.Helper()
 	return testwait.Until(t, "the run to end", func() (string, bool) {
@@ -99,7 +106,7 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 			createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
 			createTestIssue(t, w.alice, "VAULT", "Harbour code "+harbourCode+" opens the east gate")
 			run := tc.run(t, w)
-			whole := barRunSays(t, w.bob, run)
+			whole, reply := barRunSays(t, w.bob, run), barRunReply(t, w.bob, run)
 			if !strings.Contains(whole, tc.says) || strings.Contains(whole, goingWordsHidden) {
 				t.Fatalf("while bob sees VAULT its run says:\n%s\nwant %q in it", whole, tc.says)
 			}
@@ -120,6 +127,13 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 			if strings.Count(lost, goingWordsHidden) != 1 || strings.Count(lost, "event: end\n") != 1 {
 				t.Errorf("after bob lost VAULT its run says:\n%s\nwant the one fixed line and its end", lost)
 			}
+			hidden := goingWordsHidden
+			if reply == "" {
+				hidden = ""
+			}
+			if got := barRunReply(t, w.bob, run); got != hidden {
+				t.Errorf("after bob lost VAULT the read of its run holds the reply %q, want %q", got, hidden)
+			}
 			if resumed := barRunSaysAfter(t, w.bob, run, 1); strings.Contains(resumed, "VAULT") || strings.Contains(resumed, harbourCode) {
 				t.Errorf("a stream that goes on after its first event says:\n%s", resumed)
 			}
@@ -127,6 +141,9 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 			w.setVisibility(t, "VAULT", model.ProjectPublic, commandWitnessAlice)
 			if again := barRunSays(t, w.bob, run); again != whole {
 				t.Errorf("after bob got VAULT back its run says:\n%s\nwant what it said before:\n%s", again, whole)
+			}
+			if again := barRunReply(t, w.bob, run); again != reply {
+				t.Errorf("after bob got VAULT back the read of its run holds the reply %q, want %q", again, reply)
 			}
 		})
 	}
@@ -164,6 +181,9 @@ func TestATokenHearsOnlyARunWhoseSourcesTheTokenReads(t *testing.T) {
 		if limited := barRunSays(t, token, run); strings.Contains(limited, harbourCode) || strings.Contains(limited, "VAULT") || !strings.Contains(limited, goingWordsHidden) {
 			t.Errorf("a token for %s alone hears %s:\n%s", commandWitnessProject, name, limited)
 		}
+		if reply := barRunReply(t, token, run); reply != goingWordsHidden {
+			t.Errorf("a token for %s alone reads %s as %q", commandWitnessProject, name, reply)
+		}
 	}
 	if limited := barRunSays(t, token, ferry); !strings.Contains(limited, "on its way") || strings.Contains(limited, goingWordsHidden) {
 		t.Errorf("a token for %s alone hears an answer from %s as:\n%s\nwant it whole", commandWitnessProject, commandWitnessProject, limited)
@@ -198,5 +218,24 @@ func TestARunOnWhatItsReaderNeverSawShowsItsWords(t *testing.T) {
 		if said := barRunSays(t, w.bob, c.last); strings.Contains(said, goingWordsHidden) || !strings.Contains(said, "event: reply\n") {
 			t.Errorf("%q answers a reader who never saw VAULT:\n%s\nwant its own words, which do not say that VAULT is there", words, said)
 		}
+	}
+}
+
+func TestTheReadOfARunHoldsItsAnswerAndTheQuestionAfterIt(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks", "op:status", "key:FERRY-1", "key:FERRY-999"},
+		picks: map[string]string{"status:FERRY-1": "done"}}, "", func(a *AgentListener) {
+		a.s.deps.ChangeWriter = &recordedWriter{answer: "The winter timetable waits for the harbour."}
+	})
+	run := startBarRun(t, w.bob, goingRunInput{Words: "why is FERRY-1 still open, and close FERRY-999", Line: "do"})
+	if ends := barRunEnds(t, w.bob, run); ends != "done" {
+		t.Fatalf("the run ends %q, want done", ends)
+	}
+	reply := barRunReply(t, w.bob, run)
+	answer, question, both := strings.Cut(reply, "\n\nI cannot find FERRY-999.")
+	if !both || !strings.Contains(answer, "The winter timetable waits for the harbour.") || strings.TrimSpace(question) != "Which issue do you mean?" {
+		t.Errorf("the read of the run holds the reply %q, want its answer and then its question", reply)
 	}
 }

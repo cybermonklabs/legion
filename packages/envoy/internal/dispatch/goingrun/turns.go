@@ -25,13 +25,12 @@ func Replied(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	return replied, err
 }
 
-// LastReply answers the words of the run's latest reply, which may be a
-// question, or "" when the run has given none.
-func LastReply(ctx context.Context, q store.Queryer, id string) (string, error) {
+// Replies answers the words of all the run's replies, the oldest first and an empty line between
+// two of them, or "" when the run has given none. A reply may be a question.
+func Replies(ctx context.Context, q store.Queryer, id string) (string, error) {
 	var text string
-	err := q.QueryRow(ctx, `select coalesce((select data->>'text' from going_run_events
-		where run_id = $1::uuid and name = 'reply' and jsonb_typeof(data->'text') = 'string' and data->>'text' <> ''
-		order by sequence desc limit 1), '')`, id).Scan(&text)
+	err := q.QueryRow(ctx, `select coalesce(string_agg(data->>'text', E'\n\n' order by sequence), '') from going_run_events
+		where run_id = $1::uuid and name = 'reply' and jsonb_typeof(data->'text') = 'string' and data->>'text' <> ''`, id).Scan(&text)
 	return text, err
 }
 

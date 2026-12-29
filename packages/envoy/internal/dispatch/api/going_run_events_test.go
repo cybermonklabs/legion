@@ -147,6 +147,8 @@ func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 		"the issue it was asked of": "I cannot find " + private + ". Which issue do you mean?",
 	}
 	words := map[string]string{"an issue": "change this", "a project": "close the login bugs", "the issue it was asked of": "close " + strings.ToLower(private)}
+	madeFrom := map[string]string{"an issue": `{"made_from":{"project":["VAULT"]}}`, "a project": `{"made_from":{"project":["FERRY","VAULT"]}}`,
+		"the issue it was asked of": `{"made_from":{}}`}
 	paths := map[string]string{}
 	for name, reply := range replies {
 		paths[name] = w.ask(t, goingRunInput{Words: words[name], Line: "do"})
@@ -157,6 +159,8 @@ func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 		seedExec(t, w.db, "give the run its reply", `insert into going_run_events (run_id, sequence, name, data, created_at)
 			select $1::uuid, coalesce(max(sequence), 0) + 1, 'reply', $2::jsonb, now() from going_run_events where run_id = $1::uuid`,
 			strings.TrimPrefix(paths[name], commandBarRuns+"/"), string(data))
+		seedExec(t, w.db, "save what the reply was made from", `insert into going_run_steps (run_id, step, kind, body, note)
+			values ($1::uuid, 1, 'model', $2::jsonb, 'Replied')`, strings.TrimPrefix(paths[name], commandBarRuns+"/"), madeFrom[name])
 	}
 	read := func(name string, res *httptest.ResponseRecorder) string {
 		t.Helper()
@@ -169,7 +173,7 @@ func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 		if got := read(name, dispatchRequest(t, w.alice, http.MethodGet, paths[name], nil, "")); got != reply {
 			t.Errorf("control, %s: alice reads the reply %q, want %q", name, got, reply)
 		}
-		want := ""
+		want := goingWordsHidden
 		if name == "the issue it was asked of" {
 			want = reply
 		}
@@ -179,7 +183,7 @@ func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 	}
 	w.leaveVault(t, private)
 	for name, reply := range replies {
-		want := ""
+		want := goingWordsHidden
 		if name == "the issue it was asked of" {
 			want = reply
 		}
@@ -245,7 +249,7 @@ func TestAWorkerCannotTellTheRunsReaderWhatBecameOfAChange(t *testing.T) {
 	}
 }
 
-func TestTheReadOfARunHoldsTheLastWordsDispatchGaveInIt(t *testing.T) {
+func TestTheReadOfARunHoldsTheRepliesDispatchGaveInIt(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
@@ -261,8 +265,9 @@ func TestTheReadOfARunHoldsTheLastWordsDispatchGaveInIt(t *testing.T) {
 			Reply string `json:"reply"`
 		}](t, res).Reply
 	}
-	if got, want := read(), "I cannot find "+commandWitnessProject+"-999. Which issue do you mean?"; got != want {
-		t.Fatalf("the read holds the reply %q, want the question %q", got, want)
+	question := "I cannot find " + commandWitnessProject + "-999. Which issue do you mean?"
+	if got := read(); got != question {
+		t.Fatalf("the read holds the reply %q, want the question %q", got, question)
 	}
 	for _, data := range []string{`{"text":"Later words."}`, `{"text":""}`, `{"label":"Looked it up"}`} {
 		name := "reply"
@@ -273,8 +278,8 @@ func TestTheReadOfARunHoldsTheLastWordsDispatchGaveInIt(t *testing.T) {
 			select $1::uuid, max(sequence) + 1, $2, $3::jsonb, now() from going_run_events where run_id = $1::uuid`,
 			strings.TrimPrefix(path, commandBarRuns+"/"), name, data)
 	}
-	if got := read(); got != "Later words." {
-		t.Fatalf("the read holds the reply %q, want the last words %q", got, "Later words.")
+	if got, want := read(), question+"\n\nLater words."; got != want {
+		t.Fatalf("the read holds the reply %q, want both replies %q", got, want)
 	}
 }
 
