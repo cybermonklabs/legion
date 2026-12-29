@@ -849,7 +849,7 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, iden
 		isRead = "not " + fromEvent
 	}
 	readConflict := headReadConflict(isRead, writeMerged, headDiffers, stateDiffers)
-	guard = headWriteApplies + " and " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged)
+	guard = headWriteApplies
 	state := "excluded.state"
 	checked := "case when " + readConflict + " then null else excluded.checked_at end"
 	facts = "case when " + readConflict + " then stored.facts_at else excluded.checked_at end"
