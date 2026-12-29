@@ -1,4 +1,4 @@
-"""The pinned inputs of the native clock proof (tools/moves/README.md, "Native clock proof").
+"""The pinned inputs of the native clock proof (tools/moves/sealed-bazel.md, "Native clock proof").
 
 native_clock_inputs holds what the action //tools/moves/cmd/legion-carry:native_clock_carried
 needs to carry the whole tree of cybermonklabs/legion#6877's head and to check it with that tree's
@@ -16,6 +16,7 @@ pins:
   mod tidy read (//tools/moves/internal/sealedbazel:repository_cache.bzl, go_module_tree).
 """
 
+load("//tools/moves/internal/sealedbazel:go_test_action.bzl", "run_go_test")
 load("//tools/moves/internal/sealedbazel:repository_cache.bzl", "go_module_tree", "list_repository_cache", "repository_cache")
 
 _WHAT = "native clock inputs"
@@ -138,32 +139,25 @@ def _native_clock_carry_resources(_os, _inputs):
 def _native_clock_carried_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
     results = ctx.actions.declare_file(ctx.label.name + ".results.json")
-    env = {"NATIVE_CLOCK_CARRIED_OUT": out.path, "NATIVE_CLOCK_RESULTS_OUT": results.path}
-    inputs = [ctx.attr.repository_cache.files, ctx.attr.modules.files, ctx.attr.git[DefaultInfo].default_runfiles.files]
-    for variable, target in [
-        ("LEGION_CARRY_BINARY", ctx.attr.legion_carry),
-        ("LEGION_TEST_BUILDIFIER", ctx.attr.buildifier),
-        ("LEGION_TEST_BUILDOZER", ctx.attr.buildozer),
-        ("NATIVE_CLOCK_BAZEL", ctx.attr.bazel),
-        ("NATIVE_CLOCK_COMPATIBILITY", ctx.attr.compatibility),
-        ("NATIVE_CLOCK_FIXTURE", ctx.attr.fixture),
-        ("NATIVE_CLOCK_GO_MODULES", ctx.attr.modules_listing),
-        ("NATIVE_CLOCK_GO_SDK", ctx.attr.go_sdk),
-        ("NATIVE_CLOCK_REPOSITORY_CACHE", ctx.attr.repository_cache_listing),
-    ]:
-        files = target.files.to_list()
-        if len(files) != 1:
-            fail("native_clock_carried %s: %s gives %d files, not one" % (ctx.label, target.label, len(files)))
-        env[variable] = files[0].path
-        inputs.append(target.files)
-
-    ctx.actions.run_shell(
-        command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin NATIVE_CLOCK_CARRIED_OUT=$root/$NATIVE_CLOCK_CARRIED_OUT NATIVE_CLOCK_RESULTS_OUT=$root/$NATIVE_CLOCK_RESULTS_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestNativeClockCarry$" -test.v',
-        arguments = [ctx.executable.git.dirname, ctx.executable.test.path],
-        inputs = depset(transitive = inputs),
-        tools = [ctx.attr.git[DefaultInfo].files_to_run, ctx.attr.test[DefaultInfo].files_to_run],
-        outputs = [out, results],
-        env = env,
+    run_go_test(
+        ctx,
+        name = "TestNativeClockCarry",
+        test = ctx.attr.test,
+        git = ctx.attr.git,
+        files = [
+            ("LEGION_CARRY_BINARY", ctx.attr.legion_carry),
+            ("LEGION_TEST_BUILDIFIER", ctx.attr.buildifier),
+            ("LEGION_TEST_BUILDOZER", ctx.attr.buildozer),
+            ("NATIVE_CLOCK_BAZEL", ctx.attr.bazel),
+            ("NATIVE_CLOCK_COMPATIBILITY", ctx.attr.compatibility),
+            ("NATIVE_CLOCK_FIXTURE", ctx.attr.fixture),
+            ("NATIVE_CLOCK_GO_MODULES", ctx.attr.modules_listing),
+            ("NATIVE_CLOCK_GO_SDK", ctx.attr.go_sdk),
+            ("NATIVE_CLOCK_REPOSITORY_CACHE", ctx.attr.repository_cache_listing),
+        ],
+        outputs = {"NATIVE_CLOCK_CARRIED_OUT": out, "NATIVE_CLOCK_RESULTS_OUT": results},
+        inputs = [ctx.attr.repository_cache.files, ctx.attr.modules.files],
+        flags = "-test.v",
         mnemonic = "NativeClockCarry",
         progress_message = "Carrying the native clock scenario's fixture and checking it in its own module graph for %{label}",
         resource_set = _native_clock_carry_resources,
