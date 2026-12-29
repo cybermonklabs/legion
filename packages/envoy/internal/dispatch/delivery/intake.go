@@ -734,7 +734,7 @@ func withStoredAt(ctx context.Context, stored time.Time) context.Context {
 // knownTime is whether at is a time a stream or a listener gave: one after the Unix epoch. The
 // metadata parser of nats.go reads a timestamp that is not a number as the epoch, with no error.
 func knownTime(at time.Time) bool {
-	return at.After(time.Unix(0, 0))
+	return !at.IsZero()
 }
 
 // pastParkAge is the age of the message being handled, by the intake's clock (intakeTuning.clock),

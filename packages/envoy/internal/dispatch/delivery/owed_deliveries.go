@@ -126,9 +126,9 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {
 	rows, err := pool.Query(ctx, `
 		delete from delivery_owed_envelopes where delivery_guid in (
-			select delivery_guid from delivery_owed_envelopes where owed_since < $1 and not (kind = any($3))
+			select delivery_guid from delivery_owed_envelopes where owed_since < $1
 			order by owed_since, delivery_guid limit $2
-		) returning delivery_guid, subject, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch, owedAuthorityKinds)
+		) returning delivery_guid, subject, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch)
 	if err != nil {
 		return err
 	}
