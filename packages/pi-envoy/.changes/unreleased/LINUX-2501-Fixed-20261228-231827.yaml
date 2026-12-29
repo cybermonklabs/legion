@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch's live agent view now shows two more changes of an Oh My Pi session's to-do list within a
+  fraction of a second: one an `eval` cell makes with `tool.todo(...)`, once the cell's result ends,
+  and one a person makes with `/todo` in the terminal, from Dispatch or through an RPC client.
+  Before, each showed only at the next watch renewal, up to 10 seconds later, or at the agent's next
+  turn. A change made while a cell still runs shows at the next renewal or when the cell ends. Other
+  changes still wait for the renewal or the next turn, for example one a cell makes after it moved to
+  the background, a list saved from the editor that `/todo edit` opens, a `/todo` typed in an ACP
+  client, and a list an RPC client sets with `set_todos`. When the session's branch cannot be read,
+  the view keeps the session's last list and the agent's turn goes on; the failed read of the list is
+  logged once, not at each renewal.
+time: 2026-12-28T23:18:27Z
+custom:
+    Issue: LINUX-2501

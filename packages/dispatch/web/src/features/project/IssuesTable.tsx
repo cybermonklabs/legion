@@ -128,6 +128,8 @@ function retryLoading(
   return { reads, retryLabel: `Retry loading ${what}` };
 }
 
+const ERROR_LINE = "any-pointer-coarse:[&_button]:min-h-11";
+
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
 const ROW_CHECKBOX = 'input[type="checkbox"]';
@@ -728,25 +730,29 @@ export function IssuesTable({
         {loaded ? (
           <>
             {missing === undefined ? null : (
-              <QueryError
-                error={missing.error}
-                message={`Could not load ${missingWhat}.`}
-                onRetry={() => void missing.refetch()}
-                {...retryLoading(missingWhat, [missing])}
-              />
+              <div className={ERROR_LINE}>
+                <QueryError
+                  error={missing.error}
+                  message={`Could not load ${missingWhat}.`}
+                  onRetry={() => void missing.refetch()}
+                  {...retryLoading(missingWhat, [missing])}
+                />
+              </div>
             )}
             <RefreshFailed
               reads={[issues, marksRead].filter((read) => read !== missing)}
               what="the issues"
             />
             {unreadableAncestors > 0 ? (
-              <QueryError
-                message={`Could not load ${unreadableAncestors} ${
-                  unreadableAncestors === 1 ? "ancestor" : "ancestors"
-                }; affected rows show Unknown epic.`}
-                onRetry={() => void ancestry.refetch()}
-                {...retryLoading("ancestors", [ancestry])}
-              />
+              <div className={ERROR_LINE}>
+                <QueryError
+                  message={`Could not load ${unreadableAncestors} ${
+                    unreadableAncestors === 1 ? "ancestor" : "ancestors"
+                  }; affected rows show Unknown epic.`}
+                  onRetry={() => void ancestry.refetch()}
+                  {...retryLoading("ancestors", [ancestry])}
+                />
+              </div>
             ) : null}
             {wantsDone && everyIssue.kind === "loading" ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
@@ -841,15 +847,17 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <QueryError
-          error={replaced[0]?.error}
-          message={ISSUES_NOT_LOADED}
-          onRetry={() => {
-            for (const read of replaced) void read.refetch();
-          }}
-          retryRef={retryRef}
-          {...retryLoading("issues", replaced)}
-        />
+        <div className={ERROR_LINE}>
+          <QueryError
+            error={replaced[0]?.error}
+            message={ISSUES_NOT_LOADED}
+            onRetry={() => {
+              for (const read of replaced) void read.refetch();
+            }}
+            retryRef={retryRef}
+            {...retryLoading("issues", replaced)}
+          />
+        </div>
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>
