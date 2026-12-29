@@ -492,9 +492,6 @@ func (w *window) lifeEnded() <-chan struct{} {
 
 func windowHeader(msgID string) nats.Header {
 	header := nats.Header{nats.ExpectedStreamHdr: []string{Stream}}
-	if msgID != "" {
-		header[nats.MsgIdHdr] = []string{msgID}
-	}
 	return header
 }
 
