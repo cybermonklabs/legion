@@ -21,10 +21,7 @@ var graphRowSecurityTables = []string{
 const graphTuplesBlockOwnerIndex = `create index if not exists graph_tuples_block_owner on public.graph_tuples (split_part(to_id, '#', 1) collate "C")
 	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block')`
 
-const graphLookupIndexes = graphTuplesBlockOwnerIndex + `;
-create index if not exists graph_nodes_block_owner on public.graph_nodes (split_part(id, '#', 1) collate "C")
-	where kind in ('block', 'comment_block', 'ask_block', 'message_block');
-create index if not exists refs_from_block_owner on public.refs (split_part(from_id, '#', 1) collate "C")
+const graphLookupIndexes = `create index if not exists refs_from_block_owner on public.refs (split_part(from_id, '#', 1) collate "C")
 	where from_kind in ('block', 'comment_block', 'ask_block', 'message_block');
 create index if not exists workflow_tuples_block_owner on public.workflow_tuples (split_part(to_id, '#', 1) collate "C")
 	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block');
@@ -482,7 +479,7 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 		commentRow  = blocks + ` and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)`
 	)
 	database := openTestStore(t)
-	changeRow(t, database, `drop index if exists public.graph_tuples_block_owner`)
+	changeRow(t, database, `drop index public.graph_tuples_block_owner_key`)
 	changeRow(t, database, `drop index public.user_ask_snooze_ask`)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
