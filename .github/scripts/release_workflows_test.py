@@ -575,6 +575,14 @@ class ReleaseFixtures:
         ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
+        bun_double = self.seed / "bin" / "bun"
+        bun_double.write_text(
+            '#!/usr/bin/env bash\n'
+            'case "$1" in\n'
+            '  install) exit 0 ;;\n'
+            '  *) printf "fixture bun: unsupported command %s\\n" "$1" >&2; exit 2 ;;\n'
+            'esac\n')
+        bun_double.chmod(0o755)
         for name in ("release-bump.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
@@ -2401,8 +2409,21 @@ esac
                         '#!/usr/bin/env bash\n'
                         'set -euo pipefail\n'
                         '# no-op: content unchanged\n')
-                    (prev_pkg / "package.json").write_text(manifest)
                     (prev_pkg / "out.js").write_text("module.exports = 1;\n")
+                    stamped = subprocess.run(
+                        ["jq", "--arg", "v", "1.0.0", ".version = $v"],
+                        input=manifest, capture_output=True, text=True, check=True)
+                    (prev_pkg / "package.json").write_text(stamped.stdout)
+                    pack_dest = workspace / "prev-pack"
+                    pack_dest.mkdir(exist_ok=True)
+                    pack_result = subprocess.run(
+                        ["bun", "pm", "pack", "--destination", str(pack_dest)],
+                        capture_output=True, text=True, cwd=str(prev_pkg))
+                    self.assertEqual(pack_result.returncode, 0,
+                                     f"bun pm pack for prev failed: {pack_result.stderr}")
+                    packed = list(pack_dest.glob("*.tgz"))
+                    self.assertTrue(packed, "bun pm pack produced no tarball")
+                    packed[0].rename(prev_tarball)
                 elif case == "changed":
                     prebuild.write_text(
                         '#!/usr/bin/env bash\n'
@@ -2410,6 +2431,8 @@ esac
                         'echo "module.exports = 2;" > "$1/$2/out.js"\n')
                     (prev_pkg / "package.json").write_text(manifest)
                     (prev_pkg / "out.js").write_text("module.exports = 1;\n")
+                    subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
+                                    capture_output=True, check=True)
                 else:
                     prebuild.write_text(
                         '#!/usr/bin/env bash\n'
@@ -2417,10 +2440,10 @@ esac
                         'exit 1\n')
                     (prev_pkg / "package.json").write_text(manifest)
                     (prev_pkg / "out.js").write_text("module.exports = 1;\n")
+                    subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
+                                    capture_output=True, check=True)
 
                 prebuild.chmod(0o755)
-                subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
-                                capture_output=True, check=True)
                 result = subprocess.run(
                     ["bash", str(SCRIPTS / "release-pack-decision.sh"),
                      "--previous-tarball", str(prev_tarball),

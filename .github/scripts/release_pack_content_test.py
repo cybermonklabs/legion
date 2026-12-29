@@ -12,8 +12,6 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parent
 CHECKOUT = SCRIPTS.parent.parent
 
-PACK_SCRIPT = SCRIPTS / "release-pack-decision.sh"
-
 
 def _file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()

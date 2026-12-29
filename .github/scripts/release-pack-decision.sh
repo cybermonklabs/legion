@@ -106,13 +106,14 @@ if [ -n "$previous_tarball" ]; then
 fi
 
 # Create an isolated copy of the source tree so prebuilds and prepack
-# hooks cannot mutate the checked-out working tree.  Uses cp -a (true
-# copy, no hardlinks) to prevent in-place writes reaching the
-# original.  Excludes .git and node_modules to keep the copy fast;
-# node_modules is installed from the lockfile so workspace symlinks
-# resolve within the isolated tree (symlinking the original tree's
-# node_modules back causes bun build to see workspace packages from
-# two distinct realpaths and duplicate their code in every bundle).
+# hooks cannot mutate the checked-out working tree.  Tar with
+# --hard-dereference stores hard-linked files as independent copies so
+# in-place writes in the isolated tree never alias the original.
+# Excludes .git and node_modules to keep the copy fast; node_modules
+# is installed from the lockfile so workspace symlinks resolve within
+# the isolated tree (symlinking the original tree's node_modules back
+# causes bun build to see workspace packages from two distinct
+# realpaths and duplicate their code in every bundle).
 isolated="$work/isolated"
 mkdir -p "$isolated"
 if [[ "$package_dir" = /* ]]; then
@@ -121,7 +122,8 @@ if [[ "$package_dir" = /* ]]; then
   iso_pkg="$isolated"
 else
   # Repository-relative path (CI): copy the repo, excluding heavy dirs.
-  rsync -a --exclude='.git' --exclude='node_modules' "$root/" "$isolated/"
+  tar -cf - --hard-dereference --exclude='.git' --exclude='node_modules' -C "$root" . \
+    | tar -xf - -C "$isolated"
   # Install dependencies from the lockfile so workspace symlinks point
   # inside the isolated tree.  --frozen-lockfile prevents resolution
   # changes; --ignore-scripts prevents lifecycle hooks from running
