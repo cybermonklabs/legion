@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -654,42 +655,35 @@ func exploreStatusOrders(t *testing.T) {
 		t.Fatalf("the matrix holds %d rows, want this part's share of every pair of the 5 outcomes: %d", len(rows), part.rows)
 	}
 	var schedules, resets, routes, checks atomic.Int64
-	// One row runs its schedules one after another, and each schedule gives its
-	// fixture back before the next takes one, so a part needs no more fixtures
-	// than it has rows.
 	count := 2
 	if askers[1] == claim.RoleArchitect {
 		count = 4
 	}
-	fixtures := make(chan *causalRig, min(count, len(rows)))
-	for range cap(fixtures) {
-		fixtures <- newCausalFixture(t)
-	}
+	fixtures := newCausalFixtures(t, count)
 	var cases sync.WaitGroup
 	for _, outcomes := range rows {
 		cases.Go(func() {
 			t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
-				pending := [][]causalRouteAction{nil}
-				explored := 0
-				for len(pending) != 0 {
-					prefix := pending[len(pending)-1]
-					pending = pending[:len(pending)-1]
-					explored++
+				walk := walkCausalSchedules(count, func(n int, prefix []causalRouteAction) (found [][]causalRouteAction) {
 					schedules.Add(1)
-					t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
-						r := <-fixtures
-						t.Cleanup(func() { fixtures <- r })
+					r := <-fixtures
+					defer func() { fixtures <- r }()
+					t.Run(fmt.Sprintf("schedule-%d", n), func(t *testing.T) {
 						start := time.Now()
 						r.reset(t)
 						afterReset := time.Now()
 						resets.Add(int64(afterReset.Sub(start)))
-						calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
+						calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &found)
 						afterRoutes := time.Now()
 						routes.Add(int64(afterRoutes.Sub(afterReset)))
 						t.Logf("trace %v", trace)
 						r.assertCausalRequests(t, calls, trace)
 						checks.Add(int64(time.Since(afterRoutes)))
 					})
+					return found
+				})
+				for _, problem := range walk.unlikeSerial() {
+					t.Error(problem)
 				}
 			})
 		})
@@ -698,4 +692,122 @@ func exploreStatusOrders(t *testing.T) {
 	t.Logf("explored %d schedules over %d outcome rows in %s", schedules.Load(), len(rows), time.Since(started))
 	t.Logf("time across fixtures: reset and seed %s; status routes and event application %s; assertions and withdrawals %s",
 		time.Duration(resets.Load()), time.Duration(routes.Load()), time.Duration(checks.Load()))
+}
+
+func newCausalFixtures(t *testing.T, count int) chan *causalRig {
+	t.Helper()
+	fixtures := make(chan *causalRig, count)
+	var built sync.WaitGroup
+	var failed atomic.Bool
+	for range count {
+		built.Go(func() {
+			made := false
+			defer func() {
+				if !made {
+					failed.Store(true)
+				}
+			}()
+			fixtures <- newCausalFixture(t)
+			made = true
+		})
+	}
+	built.Wait()
+	if failed.Load() {
+		t.FailNow()
+	}
+	return fixtures
+}
+
+type causalWalk struct {
+	mu      sync.Mutex
+	changed *sync.Cond
+	pending [][]causalRouteAction
+	running int
+	taken   int
+	runs    map[string]int
+	found   map[string][][]causalRouteAction
+}
+
+func walkCausalSchedules(workers int, run func(n int, prefix []causalRouteAction) [][]causalRouteAction) *causalWalk {
+	w := &causalWalk{pending: [][]causalRouteAction{nil}, runs: map[string]int{}, found: map[string][][]causalRouteAction{}}
+	w.changed = sync.NewCond(&w.mu)
+	var walkers sync.WaitGroup
+	for range workers {
+		walkers.Go(func() {
+			for {
+				n, prefix, ok := w.take()
+				if !ok {
+					return
+				}
+				w.give(prefix, run(n, prefix))
+			}
+		})
+	}
+	walkers.Wait()
+	return w
+}
+
+func (w *causalWalk) take() (int, []causalRouteAction, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for len(w.pending) == 0 && w.running != 0 {
+		w.changed.Wait()
+	}
+	if len(w.pending) == 0 {
+		return 0, nil, false
+	}
+	prefix := w.pending[len(w.pending)-1]
+	w.pending = w.pending[:len(w.pending)-1]
+	w.running++
+	w.taken++
+	return w.taken, prefix, true
+}
+
+func (w *causalWalk) give(prefix []causalRouteAction, found [][]causalRouteAction) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	key := fmt.Sprint(prefix)
+	w.runs[key]++
+	w.found[key] = found
+	w.pending = append(w.pending, found...)
+	w.running--
+	w.changed.Broadcast()
+}
+
+func (w *causalWalk) unlikeSerial() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	serial := map[string]int{}
+	total, atLeast := 0, ""
+	pending := [][]causalRouteAction{nil}
+	for len(pending) != 0 {
+		prefix := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		key := fmt.Sprint(prefix)
+		serial[key]++
+		total++
+		found, ran := w.found[key]
+		if !ran {
+			atLeast = "at least "
+		}
+		pending = append(pending, found...)
+	}
+	keys := slices.Collect(maps.Keys(serial))
+	for key := range w.runs {
+		if _, held := serial[key]; !held {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	var problems []string
+	for _, key := range keys {
+		if serial[key] != w.runs[key] {
+			problems = append(problems, fmt.Sprintf("the serial walk runs the schedule of the prefix %s %d times, the parallel walk %d",
+				key, serial[key], w.runs[key]))
+		}
+	}
+	if total != w.taken {
+		problems = append(problems, fmt.Sprintf("the serial walk runs %s%d schedules, the parallel walk %d", atLeast, total, w.taken))
+	}
+	return problems
 }
