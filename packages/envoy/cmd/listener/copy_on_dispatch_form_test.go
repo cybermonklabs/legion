@@ -88,7 +88,7 @@ func TestADrainGoesPastAForwardThatDispatchStoredOnItsForm(t *testing.T) {
 	const holder, role = "ses_form_drained", "form-drained"
 	first, second := rig.dispatchKeeps(role, "Dispatch forwarded this one itself"), rig.dispatchKeeps(role, "this one waits behind it")
 	rig.dispatchForwards(holder, first)
-	standIn := rig.relayed(holder, answerDone)
+	rig.gone(holder)
 
 	rig.claim(rig.mux, holder, role)
 	rig.idle(rig.cfg(), role)
@@ -96,8 +96,9 @@ func TestADrainGoesPastAForwardThatDispatchStoredOnItsForm(t *testing.T) {
 	if got := rig.events(contracts.LegacyAgentSubject(holder)); !slices.Equal(got, []string{second.EventID}) {
 		t.Errorf("after the drain the holder's agent subject holds %q, want the second message alone, %s", got, second.EventID)
 	}
-	heardOnce(t, standIn, holder, first.PayloadSummary, first.EventID)
-	heardOnce(t, standIn, holder, second.PayloadSummary, second.EventID)
+	standIn := rig.relayed(holder, answerDone)
+	heard := crashAwaitEvents(t, standIn, []string{first.EventID, second.EventID}, nil, holder)
+	requireFrames(t, append(heard, crashDrain(standIn, 2*time.Second)...), first, second)
 
 	rig.clock.advance(2 * time.Hour)
 	rig.sweep(rig.cfg(), role)
