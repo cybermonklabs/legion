@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Before completing a retro, `skill://legion-retro` checks that the directory on the task's
+  `Working copy:` line has no changes from the last worker step's recorded head. It uses
+  `LEGION_WORKSPACE` if the task names no directory.
+time: 2026-12-16T11:49:18Z
+custom:
+    Issue: INFRA-6331

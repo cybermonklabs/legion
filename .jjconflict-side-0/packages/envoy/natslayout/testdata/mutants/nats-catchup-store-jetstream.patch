@@ -1,0 +1,21 @@
+# nats-catchup-store-jetstream: CATCHUP_STORE is declared with JetStream enabled.
+# package: ./natslayout/
+# must fail: TestOnlyStoreAccountsHoldJetStream
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -219,7 +219,11 @@
+ 		b.add(Account{Name: account, Why: why(step, account), JetStream: &JetStream{Streams: streams}})
+ 	}
+ 	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
+-		b.add(Account{Name: account, Why: why(step, account)})
++		a := Account{Name: account, Why: why(step, account)}
++		if account == CatchupStoreAccount {
++			a.JetStream = &JetStream{}
++		}
++		b.add(a)
+ 	}
+ 	if step == StepContainment {
+ 		for _, account := range storeAccounts {

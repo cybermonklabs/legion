@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "latest_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "slug": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "project",
+    "slug",
+    "name",
+    "kind",
+    "latest_version"
+  ],
+  "type": "object"
+}

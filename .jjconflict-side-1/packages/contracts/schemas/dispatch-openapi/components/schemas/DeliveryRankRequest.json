@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "holding": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "returned": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "starting": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "waiting": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "returned",
+    "starting"
+  ],
+  "type": "object"
+}

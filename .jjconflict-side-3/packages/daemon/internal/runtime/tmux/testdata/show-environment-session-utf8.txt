@@ -1,0 +1,9 @@
+unset DISPLAY;
+unset KRB5CCNAME;
+SESSIONONLY="s"; export SESSIONONLY;
+unset SSH_AGENT_PID;
+unset SSH_ASKPASS;
+unset SSH_AUTH_SOCK;
+unset SSH_CONNECTION;
+unset WINDOWID;
+unset XAUTHORITY;

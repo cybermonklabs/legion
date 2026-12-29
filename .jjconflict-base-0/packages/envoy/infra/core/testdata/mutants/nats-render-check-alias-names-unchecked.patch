@@ -1,0 +1,21 @@
+# nats-render-check-alias-names-unchecked: the render's check passes an alias that names a stream or a consumer its account holds.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-names-held-stream
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-names-held-consumer
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -522,14 +522,6 @@
+ 				refuse(clauseAliasFamily, "its alias %s lies in the protected family %s", alias, f.Pattern)
+ 			}
+ 		}
+-		for _, name := range aliasNames(tokens) {
+-			if slices.Contains(c.in.Streams[a.name], name) {
+-				refuse(clauseAliasNames, "its alias names %s, a stream the account holds", name)
+-			}
+-			if slices.Contains(c.in.Consumers[a.name], name) {
+-				refuse(clauseAliasNames, "its alias names %s, a consumer the account holds", name)
+-			}
+-		}
+ 	}
+ }
+ 

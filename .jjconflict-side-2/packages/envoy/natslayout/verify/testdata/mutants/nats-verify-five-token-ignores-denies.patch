@@ -1,0 +1,14 @@
+# nats-verify-five-token-ignores-denies: five-token-create reads a grant's allows and not its denies, so it refuses a user to which the server refuses the create.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/static-user-denied-the-create-that-names-no-consumer
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -695,7 +695,7 @@
+ 	}
+ 	for _, o := range j.occupants() {
+ 		for _, allow := range o.grant.Publish {
+-			allowed := natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}
++			allowed := natsgrant.Permissions{Publish: []string{allow}}
+ 			if publishes(allowed, jsAPI+"CONSUMER.CREATE.*") || publishes(allowed, jsAPI+"CONSUMER.DURABLE.CREATE.>") {
+ 				j.refuseReach(RuleFiveTokenCreate, o.account, allow, occupantName(o.Occupant), apiStream(allow), "", "%s: a create that names no consumer in its subject", occupantName(o.Occupant))
+ 			}

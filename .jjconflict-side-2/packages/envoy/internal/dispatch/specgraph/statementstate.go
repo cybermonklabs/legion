@@ -1,0 +1,202 @@
+package specgraph
+
+import "slices"
+
+type StatementState struct {
+	ID            string `json:"id"`
+	State         string `json:"state"`
+	Reason        string `json:"reason"`
+	Detail        string `json:"detail"`
+	Own           string `json:"own"`
+	HeldVersion   int    `json:"held_version"`
+	EarlierText   bool   `json:"earlier_text"`
+	PartlyChecked bool   `json:"partly_checked"`
+}
+
+const (
+	statementNotBuilt = "not_built"
+	statementMet      = "met"
+	statementNotMet   = "not_met"
+	statementUnknown  = "unknown"
+)
+
+const (
+	ReasonCheckFalse        = "check_false"
+	ReasonSupporterNotMet   = "supporter_not_met"
+	ReasonCheckUnknown      = "check_unknown"
+	ReasonSupporterUnknown  = "supporter_unknown"
+	ReasonSupporterNotBuilt = "supporter_not_built"
+	ReasonNoCheck           = "no_check"
+	reasonStatementRefused  = "statement_refused"
+	ReasonChecksTrue        = "checks_true"
+)
+
+type statementJudge struct {
+	approved   Approved
+	holds      map[string]Holding
+	refused    map[string]string
+	checks     map[string]CheckState
+	statements map[string]bool
+	children   map[string][]string
+	own        map[string][]string
+	supporters map[string][]string
+	states     map[string]StatementState
+}
+
+func newStatementJudge(current Tree, approved Approved, holds map[string]Holding, refused map[string]string, checks []CheckState) *statementJudge {
+	j := &statementJudge{approved: approved, holds: holds, refused: refused, checks: make(map[string]CheckState, len(checks)),
+		statements: make(map[string]bool, len(current.Statements)), children: map[string][]string{},
+		own: map[string][]string{}, supporters: map[string][]string{}, states: map[string]StatementState{}}
+	for _, c := range checks {
+		j.checks[c.ID] = c
+	}
+	for _, s := range current.Statements {
+		j.statements[s.ID] = true
+		if s.Parent != "" {
+			j.children[s.Parent] = append(j.children[s.Parent], s.ID)
+		}
+		for _, supported := range s.Serves {
+			j.supporters[supported] = append(j.supporters[supported], s.ID)
+		}
+	}
+	for _, c := range current.Checks {
+		j.own[c.Serves] = append(j.own[c.Serves], c.ID)
+	}
+	return j
+}
+
+func (j *statementJudge) derive(current Tree) []StatementState {
+	order := j.inPreorder(current)
+	states := make([]StatementState, 0, len(order))
+	for _, id := range order {
+		states = append(states, j.state(id))
+	}
+	return states
+}
+
+func (j *statementJudge) inPreorder(current Tree) []string {
+	seen := make(map[string]bool, len(current.Statements))
+	order := make([]string, 0, len(current.Statements))
+	for _, s := range current.Statements {
+		if !j.statements[s.Parent] {
+			order = j.preorder(s.ID, seen, order)
+		}
+	}
+	return order
+}
+
+func (j *statementJudge) preorder(id string, seen map[string]bool, order []string) []string {
+	if seen[id] {
+		return order
+	}
+	seen[id] = true
+	order = append(order, id)
+	for _, child := range j.children[id] {
+		order = j.preorder(child, seen, order)
+	}
+	return order
+}
+
+func (j *statementJudge) state(id string) StatementState {
+	if st, derived := j.states[id]; derived {
+		return st
+	}
+	st := StatementState{ID: id, Own: j.ownState(id)}
+	if h := j.holds[id]; h.Present {
+		st.HeldVersion, st.EarlierText = h.Version, !h.Current
+	}
+	under := j.preorder(id, map[string]bool{}, nil)
+	if i := slices.IndexFunc(under, j.notBuilt); i >= 0 {
+		st.State, st.Reason, st.Detail = statementNotBuilt, ReasonNotBuilt, under[i]
+	} else {
+		st.State, st.Reason, st.Detail = j.byChecks(id)
+	}
+	st.PartlyChecked = st.State == statementMet && j.approved.Nodes[id].PartlyChecked
+	j.states[id] = st
+	return st
+}
+
+func (j *statementJudge) byChecks(id string) (state, reason, detail string) {
+	notMet, unknown := j.ownFindings(id)
+	for _, s := range j.children[id] {
+		under := j.state(s)
+		reason, detail := under.Reason, under.Detail
+		if reason == reasonRefused {
+			reason, detail = reasonStatementRefused, s
+		}
+		switch under.State {
+		case statementNotMet:
+			notMet.keep(reason, detail)
+		case statementUnknown:
+			unknown.keep(reason, detail)
+		}
+	}
+	for _, p := range j.supporters[id] {
+		switch j.state(p).State {
+		case statementNotMet:
+			notMet.keep(ReasonSupporterNotMet, p)
+		case statementUnknown:
+			unknown.keep(ReasonSupporterUnknown, p)
+		case statementNotBuilt:
+			unknown.keep(ReasonSupporterNotBuilt, p)
+		}
+	}
+	switch {
+	case notMet.reason != "":
+		return statementNotMet, notMet.reason, notMet.detail
+	case unknown.reason != "":
+		return statementUnknown, unknown.reason, unknown.detail
+	}
+	return statementMet, ReasonChecksTrue, ""
+}
+
+type finding struct {
+	reason, detail string
+}
+
+func (f *finding) keep(reason, detail string) {
+	if f.reason == "" {
+		f.reason, f.detail = reason, detail
+	}
+}
+
+func (j *statementJudge) ownFindings(id string) (notMet, unknown finding) {
+	rule, refused := j.refused[id]
+	switch {
+	case j.lacksCheck(id):
+		unknown.keep(ReasonNoCheck, id)
+	case refused:
+		unknown.keep(reasonRefused, rule)
+	}
+	for _, c := range j.own[id] {
+		switch cs, reads := j.checks[c]; {
+		case !reads:
+		case cs.State == CheckFalse:
+			notMet.keep(ReasonCheckFalse, c)
+		case cs.State == checkUnknown:
+			unknown.keep(ReasonCheckUnknown, c)
+		}
+	}
+	return notMet, unknown
+}
+
+func (j *statementJudge) lacksCheck(id string) bool {
+	return len(j.own[id]) == 0 && (len(j.children[id]) == 0 || len(j.supporters[id]) > 0)
+}
+
+func (j *statementJudge) ownState(id string) string {
+	if j.notBuilt(id) {
+		return statementNotBuilt
+	}
+	switch notMet, unknown := j.ownFindings(id); {
+	case notMet.reason != "":
+		return statementNotMet
+	case unknown.reason != "":
+		return statementUnknown
+	}
+	return statementMet
+}
+
+func (j *statementJudge) notBuilt(id string) bool {
+	return !j.holds[id].holdsCurrent()
+}

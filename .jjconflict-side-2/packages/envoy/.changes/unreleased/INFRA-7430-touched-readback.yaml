@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Document edits can read back the blocks they change using measurements from their
+  rendering. Carried totals retain unchanged stored differences, so the read-back
+  preserves the whole-document verdict and its excused differences without
+  reading unchanged blocks. Parser refusals and table-padding limits still use
+  the whole-document check when block-local facts cannot decide it.
+  Stored version totals keep their measured schema identity. Version state is
+  captured with its source tree instead of after another room commit.
+time: 2026-12-29T00:00:00Z
+custom:
+    Issue: INFRA-7430

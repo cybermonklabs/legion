@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The Legion Agent Client Protocol Go client exposes the prompt_too_large error code for a prompt
+  that cannot fit any of its session's configured model windows.
+time: 2026-12-21T23:28:42Z
+custom:
+    Issue: INFRA-9156

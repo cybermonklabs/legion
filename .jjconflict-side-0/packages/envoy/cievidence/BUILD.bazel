@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cievidence",
+    srcs = [
+        "conclusion.go",
+        "names.go",
+        "order.go",
+        "record.go",
+        "revision.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cievidence",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "cievidence_test",
+    size = "small",
+    srcs = [
+        "conclusion_test.go",
+        "names_test.go",
+        "order_test.go",
+        "record_test.go",
+        "revision_test.go",
+    ],
+    data = ["testdata/github-conclusions.json"],
+    embed = [":cievidence"],
+)

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The site has a page on the server's metrics. It says how to combine a series across processes,
+  when a series has no sample, and what each delivery time measures.
+time: 2026-12-18T17:23:59Z
+custom:
+  Issue: pr7155

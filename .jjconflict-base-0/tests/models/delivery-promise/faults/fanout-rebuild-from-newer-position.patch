@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -768,7 +768,7 @@
+     val t = fanout.owner.term
+     val p = proc(t)
+     val applied = fanout.cp.applied.filter(i => i <= s)
+-    val from = s + 1
++    val from = boundary(p)
+     val key = ownerAt(fanout.cpRevs.get(s))
+     val restored = { seq: s, applied: applied, term: key.term, rev: fanout.cpRevs.get(s) }
+     val barredFrom = if (fanout.activation.rev > restored.rev) items.length() else fanout.barredFrom

@@ -177,9 +177,13 @@ describe("DispatchClient", () => {
       session: "ses_checker",
       summary: "Checked the integration.",
       body: "",
-      status: "historical",
+      status: "historical" as const,
     };
-    const returned = { ...history, status: "returned", reason: "Check the new head." };
+    const returned = {
+      ...history,
+      status: "returned" as const,
+      reason: "Check the new head.",
+    };
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse(history),
       jsonResponse(returned),

@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The copy of the synthetic events that the tests of a search at a past time start from runs without the server role''s 30 s statement timeout, so a slow machine no longer ends it while the test''s own deadline still bounds it.'
+time: 2026-12-26T18:31:00Z
+custom:
+    Issue: pr12596

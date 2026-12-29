@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "fields": {
+      "items": {
+        "$ref": "#/components/schemas/UndoField"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "plan": {
+      "type": "integer"
+    },
+    "row": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "plan",
+    "row",
+    "fields"
+  ],
+  "type": "object"
+}

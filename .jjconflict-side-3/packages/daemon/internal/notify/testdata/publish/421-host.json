@@ -1,0 +1,33 @@
+{
+  "answer": "421-host",
+  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
+  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "run": "job/<capture-job>",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "192.0.2.1:19023"
+    },
+    "body": {
+      "message": "owner-step on ACME-9001",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:104",
+      "handoff": false,
+      "topic": "notifications.role.legion-acme-acme-9001-architect",
+      "keep": false
+    },
+    "body_sha256": "95056d6ea74f5726f3af0afcdf74280be40e8552f9ade72c0674de4e223fff2f"
+  },
+  "response": {
+    "status": 421,
+    "headers": {
+      "Content-Length": "162",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"request Host \\\"192.0.2.1:19023\\\" is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS\"}\n"
+  }
+}

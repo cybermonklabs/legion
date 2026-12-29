@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -294,7 +295,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read ownerEventsRead, sight string, trees bool) string {
+func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read ownerEventsRead, sight string, trees bool, schema pmdoc.Schema) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -311,7 +312,7 @@ func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read own
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
 	writeReaderScopes(hash, who, basis.scopes)
-	return s.listETag(hash, trees)
+	return s.listETagUnder(hash, trees, schema)
 }
 
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
@@ -319,61 +320,61 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (preparedListAnswer, error) {
+		return s.readIssueEventsV2Response(r.WithContext(ctx), who, schema)
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writePreparedListAnswer(w, answer)
+}
+
+func (s *server) readIssueEventsV2Response(r *http.Request, who model.Actor, schema pmdoc.Schema) (preparedListAnswer, error) {
 	key := r.PathValue("key")
 	query := v2Query[ownerEventsV2Query](r)
 	selection, arguments := "", []any{key}
 	if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
 		if selection, _, arguments, _, err = ownerEventsPage(r.Context(), issueOwner(key), chosen); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return preparedListAnswer{}, err
 		}
 	}
 	basis, err := s.issueEventBasis(r.Context(), selection, arguments)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return preparedListAnswer{}, err
 	}
 	if !basis.held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
-		return
+		return preparedListAnswer{}, errorf(apicode.IssueNotFound, "no issue %s", key)
 	}
 	read, err := ownerEventsReadOf(r, query, int64(basis.lastSeq))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return preparedListAnswer{}, err
 	}
 	trees := wantsDisplayTrees(r)
 	_, limited := restrictedPersonViewer(r.Context())
-	var kept listAnswerKey
+	answer := preparedListAnswer{private: limited}
 	if !limited {
-		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
-		kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees)
-		if answerNotModified(w, r, kept.etag) {
-			return
+		kept := listAnswerKeyFor(r, eventFeedV2Route, key, "")
+		kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees, schema)
+		var held bool
+		answer, held = s.prepareListAnswer(r, kept)
+		if held {
+			return answer, nil
 		}
-		if s.listAnswers.answer(w, kept) {
-			return
-		}
+		answer.keep = true
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return preparedListAnswer{}, err
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
-	if limited {
-		w.Header().Set("Cache-Control", "private, no-store")
-		WriteJSON(w, http.StatusOK, scopedEventPage(events))
-		return
+	if err := displayError(r.Context()); err != nil {
+		return preparedListAnswer{}, err
 	}
-	encoded, err := encodeListAnswer(scopedEventPage(events))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.writeListAnswer(w, kept, encoded, true)
+	answer.body, err = encodeListAnswer(scopedEventPage(events))
+	return answer, err
 }
 
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {

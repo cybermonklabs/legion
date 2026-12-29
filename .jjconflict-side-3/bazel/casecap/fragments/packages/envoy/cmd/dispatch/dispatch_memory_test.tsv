@@ -1,0 +1,12 @@
+["TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound"]	300
+["TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound"]	300
+["TestASpecOfFrontMatterAndTheMostHeadingsIsStored"]	300
+["TestAnAsksTextIsWeighedBeforeItIsRendered"]	300
+["TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound"]	300
+["TestColdReadCacheEvictionPlateaus"]	300
+["TestConcurrentColdReadsStayWithinTheMemoryBound"]	300
+["TestEveryQuoteAtTheCapStaysWithinTheMemoryBound"]	300
+["TestEveryUploadAtTheCapStaysWithinTheMemoryBound"]	300
+["TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound"]	300
+["TestTheMarginStaysWithinTheMemoryBound"]	300
+["TestTwoUploadsAtOnceStayWithinTheMemoryBound"]	300

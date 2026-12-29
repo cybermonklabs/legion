@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "state": {
+      "enum": [
+        "denied",
+        "cancelled",
+        "revoked"
+      ],
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

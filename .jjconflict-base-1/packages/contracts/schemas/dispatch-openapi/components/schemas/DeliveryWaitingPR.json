@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "deployed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "merged_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "merged_at",
+    "deployed_at"
+  ],
+  "type": "object"
+}

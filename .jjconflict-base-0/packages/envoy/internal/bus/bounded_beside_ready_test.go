@@ -1,0 +1,123 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+
+	"github.com/nats-io/nats.go"
+)
+
+const readyRuns = 200
+
+type endsAtFirstWait struct {
+	context.Context
+	ended atomic.Bool
+}
+
+func (c *endsAtFirstWait) Done() <-chan struct{} {
+	if c.ended.CompareAndSwap(false, true) {
+		synctest.Wait()
+	}
+	closed := make(chan struct{})
+	close(closed)
+	return closed
+}
+
+func (c *endsAtFirstWait) Err() error {
+	if c.ended.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for run := range readyRuns {
+			value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()}, discardLog, connWatch{},
+				func() connWatch { return connWatch{} },
+				func() (int, error) { return 7, nil })
+			if !answered || err != nil || value != 7 {
+				t.Fatalf("run %d: boundedBeside = %d, answered %t, %v; want the ready answer 7, answered, with no error", run, value, answered, err)
+			}
+		}
+	})
+}
+
+func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
+	t.Parallel()
+	leaderRead := fmt.Errorf("read key role-store-read of KV bucket envoy_roles from its stream's leader: %w", context.Canceled)
+	permanent := errors.New("permanent call failure")
+	ownFailure := fmt.Errorf("%w: %w", permanent, context.Canceled)
+	reconnectEnded := fmt.Errorf("bus: %w: %w", ErrReconnecting, context.Canceled)
+	for _, row := range []struct {
+		name     string
+		answer   error
+		answered bool
+		value    int
+		want     error
+		is       error
+	}{
+		{"the call's error is ctx's own", context.Canceled, false, 0, context.Canceled, nil},
+		{"the call's error wraps ctx's alone", leaderRead, false, 0, context.Canceled, nil},
+		{"control: the call's error is its own", nats.ErrTimeout, true, 7, nats.ErrTimeout, nil},
+		{"control: the call's error wraps a failure of its own beside ctx's", ownFailure, true, 7, ownFailure, permanent},
+		{"control: the call's error wraps ErrReconnecting beside ctx's", reconnectEnded, true, 7, reconnectEnded, ErrReconnecting},
+		{"control: the call's error is a type of its own around ctx's", typedEnd{context.Canceled}, true, 7, typedEnd{context.Canceled}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				for run := range readyRuns {
+					value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()}, discardLog, connWatch{},
+						func() connWatch { return connWatch{} },
+						func() (int, error) { return 7, row.answer })
+					if answered != row.answered || err != row.want || value != row.value {
+						t.Fatalf("run %d: boundedBeside = %d, answered %t, %v; want %d, answered %t, %v", run, value, answered, err, row.value, row.answered, row.want)
+					}
+					if row.is != nil && !errors.Is(err, row.is) {
+						t.Fatalf("run %d: boundedBeside's error %v is not %v", run, err, row.is)
+					}
+				}
+			})
+		})
+	}
+}
+
+type typedEnd struct{ err error }
+
+func (e typedEnd) Error() string { return "typed: " + e.err.Error() }
+func (e typedEnd) Unwrap() error { return e.err }
+
+type neverEnds struct {
+	context.Context
+	never chan struct{}
+}
+
+func (c *neverEnds) Done() <-chan struct{} {
+	synctest.Wait()
+	return c.never
+}
+
+func (c *neverEnds) AfterFunc(func()) func() bool { return func() bool { return true } }
+
+func TestBoundedBesideAnswersAnAnswerReadyWhenItsConnectionIsLost(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for run := range readyRuns {
+			changed := make(chan struct{})
+			close(changed)
+			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
+			value, answered, err := boundedBeside(&neverEnds{Context: context.Background(), never: make(chan struct{})}, discardLog, connWatch{},
+				func() connWatch { return watch },
+				func() (int, error) { return 7, nil })
+			if !answered || err != nil || value != 7 {
+				t.Fatalf("run %d: boundedBeside = %d, answered %t, %v; want the ready answer 7, answered, with no error", run, value, answered, err)
+			}
+		}
+	})
+}

@@ -1,0 +1,5 @@
+--- a/bazel/controltest/fixture/fixture_test.go
++++ b/bazel/controltest/fixture/fixture_test.go
+@@ -11 +11,2 @@
++// The test is unchanged.
+ func TestAnswer(t *testing.T) {

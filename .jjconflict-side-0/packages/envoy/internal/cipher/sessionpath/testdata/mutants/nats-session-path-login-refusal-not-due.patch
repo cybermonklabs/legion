@@ -1,0 +1,14 @@
+# nats-session-path-login-refusal-not-due: another build's file for a version of this release passes as a database with nothing to do.
+# package: ./internal/cipher/logindb/
+# must fail: TestAMigrationIsDueWhereTheListAndTheDatabaseDiffer
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -59,7 +59,7 @@
+ 		return false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
+ 	}
+ 	check := pgmigrate.CheckRecorded(migrations, recorded)
+-	return len(check.Pending)+len(check.Backfills)+len(check.Refusals) > 0, nil
++	return len(check.Pending)+len(check.Backfills) > 0, nil
+ }
+ 
+ // Migrate makes the login's tables, and takes the ones that are there as they are. A Migrate that ctx

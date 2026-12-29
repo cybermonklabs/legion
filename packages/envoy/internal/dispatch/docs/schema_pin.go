@@ -24,6 +24,12 @@ var errSchemaMoved = errors.New("an install changed the served block schema duri
 
 type pinnedSchemaKey struct{}
 
+// WithCapturedSchema lets a surrounding read own the schema check and retry budget of nested
+// document reads. Its caller must discard the complete result if the captured schema moves.
+func WithCapturedSchema(ctx context.Context, schema pmdoc.Schema) context.Context {
+	return withPinnedSchema(ctx, schema)
+}
+
 func withPinnedSchema(ctx context.Context, schema pmdoc.Schema) context.Context {
 	return context.WithValue(ctx, pinnedSchemaKey{}, schema)
 }
@@ -58,7 +64,7 @@ func underDocumentSchema[T any](ctx context.Context, artifactID string, step fun
 	ledger.beforeSchemaCheck()
 	served := pmdoc.ServedSchema()
 	if served != took {
-		ledger.staged = stagedWrites{}
+		ledger.staged = ledger.staged.overtaken()
 		made, err = step()
 		ledger.beforeSchemaCheck()
 		if pmdoc.ServedSchema() != served {
@@ -89,10 +95,23 @@ func (l *Ledger) beforeSchemaCheck() {
 }
 
 type stagedWrites struct {
-	removals map[string]map[string]heldRemoval
-	renamed  map[string]map[string]struct{}
-	carried  map[string]map[string]model.Actor
-	losses   map[string]*lossCheck
+	removals         map[string]map[string]heldRemoval
+	renamed          map[string]map[string]struct{}
+	carried          map[string]map[string]model.Actor
+	losses           map[string]*lossCheck
+	approvedCarries  map[string]stagedApprovedCarry
+	overtakenCarries map[string]int
+}
+
+func (s stagedWrites) overtaken() stagedWrites {
+	var next stagedWrites
+	for artifactID, carry := range s.approvedCarries {
+		if next.overtakenCarries == nil {
+			next.overtakenCarries = make(map[string]int, len(s.approvedCarries))
+		}
+		next.overtakenCarries[artifactID] = carry.entry.number
+	}
+	return next
 }
 
 func (l *Ledger) schemaOf(artifactID string) pmdoc.Schema {
@@ -186,6 +205,9 @@ func (l *Ledger) applyStaged() {
 		if write := l.live[artifactID]; write != nil {
 			write.loss = check
 		}
+	}
+	for _, carry := range staged.approvedCarries {
+		carry.room.keep(carry.entry)
 	}
 }
 

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The tests of the CI store (`packages/envoy/internal/cistore`) run beside each other.
+  Two tests of the CI record watch end the watch's timers themselves, where they waited 10 s and 3 s for real ones.
+  Only tests change.
+time: 2026-12-28T05:14:08Z
+custom:
+    Issue: INFRA-9656

@@ -1,0 +1,14 @@
+# nats-session-path-refusal-of-another-row: the refusal change_open carries the error of the row other_path, so the move tool stops where it has to send the request again.
+# package: ./internal/cipher/api/
+# must fail: TestEachRefusalOfASessionsPathHasItsStatusAndError/change_open
+--- a/packages/envoy/internal/cipher/api/handlers_session_path.go
++++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
+@@ -344,7 +344,7 @@
+ 	case sessionpath.RefusedOtherPath:
+ 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, why(`the session is on another path than "from"`), refused.Changed)
+ 	case sessionpath.RefusedChangeOpen:
+-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedChangeOpen, "another move changed the session's path, and from_path_ended is still false: send the request again later", refused.Changed)
++		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, "another move changed the session's path, and from_path_ended is still false: send the request again later", refused.Changed)
+ 	case sessionpath.RefusedTransferUsed:
+ 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedTransferUsed, "the transfer is the id of another session's move", refused.Changed)
+ 	case sessionpath.RefusedProgramTooOld:

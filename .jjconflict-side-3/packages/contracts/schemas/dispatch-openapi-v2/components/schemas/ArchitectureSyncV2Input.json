@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "repos": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}

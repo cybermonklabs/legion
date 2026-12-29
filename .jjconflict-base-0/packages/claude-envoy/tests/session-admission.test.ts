@@ -1,0 +1,34 @@
+import { expect, test } from "bun:test"
+import { sessionAdmission } from "../src/channel-connection"
+
+async function settled(promise: Promise<void>): Promise<boolean> {
+  let done = false
+  void promise.then(() => {
+    done = true
+  })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  return done
+}
+
+test("the dial's id is admitted at once, and a /clear's once its move lands", async () => {
+  const admission = sessionAdmission("ses_first")
+  expect(await settled(admission.admitted("ses_first"))).toBe(true)
+  const next = admission.admitted("ses_next")
+  expect(await settled(next)).toBe(false)
+  admission.admit("ses_next")
+  expect(await settled(next)).toBe(true)
+  expect(await settled(admission.admitted("ses_next"))).toBe(true)
+  expect(await settled(admission.admitted("ses_first"))).toBe(false)
+})
+
+test("a wait for an id asked about before a later one is dropped, never settled", async () => {
+  const admission = sessionAdmission("ses_first")
+  const earlier = admission.admitted("ses_b")
+  const latest = admission.admitted("ses_c")
+  admission.admit("ses_b")
+  expect(await settled(earlier)).toBe(false)
+  expect(await settled(latest)).toBe(false)
+  admission.admit("ses_c")
+  expect(await settled(earlier)).toBe(false)
+  expect(await settled(latest)).toBe(true)
+})

@@ -1,0 +1,7 @@
+error: unexpected argument '--no-such-option' found
+
+  tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+
+Usage: sqruff lint --parsing-errors --format <FORMAT> [PATHS]...
+
+For more information, try '--help'.

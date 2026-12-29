@@ -1,6 +1,4 @@
 import contextlib
-import hashlib
-import http.client
 import io
 import json
 import os
@@ -9,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import yaml
 
@@ -126,15 +124,17 @@ def failed_test(label, status="FAILED"):
 BROKEN = "ERROR: BUILD.bazel:1:1: Compiling small failed: (Exit 1)\nsmall.go:1:1: planted\n"
 
 
-class CachedReportsTest(unittest.TestCase):
+class LocalReportsTest(unittest.TestCase):
     report_bytes = b'<testsuite name="one"/>'
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.records = root / "bazel-bep"
         self.records.mkdir()
-        self.enterContext(patch.dict(os.environ, BEP_DIR=str(self.records),
-                                     TESTLOGS=str(root / "bazel-out/k8-fastbuild/testlogs")))
+        testlogs = root / "bazel-out/k8-fastbuild/testlogs"
+        self.source = testlogs / "example/target/test.xml"
+        self.source.parent.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, BEP_DIR=str(self.records), TESTLOGS=str(testlogs)))
         step, = (step for step in JOBS["main-cache"]["steps"] if step.get("name") == "Collect test reports")
         script = step["run"].split("python3 -I - <<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
         self.collector = compile(script, str(WORKFLOW), "exec")
@@ -143,58 +143,35 @@ class CachedReportsTest(unittest.TestCase):
         self.output = io.StringIO()
         self.enterContext(contextlib.redirect_stdout(self.output))
 
-    def collect(self, replies, *, size=23):
-        digest = hashlib.sha256(self.report_bytes).hexdigest()
-        uri = f"bytestream://127.0.0.1:9092/blobs/{digest}/{size}"
+    def collect(self):
+        uri = self.source.as_uri()
         event = {
             "id": {"testResult": {"label": "//example:target"}},
             "testResult": {"status": "PASSED", "testActionOutput": [{"name": "test.xml", "uri": uri}]},
         }
         (self.records / "bep.json").write_text(json.dumps(event) + "\n")
-        connections = []
-        for reply in replies:
-            if isinstance(reply, tuple):
-                status, body = reply
-                reply = io.BytesIO(body)
-                reply.status = status
-            connections.append(Mock(getresponse=Mock(side_effect=[reply])))
-        with patch.object(http.client, "HTTPConnection", side_effect=connections):
-            exec(self.collector, {})
+        exec(self.collector, {})
         return uri
 
-    def test_a_cached_report_is_recovered_after_a_response_timeout(self):
-        uri = self.collect([TimeoutError("response stalled"), (200, self.report_bytes)])
+    def test_a_local_report_is_copied_and_indexed(self):
+        self.source.write_bytes(self.report_bytes)
+        uri = self.collect()
         self.assertEqual(self.report.read_bytes(), self.report_bytes)
         self.assertEqual(json.loads(self.index.read_text()), {uri: "test-reports/example/target/test.xml"})
-        self.assertFalse(self.report.with_suffix(".part").exists())
 
-    def test_an_absent_cached_report_warns_and_is_excluded_from_the_index(self):
-        self.collect([(404, b"not found")])
-        self.assertIn("HTTP 404", self.output.getvalue())
-        self.assertIn("No test.xml available for //example:target", self.output.getvalue())
+    def test_a_missing_local_report_warns_and_is_excluded_from_the_index(self):
+        self.collect()
+        warnings = [line for line in self.output.getvalue().splitlines() if line.startswith("::warning::")]
+        self.assertEqual(len(warnings), 1, self.output.getvalue())
+        self.assertIn("//example:target", warnings[0])
         self.assertFalse(self.report.exists())
         self.assertEqual(json.loads(self.index.read_text()), {})
 
-    def test_a_cached_report_with_wrong_bytes_is_refused(self):
-        for size, body in ((23, b'<testsuite name="two"/>'), (24, self.report_bytes)):
-            with self.subTest(size=size, body=body), self.assertRaisesRegex(ValueError, "returned the wrong bytes"):
-                self.collect([(200, body)], size=size)
-            self.assertFalse(self.report.exists())
-            self.assertFalse(self.report.with_suffix(".part").exists())
-            self.assertFalse(self.index.exists())
-
-    def test_a_cached_report_still_timing_out_fails_collection(self):
-        with self.assertRaisesRegex(TimeoutError, "second response stalled"):
-            self.collect([TimeoutError("first response stalled"), TimeoutError("second response stalled")])
-        self.assertFalse(self.report.exists())
-        self.assertFalse(self.index.exists())
-
-    def test_a_local_report_publish_timeout_keeps_collection_failed(self):
-        with patch.object(Path, "replace", side_effect=TimeoutError("could not publish the local report")):
-            with self.assertRaisesRegex(TimeoutError, "could not publish the local report"):
-                self.collect([(200, self.report_bytes), (404, b"not found")])
-        self.assertFalse(self.report.exists())
-        self.assertFalse(self.report.with_suffix(".part").exists())
+    def test_a_local_report_copy_error_fails_collection(self):
+        self.source.write_bytes(self.report_bytes)
+        self.report.mkdir(parents=True)
+        with self.assertRaises(IsADirectoryError):
+            self.collect()
         self.assertFalse(self.index.exists())
 
 

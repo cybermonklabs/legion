@@ -73,8 +73,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 	case answer.rows != nil:
 		s.writeCommentListAnswer(w, answer.key, answer.rows, answer.keep)
 	case answer.atCut:
-		cut, _ := asof.CutFrom(r.Context())
-		s.writePastListAnswer(w, r, cut, answer.encoded, wantsDisplayTrees(r))
+		writeListAnswerBytes(w, false, answer.encoded)
 	default:
 		s.writeListAnswer(w, answer.key, answer.encoded, answer.keep)
 	}
@@ -94,7 +93,7 @@ type commentListResponse struct {
 func (s *server) readCommentListResponse(r *http.Request, who model.Actor, owner owner, artifactFilter, name string, page *threadPage, schema pmdoc.Schema) (commentListResponse, error) {
 	ctx := r.Context()
 	trees := wantsDisplayTrees(r)
-	_, atCut := asof.CutFrom(ctx)
+	cut, atCut := asof.CutFrom(ctx)
 	answer := commentListResponse{atCut: atCut}
 	if !atCut {
 		basis, err := s.readCommentListBasis(ctx, owner)
@@ -143,6 +142,10 @@ func (s *server) readCommentListResponse(r *http.Request, who model.Actor, owner
 	}
 	var err error
 	answer.encoded, err = encodeListAnswer(reads)
+	if err == nil && atCut {
+		answer.etag = s.pastListETag(cut, answer.encoded, trees, schema)
+		answer.notModified = requestETagMatches(r, answer.etag)
+	}
 	return answer, err
 }
 
@@ -388,6 +391,18 @@ func commentNotFoundV2(id string) error {
 }
 
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *displaymodel.ItemBlocks, error) {
+	type threadRead struct {
+		comment commentRead
+		blocks *displaymodel.ItemBlocks
+	}
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (threadRead, error) {
+		read, blocks, err := s.readCommentThreadUnder(ctx, who, id, opts)
+		return threadRead{comment: read, blocks: blocks}, err
+	})
+	return answer.comment, answer.blocks, err
+}
+
+func (s *server) readCommentThreadUnder(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *displaymodel.ItemBlocks, error) {
 	var first pgx.Batch
 	comments := make([]model.Comment, 1)
 	first.Queue(commentRowQuery, id).QueryRow(func(row pgx.Row) error {
