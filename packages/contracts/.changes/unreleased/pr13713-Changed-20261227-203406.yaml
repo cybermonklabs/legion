@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI descriptions of `PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}`
+  now say that `refuse_open_foreign_children` with status `done` refuses while a child of another
+  project is in any status but `done`, and with status `retro` in any status but `done` and
+  `icebox`.
+time: 2026-12-27T20:34:06Z
+custom:
+  Issue: pr13713

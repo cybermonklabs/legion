@@ -110,7 +110,7 @@ func (s *server) commitMessageRetryIntent(
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
-	eventID, eventSeq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	dedupeID, eventID, eventSeq, err := messageRetryProvenance(ctx, tx, message, attempt.Delivery)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
@@ -124,12 +124,28 @@ func (s *server) commitMessageRetryIntent(
 		reason:        reason,
 		delivery:      attempt.Delivery,
 		connectedOnly: pending.connectedOnly,
-		dedupeID:      model.MessageIdempotencyKey(message.ID, attempt.Delivery),
+		dedupeID:      dedupeID,
 	}, eventID, eventSeq, pending.claimedAt)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
 	return attempt, committed, nil
+}
+
+func messageRetryProvenance(ctx context.Context, tx pgx.Tx, message model.Message, delivery string) (string, *int64, int64, error) {
+	if message.Author.Kind == "system" && message.Author.ID == "dispatch-task-workflow" {
+		var key string
+		var event *int64
+		var seq int64
+		err := tx.QueryRow(ctx, `select dedupe_id, event_id, coalesce(event_seq, 0)
+			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1 and dedupe_id like $2 || '%'`,
+			message.ID, taskFixFindingIntentPrefix).Scan(&key, &event, &seq)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return key, event, seq, err
+		}
+	}
+	event, seq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	return model.MessageIdempotencyKey(message.ID, delivery), event, seq, err
 }
 
 const acceptedAsUserTurn = "user_turn"

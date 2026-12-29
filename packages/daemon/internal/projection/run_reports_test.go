@@ -236,19 +236,23 @@ func TestTheStateShowsTheRunsThatEntryRunsAnswers(t *testing.T) {
 				return err
 			}
 			states[name] = state
-			if session := state.Issues[reportedRoot].Workers[claim.RoleImplementer].Claim.Session; session != "ses_legion-legion-legion-810-implementer-2" {
-				t.Errorf("%s shows %s the implementer of session %q, want the agent of its run at the highest entry, on task b", name, reportedRoot, session)
+			for role, want := range map[claim.Role]string{
+				claim.RoleImplementer: "ses_legion-legion-legion-810-implementer-2",
+				claim.RoleReviewer:    "ses_legion-legion-legion-810-reviewer",
+			} {
+				worker := state.Issues[reportedRoot].Workers[role].Claim
+				if worker.Session != want {
+					t.Errorf("%s shows %s the %s claim %+v, want session %q from its highest entry", name, reportedRoot, role, worker, want)
+				}
 			}
 		}
-		root, child := states["Project"].Issues[reportedRoot], states["Project"].Issues[reportedChild]
-		if len(root.Tasks) != 2 || root.Tasks[0].PullRequest == nil || root.Tasks[1].PullRequest == nil || child.PullRequest == nil {
-			t.Fatalf("the state serves %s's tasks %+v and %s's pull request %+v, want two tasks, each with its pull request, and one", reportedRoot, root.Tasks,
-				reportedChild, child.PullRequest)
+		root := states["Project"].Issues[reportedRoot]
+		if len(root.Tasks) != 2 || root.Tasks[0].ID != "a" || root.Tasks[1].ID != "b" {
+			t.Fatalf("Project shows %s tasks %+v, want a and b", reportedRoot, root.Tasks)
 		}
-		decisions := []string{root.Tasks[0].PullRequest.ReviewDecision, root.Tasks[1].PullRequest.ReviewDecision, child.PullRequest.ReviewDecision}
-		if want := []string{"changes_requested", "approved", "approved"}; !slices.Equal(decisions, want) {
-			t.Errorf("tasks a and b of %s and the issue %s serve the review decisions %q, want %q, each of the reviewer's run on its own task", reportedRoot,
-				reportedChild, decisions, want)
+		counts := []int{root.Tasks[0].Counts.Pass, root.Tasks[1].Counts.Pass}
+		if want := []int{2, 5}; !slices.Equal(counts, want) {
+			t.Errorf("Project shows %s task pass counts %v, want %v", reportedRoot, counts, want)
 		}
 		return nil
 	}); err != nil {

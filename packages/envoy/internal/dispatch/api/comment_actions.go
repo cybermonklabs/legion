@@ -593,7 +593,8 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		comment.ResolvedBy = &actor
 		comment.ResolvedAt = timestampPtr(&resolvedAt)
 	case "accept", "reject":
-		if err := suggestionActionRefusal(r.Context(), tx, comment, action); err != nil {
+		artifact, err := suggestionActionRefusal(r.Context(), tx, comment, action)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -606,6 +607,12 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			projectionKind = kind
 		}
 		if comment.Anchor != nil {
+			if action == "accept" || projectionKind == "insert" {
+				if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
 			var markErr error
 			if action == "accept" {
 				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
@@ -765,25 +772,27 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
 }
 
-func suggestionActionRefusal(ctx context.Context, q queryer, comment model.Comment, action string) error {
+func suggestionActionRefusal(ctx context.Context, q queryer, comment model.Comment, action string) (model.Artifact, error) {
 	if comment.DeletedAt != nil {
-		return deletedPostError(refs.ItemComment)
+		return model.Artifact{}, deletedPostError(refs.ItemComment)
 	}
 	if comment.Suggestion == nil {
-		return errorf(apicode.InvalidSuggestion, "accept and reject require a suggestion")
+		return model.Artifact{}, errorf(apicode.InvalidSuggestion, "accept and reject require a suggestion")
 	}
+	var artifact model.Artifact
 	if comment.Anchor != nil {
-		if _, err := loadLiveArtifactRowByID(ctx, q, comment.Anchor.ArtifactID); err != nil {
-			return err
+		var err error
+		if artifact, err = loadLiveArtifactRowByID(ctx, q, comment.Anchor.ArtifactID); err != nil {
+			return model.Artifact{}, err
 		}
 	}
 	if comment.Suggestion.Accepted != nil {
-		return errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+		return model.Artifact{}, errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
 	}
 	if action == "accept" && comment.Anchor == nil {
-		return errorf(apicode.InvalidSuggestion, "accept requires an anchored suggestion")
+		return model.Artifact{}, errorf(apicode.InvalidSuggestion, "accept requires an anchored suggestion")
 	}
-	return nil
+	return artifact, nil
 }
 
 type acceptedComment struct {
