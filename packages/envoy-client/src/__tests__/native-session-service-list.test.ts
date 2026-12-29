@@ -226,7 +226,7 @@ describe("the list's implausible base", () => {
     expect(other.service.gaps(SESSION)).toEqual([]);
   });
 
-  test("each newer list loss gets a gap while an earlier whole-list recovery is still open", async () => {
+  test("a list that is lost joins the open gap, under a new name", async () => {
     const { service, program } = bench();
     await program.signIn();
     service.growLog(2n);
@@ -237,6 +237,6 @@ describe("the list's implausible base", () => {
     expect(await program.list({ base: { log_id: "log-1", list_seq: 3n } })).toEqual({
       status: "no_list",
     });
-    expect(service.gaps(SESSION)).toEqual([openLost(0), openLost(1)]);
+    expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
   });
 });
