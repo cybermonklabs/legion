@@ -334,6 +334,12 @@ case $program in
       if grep -Fxq "$(printf 'image\t%s' "$1")" "$EVENTS"; then
         printf 'digest=%s\nsigned=true\n' "$3"
       fi
+    elif [[ ${FIXTURE_NATS_ATTESTED:-} == true && $1 == "ghcr.io/cybermonklabs/legion/ci:nats-hub-sha-$GITHUB_SHA" ]]; then
+      [ "$2 $3 $4" = "release-envoy-infra.yaml $FIXTURE_DIGEST --allow-unsigned" ]
+      event nats-check "$1"
+      if grep -Fxq "$(printf 'image\t%s' "$1")" "$EVENTS"; then
+        printf 'digest=%s\nsigned=false\n' "$3"
+      fi
     fi ;;
   release-publish-index.sh) event index "$1"; printf 'digest=%s\nsigned=false\n' "$FIXTURE_DIGEST" ;;
   skopeo)
@@ -407,7 +413,8 @@ case $program in
               printf '{"draft":%s,"prerelease":%s,"assets":[]}\n' "$draft" "$prerelease"
             fi ;;
         esac ;;
-      'attestation verify') exit 1 ;;
+      'attestation verify')
+        [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]] ;;
       *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
     esac ;;
   bazel)
@@ -1673,6 +1680,22 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertIn(dist_read, retried)
         self.assertNotIn(("attest", DIST_IMAGE), retried)
         self.assertNotIn(("image", dist_tag), retried)
+
+    def test_nats_attestation_does_not_hide_a_missing_source_tag(self):
+        def already_attested(run):
+            run.base["FIXTURE_NATS_ATTESTED"] = "true"
+
+        run = WorkflowRun("nats-attested", self.world("nats-attested"),
+                          on_before_job={"infra_publish/publish": already_attested})
+        image = "ghcr.io/cybermonklabs/legion/ci"
+        tag = f"{image}:nats-hub-sha-{run.sha}"
+        self.assertEqual(run.ledger("nats-check"), [("nats-check", tag)])
+        self.assertEqual(run.ledger("image").count(("image", tag)), 1)
+        self.assertNotIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
+        run.rerun_call("infra_publish")
+        self.assertEqual(run.ledger("nats-check"), [("nats-check", tag), ("nats-check", tag)])
+        self.assertEqual(run.ledger("image").count(("image", tag)), 1)
+        self.assertNotIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
 
     def test_stopped_batches_publish_nothing(self):
         tag = "pi-envoy-v33.4.5"
