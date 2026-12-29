@@ -56,8 +56,7 @@ export const TREE_WORDS = {
     standsNowhere: "It cannot stand there.",
     topLevel: "It is already at the top.",
     wholeTree: "The tree is already showing the whole issue.",
-    writeMoveHeld:
-      "Dispatch cannot move a post or a question that is written yet; a requirement or a check moves.",
+    writeMoveHeld: "Dispatch cannot move a post or a question yet; a requirement or a check moves.",
   },
   here: "you are here",
   requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,

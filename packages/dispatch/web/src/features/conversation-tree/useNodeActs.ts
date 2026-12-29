@@ -21,7 +21,15 @@ import { TREE_WORDS } from "./tree-words";
 
 export const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
 
-export type ActKind = "accept" | "reject" | "text" | "undo";
+export type ActKind = "accept" | "move" | "reject" | "text" | "undo";
+
+/** Where a row stands: under this node, after this one of its children, and, for a check, the
+ *  requirements it serves there. */
+export interface NodePlace {
+  readonly under: string;
+  readonly after?: string;
+  readonly serves?: readonly string[];
+}
 
 export interface UndoStep {
   readonly kind: Exclude<ActKind, "undo"> | "create";
@@ -29,6 +37,8 @@ export interface UndoStep {
   readonly addresses: readonly string[];
   readonly text?: string;
   readonly created?: StoredNode & { readonly line: string };
+  /** Where the row stood before a move, so Ctrl+Z puts it back. */
+  readonly place?: NodePlace;
   /** The write that takes this act back where node-operations cannot: a post's or a question's
    *  own route. */
   readonly request?: WriteRequest;
@@ -60,6 +70,7 @@ export interface NodeActs {
   readonly pending: ReadonlySet<string>;
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
+  move(row: TreeRow, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   /** What a key or a menu item could not do, said on the row the reader is on. */
   say(row: string, words: string | undefined): void;
@@ -272,6 +283,34 @@ export function useNodeActs({
     [send, withRevision]
   );
 
+  const placeOps = useCallback(
+    (address: string, place: NodePlace): NodeOperation[] => {
+      const moved: NodeOperation = withRevision({
+        node: address,
+        op: "move",
+        under: place.under,
+        ...(place.after === undefined ? {} : { after: place.after }),
+      });
+      return place.serves === undefined
+        ? [moved]
+        : [moved, { node: address, op: "set", serves: place.serves }];
+    },
+    [withRevision]
+  );
+
+  const move = useCallback(
+    (row: TreeRow, to: NodePlace, back: NodePlace) => {
+      if (row.address === undefined) return;
+      send({
+        act: "move",
+        ops: placeOps(row.address, to),
+        rows: [row.id],
+        step: { addresses: [row.address], kind: "move", place: back, rows: [row.id] },
+      });
+    },
+    [placeOps, send]
+  );
+
   const reject = useCallback(
     (row: TreeRow) => {
       if (row.address === undefined) return;
@@ -391,6 +430,12 @@ export function useNodeActs({
       });
       return;
     }
+    if (step.kind === "move" && step.place !== undefined) {
+      const address = step.addresses[0];
+      if (address === undefined) return;
+      send({ act: "undo", ops: placeOps(address, step.place), rows: step.rows });
+      return;
+    }
     if (step.request !== undefined) {
       send({ act: "undo", ops: [], request: step.request, rows: step.rows });
       return;
@@ -401,9 +446,9 @@ export function useNodeActs({
         : withRevision({ node: address, op: step.kind === "accept" ? "unsettle" : "restore" })
     );
     send({ act: "undo", ops, rows: step.rows });
-  }, [forget, send, takeBack, undoSteps, withRevision]);
+  }, [forget, placeOps, send, takeBack, undoSteps, withRevision]);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
-  return { accept, notes, pending, reject, remember, save, say, undo, undoSteps };
+  return { accept, move, notes, pending, reject, remember, save, say, undo, undoSteps };
 }

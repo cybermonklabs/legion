@@ -36,6 +36,8 @@ const C1_ADDRESS = `dispatch://check/${IDS.c1}`;
 
 const ANSWER_STATE: Record<NodeOperation["op"], NodeOperationResult["state"]> = {
   delete: "gone",
+  move: "proposed",
+  set: "proposed",
   restore: "proposed",
   settle: "settled",
   text: "proposed",
@@ -606,14 +608,18 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "outdent", "fold", "zoom"])
+    );
     expect(document.activeElement?.getAttribute("data-tree-menu-act")).toBe("write");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(row(R1)));
 
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "outdent", "fold", "zoom"])
+    );
     await user.click(screen.getByRole("menuitem", { name: /^Fold/ }));
     await waitFor(() => expect(drawnRows()).not.toContain(C1));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -669,5 +675,37 @@ test("words selected in a row are quoted into a new row under it, which q opens"
     });
     await waitFor(() => expect(field.value.startsWith("> ")).toBe(true));
     expect(field.value.trimEnd()).toBe(`> ${post.text}`);
+  });
+});
+
+test("Tab puts a check under the check above it and Shift+Tab takes a requirement out, each one move the server can take back", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const rule = row(R1);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    await waitFor(() => expect(given.sent.at(-1)?.[0]?.op).toBe("move"));
+    expect(given.sent.at(-1)?.[0]).toMatchObject({
+      node: `dispatch://requirement/${IDS.r1}`,
+      op: "move",
+      under: `dispatch://${KEY}/ask/${IDS.q1}`,
+    });
+
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent.length).toBeGreaterThan(1));
+    expect(given.sent.at(-1)?.[0]).toMatchObject({
+      node: `dispatch://requirement/${IDS.r1}`,
+      op: "move",
+      under: `dispatch://${KEY}/ask/${IDS.q1}`,
+    });
+
+    const post = row(POST);
+    act(() => post.focus());
+    await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
+    const before = given.sent.length;
+    await user.keyboard("{Tab}");
+    expect(given.sent.length).toBe(before);
+    expect(post.textContent).toContain(TREE_WORDS.reports.writeMoveHeld);
   });
 });

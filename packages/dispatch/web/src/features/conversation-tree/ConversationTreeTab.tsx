@@ -38,6 +38,12 @@ import {
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
+
+interface MovePlaces {
+  readonly to: NodePlace;
+  readonly back: NodePlace;
+}
+
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { ROW_ATTRIBUTE, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
@@ -52,13 +58,14 @@ import {
   type StoredNode,
   storedAddress,
   storedRowId,
+  underAddress,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, zoomAbove, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
-import { type EditSession, useNodeActs } from "./useNodeActs";
+import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
@@ -462,6 +469,74 @@ export default function ConversationTreeTab({
     [lineOf, tree.rows]
   );
 
+  /** Where Indent or Outdent would put a row, and where it stands now, or the words that say why
+   *  it cannot go there. The server moves a requirement or a check; a post or a question stays. */
+  const movePlaces = useCallback(
+    (row: TreeRow, way: "indent" | "outdent"): MovePlaces | string => {
+      if (!isProposalKind(row.kind)) return TREE_WORDS.reports.writeMoveHeld;
+      if (!mayWrite || isRemoved(row.state) || row.address === undefined) {
+        return TREE_WORDS.reports.notYours;
+      }
+      const siblingsOf = (parent: string | null): readonly string[] =>
+        parent === null ? tree.roots : (tree.rows.get(parent)?.children ?? []);
+      const placeIn = (parent: string | null, after: string | null): NodePlace | undefined => {
+        const under = underAddress(issueKey, parent, tree);
+        if (under === undefined) return undefined;
+        const over = after === null ? undefined : underAddress(issueKey, after, tree);
+        if (after !== null && over === undefined) return undefined;
+        const serves =
+          row.kind === "check" && parent !== null && tree.rows.get(parent)?.kind === "requirement"
+            ? [under]
+            : undefined;
+        return {
+          under,
+          ...(over === undefined ? {} : { after: over }),
+          ...(serves === undefined ? {} : { serves }),
+        };
+      };
+      const siblings = siblingsOf(row.parent);
+      const at = siblings.indexOf(row.id);
+      const above = at > 0 ? (siblings[at - 1] ?? null) : null;
+      const back = placeIn(row.parent, above);
+      if (back === undefined) return TREE_WORDS.reports.standsNowhere;
+      if (way === "indent") {
+        if (above === null) return TREE_WORDS.reports.firstUnderIt;
+        const target = tree.rows.get(above);
+        if (target === undefined || !kindsUnder(target).includes(row.kind)) {
+          return TREE_WORDS.reports.standsNowhere;
+        }
+        const last = target.children.at(-1) ?? null;
+        const to = placeIn(above, last);
+        return to === undefined ? TREE_WORDS.reports.standsNowhere : { back, to };
+      }
+      if (row.parent === null) return TREE_WORDS.reports.topLevel;
+      const parent = tree.rows.get(row.parent);
+      if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
+      const over = parent.parent === null ? undefined : tree.rows.get(parent.parent);
+      if (parent.parent !== null && over === undefined) return TREE_WORDS.reports.standsNowhere;
+      if (!kindsUnder(over).includes(row.kind)) return TREE_WORDS.reports.standsNowhere;
+      const to = placeIn(parent.parent, parent.id);
+      return to === undefined ? TREE_WORDS.reports.standsNowhere : { back, to };
+    },
+    [issueKey, mayWrite, tree]
+  );
+
+  const moveRow = useCallback(
+    (id: string, way: "indent" | "outdent") => {
+      const row = treeNow.current.rows.get(id);
+      if (row === undefined) return;
+      const places = movePlaces(row, way);
+      select(id, false);
+      if (typeof places === "string") {
+        acts.say(id, places);
+        return;
+      }
+      acts.say(id, undefined);
+      acts.move(row, places.to, places.back);
+    },
+    [acts, movePlaces, select, treeNow]
+  );
+
   const openUnder = useCallback(
     (parent: string | null, words?: string) => {
       if (!mayWrite) return;
@@ -568,6 +643,10 @@ export default function ConversationTreeTab({
           openUnder(id);
           return;
         }
+        if (act === "indent" || act === "outdent") {
+          moveRow(id, act);
+          return;
+        }
       },
       stopAnswer: (id: string) => {
         setAnswering((now) => (now === id ? null : now));
@@ -575,7 +654,7 @@ export default function ConversationTreeTab({
         requestAnimationFrame(() => focusRow(id, false));
       },
     }),
-    [acts, focusRow, openUnder, save, select, startEdit, toggleFold, zoomTo]
+    [acts, focusRow, moveRow, openUnder, save, select, startEdit, toggleFold, zoomTo]
   );
 
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown });
@@ -687,6 +766,7 @@ export default function ConversationTreeTab({
 
   useTreeKeys({
     acts,
+    moveRow,
     zoom,
     zoomTo,
     editing: editing !== null,
@@ -828,6 +908,14 @@ export default function ConversationTreeTab({
       items.push({ act: "write", keys: "Enter", words: TREE_WORDS.menu.write });
     }
     if (mayEdit(row)) items.push({ act: "edit", keys: "e", words: TREE_WORDS.menu.edit });
+    for (const way of ["indent", "outdent"] as const) {
+      if (typeof movePlaces(row, way) === "string") continue;
+      items.push({
+        act: way,
+        keys: way === "indent" ? "Tab" : "Shift+Tab",
+        words: way === "indent" ? TREE_WORDS.menu.indent : TREE_WORDS.menu.outdent,
+      });
+    }
     if (row.children.length > 0) {
       items.push({
         act: "fold",
