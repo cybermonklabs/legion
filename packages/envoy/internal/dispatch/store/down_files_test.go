@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"os/exec"
@@ -214,8 +215,29 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	return pgmigrate.ResetSession(ctx, conn.Conn())
 }
 
+const downFileRanges = 8
+
+var (
+	downFilePartIndex = flag.Int("down-file-part-index", 0, "zero-based part of the down-file walk")
+	downFilePartCount = flag.Int("down-file-part-count", 1, "number of parts of the down-file walk")
+)
+
+func downNames(migrations []pgmigrate.Migration) []string {
+	var names []string
+	for _, migration := range migrations {
+		if migration.DownName != "" {
+			names = append(names, migration.DownName)
+		}
+	}
+	return names
+}
+
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
+	index, count := *downFilePartIndex, *downFilePartCount
+	if index < 0 || index >= count {
+		t.Fatalf("part %d of %d is no part of the down-file walk", index, count)
+	}
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
@@ -223,33 +245,19 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
-	modes := map[downRunMode]int{}
-	topLevelLocks := 0
-	for _, migration := range migrations {
-		if migration.DownName == "" {
-			continue
-		}
-		mode, err := downRunModeOf(migration.DownName, migration.Down)
-		if err != nil {
-			t.Fatal(err)
-		}
-		modes[mode]++
-		statements, err := parsedStatements(migration.Down)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, statement := range statements {
-			if statement.GetStmt().GetLockStmt() != nil {
-				topLevelLocks++
-				break
-			}
+	var ranges []downRange
+	var walked, want []string
+	for i, r := range downRanges(migrations, downFileRanges) {
+		names := downNames(migrations[r.start:r.end])
+		walked = append(walked, names...)
+		if i%count == index {
+			ranges = append(ranges, r)
+			want = append(want, names...)
 		}
 	}
-	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
-		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
-	ranges := downRanges(migrations, 8)
+	requireEveryDownFile(t, walked)
 	if len(ranges) == 0 {
-		t.Fatal("the loaded migration set contains no down files")
+		t.Fatalf("part %d of %d of the walk holds no down file", index, count)
 	}
 	ladder := newDownFileLadder(t, migrations)
 	admin := adminDatabaseURL(t)
@@ -273,35 +281,28 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 			})
 		}
 	})
-	for _, ran := range results {
-		if ran == nil {
-			t.Fatal("a range stopped before its last down file, as its failure above says, so the walk's inventory is not checked")
-		}
-	}
 	ran := slices.Concat(results...)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
 	}
+	if !slices.Equal(ran, want) {
+		t.Errorf("part %d of %d ran the down files %v, want %v", index, count, ran, want)
+	}
+}
+
+func requireEveryDownFile(t *testing.T, walked []string) {
+	t.Helper()
 	paths, err := fs.Glob(migrationFiles, "migrations/*.down.sql")
 	if err != nil {
 		t.Fatalf("list the down files of the migrations directory: %v", err)
 	}
-	want := make([]string, 0, len(paths))
 	for _, p := range paths {
-		want = append(want, path.Base(p))
-	}
-	for _, name := range want {
-		if !slices.Contains(ran, name) {
-			t.Errorf("the walk did not run %s, a down file of the migrations directory", name)
+		if !slices.Contains(walked, path.Base(p)) {
+			t.Errorf("no part of the walk holds %s, a down file of the migrations directory", path.Base(p))
 		}
 	}
-	for _, name := range ran {
-		if !slices.Contains(want, name) {
-			t.Errorf("the walk ran %s, which is no *.down.sql file of the migrations directory", name)
-		}
-	}
-	if len(ran) != len(want) {
-		t.Errorf("the walk ran %d down files, want %d", len(ran), len(want))
+	if len(walked) != len(paths) {
+		t.Errorf("the parts of the walk hold %d down files, want the %d of the migrations directory", len(walked), len(paths))
 	}
 }
 
