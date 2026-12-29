@@ -21,9 +21,12 @@ function barModel(plan: ChangePlan, shape: Partial<PageBarModel> = {}): PageBarM
     reject: () => undefined,
     ticks: {},
     undo: undefined,
+    undone: undefined,
     ...shape,
   };
 }
+
+const REVERSED = { field: "priority", message: "reversed", ok: true };
 
 function show(node: React.ReactNode): void {
   render(<MemoryRouter>{node}</MemoryRouter>);
@@ -143,7 +146,7 @@ test("the page bar names what was made and offers Undo", async () => {
       })}
     />
   );
-  expect(screen.getByTestId("going-page-bar")).toHaveTextContent("Made 1 of 2 changes");
+  expect(screen.getByTestId("going-page-bar")).toHaveTextContent("Made 1 change");
   await userEvent.setup().click(screen.getByRole("button", { name: "Undo" }));
   expect(undone).toBe(1);
 });
@@ -161,4 +164,61 @@ test("the page bar opens the conversation in the bar", async () => {
   );
   await userEvent.setup().click(screen.getByRole("button", { name: "Conversation" }));
   expect(opened).toBe(1);
+});
+
+test("the page bar says the words the card says about what was made", () => {
+  const plan = changePlan([planRow(0, { state: "done" }), planRow(1, { state: "done" })], {
+    state: "done",
+  });
+  show(<PagePlanBar model={barModel(plan, { phase: "result", undo: () => undefined })} />);
+  expect(screen.getByTestId("going-page-bar")).toHaveTextContent("Made 2 changes");
+});
+
+test("the page bar says what Undo reversed, and offers Undo no more", () => {
+  const plan = changePlan([planRow(0, { state: "done" }), planRow(1, { state: "done" })], {
+    state: "done",
+  });
+  show(
+    <PagePlanBar
+      model={barModel(plan, {
+        phase: "result",
+        undo: () => undefined,
+        undone: {
+          lines: [
+            { fields: [REVERSED], plan: 1, row: 0 },
+            { fields: [REVERSED], plan: 1, row: 1 },
+          ],
+          run: "run-1",
+        },
+      })}
+    />
+  );
+  expect(screen.getByTestId("going-page-bar")).toHaveTextContent("Undone");
+  expect(screen.getByTestId("going-page-bar")).not.toHaveTextContent("Made");
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+
+test("the page bar counts the changes Undo could not reverse", () => {
+  const plan = changePlan([planRow(0, { state: "done" }), planRow(1, { state: "done" })], {
+    state: "done",
+  });
+  show(
+    <PagePlanBar
+      model={barModel(plan, {
+        phase: "result",
+        undone: {
+          lines: [
+            { fields: [REVERSED], plan: 1, row: 0 },
+            {
+              fields: [{ field: "priority", message: "changed since", ok: false }],
+              plan: 1,
+              row: 1,
+            },
+          ],
+          run: "run-1",
+        },
+      })}
+    />
+  );
+  expect(screen.getByTestId("going-page-bar")).toHaveTextContent("Undone 1 of 2 changes");
 });

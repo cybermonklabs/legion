@@ -71,7 +71,8 @@ export function GoingOnPage({
           readable: live.readable,
           reject: live.reject,
           ticks,
-          undo: run.undoable && live.local.undo === undefined ? live.undoRun : undefined,
+          undo: run.undoable ? live.undoRun : undefined,
+          undone: live.local.undo,
         }}
       />
     );
