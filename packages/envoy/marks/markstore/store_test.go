@@ -448,9 +448,10 @@ func readingsSayWhen(t *testing.T, r rig) {
 	ctx := testwait.Context(t)
 	r.make(t, "identity-a", 0)
 	r.set(t, "ses_a", first)
-	_, err := r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndMoved, time.Now().Add(-time.Hour))
+	at := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
+	_, err := r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndMoved, at)
 	require.NoError(t, err)
-	took := map[string]time.Time{}
+	took := map[string]times{"ses_a": {at: at}}
 	for _, session := range []string{"ses_a", "ses_b"} {
 		key, err := native.MarkKey(owner, session)
 		require.NoError(t, err)
@@ -463,7 +464,7 @@ func readingsSayWhen(t *testing.T, r rig) {
 		}
 		stored, err := r.js.GetLastMsg(stream, subject)
 		require.NoError(t, err)
-		took[session] = stored.Time
+		took[session] = times{took[session].at, stored.Time}
 	}
 	same := func(_, answer []byte) []byte { return answer }
 	// The server cannot open what holds the marks, so only its index names them.
@@ -473,22 +474,22 @@ func readingsSayWhen(t *testing.T, r rig) {
 		}
 		return answer
 	}
-	reads := map[string]func(*markstore.Store) (map[string]time.Time, error){
-		"Read": func(store *markstore.Store) (map[string]time.Time, error) {
+	reads := map[string]func(*markstore.Store) (map[string]times, error){
+		"Read": func(store *markstore.Store) (map[string]times, error) {
 			a, err := store.Read(ctx, owner, "ses_a")
 			if err != nil {
 				return nil, err
 			}
 			b, err := store.Read(ctx, owner, "ses_b")
-			return map[string]time.Time{"ses_a": a.Mark.Stored, "ses_b": b.Mark.Stored}, err
+			return map[string]times{"ses_a": timesOf(a.Mark), "ses_b": timesOf(b.Mark)}, err
 		},
-		"Since": func(store *markstore.Store) (map[string]time.Time, error) {
+		"Since": func(store *markstore.Store) (map[string]times, error) {
 			news, err := store.Since(ctx, markstore.Position{})
-			return timesOf(news.Entries), err
+			return timesOfEach(news.Entries), err
 		},
-		"MarksOf": func(store *markstore.Store) (map[string]time.Time, error) {
+		"MarksOf": func(store *markstore.Store) (map[string]times, error) {
 			entries, err := store.MarksOf(ctx, owner)
-			return timesOf(entries), err
+			return timesOfEach(entries), err
 		},
 	}
 	for name, read := range reads {
@@ -505,12 +506,20 @@ func readingsSayWhen(t *testing.T, r rig) {
 	require.Zero(t, r.read(t, "ses_c").Mark, "a key that is missing")
 }
 
-func timesOf(entries []markstore.Entry) map[string]time.Time {
-	times := map[string]time.Time{}
+// times are the time that an end holds and the time at which the store took it.
+type times struct{ at, stored time.Time }
+
+func timesOf(value markstore.Value) times {
+	end, _ := native.DecodeMark(value.Data)
+	return times{end.At, value.Stored}
+}
+
+func timesOfEach(entries []markstore.Entry) map[string]times {
+	each := map[string]times{}
 	for _, entry := range entries {
-		times[entry.Session] = entry.Stored
+		each[entry.Session] = timesOf(entry.Value)
 	}
-	return times
+	return each
 }
 
 func TestNewRefusesAConnectionThatSendsAgain(t *testing.T) {
