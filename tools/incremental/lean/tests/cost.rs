@@ -59,6 +59,17 @@ impl Project {
         fs::write(self.source("Fast"), text).unwrap();
     }
 
+    /// Writes the source of a module anew, as an edit between two builds does.
+    fn write(&self, module: &str, text: &str) {
+        fs::write(self.source(module), text).unwrap();
+    }
+
+    /// What this edit of the sources makes compile in the next build.
+    fn run_after(&self, edit: impl FnOnce(&Self)) -> BTreeMap<String, String> {
+        edit(self);
+        self.run().0
+    }
+
     /// What `lakeside` says of it.
     fn json(&self, names: &[String]) -> Value {
         let (root, toolchain) = (self.0.join("root"), self.0.join("toolchain"));
@@ -115,6 +126,12 @@ impl Project {
 
     /// Builds it. Gives the identity of each compile that ran, by its module, and what the run cost.
     fn run(&self) -> (BTreeMap<String, String>, Cost) {
+        let (ran, cost, _) = self.run_said();
+        (ran, cost)
+    }
+
+    /// Builds it, and says what it told of the build as well.
+    fn run_said(&self) -> (BTreeMap<String, String>, Cost, String) {
         let _ = fs::remove_file(self.0.join("log"));
         let mut command = Command::new(self.0.join("toolchain/counted"));
         command.arg(self.0.join("io")).arg(env!("CARGO_BIN_EXE_leanplug"));
@@ -123,7 +140,14 @@ impl Project {
             .arg(self.0.join("store"))
             .arg("--root")
             .arg(self.0.join("root"));
-        command.env("LAKESIDE", self.0.join("toolchain/lakeside")).env_remove("INCREMENTAL_PROFILE");
+        // A trial starts the program with a short list of variables, never with all of this one's.
+        command.env_clear();
+        for name in ["PATH", "HOME", "LANG", "TMPDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        command.env("LAKESIDE", self.0.join("toolchain/lakeside"));
         let run = command.output().unwrap();
         let said = [run.stdout, run.stderr].map(|said| String::from_utf8_lossy(&said).into_owned());
         assert!(run.status.success(), "{said:?}");
@@ -132,7 +156,7 @@ impl Project {
         let log = fs::read_to_string(self.0.join("log")).unwrap_or_default();
         let ran: BTreeMap<_, _> = log.lines().filter_map(|line| line.split_once(' ')).map(owned).collect();
         assert_eq!(ran.len(), log.lines().count(), "each compiles once: {log}");
-        (ran, Cost { read: count("rchar:"), written: count("wchar:") })
+        (ran, Cost { read: count("rchar:"), written: count("wchar:") }, said[1].clone())
     }
 }
 
@@ -179,4 +203,70 @@ fn a_library_that_is_built_again_is_another_one_in_the_same_run() {
     assert_eq!((&second, library(&project)), (&fresh, LIBRARY));
     let same: Vec<_> = first.iter().filter(|(name, identity)| second.get(*name) == Some(identity)).collect();
     assert!(same.is_empty(), "the library is another one for each: {same:?}");
+}
+
+/// A record that does not say all that its compile read, and a module that only a later build imports it from.
+const NOT_ALL: &str = "import Fast\n-- not all\n";
+
+/// Four modules of their own: the first leaves a record that does not say all, and the last imports what the test says.
+fn apart(name: &str, imports_of_last: &str) -> Project {
+    let project = Project::new(name, "-- one\n", 4);
+    project.write("Use.M0", NOT_ALL);
+    for module in ["Use.M1", "Use.M2"] {
+        project.write(module, "import Fast\n");
+    }
+    project.write("Use.M3", imports_of_last);
+    project
+}
+
+/// What the program says of a module that cannot be kept on its keys because a record below it does not say all.
+const BELOW_CHANGES: &str = "compile again whenever something below them changes: a record below it does not say all";
+
+/// The modules that compiled, by name.
+fn names(ran: &BTreeMap<String, String>) -> Vec<&str> {
+    ran.keys().map(String::as_str).collect()
+}
+
+/// A compile that adds an import is told of the modules below the new one: what is below each module is of the graph, and
+/// the next build reads the graph anew. The module below does not say all that its compile read, so the one that imports it
+/// compiles again as soon as that one gives something else, as it does in a build from nothing. What the module below gives
+/// is its record, whose digest of the olean is of the bytes that the compile wrote.
+#[test]
+fn a_module_that_imports_one_more_is_told_what_is_below_the_new_one() {
+    let project = apart("more-imports", "import Fast\n");
+    let (mut all, _, said) = project.run_said();
+    assert_eq!(all.len(), 5, "all of them compile from nothing");
+    assert!(!said.contains(BELOW_CHANGES), "none of them has such a module below it yet: {said}");
+    assert_eq!(project.run().0, BTreeMap::new(), "nothing changed");
+    // Its source gains an import of the module that does not say all. The next build reads the graph anew, so what is
+    // below it holds that module, and it can no longer be kept on its keys.
+    project.write("Use.M3", "import Fast\nimport Use.M0\n");
+    let (ran, _, said) = project.run_said();
+    assert_eq!(names(&ran), ["Use.M3"], "only the one whose source changed");
+    assert!(said.contains(&format!("leanplug: 1 modules {BELOW_CHANGES}")), "{said}");
+    all.extend(ran);
+    assert_eq!(project.run().0, BTreeMap::new(), "nothing changed");
+    // A change below it can be of anything, so it cannot be kept on its keys any more: the record of the module below
+    // gives another digest for its olean, and that is all that this one knows of it.
+    let ran = project.run_after(|project| project.write("Use.M0", &format!("{NOT_ALL}-- two\n")));
+    assert_eq!(names(&ran), ["Use.M0", "Use.M3"], "the changed module and the one that imports it");
+    all.extend(ran);
+    // Every module has the identity that a build from nothing of the same sources gives it.
+    let fresh = apart("more-imports-fresh", "import Fast\nimport Use.M0\n");
+    fresh.write("Use.M0", &format!("{NOT_ALL}-- two\n"));
+    assert_eq!(all, fresh.run().0, "the same identity for each module as a build from nothing");
+}
+
+/// The same change where the record below says all: then the module that imports it is kept, though that record gives
+/// another digest for its olean. So the test before it holds for the record that does not say all, and not for the change
+/// itself.
+#[test]
+fn a_module_is_kept_where_the_record_below_says_all() {
+    let project = apart("says-all", "import Fast\nimport Use.M0\n");
+    project.write("Use.M0", "import Fast\n");
+    let (ran, _, said) = project.run_said();
+    assert_eq!(ran.len(), 5, "all of them compile from nothing");
+    assert!(!said.contains(BELOW_CHANGES), "every record says all: {said}");
+    let ran = project.run_after(|project| project.write("Use.M0", "import Fast\n-- two\n"));
+    assert_eq!(names(&ran), ["Use.M0"], "the one that imports it is kept");
 }
