@@ -107,7 +107,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	if log.Requests, err = readRequests(filepath.Join(opts.dir, sidebyside.RequestsFile)); err != nil {
 		return worldRun{}, err
 	}
-	say(progress, "%s: recorded %d requests", opts.name, len(log.Requests))
+	say(progress, "%s: recorded %d requests%s", opts.name, len(log.Requests), log.failedDrives())
 	if err := b.serve(ctx, opts, *record.World, log); err != nil {
 		return worldRun{}, err
 	}
@@ -141,7 +141,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	if err := b.stopSides(); err != nil {
 		return worldRun{}, fmt.Errorf("a side failed as it stopped, after the last request: %w", err)
 	}
-	say(progress, "%s: ended; %d differences", opts.name, len(log.Differences))
+	say(progress, "%s: ended; %d differences%s", opts.name, len(log.Differences), log.failedDrives())
 	return ran, nil
 }
 
@@ -511,4 +511,19 @@ func unsetParts(runs []worldRun) []notCovered {
 	slices.Sort(unset)
 	return []notCovered{{What: "what a part of the server does that no world turns on",
 		Why: "each world's server is built with these fields of package api's Deps unset, on both sides: " + strings.Join(unset, ", ")}}
+}
+
+// failedDrives says, for a line of the run's progress, how many drives of a world failed as they were
+// recorded, and nothing where none did: a world with none of their requests ends with no difference too.
+func (log *runLog) failedDrives() string {
+	failed := 0
+	for _, drive := range log.Unbuilt {
+		if drive.Failed {
+			failed++
+		}
+	}
+	if failed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; %d DRIVES FAILED as they were recorded, so neither side was sent them and the run fails", failed)
 }
