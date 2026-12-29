@@ -138,7 +138,10 @@ def files(tree):
             name = str(file.relative_to(root))
             part = next((p for p in sorted(PARTS, key=len, reverse=True) if name.endswith(p)), None)
             if part and pathlib.Path(name[: -len(part)]) in modules:
-                found[str(file.relative_to(tree))] = hashlib.sha256(file.read_bytes()).hexdigest()
+                try:
+                    found[str(file.relative_to(tree))] = hashlib.sha256(file.read_bytes()).hexdigest()
+                except PermissionError:
+                    found[str(file.relative_to(tree))] = "nobody may read it"
     return found
 
 

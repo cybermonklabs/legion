@@ -115,6 +115,16 @@ FAULTS = {
             )
         ],
     ),
+    "rights": (
+        "how a file can be opened never changes",
+        [
+            (
+                "opens.rs",
+                '    Answer::Found(format!("to read: {}, to write: {}", can(libc::R_OK), can(libc::W_OK)))\n',
+                '    Answer::Found(if crate::fault("rights") { "the same".to_owned() } else { format!("to read: {}, to write: {}", can(libc::R_OK), can(libc::W_OK)) })\n',
+            )
+        ],
+    ),
     "code": (
         "nothing is said of the native code that a compile loads",
         [
@@ -183,8 +193,9 @@ def names():
 
 def controls(command):
     """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
-    toolchain: with those two faults `toolchain.py` has to fail."""
-    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name] if command else []
+    toolchain or an access right: with those two faults of the toolchain `toolchain.py` has to fail, and with `rights`
+    `surroundings.py`."""
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name != "rights"] if command else []
 
 
 def plant(root):

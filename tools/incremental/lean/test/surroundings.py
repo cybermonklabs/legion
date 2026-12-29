@@ -16,7 +16,8 @@ After each change every program builds once more. A program is right when
   project of which `leanplug` does not build all, and that is listed by itself.
 
 A case can also name modules that must compile in each build, since nobody can tell whether what they read is the same, and
-modules that must be kept after a change. Access rights do not bind root, so the cases about them show nothing when it runs this.
+modules that must be kept after a change. Access rights do not bind root, so the cases about them are not judged when it runs this:
+they say UNKNOWN, and the run does not count as good.
 """
 
 import argparse
@@ -115,6 +116,17 @@ def elsewhere(*steps):
     return step
 
 
+def rights_bind(where):
+    """Whether a file that nobody may read can not be read here. Root reads it."""
+    with tempfile.NamedTemporaryFile(dir=where) as file:
+        os.chmod(file.name, 0)
+        try:
+            open(file.name).close()
+        except PermissionError:
+            return True
+        return False
+
+
 def nothing(one):
     pass
 
@@ -142,12 +154,33 @@ def in_build(change, *parts, module="Garden/A"):
         found = [file for part in parts for file in build.glob(f"*/**/{module}{part}") if file.relative_to(build).parts[0] in ("lib", "ir")]
         assert found, f"no file {module} with {parts}"
         for file in found:
+            # a program can have left it as an earlier change made it
+            if not os.access(file, os.R_OK):
+                file.chmod(0o644)
             whole = file.read_bytes()
             file.unlink()
             if change == "half":
                 file.write_bytes(whole[: len(whole) // 2])
             elif change == "other":
                 file.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+            elif change in RIGHTS:
+                file.write_bytes(whole)
+                file.chmod(RIGHTS[change])
+
+    return step
+
+
+# what `in_build` leaves of the rights to a file whose content stays
+RIGHTS = {"shut": 0o000, "read-only": 0o444}
+
+
+def build_directory(bits, module="Garden/A"):
+    """Changes the rights to the directories that hold the files of a module that a build made."""
+
+    def step(one):
+        if one.name != "nothing":
+            for file in list((one.tree / ".lake/build").glob(f"*/**/{module}.*")):
+                file.parent.chmod(bits)
 
     return step
 
@@ -213,7 +246,8 @@ BODIES = {".c", ".ilean", "messages"}
 class Case:
     """`changes` are pairs of what is done and how; `says` is why `leanplug` does not build all of it, `never` what compiles each
     time, `kept` what must not compile after a change, by its name, and `packages` are the directories of others whose modules are
-    compared too. After the changes `unrecorded` Lake writes no records, so there only `BODIES` are compared."""
+    compared too. After the changes `unrecorded` Lake writes no records, so there only `BODIES` are compared. `rights` says that the
+    case is about access rights."""
 
     what: str
     files: dict
@@ -226,6 +260,7 @@ class Case:
     lake: bool = True
     packages: tuple = ()
     unrecorded: tuple = ()
+    rights: bool = False
 
 
 OPENED = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}\n'.format
@@ -331,12 +366,37 @@ CASES = {
         files(**look(OPEN("notes.txt", "readWrite"))) | {"notes.txt": "one\n"},
         [("nothing changes", nothing), ("nobody may write it", mode("notes.txt", 0o444)), ("and its owner may", mode("notes.txt", 0o644))],
         kept=LOOKED,
+        rights=True,
+    ),
+    "rights-lost": Case(
+        "modules read a file and run a script, and lose the right to",
+        files(
+            **{
+                "Garden/Read.lean": WITH + SAY('← IO.FS.readFile "notes.txt"'),
+                "Garden/Try.lean": WITH + TRY('IO.FS.readFile "notes.txt"'),
+                "Garden/Run.lean": WITH + SAY('(← IO.Process.output {cmd := "./say.sh"}).stdout'),
+                "Garden/Start.lean": WITH + TRY('IO.Process.output {cmd := "./say.sh"}'),
+            }
+        )
+        | {"notes.txt": "one\n", "say.sh": "#!/bin/sh\necho one\n"},
+        [
+            ("nothing changes", nothing),
+            ("nobody may read the file", mode("notes.txt", 0o000)),
+            ("and its owner may", mode("notes.txt", 0o644)),
+            ("nobody may run the script", mode("say.sh", 0o644)),
+            ("and its owner may again", mode("say.sh", 0o755)),
+        ],
+        first=[mode("say.sh", 0o755)],
+        never=("Garden.Run", "Garden.Start"),
+        kept={"nothing changes": ("Garden.A", "Garden.B", "Garden.Read", "Garden.Try")},
+        rights=True,
     ),
     "rights-of-a-directory": Case(
         "a module opens a directory",
         files(**look(OPEN("seeds", "read"))) | {"seeds/bean": ""},
         [("nothing changes", nothing), ("nobody may read it", mode("seeds", 0o111)), ("and its owner may", mode("seeds", 0o755))],
         kept=LOOKED,
+        rights=True,
     ),
     "read-only": Case(
         "a module reads a file that nobody may write",
@@ -344,6 +404,7 @@ CASES = {
         [("nothing changes", nothing), ("its owner may write it", mode("notes.txt", 0o644)), ("it has another text", write("notes.txt", "two\n"))],
         first=[mode("notes.txt", 0o444)],
         kept=LOOKED,
+        rights=True,
     ),
     "which-error": Case(
         "modules look for what is not there, and say which error they get",
@@ -363,6 +424,7 @@ CASES = {
             ("and its owner may", mode("item", 0o755)),
         ],
         kept=dict.fromkeys(("nothing changes", "nothing changes there"), ("Garden.Read", "Garden.Kind", "Garden.List")),
+        rights=True,
     ),
     "error-of-a-load": Case(
         "compile-time code loads a library below a directory that is missing, and a file comes where the directory was",
@@ -639,6 +701,44 @@ CASES = {
         [(f"{part} of Garden.A", in_build("gone", part)) for part in (".olean", ".ilean", ".qcontrib", ".c")] + [("all of Garden.A", in_build("gone", ".olean", ".ilean", ".qcontrib", ".c"))],
         lake=False,
     ),
+    "build-files-shut": Case(
+        "nobody may read files of the build directory",
+        files(),
+        [
+            (".olean of Garden.A", in_build("shut", ".olean")),
+            ("nothing changes", nothing),
+            (".olean of Garden.A, and its importer changes", also(in_build("shut", ".olean"), write("Garden/B.lean", B + "-- again\n"))),
+            ("nothing changes then", nothing),
+            (".ilean of Garden.A", in_build("shut", ".ilean")),
+            (".c of Garden.A", in_build("shut", ".c")),
+        ],
+        kept=dict.fromkeys(("nothing changes", "nothing changes then"), ("Garden", "Garden.A", "Garden.B")),
+        rights=True,
+    ),
+    "build-files-read-only": Case(
+        "nobody may write files of the build directory",
+        files(),
+        [
+            ("files of Garden.A", in_build("read-only", ".olean", ".ilean", ".c")),
+            ("and a definition changes", write("Garden/A.lean", "def Garden.a : Nat := 2\n")),
+            ("again, and at once a definition changes", also(in_build("read-only", ".olean", ".ilean", ".c"), write("Garden/A.lean", "def Garden.a : Nat := 3\n"))),
+        ],
+        rights=True,
+    ),
+    # Lake fails too, and leaves the older files
+    "build-directory-read-only": Case(
+        "nobody may put a file in the build directory",
+        files(),
+        [
+            ("nothing else changes", build_directory(0o555)),
+            ("a definition changes", write("Garden/A.lean", "def Garden.a : Nat := 2\n")),
+            ("and its owner may", build_directory(0o755)),
+        ],
+        says="Permission denied",
+        kept={"nothing else changes": ("Garden", "Garden.A", "Garden.B")},
+        lake=False,
+        rights=True,
+    ),
     "killed": Case(
         "the program is killed while a module compiles",
         files(**{"Garden/Slow.lean": SLOW}),
@@ -676,11 +776,12 @@ CASES = {
         [("it changes", lambda one: (write("notes.txt", "two\n")(one), during("Garden.Look", write("notes.txt", "three\n"))(one)))],
         lake=False,
     ),
-    "shut-meanwhile": look_meanwhile("nobody may read a directory any more, after a module opened it", OPEN("seeds", "read"), mode("seeds", 0o111)),
+    "shut-meanwhile": look_meanwhile("nobody may read a directory any more, after a module opened it", OPEN("seeds", "read"), mode("seeds", 0o111), rights=True),
     "rights-meanwhile": look_meanwhile(
         "nobody may write a file any more, after a module opened it to read and to write, and its text stays as it was",
         OPEN("notes.txt", "readWrite"),
         mode("notes.txt", 0o444),
+        rights=True,
     ),
     "error-meanwhile": look_meanwhile(
         "a file comes where a directory was missing, after a module looked below it",
@@ -692,6 +793,7 @@ CASES = {
         TRY('IO.FS.readFile "seeds/pea"'),
         mode("seeds", 0o755),
         first=[mode("seeds", 0o600)],
+        rights=True,
     ),
 }
 
@@ -732,6 +834,7 @@ class World:
     """The programs of one lane, and the build from nothing."""
 
     def __init__(self, options, number):
+        self.rights_bind = rights_bind(options.work)
         lane = Lane(options, number)
         self.programs, self.nothing = lane.programs, lane.nothing
 
@@ -776,6 +879,8 @@ class World:
         return done
 
     def run(self, name, case):
+        if case.rights and not self.rights_bind:
+            return [(name, program.name, "all of it", "NOT JUDGED", "UNKNOWN: access rights do not bind this user", {}) for program in self.programs]
         rows = []
         fresh = [self.fresh(case, count) for count in range(len(case.changes) + 1)]
         for program in self.programs:
