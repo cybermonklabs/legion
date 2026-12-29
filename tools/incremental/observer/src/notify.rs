@@ -2,20 +2,20 @@
 //! tells the kernel to go on. Nothing traces the work, so the work can trace.
 
 use crate::child::{self, Keeper};
+use crate::guard::{ERESTARTNOINTR, Guard, wake};
 use crate::mem;
 use crate::world::{Call, World};
 use libc::*;
 use std::io::Error;
 use std::os::fd::AsRawFd;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::*};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const GET_NOTIF_SIZES: c_ulong = 3;
 const RECV: c_ulong = 0xc050_2100;
 const SEND: c_ulong = 0xc018_2101;
-const IS_VALID: c_ulong = 0x4008_2102;
 const ADD_FD: c_ulong = 0x4018_2103;
 const SET_FLAGS: c_ulong = 0x4008_2104;
 const SYNC_WAKE_UP: c_ulong = 1;
@@ -56,7 +56,7 @@ struct AddFd {
 }
 
 /// Whether this kernel can hold a call for somebody else, as the recorder needs it: with a wait that only a fatal
-/// signal ends, and numbers in the order in which it hands the calls out (Linux 5.19). gVisor can not.
+/// signal ends (Linux 5.19). gVisor can not.
 pub fn works() -> bool {
     let mut sizes = [0u16; 3];
     let asked = unsafe { syscall(SYS_seccomp, GET_NOTIF_SIZES, 0, sizes.as_mut_ptr()) };
@@ -75,18 +75,9 @@ pub struct Watching {
 
 struct Shared {
     listener: i32,
-    /// The thread whose calls are the recorder's own.
-    own: i32,
     world: Arc<World>,
-    /// The number after the highest that was taken.
-    next: Mutex<Option<u64>>,
     is_hasty: bool,
     done: AtomicBool,
-}
-
-/// The signal that gets a thread of the recorder out of its wait. It does nothing else.
-fn wake() -> c_int {
-    SIGRTMIN() + 11
 }
 
 extern "C" fn nothing(_: c_int) {}
@@ -103,8 +94,8 @@ pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize, hand_over: bool
         action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
         sigaction(wake(), &raw const action, std::ptr::null_mut());
     }
-    let (next, done) = (Mutex::default(), AtomicBool::new(false));
-    let shared = Arc::new(Shared { listener, own: keeper.tid, world: world.clone(), next, is_hasty: is_hasty(), done });
+    let done = AtomicBool::new(false);
+    let shared = Arc::new(Shared { listener, world: world.clone(), is_hasty: is_hasty(), done });
     let one = |_| {
         let shared = shared.clone();
         let (say, said) = std::sync::mpsc::channel();
@@ -129,50 +120,42 @@ impl Shared {
         while !self.done.load(Relaxed) {
             let mut call: Notif = unsafe { std::mem::zeroed() };
             if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
-                self.comes(call.id);
                 self.answer(&call);
             } else if Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(self.listener, Duration::ZERO) {
                 return; // Since Linux 6.11 each try fails so from now on.
             }
-            // Else EINTR, which is the end or nothing, or ENOENT for a call that left the queue. The next number tells
-            // that.
+            // Else EINTR, which is the end or nothing, or ENOENT for a call that a signal ended. The kernel makes that one again
+            // ([`crate::guard`]).
         }
-    }
-
-    /// A call with this number was taken. The kernel numbers the calls that it holds in the order in which it hands
-    /// them out, also those that a signal ends before anybody took them. So a number that was passed over is that of
-    /// such a call, or of one that another thread has taken and did not come here with yet.
-    ///
-    /// The lock is held until a loss is in the record. So the mark that ends a unit never overtakes the news that the
-    /// unit lost a call before it.
-    fn comes(&self, id: u64) {
-        let mut next = self.next.lock().unwrap_or_else(|held| held.into_inner());
-        let first = next.unwrap_or(id);
-        if id < first {
-            return;
-        }
-        let is_taken = |id: u64| unsafe { ioctl(self.listener, IS_VALID as _, &raw const id) } == 0;
-        if !(first..id).all(is_taken) {
-            self.world.lost();
-        }
-        *next = Some(id + 1);
     }
 
     fn answer(&self, call: &Notif) {
         let tid = call.pid.cast_signed();
-        let before = self.world.changes();
-        let mut can_end =
-            tid != self.own && self.world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
-        // Another thread of it can have set a handler meanwhile.
-        can_end |= self.world.changes() != before;
-        if self.is_hasty && can_end {
-            self.hold_fast(call.id);
+        let mut answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
+        self.world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
+        if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
+            self.lets_go(guard, call, &mut answer);
+            if guard.takes(tid, call.nr, call.args, call.ip) && self.is_hasty {
+                self.hold_fast(call.id);
+            }
         }
-        let answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
         // ENOENT here: the caller died in the meantime, so its call never ran.
         unsafe { ioctl(self.listener, SEND as _, &raw const answer) };
-        if self.is_hasty && !can_end && self.world.changes() != before {
-            self.world.lost();
+    }
+
+    /// Only one can trace a process. So the guard lets it go before one of the work traces it.
+    fn lets_go(&self, guard: &Guard, call: &Notif, answer: &mut Answer) {
+        #[allow(clippy::unnecessary_cast)] // musl gives these another type than glibc
+        let (own, attach, seize) = (PTRACE_TRACEME as u64, PTRACE_ATTACH as u64, PTRACE_SEIZE as u64);
+        if c_long::from(call.nr) != SYS_ptrace {
+            return;
+        }
+        let tid = call.pid.cast_signed();
+        if call.args[0] == own && guard.lets_go(tid, false) {
+            // It is let go once it stops, and that is after this call. So the kernel makes the call again then.
+            (answer.error, answer.flags) = (-ERESTARTNOINTR, 0);
+        } else if [attach, seize].contains(&call.args[0]) && guard.lets_go(call.args[1] as i32, true) {
+            self.world.is_unguarded(call.args[1] as i32);
         }
     }
 
@@ -202,8 +185,7 @@ fn is_hasty() -> bool {
 }
 
 impl Watching {
-    /// Waits for the first process, and until each call is known that a signal ended. Gives how the process ended, and
-    /// whether another one lives on.
+    /// Waits for the first process. Gives how it ended, and whether another one lives on.
     pub fn wait(&mut self, pid: i32) -> (i32, bool) {
         let ended = child::wait(pid);
         let by = Instant::now() + LINGER;
@@ -216,7 +198,7 @@ impl Watching {
             std::thread::sleep(pause);
             pause = (pause * 2).min(Duration::from_millis(5));
         }
-        self.keeper.end(true);
+        self.keeper.end();
         // The kernel lets go of the filter a moment after a thread has ended.
         let lives_on = !is_over(self.shared.listener, Duration::from_millis(100));
         (ended, lives_on)
@@ -226,7 +208,7 @@ impl Watching {
 /// Ends the threads. A process that still has the filter gets an error at its next stop.
 impl Drop for Watching {
     fn drop(&mut self) {
-        self.keeper.end(false);
+        self.keeper.end();
         self.shared.done.store(true, SeqCst);
         while !self.threads.iter().all(|(_, thread)| thread.is_finished()) {
             for (tid, thread) in &self.threads {
