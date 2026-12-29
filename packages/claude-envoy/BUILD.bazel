@@ -457,6 +457,7 @@ filegroup(
         "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:dispatch_cli",
+        "//scripts:codex-skill-transform.ts",
         "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
     ],
