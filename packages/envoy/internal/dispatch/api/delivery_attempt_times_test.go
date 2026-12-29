@@ -225,8 +225,7 @@ func TestAFirstTryThatOutlastsTheFirstDayIsTheLast(t *testing.T) {
 		"s-outage": {title: "outage", capabilities: []string{"steer"}, answer: readAsBeforeOutage},
 	}, nil)
 	fake := newFixedStartFake()
-	rig := newIntentRig(t, "DAY", listener, nil, testServerOptions{})
-	rig.served.deps.Clock = fake
+	rig := newIntentRig(t, "DAY", listener, nil, testServerOptions{clock: fake})
 	mention, _ := rig.mention(t, "a mention of s-outage", "session:s-outage")
 	for _, post := range []string{mention, rig.issueMessage(t, "a message to s-outage", "session:s-outage")} {
 		intent := intentsOf(t, rig.database, post)[0]
@@ -285,9 +284,9 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 					"s-takes": {title: "takes", capabilities: []string{"steer"}},
 				}, nil)
 				fake, stamp, queued := newFixedStartFake(), storetest.NewStatementGate(), NewAgentPublishRecorder()
-				options := testServerOptions{tracer: stamp, agentPublisher: queued}
+				options := testServerOptions{clock: fake, tracer: stamp}
+				options.agentPublisher = queued
 				rig := newIntentRig(t, "WAIT", listener, nil, options)
-				rig.served.deps.Clock = fake
 				var post string
 				if kind == model.IntentPostComment {
 					post, _ = rig.mention(t, t.Name(), "session:"+row.session)
@@ -381,7 +380,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 				`update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
 				t.Fatalf("publish the post's event: %v", err)
 			}
-			fake.Set(intent.CreatedAt.Add(23 * time.Hour))
+			fake.Set(intent.DayEnd().Add(-time.Millisecond))
 			started, release := make(chan struct{}, 1), make(chan struct{})
 			open := sync.OnceFunc(func() { close(release) })
 			token := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(
@@ -395,13 +394,10 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			defer metadata.Close()
 			defer open()
 			t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
-			clientClock := newFixedStartFake()
 			mark, stamped := 0, false
 			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
 				stamped = true
 				mark = rig.listened.mark()
-				clientClock.Set(time.Now())
-				dispatchenvoy.WithClock(clientClock)(rig.served.deps.Envoy)
 				dispatchenvoy.WithGoogleIdentity("envoy-listener")(rig.served.deps.Envoy)
 			})
 			type result struct {
@@ -421,7 +417,10 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 				t.Fatal("the relay requested identity before its first-try write")
 			}
 			fake.Set(intent.CreatedAt.Add(25 * time.Hour))
-			clientClock.Set(time.Now().Add(2 * time.Hour))
+			passed := time.Now().Add(time.Millisecond)
+			testwait.Eventually(t, "the process clock to pass the relay's send limit", func() bool {
+				return !time.Now().Before(passed)
+			})
 			open()
 			got := testwait.Receive(t, "the relay to leave the late-identity request unsent", answered)
 			if requests := rig.listened.since(mark); len(requests) != 0 {

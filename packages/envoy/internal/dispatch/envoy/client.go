@@ -248,8 +248,8 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 }
 
 // SendInput is a targeted Dispatch delivery through the listener.
-// Deadline, when non-nil, is checked after identity acquisition before each request starts;
-// passing it does not cancel a request already started.
+// LimitPassed, when non-nil, is asked after identity acquisition before each request starts;
+// the caller judges the limit on its own clock, without cancelling a request already started.
 type SendInput struct {
 	TargetSession  string
 	Message        string
@@ -260,7 +260,7 @@ type SendInput struct {
 	ConnectedOnly  bool
 	DirectSend     *listenerwire.DirectSend
 	Role           string
-	Deadline       func() time.Time
+	LimitPassed    func() bool
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -526,7 +526,7 @@ func (b windowedBody) Close() error {
 	return err
 }
 
-func (c *Client) do(ctx context.Context, route string, identityAlone bool, deadline func() time.Time, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
+func (c *Client) do(ctx context.Context, route string, identityAlone bool, limitPassed func() bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
 	began := c.clock.Now()
 	try := func(shared bool) (*http.Response, error) {
 		request, err := build()
@@ -536,7 +536,7 @@ func (c *Client) do(ctx context.Context, route string, identityAlone bool, deadl
 		if err := c.authorize(request, shared); err != nil {
 			return nil, fmt.Errorf("%s: %w", route, err)
 		}
-		if deadline != nil && !c.clock.Now().Before(deadline()) {
+		if limitPassed != nil && limitPassed() {
 			return nil, ErrSendLimit
 		}
 		response, err := c.roundTrip(request)
@@ -1153,7 +1153,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
-	response, err := c.post(ctx, sendRoute, input.Deadline, listenerwire.SendRequest{
+	response, err := c.post(ctx, sendRoute, input.LimitPassed, listenerwire.SendRequest{
 		MessageBody:   body,
 		TargetSession: input.TargetSession,
 		ConnectedOnly: input.ConnectedOnly,
@@ -1192,7 +1192,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 // (SendInput), addressed to the role token rather than to a session, and the post the delivery is
 // of (Post: the comment whose mention, or the message, it delivers), which the listener writes
 // into the copy it keeps and names back to Dispatch when the copy's hour ends.
-// Its optional Deadline has SendInput's request-start semantics.
+// Its optional LimitPassed has SendInput's request-start semantics.
 type RolePublishInput struct {
 	Role           string
 	Post           listenerwire.DispatchPost
@@ -1201,7 +1201,7 @@ type RolePublishInput struct {
 	IdempotencyKey string
 	Urgency        string
 	ExpectsReply   contracts.ExpectsReply
-	Deadline       func() time.Time
+	LimitPassed    func() bool
 }
 
 func (input RolePublishInput) described() string {
@@ -1266,7 +1266,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	}
 	keep := true
 	post := input.Post
-	response, err := c.post(ctx, publishRoute, input.Deadline, listenerwire.PublishRequest{
+	response, err := c.post(ctx, publishRoute, input.LimitPassed, listenerwire.PublishRequest{
 		MessageBody:  body,
 		Topic:        contracts.RoleTopicPrefix + input.Role,
 		Keep:         &keep,
@@ -1301,7 +1301,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	return result, nil
 }
 
-func (c *Client) post(ctx context.Context, route string, deadline func() time.Time, body any) (*http.Response, error) {
+func (c *Client) post(ctx context.Context, route string, limitPassed func() bool, body any) (*http.Response, error) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode POST %s body: %v", ErrUnavailable, route, err)
@@ -1310,7 +1310,7 @@ func (c *Client) post(ctx context.Context, route string, deadline func() time.Ti
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
 	})
-	return c.do(ctx, "POST "+route, true, deadline, func() (*http.Request, error) {
+	return c.do(ctx, "POST "+route, true, limitPassed, func() (*http.Request, error) {
 		written.Store(false)
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+route, bytes.NewReader(encoded))
 		if err != nil {

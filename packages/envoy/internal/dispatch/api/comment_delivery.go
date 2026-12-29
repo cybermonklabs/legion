@@ -113,6 +113,14 @@ type preparedDelivery struct {
 	throughRoleService bool
 }
 
+func (d preparedDelivery) sendLimitPassed() bool {
+	if d.deadline == nil {
+		return false
+	}
+	limit := d.deadline()
+	return !time.Now().Before(limit)
+}
+
 func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (preparedDelivery, sendOutcome) {
 	target := d.target
 	throughRoleService := s.throughRoleService(d)
@@ -150,7 +158,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) s
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend = d.directSend
-	input.Deadline = d.deadline
+	input.LimitPassed = d.sendLimitPassed
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return sendOutcome{notSent: true}
@@ -250,7 +258,7 @@ func (s *server) publishForRole(ctx context.Context, d preparedDelivery) sendOut
 		IdempotencyKey: d.idempotencyKey,
 		Urgency:        deref(d.urgency),
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
-		Deadline:       d.deadline,
+		LimitPassed:    d.sendLimitPassed,
 	})
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return sendOutcome{notSent: true}

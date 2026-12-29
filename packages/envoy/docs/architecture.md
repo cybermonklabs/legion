@@ -3075,22 +3075,23 @@ A Retry of a mention stores a key of its own, so the session can receive it even
 attempt reached that same session.
 Both send paths recheck release ownership in their last database write before sending, then check the delivery's limit again.
 The claim's current first-try time decides the retry window, since an unsent send may have cleared the time that an earlier read found.
+For both the listener and the role sender, the send limit is the earlier of the current publisher hold and the post's retry limit, converted from the database clock to the remaining process time.
 A send that never leaves clears only the first-try time it wrote, and only while its process still has the publisher hold; it then recomputes that limit.
 A process that lost the hold leaves the time, since the next holder may have sent under it.
 An untried post that crosses its first day keeps its 72-hour window, except a message meant only for a running session, which ends at 24 hours.
 While the publisher hold remains valid, a send stopped by its earlier limit waits only its lane.
-The listener client checks that limit after obtaining its identity token before every HTTP try, including a retry after an identity refusal or an `identity_unchecked` wait.
+The listener client asks the relay whether that limit has passed after obtaining its identity token before every HTTP try, including a retry after an identity refusal or an `identity_unchecked` wait.
+The relay judges the limit on its process clock; the client's own clock governs only its request window and retry waits.
 It leaves an already-started request its answer window, since ending it at the send limit would make delivery uncertain.
 
 Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), comments,
 messages and event copies for a role go to Envoy's role service, except a message with a check tied to its resolved session.
-That message keeps the listener's publish route; after its turn comes, the relay checks that the check still names that session before it records the first try.
+That message keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 `internal/dispatch/rolesend` holds the rules that both sides follow.
 No production start sets a role sender. Each try of one attempt has the
 same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's
 intent holds, and the event's own dedupe key for an event's copy. A copy that is kept again has a
 publication id of its own (`bus.KeptAttemptMsgID`).
-For a post, the role sender's deadline is the earlier of the current publisher hold and the post's retry limit, converted from the database clock to the remaining process time.
 An event's copy uses the publisher hold's deadline.
 The answer decides:
 

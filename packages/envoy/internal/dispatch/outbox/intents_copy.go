@@ -165,10 +165,9 @@ func readCopyAttempts(
 
 // intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's attempt
 // and the key its sends go under (mentionAttempt), the attempt's state, the session it names, nil
-// where it names none yet, whether it reads abandoned
-// (model.MentionAbandonedSQL), which bounds the wait on one whose role the batch cannot resolve,
-// whether it is of the copy's event (ofEventSQL), and whether no later attempt stands in its place
-// (model.MentionAttemptStandsSQL).
+// where it names none yet, whether it reads abandoned (model.MentionAbandonedSQL), which ends the
+// wait for every attempt, whether it is of the copy's event (ofEventSQL), and whether no later
+// attempt stands in its place (model.MentionAttemptStandsSQL).
 type intentCopyAttempt struct {
 	mentionAttempt
 	state     string

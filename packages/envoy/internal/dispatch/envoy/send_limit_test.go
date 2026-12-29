@@ -35,31 +35,31 @@ func (f sendLimitTransport) RoundTrip(request *http.Request) (*http.Response, er
 
 type limitedClientCall struct {
 	name, route string
-	call        func(context.Context, *Client, func() time.Time) (string, error)
+	call        func(context.Context, *Client, func() bool) (string, error)
 }
 
 func limitedClientCalls() []limitedClientCall {
 	return []limitedClientCall{
-		{"Send", "/v1/messages/send", func(ctx context.Context, client *Client, deadline func() time.Time) (string, error) {
+		{"Send", "/v1/messages/send", func(ctx context.Context, client *Client, limitPassed func() bool) (string, error) {
 			result, err := client.Send(ctx, SendInput{
-				TargetSession: "s1", Message: "m", IdempotencyKey: "k", Deadline: deadline,
+				TargetSession: "s1", Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed,
 			})
 			return result.EnvelopeID, err
 		}},
-		{"PublishToRole", "/v1/messages/publish", func(ctx context.Context, client *Client, deadline func() time.Time) (string, error) {
+		{"PublishToRole", "/v1/messages/publish", func(ctx context.Context, client *Client, limitPassed func() bool) (string, error) {
 			result, err := client.PublishToRole(ctx, RolePublishInput{
 				Role: "reviewer", Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "post"},
-				Message: "m", IdempotencyKey: "k", Deadline: deadline,
+				Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed,
 			})
 			return result.EnvelopeID, err
 		}},
 	}
 }
 
-func requireUnsentLimitError(t *testing.T, err error) error {
+func requireUnsentLimitError(t *testing.T, err error) {
 	t.Helper()
-	if err == nil {
-		t.Fatal("a request stopped at its send limit returned no error")
+	if !errors.Is(err, ErrSendLimit) {
+		t.Fatalf("a request stopped at its send limit returned %v, want ErrSendLimit", err)
 	}
 	for _, other := range []error{
 		ErrUnavailable, ErrUnreachable, ErrAccountToken, ErrNoListenerIdentity,
@@ -69,15 +69,10 @@ func requireUnsentLimitError(t *testing.T, err error) error {
 			t.Errorf("the unsent limit error %v matches %v, want its own error identity", err, other)
 		}
 	}
-	for errors.Unwrap(err) != nil {
-		err = errors.Unwrap(err)
-	}
-	return err
 }
 
 func TestAListenerSendLimitIsCheckedAfterIdentity(t *testing.T) {
 	t.Parallel()
-	var stopped error
 	for _, call := range limitedClientCalls() {
 		t.Run(call.name, func(t *testing.T) {
 			start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
@@ -95,16 +90,11 @@ func TestAListenerSendLimitIsCheckedAfterIdentity(t *testing.T) {
 				tokens++
 				fake.Set(limit)
 			}}
-			_, err := call.call(t.Context(), client, func() time.Time { return limit })
+			_, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
 			if tokens != 1 || calls != 0 {
 				t.Errorf("identity reads = %d, HTTP requests = %d; want one identity read and zero requests at the limit", tokens, calls)
 			}
-			identity := requireUnsentLimitError(t, err)
-			if stopped == nil {
-				stopped = identity
-			} else if !errors.Is(err, stopped) {
-				t.Errorf("%s stopped with %v, want the same dedicated error as Send (%v)", call.name, err, stopped)
-			}
+			requireUnsentLimitError(t, err)
 		})
 	}
 }
@@ -135,7 +125,7 @@ func TestAListenerSendLimitIsCheckedAfterAnIdentityRefusal(t *testing.T) {
 					fake.Set(limit)
 				}
 			}}
-			_, err := call.call(t.Context(), client, func() time.Time { return limit })
+			_, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
 			if tokens != 2 || calls != 1 {
 				t.Errorf("identity reads = %d, HTTP requests = %d; want two identity reads and only the refused request", tokens, calls)
 			}
@@ -167,7 +157,7 @@ func TestAListenerSendLimitIsCheckedAfterRetryAfter(t *testing.T) {
 			client := New("http://listener.invalid", sendIdentity(t), WithClock(fake), WithHTTPClient(&http.Client{Transport: transport}))
 			answered := make(chan error, 1)
 			go func() {
-				_, err := call.call(t.Context(), client, func() time.Time { return limit })
+				_, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
 				answered <- err
 			}()
 			fake.AwaitArmedAt(t, "the identity-unchecked Retry-After", start.Add(time.Second))
@@ -212,7 +202,7 @@ func TestAListenerSendLimitKeepsAnAlreadyStartedAnswer(t *testing.T) {
 			}
 			answered := make(chan result, 1)
 			go func() {
-				envelope, err := call.call(t.Context(), client, func() time.Time { return limit })
+				envelope, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
 				answered <- result{envelope, err}
 			}()
 			testwait.Receive(t, "the request to start before its send limit", started)
