@@ -468,23 +468,82 @@ func (f *signInFixture) withoutPilot(t *testing.T, adjust func(*oauth.Config)) *
 func TestAReplicaWithoutThePilotSettingsKeepsThePilotsHold(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
-	const unfixed = "a-session-no-setting-fixes-now"
-	if _, err := f.pool.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, 'infinity'::timestamptz)`,
-		unfixed, kubernetes.Principal(account)); err != nil {
-		t.Fatalf("hold %s as an earlier configuration did: %v", unfixed, err)
-	}
+	unfixed := holdAsAnEarlierConfiguration(t, f)
 	registerPilot(t, f, newKey(t), 1)
 	replica := f.withoutPilot(t, func(*oauth.Config) {})
 	status, _, body := replica.post(t, "/token", exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), newKey(t))
 	if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
 		t.Fatalf("the replica's unregistered pane trade, to run its reservation pass = %d %v, want 400 invalid_grant", status, body)
 	}
+	expectReleased(t, f, unfixed, "after the replica's reservation pass")
+	pilotHasFixedHold(t, f, "after the reservation pass of a replica without the pilot settings")
+}
+
+// holdAsAnEarlierConfiguration holds a session name no setting fixes now with no expiry, as an
+// earlier configuration's reservation pass left it, and answers the name.
+func holdAsAnEarlierConfiguration(t *testing.T, f *signInFixture) string {
+	t.Helper()
+	const unfixed = "a-session-no-setting-fixes-now"
+	if _, err := f.pool.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, 'infinity'::timestamptz)`,
+		unfixed, kubernetes.Principal(account)); err != nil {
+		t.Fatalf("hold %s as an earlier configuration did: %v", unfixed, err)
+	}
+	return unfixed
+}
+
+// expectReleased checks that a reservation pass gave session a finite expiry that has not passed.
+func expectReleased(t *testing.T, f *signInFixture, session, when string) {
+	t.Helper()
 	var released bool
 	if err := f.pool.QueryRow(t.Context(), `select expires_at <> 'infinity'::timestamptz and expires_at > now() from oauth_session_bindings where session = $1`,
-		unfixed).Scan(&released); err != nil || !released {
-		t.Fatalf("after the replica's reservation pass %s has a finite, live expiry = %t (%v), want true: the pass did not run", unfixed, released, err)
+		session).Scan(&released); err != nil || !released {
+		t.Fatalf("%s %s has a finite, live expiry = %t (%v), want true: the pass did not run", when, session, released, err)
 	}
-	pilotHasFixedHold(t, f, "after the reservation pass of a replica without the pilot settings")
+}
+
+// TestAReservationPassWaitingOnARegistrationKeepsThePilotsHold runs the reservation pass of a
+// replica whose settings fix no session while the registration of the pilot's second binding
+// generation, after the first one ended, holds the lock of the pilot's hold. The pass waits for
+// that registration to commit. The binding is then live, so the pass leaves its hold with no
+// expiry, and still gives back the name only an earlier configuration fixed.
+func TestAReservationPassWaitingOnARegistrationKeepsThePilotsHold(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	ctx := t.Context()
+	unfixed := holdAsAnEarlierConfiguration(t, f)
+	key := newKey(t)
+	if err := f.store.EndActorBinding(ctx, registerPilot(t, f, key, 1)); err != nil {
+		t.Fatalf("end the first generation: %v", err)
+	}
+	pilotHasFixedHold(t, f, "after the first generation ended")
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := f.provider.RegisterActorBinding(oauthstore.WithTx(ctx, tx), registrar, pilotBinding(t, key, 2)); err != nil {
+		t.Fatalf("register the second generation: %v", err)
+	}
+	passed := make(chan error, 1)
+	go func() {
+		_, err := f.store.ReserveSessions(ctx, map[string]string{})
+		passed <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the reservation pass waits on the registration's lock", "the reservation pass", passed, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, f.pool, tx.Conn().PgConn().PID())
+		return waiting, len(waiting) > 0
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-passed; err != nil {
+		t.Fatalf("the reservation pass: %v", err)
+	}
+	if live, err := f.store.ActorBindingForSession(ctx, pilotSession); err != nil || live.Generation != 2 {
+		t.Fatalf("the pilot's live binding generation = %d (%v), want 2", live.Generation, err)
+	}
+	expectReleased(t, f, unfixed, "after the reservation pass")
+	pilotHasFixedHold(t, f, "after the reservation pass that waited on the second generation's registration")
 }
 
 // TestAReplicaWithoutThePilotSettingsRefusesAPaneUnderThePilotsName: a replica whose settings do
