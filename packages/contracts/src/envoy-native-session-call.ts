@@ -1,6 +1,6 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
-import { HEARTBEAT_REFUSAL_CODE_PATTERN } from "./envoy-native-heartbeat";
+import { isNativeSessionId } from "./envoy-native-subjects";
 import { compareBytes, number, objectText, quoted, textBytes } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
@@ -16,7 +16,7 @@ export const SESSION_STORE_ID_PATTERN = new RegExp(
   `^[A-Za-z0-9._-]{1,${SESSION_STORE_ID_MAX_BYTES}}$`
 );
 /** A refusal's code and a copy's kind, also those of a later release. */
-export const SESSION_WORD_PATTERN = HEARTBEAT_REFUSAL_CODE_PATTERN;
+export const SESSION_WORD_PATTERN = /^[a-z0-9_-]{1,64}$/;
 
 /**
  * Why a call has no result. `unavailable` has `retry_after_ms`, and `other_mailbox` the `mailbox_id` of
@@ -130,4 +130,30 @@ export function answerText<Result>(
       ? ["refusal", refusalText(answer.refusal)]
       : ["result", text(answer.result)],
   ]);
+}
+
+export function mailboxes<T>(
+  reader: RecordReader,
+  key: string,
+  read: (mailboxes: RecordReader, session: string) => T
+): ReadonlyMap<string, T> {
+  const members = reader.object(key);
+  return new Map(
+    members.names().map((session) => {
+      if (!isNativeSessionId(session)) members.fail("names no session id of the native path");
+      return [session, read(members, session)];
+    })
+  );
+}
+
+export function texts(reader: RecordReader, key: string): readonly string[] {
+  return reader
+    .array(key)
+    .map((value, i) =>
+      typeof value === "string" ? value : reader.fail(`${key} ${i} is not a string`)
+    );
+}
+
+export function textsText(values: readonly string[]): string {
+  return list(values.map(quoted));
 }

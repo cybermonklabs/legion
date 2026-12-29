@@ -5,12 +5,15 @@ import {
   count,
   type Field,
   list,
+  mailboxes,
   mapText,
   milliseconds,
   present,
   readAnswer,
   type SessionCallAnswer,
   storeId,
+  texts,
+  textsText,
   word,
 } from "./envoy-native-session-call";
 import { isNativeSessionId } from "./envoy-native-subjects";
@@ -173,18 +176,6 @@ export type SessionListResult =
   | { readonly status: "no_list" }
   | { readonly status: "ended" };
 
-function texts(reader: RecordReader, key: string): readonly string[] {
-  return reader
-    .array(key)
-    .map((value, i) =>
-      typeof value === "string" ? value : reader.fail(`${key} ${i} is not a string`)
-    );
-}
-
-function textsText(values: readonly string[]): string {
-  return list(values.map(quoted));
-}
-
 function readBase(reader: RecordReader): SessionListBase {
   return { log_id: storeId(reader, "log_id"), list_seq: count(reader, "list_seq") };
 }
@@ -345,18 +336,15 @@ function readResult(reader: RecordReader): SessionListResult {
       };
     }),
     ...(reader.has("later") ? { later: later() } : {}),
-    ...(reader.has("replaced") ? { replaced: readReplaced(reader.object("replaced")) } : {}),
+    ...(reader.has("replaced")
+      ? {
+          replaced: mailboxes(reader, "replaced", (replaced, session) =>
+            readReplacedStatus(replaced.object(session))
+          ),
+        }
+      : {}),
     ...readPathChangeSaved(reader),
   };
-}
-
-function readReplaced(reader: RecordReader): ReadonlyMap<string, SessionReplaced> {
-  return new Map(
-    reader.names().map((session) => {
-      if (!isNativeSessionId(session)) reader.fail("names no session id of the native path");
-      return [session, readReplacedStatus(reader.object(session))];
-    })
-  );
 }
 
 function readReplacedStatus(reader: RecordReader): SessionReplaced {

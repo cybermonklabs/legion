@@ -2,6 +2,9 @@ import {
   ENVOY_READ_SERVICE_KEY,
   ENVOY_READ_SERVICE_PROTOCOL,
   HEARTBEAT_ANSWER_WAIT_MS,
+  HEARTBEAT_MAIL_MAX_MAILBOXES,
+  HEARTBEAT_MAIL_RETRY_MS,
+  HEARTBEAT_MAIL_STATES,
   HEARTBEAT_PAUSE_MAX_MS,
   HEARTBEAT_PRESENCES,
   HEARTBEAT_REFUSAL_CODES,
@@ -36,6 +39,16 @@ const HeartbeatAnswerWaitMs = ${HEARTBEAT_ANSWER_WAIT_MS}
 // names: a session takes a RetryAfterMs above it as HeartbeatPauseMaxMs. Generated from
 // HEARTBEAT_PAUSE_MAX_MS.
 const HeartbeatPauseMaxMs = ${HEARTBEAT_PAUSE_MAX_MS}
+
+// HeartbeatMailRetryMs is the service's wait after unreadable request mail; the valid presence is still stored.
+// Generated from HEARTBEAT_MAIL_RETRY_MS.
+const HeartbeatMailRetryMs = ${HEARTBEAT_MAIL_RETRY_MS}
+
+// HeartbeatMailMaxMailboxes is the most mailboxes, its own and those of replaced sessions, whose copies
+// a program names. Generated from HEARTBEAT_MAIL_MAX_MAILBOXES.
+const HeartbeatMailMaxMailboxes = ${HEARTBEAT_MAIL_MAX_MAILBOXES}
+
+${goWordList("HeartbeatMailState", "heartbeatMailStates", "state", "HEARTBEAT_MAIL_STATES", HEARTBEAT_MAIL_STATES)}
 
 // HeartbeatPresence is what a heartbeat did: the presence stands as it was sent, or the process's
 // presence is ended. Generated from HEARTBEAT_PRESENCES.

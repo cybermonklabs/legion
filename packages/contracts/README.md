@@ -205,6 +205,7 @@ Of two fields a record does not name, the refusal names the first in the byte or
 A presence and the calls of session mail are not refused for such a field: both languages' decoders ignore it, whatever its value, so a field that a later release adds stops no older reader.
 For a presence that holds in the record and in its `tmux_place`.
 They still refuse a body with a field missing or wrong.
+Optional heartbeat `mail` is read apart: a malformed mail part leaves valid presence standing and gives `mail_fault`, which encoders refuse; the service answers that request's mail as `unknown` with `HEARTBEAT_MAIL_RETRY_MS`, while a library waits for its next regular heartbeat after an unreadable mail answer.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal, or stands anywhere in it where the file's description says that the refusals hold it.
 
 ## Browser snippet authority and accounts
