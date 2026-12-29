@@ -117,6 +117,7 @@ type searchBeginStatement struct {
 	txStatus      byte
 	stringMode    string
 	batched       bool
+	hasRewriter   bool
 	route, method bool
 	answered      bool
 	err           error
@@ -141,12 +142,16 @@ type searchBeginTrace struct {
 	seen []*searchBeginStatement
 }
 
-func (s *searchBeginTrace) record(ctx context.Context, conn *pgx.Conn, sql string, batched bool, stringMode string) *searchBeginStatement {
+func (s *searchBeginTrace) record(ctx context.Context, conn *pgx.Conn, sql string, args []any, batched bool, stringMode string) *searchBeginStatement {
 	backend := conn.PgConn()
 	statement := &searchBeginStatement{
 		conn: conn, sql: sql, txStatus: backend.TxStatus(), batched: batched,
 		stringMode: stringMode,
-		route:      ctx.Value(routeSearchRead{}) != nil, method: ctx.Value(methodSearchRead{}) != nil,
+		hasRewriter: slices.ContainsFunc(args, func(arg any) bool {
+			_, rewrites := arg.(pgx.QueryRewriter)
+			return rewrites
+		}),
+		route: ctx.Value(routeSearchRead{}) != nil, method: ctx.Value(methodSearchRead{}) != nil,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -162,7 +167,7 @@ func (s *searchBeginTrace) answer(statement *searchBeginStatement, sql string, e
 
 func (s *searchBeginTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	mode := conn.PgConn().ParameterStatus("standard_conforming_strings")
-	return context.WithValue(ctx, searchBeginStatementKey{}, s.record(ctx, conn, data.SQL, false, mode))
+	return context.WithValue(ctx, searchBeginStatementKey{}, s.record(ctx, conn, data.SQL, data.Args, false, mode))
 }
 
 func (s *searchBeginTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -174,14 +179,11 @@ func (s *searchBeginTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 func (s *searchBeginTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	batch := &searchBeginBatch{}
 	mode := ""
-	if data.Batch.Len() == 1 && !slices.ContainsFunc(data.Batch.QueuedQueries[0].Arguments, func(argument any) bool {
-		_, rewritesSQL := argument.(pgx.QueryRewriter)
-		return rewritesSQL
-	}) {
+	if data.Batch.Len() == 1 {
 		mode = conn.PgConn().ParameterStatus("standard_conforming_strings")
 	}
 	for _, queued := range data.Batch.QueuedQueries {
-		batch.queued = append(batch.queued, s.record(ctx, conn, queued.SQL, true, mode))
+		batch.queued = append(batch.queued, s.record(ctx, conn, queued.SQL, queued.Arguments, true, mode))
 	}
 	return context.WithValue(ctx, searchBeginBatchKey{}, batch)
 }
@@ -272,6 +274,9 @@ func openingOf(t *testing.T, seen []searchBeginStatement, at int, name string) s
 
 func requireSearchStringMode(t *testing.T, name string, statement searchBeginStatement) {
 	t.Helper()
+	if statement.hasRewriter {
+		t.Fatalf("UNKNOWN: the SQL can be rewritten after the trace starts when sending %q in the transaction of %s", statement.sql, name)
+	}
 	if statement.batched && statement.stringMode == "" {
 		t.Fatalf("UNKNOWN: a batch before %s had unobserved per-statement string modes", name)
 	}
@@ -283,6 +288,9 @@ func requireSearchStringMode(t *testing.T, name string, statement searchBeginSta
 	default:
 		t.Fatalf("UNKNOWN: the PostgreSQL connection of %s reported standard_conforming_strings=%q when sending %q",
 			name, statement.stringMode, statement.sql)
+	}
+	if statement.batched && len(pgmigrate.Statements(statement.sql)) != 1 {
+		t.Fatalf("UNKNOWN: a batch entry before %s did not contain exactly one SQL command: %q", name, statement.sql)
 	}
 }
 
