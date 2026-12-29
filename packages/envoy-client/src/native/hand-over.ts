@@ -158,7 +158,9 @@ export function takePage(
   readonly unreadable: readonly string[];
 } {
   if (state.owed && after !== 0n) {
-    return { state: { ...state, reading: false }, refusals: [], newer: [], unreadable: [] };
+    const row = [...state.row];
+    putGap(row, page.gap_at, state.savedGap);
+    return { state: { ...state, row, reading: false }, refusals: [], newer: [], unreadable: [] };
   }
   const end = page.more ? page.next : undefined;
   const brought = new Set(page.copies.map((mail) => mail.copy));
