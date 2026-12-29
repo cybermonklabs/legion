@@ -101,6 +101,14 @@ export function readKindTag(
   return undefined;
 }
 
+/** True where the line holds nothing but a kind the writer is choosing: a # and the letters of a
+ *  kind, with no words of its own. Such a line is not a thought, so no save stores it: a writer
+ *  who reads the two choices for a moment would otherwise leave a post whose whole text is #,
+ *  which wakes the people the issue reaches. */
+export function onlyAKind(text: string): boolean {
+  return /^#[a-z]*$/u.test(text.trim());
+}
+
 export function kindsTyped(text: string, allowed: readonly LineKind[]): readonly LineKind[] {
   const typing = KIND_TYPING.exec(text);
   if (typing === null) return [];

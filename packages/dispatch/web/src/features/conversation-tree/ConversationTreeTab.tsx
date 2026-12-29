@@ -563,7 +563,10 @@ export default function ConversationTreeTab({
       const above = at > 0 ? siblings[at - 1] : undefined;
       const under = underAddress(issueKey, row.parent, tree);
       if (under === undefined) return undefined;
-      const over = above === undefined ? undefined : underAddress(issueKey, above, tree);
+      /** The first place is the parent's own address: a write with no after stands after every
+          node already under the parent, so a row written again this way would land last. */
+      const over =
+        at === 0 ? under : above === undefined ? undefined : underAddress(issueKey, above, tree);
       return { under, ...(over === undefined ? {} : { after: over }) };
     },
     [issueKey, tree]
@@ -826,7 +829,8 @@ export default function ConversationTreeTab({
         const item = items.get(key);
         if (line === undefined || item === undefined) return;
         const allowed = kinds(item.parent);
-        const typed = kindsTyped(line.text, allowed);
+        /** A saved line holds a comment, so Enter and Tab pick no kind for it. */
+        const typed = line.stored === undefined ? kindsTyped(line.text, allowed) : [];
         if ((event.key === "Enter" || event.key === "Tab") && typed[0] !== undefined) {
           event.preventDefault();
           pick(key, typed[0], "");

@@ -53,7 +53,9 @@ export function TreeBulletMenu({
         top: window.scrollY + Math.max(4, Math.min(wanted, room - height - 4)),
       });
     }
-    box.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    /** The menu takes the focus where it already stands, not where it was drawn first: a focus
+        that scrolls would throw a scrolled page to the top and leave the menu off screen. */
+    box.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
   }, [row]);
   useEffect(() => {
     const pressed = (event: PointerEvent) => {

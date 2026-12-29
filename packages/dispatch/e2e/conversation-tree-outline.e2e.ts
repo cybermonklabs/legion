@@ -314,3 +314,110 @@ test("tree-pick: [[ in a row offers this tree's own rows, and a press on one wit
     /dispatch:\/\/requirement\//
   );
 });
+
+test.describe("with a finger", () => {
+  test.use({ hasTouch: true });
+
+  // SLOW(>=2s): one page load; a row written and saved, measured before and after.
+  test("tree-write-still: the words a reader types stand in the same column as the row they become", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 800 });
+    const key = await newIssue("Write a first row");
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const field = page.locator("[data-tree-line]").getByRole("textbox").first();
+    await expect(field).toBeVisible();
+    const writing = await field.boundingBox();
+    await field.fill("A store whose readers agree.");
+    await field.press("Escape");
+    const words = page
+      .locator("[data-tree-row] [data-tree-words]")
+      .filter({ hasText: "A store whose readers agree." })
+      .first();
+    await expect(words).toBeVisible();
+    const saved = await words.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect().x;
+    });
+    expect(writing, "the line draws a field").not.toBeNull();
+    expect(saved, "the saved words start where the field's words stood").toBe(writing?.x);
+  });
+
+  // SLOW(>=2s): one page load of a tree long enough to scroll, and a menu opened at its foot.
+  test("tree-menu-place: a bullet pressed on a scrolled page keeps the page where it stands and draws the menu in the window", async ({
+    page,
+  }) => {
+    const key = await newIssue("A tree longer than the window");
+    for (let at = 0; at < 24; at += 1) {
+      await comment(key, `dispatch://${key}`, `A thought of its own, the ${at + 1} one.`);
+    }
+    const last = await comment(key, `dispatch://${key}`, "The thought at the foot of the tree.");
+    await page.setViewportSize({ height: 600, width: 800 });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const row = rowOf(page, `comment/${last}`);
+    await row.scrollIntoViewIfNeeded();
+    const scrolled = await page.evaluate(() => window.scrollY);
+    expect(scrolled, "the page scrolled down to the foot of the tree").toBeGreaterThan(100);
+
+    await row.locator("[data-tree-bullet]").click();
+    const menu = page.locator("[data-tree-menu]");
+    await expect(menu).toBeVisible();
+    expect(await page.evaluate(() => window.scrollY), "the page stands where it stood").toBe(
+      scrolled
+    );
+    const box = await menu.boundingBox();
+    const room = await page.evaluate(() => window.innerHeight);
+    expect(box, "the menu is drawn").not.toBeNull();
+    expect(box === null ? -1 : box.y, "the menu's top stands in the window").toBeGreaterThanOrEqual(
+      0
+    );
+    expect(
+      box === null ? room + 1 : box.y + box.height,
+      "the menu's foot stands in the window"
+    ).toBeLessThanOrEqual(room);
+  });
+});
+
+// SLOW(>=2s): one page load; a row deleted from the menu and written again by Ctrl+Z.
+test("tree-undelete-place: Ctrl+Z puts a deleted first row back at the top of its parent, not after its siblings", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Put a deleted row back where it stood");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const rule = await propose(
+    key,
+    `dispatch://${key}/comment/${post}`,
+    "Each reader reads its own lease."
+  );
+  const first = await comment(key, rule.address, "The first thought under the requirement.");
+  const second = await comment(key, rule.address, "The second thought under the requirement.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${first}`);
+  await expect(row).toBeVisible();
+  const order = await drawnRows(page);
+  expect(order.indexOf(`comment/${first}`)).toBeLessThan(order.indexOf(`comment/${second}`));
+
+  await row.locator("[data-tree-bullet]").click();
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await expect(rowOf(page, `comment/${first}`)).toHaveCount(0);
+  await page.keyboard.press("Control+z");
+  const again = page
+    .locator("[data-tree-row]")
+    .filter({ hasText: "The first thought under the requirement." });
+  await expect(again).toHaveCount(1);
+
+  const places = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll("[data-tree-row]")];
+    const at = (words: string) =>
+      rows.findIndex((each) => (each.textContent ?? "").includes(words));
+    return {
+      back: at("The first thought under the requirement."),
+      kept: at("The second thought under the requirement."),
+    };
+  });
+  expect(places.back, "the row stands again above the sibling it stood above").toBeLessThan(
+    places.kept
+  );
+});

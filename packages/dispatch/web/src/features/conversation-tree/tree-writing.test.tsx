@@ -661,3 +661,64 @@ test(
   },
   POST_PAUSE_MS + 30_000
 );
+
+test(
+  "a line holding only the kind a writer is choosing waits through the pause and is stored as the kind, never as a post whose words are #",
+  async () => {
+    const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+    await withTree(store, async ({ row, user }) => {
+      const rule = row(`requirement/${IDS.r3}`);
+      act(() => rule.focus());
+      await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("{Enter}");
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-tree-line]");
+        if (found === null) throw new Error("Enter opened no row");
+        return found;
+      });
+      await user.keyboard("#");
+      /** The writer reads the two choices for longer than the pause. */
+      await new Promise((rest) => setTimeout(rest, POST_PAUSE_MS + 2_000));
+      expect(store.sent, "nothing is stored while the writer chooses a kind").toEqual([]);
+      expect(document.querySelector("[data-tree-line]")).toBe(line);
+
+      await user.keyboard("check ");
+      await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
+      await user.keyboard("The map holds every row.{Escape}");
+      await waitFor(() => expect(store.sent).toHaveLength(1));
+      expect(store.sent[0]?.body.ops).toMatchObject([
+        { kind: "check", op: "create", text: "The map holds every row." },
+      ]);
+    });
+  },
+  POST_PAUSE_MS + 30_000
+);
+
+test(
+  "a line that saved itself as a post offers no kind, so no row shows a kind the store does not hold",
+  async () => {
+    const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+    await withTree(store, async ({ row, user }) => {
+      const check = row(`check/${IDS.c2}`);
+      act(() => check.focus());
+      await waitFor(() => expect(check.getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("{Enter}");
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-tree-line]");
+        if (found === null) throw new Error("Enter opened no row");
+        return found;
+      });
+      await user.keyboard("A thought that saves itself after the pause.");
+      await waitFor(() => expect(store.sent).toHaveLength(1), { timeout: POST_PAUSE_MS + 10_000 });
+      expect(line.getAttribute("data-tree-kind")).toBe("post");
+
+      await user.keyboard(" #check ");
+      expect(line.querySelector("[data-tree-kinds]"), "a saved line offers no kind").toBeNull();
+      expect(line.getAttribute("data-tree-kind"), "and it stays the post the store holds").toBe(
+        "post"
+      );
+      expect(store.sent).toHaveLength(1);
+    });
+  },
+  POST_PAUSE_MS + 30_000
+);

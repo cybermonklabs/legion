@@ -11,6 +11,7 @@ import {
   type Line,
   type LineKind,
   newLineKey,
+  onlyAKind,
   readLines,
   type StoredNode,
   storedFrom,
@@ -125,6 +126,9 @@ export function useTreeLines({
     (key: string): void => {
       const line = lineOf(key);
       if (line === undefined || line.text.trim() === "") return;
+      /** A line holding only the kind the writer is choosing is not a thought: nothing stores it,
+          not the pause and not the leave. */
+      if (onlyAKind(line.text) && line.stored === undefined) return;
       if (flying.current.has(key)) {
         again.current.add(key);
         return;
@@ -276,10 +280,14 @@ export function useTreeLines({
 
   const setKind = useCallback(
     (key: string, kind: LineKind, text: string) => {
+      /** A line already stored is a comment on the server: a pick cannot make it a requirement or
+          a check, so the kind stays as it stands and the row never shows one kind while the store
+          holds another. The pick is not offered on such a line either. */
+      if (lineOf(key)?.stored !== undefined) return;
       window.clearTimeout(pauses.current.get(key));
       patch(key, { kind, text });
     },
-    [patch]
+    [lineOf, patch]
   );
 
   const move = useCallback(
@@ -316,7 +324,8 @@ export function useTreeLines({
       const line = lineOf(key);
       setLive((now) => (now === key ? null : now));
       if (line === undefined) return;
-      if (line.text.trim() === "" && line.stored === undefined && line.create === undefined) {
+      const nothing = line.text.trim() === "" || onlyAKind(line.text);
+      if (nothing && line.stored === undefined && line.create === undefined) {
         remove(key);
         return;
       }

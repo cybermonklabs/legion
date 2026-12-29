@@ -925,6 +925,17 @@ test("a row that cites another row of this tree draws the words and the press go
       return found;
     });
     expect(cited.textContent).toContain("the first rule");
+    /** It is drawn as a link, as every other reference in these words is, and the keyboard
+        reaches it: a reader cannot tell a link from plain words otherwise. */
+    expect(cited.tagName).toBe("A");
+    expect(cited.getAttribute("role")).toBe("link");
+    expect(cited.getAttribute("tabindex")).toBe("0");
+    expect(cited.getAttribute("href"), "it opens no page of its own").toBeNull();
+    act(() => cited.focus());
+    expect(document.activeElement).toBe(cited);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(row(R1).getAttribute("aria-selected")).toBe("true"));
+    await pick(user, row(R3));
     await user.click(cited);
     await waitFor(() => expect(row(R1).getAttribute("aria-selected")).toBe("true"));
   });

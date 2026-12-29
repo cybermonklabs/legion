@@ -574,9 +574,23 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       continue;
     }
     let link: HTMLElement = anchor;
-    if (path === undefined) {
+    if (path === undefined && inTree) {
+      /** A row of this tree opens no page, so the link carries no href: it keeps the anchor the
+          words are written with, which draws it as every other reference beside it, and it takes
+          the keyboard as a link, Enter included, where the tree's own keys never see the press. */
+      anchor.removeAttribute("href");
+      anchor.setAttribute("data-dispatch-ref", reference);
+      anchor.setAttribute("role", "link");
+      anchor.setAttribute("tabindex", "0");
+      anchor.classList.add("cursor-pointer");
+      anchor.addEventListener("keydown", (event: KeyboardEvent) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        anchor.click();
+      });
+    } else if (path === undefined) {
       link = document.createElement("span");
-      if (inTree) link.setAttribute("data-dispatch-ref", reference);
       link.append(...anchor.childNodes);
       anchor.replaceWith(link);
     } else {
