@@ -19,9 +19,9 @@ import (
 )
 
 // notificationFamilies are the protected families a create of ENVOY_NOTIFICATIONS captures: each
-// of its added captures but the two keyed lanes, which no create carries.
+// of its added captures but the two keyed lanes, which no create carries, in the order of
+// natsgrant.ProtectedFamilies.
 var notificationFamilies = []string{
-	"private.*.notifications.legion.*.wake",
 	"notifications.envoy.agentinput.cut",
 	"notifications.envoy.context.>",
 	"notifications.envoy.retire.*",
@@ -32,6 +32,7 @@ var notificationFamilies = []string{
 	"notifications.envoy.catchup.visibility",
 	"notifications.envoy.catchup.witness",
 	"notifications.envoy.hold.barrier",
+	"private.*.notifications.legion.*.wake",
 }
 
 const (
@@ -153,9 +154,9 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 	t.Run("a hub's listener without the families' denies", func(t *testing.T) {
 		code, stdout, stderr := check(t, denyFixture(command.GrantedUser("gke", otherKey, undenied)))
 		require.Equal(t, 1, code)
-		last := len(notificationFamilies) - 1
-		require.Equal(t, []string{waiting[0], waiting[last]}, stdout, "the grant publishes nothing under private. and denies the barrier itself")
-		require.Equal(t, familyLines(refused+"the static user gke, no writer of <family>, can publish on it", notificationFamilies[1:last]), stderr)
+		reached := len(notificationFamilies) - 2
+		require.Equal(t, waiting[reached:], stdout, "the grant denies the barrier itself and publishes nothing under private.")
+		require.Equal(t, familyLines(refused+"the static user gke, no writer of <family>, can publish on it", notificationFamilies[:reached]), stderr)
 	})
 	t.Run("that listener with them", func(t *testing.T) {
 		code, stdout, stderr := check(t, denyFixture(command.GrantedUser("gke", otherKey, natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener))))
