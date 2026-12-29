@@ -35,22 +35,29 @@ func (w *watching) run() map[string]string {
 	return byTest(lines)
 }
 
-// byTest gives what these lines of the engine say of each test of the root package.
+// byTest gives what these lines of the engine say of each test, in whichever package it is.
 func byTest(lines []string) map[string]string {
 	out := map[string]string{}
 	for _, line := range lines {
 		word, rest, _ := strings.Cut(line, " ")
-		_, rest, _ = strings.Cut(rest, root)
+		_, rest, _ = strings.Cut(rest, strings.TrimSpace(root))
+		_, rest, _ = strings.Cut(rest, " ")
 		test, why, _ := strings.Cut(rest, " ")
-		out[strings.TrimSuffix(test, ":")] = word + " " + why
+		if test = strings.TrimSuffix(test, ":"); test == "" || out[test] != "" {
+			panic("no test, or a second one of its name: " + line)
+		}
+		out[test] = word + " " + why
 	}
 	return out
 }
 
 func (w *watching) ran() []string {
 	w.t.Helper()
-	var out []string
-	for test, said := range w.run() {
+	return thatRan(w.run())
+}
+
+func thatRan(all map[string]string) (out []string) {
+	for test, said := range all {
 		if !strings.HasPrefix(said, "kept ") {
 			out = append(out, test)
 		}
@@ -82,8 +89,9 @@ func (w *watching) words(said map[string]string) (out []string) {
 
 func (w *watching) expect(what string, tests ...string) {
 	w.t.Helper()
-	if ran := w.ran(); !slices.Equal(ran, tests) {
-		w.t.Errorf("after %s these ran: %v, want %v", what, ran, tests)
+	said := w.run()
+	if ran := thatRan(said); !slices.Equal(ran, tests) {
+		w.t.Errorf("after %s these ran: %v, want %v\n%s", what, ran, tests, strings.Join(w.words(said), "\n"))
 	}
 }
 
@@ -395,6 +403,24 @@ func TestAValueThatIsMadeOnceCountsForEachTestThatIsGivenIt(t *testing.T) {
 	w.settled()
 	w.write("said.txt", "two")
 	w.expect("an edit to the file that it is made from", "TestFirst", "TestSecond")
+}
+
+// A package can have external tests and nothing else. Its directory has no package of that name then.
+func TestATestStartsInTheDirectoryOfItsPackage(t *testing.T) {
+	reads := "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestReads%s(t *testing.T) {\n\ttext, err := os.ReadFile(\"said.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tt.Log(string(text), os.Getenv(\"PWD\"))\n}\n"
+	w := watch(t, map[string]string{
+		"p.go":            "package project\n",
+		"in/in_test.go":   "package in\n\n" + fmt.Sprintf(reads, "In"),
+		"in/said.txt":     "one",
+		"out/out_test.go": "package out_test\n\n" + fmt.Sprintf(reads, "Out"),
+		"out/said.txt":    "one",
+	})
+	w.args = append(w.args, "./in", "./out")
+	w.settled()
+	w.write("out/said.txt", "two")
+	w.expect("an edit to a file beside the external test", "TestReadsOut")
+	w.write("in/said.txt", "two")
+	w.expect("an edit to a file beside the other test", "TestReadsIn")
 }
 
 // Many programs share the directory for temporary files, and what they do there is nothing to a test that only makes a

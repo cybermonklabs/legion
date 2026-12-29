@@ -68,11 +68,12 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 	}
 	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", name, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
 	a := &analysed{Binary: b, settings: set}
-	for _, p := range b.Packages {
-		if p.Path == b.Path {
-			a.place, a.dir = p.Dir, within(root, p.Dir)
-		}
+	// Where a package has only external tests, no package of its own name is there.
+	a.place = cmp.Or(b.Dirs[b.Path], b.Dirs[b.Path+"_test"])
+	if a.place == "" {
+		return nil, fmt.Errorf("the analysis does not say in which directory the tests of %s run", name)
 	}
+	a.dir = within(root, a.place)
 	b.Unknown = cmp.Or(b.Unknown, unknownGo(goroot, version))
 	if b.Turns, b.Parallel, err = orderOf(b); err != nil {
 		return nil, err
