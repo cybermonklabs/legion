@@ -1,4 +1,5 @@
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -8,18 +9,12 @@ import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  secondaryButtonCompact,
-} from "../../theme/shell-classes";
+import { dangerText, focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { useAgentStates } from "../refs/agent-registry";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -119,16 +114,17 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
       <div className={rowLineClass}>
         <RequestSummary row={row} />
         <LabelPill selected>Expired</LabelPill>
-        <button
+        <Button
           aria-label={dismiss.isPending ? `Dismissing ${request}…` : label}
-          className={secondaryButtonCompact}
-          {...heldPress(dismiss.isPending, () =>
-            submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
-          )}
-          type="button"
+          onClick={(event) => {
+            armHeldClick(event);
+            submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }));
+          }}
+          pending={dismiss.isPending}
+          variant="secondary-compact"
         >
           {dismiss.isPending ? "Dismissing…" : "Dismiss"}
-        </button>
+        </Button>
       </div>
       <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>
         {row.expires_at === undefined ? (

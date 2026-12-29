@@ -4,15 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"time"
 
-	"github.com/sjawhar/envoy/infra/layoutstep"
 	"github.com/sjawhar/envoy/internal/strictjson"
 )
 
 var serverFields = []string{"name", "id", "varzBefore", "varzAfter", "healthz", "closedWindow", "connections"}
 var varzFields = []string{"version", "gitCommit", "now", "start", "configLoadTime", "configDigest"}
 var connectionFields = []string{"cid", "state", "authorizedUser", "class", "kind", "user", "lang", "type", "start", "stop", "reason"}
+
+var utcTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
 
 func validateServers(raw json.RawMessage) error {
 	var servers []json.RawMessage
@@ -67,7 +69,7 @@ func decodeReading(raw []byte) (Reading, error) {
 	return reading, nil
 }
 func utc(value string) (time.Time, error) {
-	if !layoutstep.UTCTimestamp(value) {
+	if !utcTimestamp.MatchString(value) {
 		return time.Time{}, errors.New("timestamp must be RFC3339Nano UTC with a trailing Z")
 	}
 	return time.Parse(time.RFC3339Nano, value)

@@ -58,9 +58,8 @@ type PeopleStore interface {
 	SignIn(ctx context.Context, email, refreshToken, name string) error
 	SignInSubject(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives SignInOutlivingAsk) (held bool, err error)
 	Membership(ctx context.Context, email string) (membership PersonMembership, found bool, err error)
-	Confirm(ctx context.Context, email, refreshToken string) error
-	ConfirmSubject(ctx context.Context, email, subject, tokenRead, refreshToken, hostedDomain string) (wrote bool, err error)
-	EndSubject(ctx context.Context, email, subject, tokenRead string, mode EndMode) (ended bool, err error)
+	ConfirmJudged(ctx context.Context, email string, judged PersonMembership, refreshToken, hostedDomain string) (confirmed bool, err error)
+	EndJudged(ctx context.Context, email string, judged PersonMembership, mode EndMode) (ended bool, err error)
 	KeepAfterSignOut(ctx context.Context, email string, signedInAt time.Time) (wrote bool, err error)
 	ForgetAfterSignOut(ctx context.Context, email string, signedInAt time.Time) (wrote bool, err error)
 	End(ctx context.Context, email string) error

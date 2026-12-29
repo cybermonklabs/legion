@@ -665,6 +665,10 @@ func answeredRequests(t testing.TB) bus.ConnectOption {
 	return bus.WithRequestWait(untilGiveUp(t))
 }
 
+func answeredPublishes(t testing.TB) bus.ConnectOption {
+	return bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))
+}
+
 func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {
 	return bus.WithStartHangGuard(untilGiveUp(t))
 }

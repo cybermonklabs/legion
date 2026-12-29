@@ -395,8 +395,9 @@ func TestTheEpochRequestsCrossUnderTheirAlias(t *testing.T) {
 }
 
 const (
-	interestsValues    = 48
-	interestsValueSize = 64 * 1024
+	firstFlowControlWindow = natsserver.JsFlowControlMaxPending / 16
+	interestsValueSize     = 64 * 1024
+	interestsValues        = 3 * firstFlowControlWindow / (2 * interestsValueSize)
 )
 
 // Another bucket's watcher keeps its flow control: with js_ack_fc_v2 off, as production runs, since

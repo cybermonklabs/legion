@@ -72,6 +72,7 @@ go_test(
         "conflict_test.go",
         "decisions_overlay_test.go",
         "decisions_test.go",
+        "dispatch_journal_batch_test.go",
         "display_repair_test.go",
         "evaluation_hook_test.go",
         "evaluator_neverread_giveway_test.go",
@@ -129,7 +130,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     shards = 4,  # keep
     tools = ["git"],
     deps = [

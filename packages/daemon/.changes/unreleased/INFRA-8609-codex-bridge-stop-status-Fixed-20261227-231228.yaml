@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    `legion codex-bridge` exits 143 after a SIGTERM. Before, it sometimes exited 1 and logged a failure
+    to read from Codex, such as `read Codex app-server: ... use of closed network connection`: the stop
+    also ends Codex and the connection to it, and the bridge could see that first.
+time: 2026-12-27T23:12:28Z
+custom:
+    Issue: INFRA-8609

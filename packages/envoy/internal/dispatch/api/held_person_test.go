@@ -100,7 +100,7 @@ func newGoogleHold(t *testing.T) *googleHold {
 		flow:     flow,
 		rule:     identity.DomainRule{Domain: holdDomainOfTheseTests},
 	}
-	hold.membership = &identity.Membership{People: hold.people, Sessions: hold.sessions, SignIn: flow, Rule: hold.rule}
+	hold.membership = &identity.Membership{People: hold.people, SignIn: flow, Rule: hold.rule}
 	return hold
 }
 
@@ -186,7 +186,7 @@ func TestAHoldDropsCachedCredentialsOnTheWritingProcess(t *testing.T) {
 	hold.membership.Cache = first
 	build := func(cache *identity.Cache) (http.Handler, identity.CookieIdentity) {
 		membership := &identity.Membership{
-			People: hold.people, Sessions: hold.sessions, SignIn: hold.flow, Rule: hold.rule, Cache: cache,
+			People: hold.people, SignIn: hold.flow, Rule: hold.rule, Cache: cache,
 		}
 		handler, _, _ := newTestServer(t, testServerOptions{store: hold.database, standing: membership, identityCache: cache})
 		return handler, identity.CookieIdentity{SigningKey: testSigningKey, Sessions: hold.sessions, Membership: membership, Cache: cache}
@@ -303,7 +303,7 @@ func TestARuleThatHoldsNobodyLeavesARecordedHoldUnread(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-			membership := &identity.Membership{People: people, Sessions: peoplestore.NewPgSessionStore(database.Pool), Rule: rule.rule}
+			membership := &identity.Membership{People: people, Rule: rule.rule}
 			handler, _, _ := newTestServer(t, testServerOptions{store: database, standing: membership})
 			token := personalTokenOwnedBy(t, database, "alice", model.ScopePerson)
 			holdPerson(t, database, "alice", "")

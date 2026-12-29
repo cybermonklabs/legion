@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -45,8 +48,6 @@ const promptWord = "--append-system-prompt"
 const argvWordShown = 80
 
 const ruleControllerProvider = "controllerpane"
-
-const architectAboveYou = "the architect above you is `"
 
 type rolePromptRuleLive struct {
 	liveAgentProof
@@ -333,13 +334,13 @@ func (r *rolePromptRuleLive) subArchitectCarriesItsComposition() {
 	at := r.carriesItsComposition(child)
 	sub, root := r.token(child.issue, claim.RoleArchitect), r.token(r.issue, claim.RoleArchitect)
 	read := r.launched[sub]
-	above := architectAboveYou + notify.RoleTopicPrefix + string(root) + "`"
-	found := strings.Index(read.prompt[at:], above)
-	if found < 0 {
-		t.Fatalf("the %s %s ran Oh My Pi as pid %d, launched with a prompt whose addressing, from byte %d, does not name the root's architect as the architect above it: %q",
-			child.name, sub, read.pid, at, above)
+	topics := roleAddressingTopics(read.prompt[at:])
+	above := notify.RoleTopicPrefix + string(root)
+	if len(topics) < 2 || topics[1] != above {
+		t.Fatalf("the %s %s ran Oh My Pi as pid %d with role topics %q, want its root architect's topic %q second",
+			child.name, sub, read.pid, topics, above)
 	}
-	r.note("the %s's addressing names the root's architect as the architect above it at byte %d: %q", child.name, at+found, above)
+	r.note("the %s's addressing names its root architect's topic %q", child.name, above)
 }
 
 func (r *rolePromptRuleLive) workersCarryTheirCompositions() {
@@ -482,7 +483,7 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 			r.fails("controller-start", "legion controller start exited before its Oh My Pi ran; its terminal shows:\n%s", terminalOut)
 		default:
 		}
-		pid = descendantCarrying(start.Process.Pid, promptWord)
+		pid = descendantCarrying(os.DirFS("/proc"), start.Process.Pid, promptWord)
 		return pid != 0
 	})
 	read := r.promptOf(pid, start.Process.Pid, "the Oh My Pi of legion controller start")
@@ -495,19 +496,19 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 		start.Process.Pid, pid, pid, len(read.prompt), composition, len(guidance))
 }
 
-func descendantCarrying(root int, word string) int {
-	entries, err := os.ReadDir("/proc")
+func descendantCarrying(proc fs.FS, root int, word string) int {
+	entries, err := fs.ReadDir(proc, ".")
 	if err != nil {
 		return 0
 	}
 	parents := map[int]int{}
 	var pids []int
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil {
 			continue
 		}
-		status, err := os.ReadFile("/proc/" + entry.Name() + "/status")
+		status, err := fs.ReadFile(proc, entry.Name()+"/status")
 		if err != nil {
 			continue
 		}
@@ -526,12 +527,44 @@ func descendantCarrying(root int, word string) int {
 		if !below(pid) {
 			continue
 		}
-		raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		raw, err := fs.ReadFile(proc, strconv.Itoa(pid)+"/cmdline")
 		if err == nil && slices.Contains(strings.Split(string(raw), "\x00"), word) {
 			return pid
 		}
 	}
 	return 0
+}
+
+type repeatedDescendantProc struct {
+	fstest.MapFS
+	files []string
+}
+
+func (p *repeatedDescendantProc) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := p.MapFS.ReadDir(name)
+	if err != nil || len(entries) == 0 {
+		return entries, err
+	}
+	return append([]fs.DirEntry{entries[0]}, entries...), nil
+}
+
+func (p *repeatedDescendantProc) ReadFile(name string) ([]byte, error) {
+	p.files = append(p.files, name)
+	return p.MapFS.ReadFile(name)
+}
+
+func TestDescendantCarryingReadsEachProcessOnce(t *testing.T) {
+	proc := &repeatedDescendantProc{MapFS: fstest.MapFS{
+		"42/status":  {Data: []byte("PPid:\t41\n")},
+		"42/cmdline": {Data: []byte("omp\x00another-word\x00")},
+		"43/status":  {Data: []byte("PPid:\t42\n")},
+		"43/cmdline": {Data: []byte("omp\x00wanted\x00")},
+	}}
+	pid := descendantCarrying(proc, 41, "wanted")
+	want := []string{"42/status", "43/status", "42/cmdline", "43/cmdline"}
+	if pid != 43 || !slices.Equal(proc.files, want) {
+		t.Fatalf("descendant = %d, read %v, want 43 and %v", pid, proc.files, want)
+	}
 }
 
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
@@ -672,21 +705,6 @@ func (r *rolePromptRuleLive) ompChildOf(token claim.Token, shim int) int {
 	}
 	t.Fatalf("the shim of %s (pid %d) has no live child whose argv[0] is %s, the Oh My Pi this run launches; its children are %v, and that pane's own output is under %s",
 		token, shim, r.omp, ofTheShim, r.rt.paneLogs)
-	return 0
-}
-
-func parentOf(status string) int {
-	for _, line := range strings.Split(status, "\n") {
-		rest, found := strings.CutPrefix(line, "PPid:")
-		if !found {
-			continue
-		}
-		parent, err := strconv.Atoi(strings.TrimSpace(rest))
-		if err != nil {
-			return 0
-		}
-		return parent
-	}
 	return 0
 }
 

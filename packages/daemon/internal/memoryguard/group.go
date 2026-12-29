@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 type GroupReader struct {
@@ -37,7 +39,7 @@ func (r *GroupReader) Read(pgid int) (size uint64, processes int, err error) {
 	}
 	clear(r.mapped)
 	r.members = r.members[:0]
-	for _, name := range names {
+	for _, name := range fault.ProcNames(names) {
 		pid, err := strconv.Atoi(name)
 		if err != nil || pid <= 0 {
 			continue

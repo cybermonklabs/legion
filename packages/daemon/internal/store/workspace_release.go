@@ -110,7 +110,11 @@ const (
 	NoReaderController NoReaderRecipient = "controller"
 )
 
-const NoReaderDelivered = "delivered"
+const (
+	NoReaderDelivered = "delivered"
+	// NoReaderStored is a notice that waits for its recipient's next session, so it has no time of delivery.
+	NoReaderStored = "stored"
+)
 
 func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecipient, row int64, outcome string, at time.Time) (bool, error) {
 	outcome = strings.TrimSpace(outcome)
@@ -434,7 +438,7 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at, w.last_read_at, w.last_evidence,
 		w.architect_outbox_id, a.id is not null, coalesce(a.attempts, 0), coalesce(a.last_error, ''), a.next_at,
 		w.architect_delivered_at, coalesce(w.architect_outcome, ''),
-		w.controller_outbox_id, c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
+		coalesce(w.controller_outbox_id, 0), c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
 		w.controller_delivered_at, coalesce(w.controller_outcome, '')
 		from workspace_no_reader_observations w
 		left join lateral (select o.id, o.attempts, o.last_error, o.next_at from outbox o

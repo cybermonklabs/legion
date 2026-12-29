@@ -129,7 +129,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 	for _, version := range []string{"/api/v2", "/api/v1"} {
 		target := version + "/covered-repositories?repo=acme/widgets"
 		response := rig.serve(caller.presenting(t, http.MethodGet, target, token, nil))
-		refusal := decodeBody[queryKeyUnknownBody](t, response)
+		refusal := decodeBody[QueryKeyUnknownBody](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() ||
 			refusal.Key != "repo" || !slices.Equal(refusal.Declared, []string{"limit", "offset", "session"}) {
 			t.Errorf("GET %s answered %d %s, want 400 QUERY_KEY_UNKNOWN naming repo and [limit offset session]",
@@ -266,12 +266,17 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a service name alone proves no broker account", func(t *testing.T) {
+	t.Run("provesServiceAlone checks ServiceAccount by value, not pointer identity", func(t *testing.T) {
 		service := serviceTokenSubject
-		for _, credential := range []*model.Credential{{ServiceAccount: true}, {}, scopelessCredential} {
-			if provesServiceAlone(model.Actor{Service: &service, Credential: credential}) {
-				t.Errorf("provesServiceAlone admitted credential %+v paired with a Service", credential)
-			}
+		copied := *serviceAccountCredential
+		if !provesServiceAlone(model.Actor{Service: &service, Credential: &copied}) {
+			t.Error("provesServiceAlone refused a value-copied Credential{ServiceAccount: true}")
+		}
+		if provesServiceAlone(model.Actor{Service: &service, Credential: &model.Credential{}}) {
+			t.Error("provesServiceAlone admitted a zero Credential{} paired with a Service")
+		}
+		if provesServiceAlone(model.Actor{Service: &service, Credential: scopelessCredential}) {
+			t.Error("provesServiceAlone admitted scopelessCredential paired with a Service")
 		}
 	})
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"golang.org/x/sync/errgroup"
@@ -93,6 +91,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
+		keeper.ticks = p.keeperTicks
 	}
 	var issuePods runtime.IssuePodReader
 	if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
@@ -105,11 +104,16 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
 	}
+	var workerStream http.Handler
+	tlsEnabled := cfg.APITLSRequested()
+	if tlsEnabled {
+		workerStream = s.stream
+	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
+		WorkerStream:            workerStream,
 		State:                   state,
 		ConsumerLag:             consumerLag,
 		Intake:                  giveUps,
-		CallerPod:               callerPodOf(s.runtime),
 		Ready:                   ready.serving,
 		Supervisor:              s.supervisor,
 		AwaitStream:             s.awaitStream,
@@ -182,7 +186,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	serverStarted := make(chan struct{})
 	group.Go(func() error {
 		close(serverStarted)
-		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		if tlsEnabled {
+			err = server.ServeTLS(listener, cfg.TLSCertFile, cfg.TLSKeyFile)
+		} else {
+			err = server.Serve(listener)
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("serve the API on %s: %w", server.Addr, err)
 		}
 		return nil
@@ -264,11 +274,4 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	err := group.Wait()
 	stopRates()
 	return err
-}
-
-func callerPodOf(rt runtime.Runtime) func(netip.Addr) (runtime.CallerPod, bool) {
-	if pods, ok := rt.(*sandbox.Runtime); ok {
-		return pods.PodAt
-	}
-	return nil
 }

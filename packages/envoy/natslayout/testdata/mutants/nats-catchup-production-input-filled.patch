@@ -3,9 +3,9 @@
 # must fail: TestEachStepRendersItsGolden
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -937,7 +937,7 @@
- // through checkContextService, checkContextStream and checkReader, and a service row whose subject
- // an earlier row names, which the declaration would export with two responses or import twice.
+@@ -817,7 +817,7 @@
+ }
+ 
  func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
 -	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
 +	in := Inputs{EdgeMachines: slices.Clone(edgeMachines), CatchupStorageCalls: []CatchupStorageCall{{Call: jsAPI + "STREAM.INFO." + native.MailboxStream, Target: native.MailboxStream, Response: topology.ResponseSingleton}}}

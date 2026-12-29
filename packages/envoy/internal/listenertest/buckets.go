@@ -69,9 +69,9 @@ func OpenCIStore(t testing.TB, conn *natsgo.Conn, opts ...cistore.Option) *cisto
 
 // OpenRoleRegistry opens the listener's interest and role claim buckets and stops their watchers
 // when the test ends.
-func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn) *store.Registry {
+func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn, opts ...store.OpenOption) *store.Registry {
 	t.Helper()
-	opened, err := store.Open(testwait.Context(t), conn)
+	opened, err := store.Open(testwait.Context(t), conn, opts...)
 	if err != nil {
 		t.Fatalf("open the listener's role registry: %v", err)
 	}

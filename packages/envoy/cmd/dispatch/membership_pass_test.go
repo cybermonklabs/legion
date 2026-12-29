@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -148,7 +149,7 @@ func TestMembershipPassBoundsEachRun(t *testing.T) {
 	start := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	google := &passRefresher{clock: fake, calls: make(chan passRefresh, len(rows))}
-	membership := &identity.Membership{People: people, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: google, Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake}
+	membership := &identity.Membership{People: people, SignIn: google, Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake}
 	pass := identity.MembershipPass{People: people, Membership: membership, Clock: fake}
 
 	if counts := pass.Run(ctx); counts != (identity.PassCounts{CouldNotAsk: 20}) {
@@ -242,7 +243,7 @@ func TestMembershipPassRetriesAClaimWhoseRefreshDidNotStart(t *testing.T) {
 	}}
 	google := &passRefresher{clock: fake, reply: oidc.ErrGrantRefused}
 	pass := identity.MembershipPass{People: people, Clock: fake, Membership: &identity.Membership{
-		People: read, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: google,
+		People: read, SignIn: google,
 		Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake,
 	}}
 	pass.Run(ctx)
@@ -317,7 +318,7 @@ func checkPassTokenReadAtCutoff(t *testing.T, returnsAnswer bool) {
 	client := dispatchcipher.New(broker.URL, writeFile(t, "pass-account-token", "account-token\n"))
 	pass := identity.MembershipPass{
 		Clock: fake, People: people, Membership: &identity.Membership{People: people},
-		Outliving: dispatchcipher.PassOutlivingAsk(read, client),
+		Outliving: api.PassOutlivingAskOf(read, client),
 	}
 	pass.Run(ctx)
 	if !read.started {
@@ -423,7 +424,7 @@ func TestMembershipPassRetriesAnUnstartedSignedOutCheck(t *testing.T) {
 				}
 			}
 			pass := identity.MembershipPass{People: claims, Clock: clock, Membership: &identity.Membership{People: people},
-				Outliving: dispatchcipher.PassOutlivingAsk(read, client)}
+				Outliving: api.PassOutlivingAskOf(read, client)}
 			if first := pass.Run(ctx); first.Forgot != 0 || calls.Load() != 0 || clock.Now().Sub(start) != 10*time.Second {
 				t.Fatalf("the first pass ended at +%s with %+v, %d broker asks; want +10s, no ask and no forget", clock.Now().Sub(start), first, calls.Load())
 			}
@@ -496,7 +497,7 @@ func checkMembershipPassCanceledClaim(t *testing.T, atCommit bool) {
 			fake := clocktest.New(time.Now())
 			google := &passRefresher{clock: fake, reply: oidc.ErrGrantRefused}
 			pass := identity.MembershipPass{People: people, Clock: fake, Membership: &identity.Membership{
-				People: people, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: google,
+				People: people, SignIn: google,
 				Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake,
 			}}
 			done := make(chan identity.PassCounts, 1)

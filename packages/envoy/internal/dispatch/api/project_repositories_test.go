@@ -244,10 +244,7 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 				if token.status == http.StatusForbidden && refusalCode(response.Body.Bytes()) != apicode.ProjectRepositoryReaderRequired.Name() {
 					t.Errorf("GET %s with %s's token answered %s, want PROJECT_REPOSITORY_READER_REQUIRED", target, token.caller, response.Body.String())
 				}
-				fields := strings.Fields(oneAccessLogLine(t, logged, before))
-				if !slices.Contains(fields, "caller_kind=service") || !slices.Contains(fields, "caller="+token.caller) {
-					t.Errorf("the access-log line %q does not name caller_kind=service caller=%s", strings.Join(fields, " "), token.caller)
-				}
+				carries(t, oneAccessLogLine(t, logged, before), "caller_kind=service", "caller="+token.caller)
 			}
 		})
 	}

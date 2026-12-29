@@ -53,10 +53,10 @@ docker run -d --init --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network k
   ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
   postgres -c max_connections=400 >/dev/null
 for _ in {1..90}; do
-  if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+  if docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
-docker exec "$pg" pg_isready -U postgres >/dev/null
+docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null || fail "Postgres $pg did not accept TCP connections within 90s"
 pg_max=$(docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'SHOW max_connections')
 [ "$pg_max" = 400 ] || { echo "PostgreSQL max_connections is $pg_max, want 400" >&2; exit 1; }
 printf 'POSTGRES-MAX-CONNECTIONS %s\n' "$pg_max"

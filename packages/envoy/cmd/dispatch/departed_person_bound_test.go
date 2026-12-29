@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -248,10 +247,10 @@ func testHoldBoundWorstSchedule(t *testing.T, scale clock.DurationScale) {
 	}))
 	boot.HoldTimingScale = scale
 	membership := &identity.Membership{
-		People: r.people, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: signInFlow(boot), Rule: signInRule(boot), TimingScale: scale,
+		People: r.people, SignIn: signInFlow(boot), Rule: signInRule(boot), TimingScale: scale,
 	}
 	brokerTokenFile := writeFile(t, "pass-broker-account-token", r.broker.UIToken+"\n")
-	outliving := dispatchcipher.PassOutlivingAsk(pool, dispatchcipher.New(r.brokerFront.url, brokerTokenFile,
+	outliving := api.PassOutlivingAskOf(pool, dispatchcipher.New(r.brokerFront.url, brokerTokenFile,
 		dispatchcipher.WithTimeout(scale.Duration(dispatchcipher.CallTimeout))))
 	pass := identity.MembershipPass{
 		People: people, Membership: membership,

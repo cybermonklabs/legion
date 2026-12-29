@@ -278,7 +278,7 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 	}
 	if signIn != nil {
 		cookieIdentity.Membership = &identity.Membership{
-			People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache,
+			People: people, SignIn: signIn, Rule: signInRule(boot), Cache: cache,
 			Clock: oidcGiveUpClock(boot), TimingScale: boot.HoldTimingScale,
 		}
 	} else if recorded, ok := people.(interface {

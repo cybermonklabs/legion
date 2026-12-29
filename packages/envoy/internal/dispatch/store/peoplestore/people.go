@@ -307,31 +307,27 @@ func (s *PgPeopleStore) scanMembership(row pgx.Row, email string) (auth.PersonMe
 	return membership, true, nil
 }
 
-// Confirm records a refresh that confirmed email's Cognito-pool membership at the database's
-// now(), with the refresh token to use next (auth.PeopleStore.Confirm).
-func (s *PgPeopleStore) Confirm(ctx context.Context, email, refreshToken string) error {
-	if _, err := s.pool.Exec(ctx, `update people set refresh_token = $2, confirmed_at = now() where email = $1`, email, s.seal.seal(email, refreshToken)); err != nil {
-		return fmt.Errorf("confirm a person's membership: %w", err)
-	}
-	return nil
-}
-
-// ConfirmSubject records a refresh that confirmed email's domain-mode membership at the database's
-// now() (auth.PeopleStore.ConfirmSubject). It writes only while the row still records subject and
-// tokenRead, the Google account and the stored token the refresh read; a row signed in to since, by
-// another account or by the same one, is left as it is, and the confirmation answers false with no
-// error. That is safe: the one request whose refresh it was passed its generation check before the
-// refresh, another account's sign-in advanced the generation, so that browser's next request fails
-// the check, and the same account's sign-in has just confirmed the person itself.
-func (s *PgPeopleStore) ConfirmSubject(ctx context.Context, email, subject, tokenRead, refreshToken, hostedDomain string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `
-		update people set refresh_token = $2, confirmed_at = now(), hosted_domain = nullif($5, '')
-		where email = $1 and sub is not distinct from $3 and refresh_token is not distinct from nullif($4, '')
-	`, email, s.seal.seal(email, refreshToken), subject, tokenRead, hostedDomain)
+// ConfirmJudged records a refresh that confirmed email's membership at the database's now(), with
+// the refresh token to use next and hostedDomain, the hd claim the refresh reported (empty for
+// none), only while its row still holds the sign-in judged was read from (judgedStands), and
+// answers whether it did. What replaced that sign-in while the issuer answered stands: a newer
+// sign-in, another process's confirmation or a sign-out.
+func (s *PgPeopleStore) ConfirmJudged(ctx context.Context, email string, judged auth.PersonMembership, refreshToken, hostedDomain string) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("confirm a person's membership: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	defer func() { _ = tx.Rollback(ctx) }()
+	if stands, err := s.judgedStands(ctx, tx, email, judged); err != nil || !stands {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `update people set refresh_token = $2, confirmed_at = now(), hosted_domain = nullif($3, '') where email = $1`, email, s.seal.seal(email, refreshToken), hostedDomain); err != nil {
+		return false, fmt.Errorf("confirm a person's membership: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("confirm a person's membership: %w", err)
+	}
+	return true, nil
 }
 
 // End forgets email's refresh token and confirmation, keeping the person.
@@ -421,13 +417,30 @@ var endWrites = map[auth.EndMode]string{
 		where email = $1`,
 }
 
-// EndSubject ends email's domain-mode sign-in only while its row records subject, empty meaning
-// none, and tokenRead, the stored token the refresh read, empty meaning none
-// (auth.PeopleStore.EndSubject). It locks the row, compares both, and only then advances the
-// session generation (revokeSessionsSQL) and writes what mode says (endWrites), all in one
-// transaction, so a sign-in, by another account or by the same one, cannot land between the
-// check and the writes.
-func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject, tokenRead string, mode auth.EndMode) (bool, error) {
+// judgedStands locks email's row in tx and reports whether it still holds the sign-in judged was
+// read from: the same signed_in_at, which every sign-in writes, and judged's refresh token and
+// Google account, so no sign-in lands between the comparison and what tx then writes. A newer
+// sign-in of the same account that stores the same refresh token is another sign-in. It opens the
+// stored value to compare it, since two seals of one token differ. judged's token opened when it
+// was read, so a stored value that does not open was written since.
+func (s *PgPeopleStore) judgedStands(ctx context.Context, tx pgx.Tx, email string, judged auth.PersonMembership) (bool, error) {
+	var stored, subject string
+	var signedInAt time.Time
+	err := tx.QueryRow(ctx, `select coalesce(refresh_token, ''), coalesce(sub, ''), signed_in_at from people where email = $1 for update`, email).Scan(&stored, &subject, &signedInAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the sign-in a membership check judged: %w", err)
+	}
+	token, err := s.seal.open(email, stored)
+	return err == nil && token == judged.RefreshToken && subject == judged.Subject && signedInAt.Equal(judged.SignedInAt), nil
+}
+
+// EndJudged ends email's sign-in, under a group or a domain, only while its row still holds the
+// sign-in judged was read from (judgedStands), and answers whether it did. It advances the session
+// generation (revokeSessionsSQL) and writes what mode says (endWrites) in one transaction.
+func (s *PgPeopleStore) EndJudged(ctx context.Context, email string, judged auth.PersonMembership, mode auth.EndMode) (bool, error) {
 	write, ok := endWrites[mode]
 	if !ok {
 		return false, fmt.Errorf("end a sign-in: no end mode %d", mode)
@@ -437,17 +450,8 @@ func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject, tokenRea
 		return false, fmt.Errorf("end a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	var stored string
-	var token *string
-	err = tx.QueryRow(ctx, `select coalesce(sub, ''), refresh_token from people where email = $1 for update`, email).Scan(&stored, &token)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read the subject the end of a sign-in expects: %w", err)
-	}
-	if stored != subject || (token == nil) != (tokenRead == "") || (token != nil && *token != tokenRead) {
-		return false, nil
+	if stands, err := s.judgedStands(ctx, tx, email, judged); err != nil || !stands {
+		return false, err
 	}
 	if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
 		return false, fmt.Errorf("end the sessions of a sign-in: %w", err)

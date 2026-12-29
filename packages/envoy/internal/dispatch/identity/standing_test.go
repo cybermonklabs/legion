@@ -96,7 +96,7 @@ func newHoldRig(t *testing.T, rule SignInRule) *holdRig {
 }
 
 func (r *holdRig) newProcess() {
-	r.membership = &Membership{People: r.people, Sessions: r.sessions, SignIn: r.refresher, Rule: r.rule}
+	r.membership = &Membership{People: r.people, SignIn: r.refresher, Rule: r.rule}
 }
 
 func (r *holdRig) signIn(claims map[string]any) string {
@@ -284,7 +284,7 @@ func TestHoldTriggerRefusals(t *testing.T) {
 	}
 }
 
-func TestDomainRuleEndThatKeepsTheTokenAnswersErrEndedKept(t *testing.T) {
+func TestAnEndThatKeepsTheTokenAnswersErrEndedKept(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, DomainRule{Domain: holdDomain})
 	ada := r.signIn(googleClaims(adaEmail, adaSubject))
@@ -292,7 +292,7 @@ func TestDomainRuleEndThatKeepsTheTokenAnswersErrEndedKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.rule.End(context.Background(), r.people, r.sessions, ada, read.Subject, read.TokenRead, auth.EndKeep, "no invitation stands"); !errors.Is(err, ErrEndedKept) || !errors.Is(err, ErrNoIdentity) {
+	if err := r.membership.end(context.Background(), ada, read, auth.EndKeep, "no invitation stands"); !errors.Is(err, ErrEndedKept) || !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("an end that keeps ada's refresh token answered %v, want ErrEndedKept, which is ErrNoIdentity", err)
 	}
 	if row := r.row(ada); row.RefreshToken == nil || row.SignedOutAt == nil || row.held() {
@@ -356,8 +356,8 @@ func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 		r.signIn(googleClaims(adaEmail, adaSubject))
 		signedIn := r.row(ada)
 		close(answer)
-		if err := testwait.Receive(t, "the refused refresh to end", ended); !errors.Is(err, ErrEndedNothing) || !errors.Is(err, ErrNoIdentity) {
-			t.Fatalf("the refused refresh answered %v, want ErrEndedNothing, which is ErrNoIdentity", err)
+		if err := testwait.Receive(t, "the refused refresh to end", ended); err != nil {
+			t.Fatalf("the refused refresh answered %v, want nil: it stands on the newer sign-in of the same account (replacement)", err)
 		}
 		if row := r.row(ada); row.held() || row.RefreshToken == nil || *row.RefreshToken != *signedIn.RefreshToken {
 			t.Errorf("ada's row after Google refused the token her new sign-in replaced = %+v, want no hold and the new sign-in's token", row)
@@ -504,7 +504,7 @@ type failingPeople struct {
 	endErr, confirmErr error
 }
 
-func (p failingPeople) EndSubject(ctx context.Context, email, subject, tokenRead string, mode auth.EndMode) (bool, error) {
+func (p failingPeople) EndJudged(ctx context.Context, email string, judged auth.PersonMembership, mode auth.EndMode) (bool, error) {
 	if p.beforeEnd != nil {
 		if err := p.beforeEnd(ctx); err != nil {
 			return false, err
@@ -513,14 +513,14 @@ func (p failingPeople) EndSubject(ctx context.Context, email, subject, tokenRead
 	if p.endErr != nil {
 		return false, p.endErr
 	}
-	return p.PgPeopleStore.EndSubject(ctx, email, subject, tokenRead, mode)
+	return p.PgPeopleStore.EndJudged(ctx, email, judged, mode)
 }
 
-func (p failingPeople) ConfirmSubject(ctx context.Context, email, subject, tokenRead, refreshToken, hostedDomain string) (bool, error) {
+func (p failingPeople) ConfirmJudged(ctx context.Context, email string, judged auth.PersonMembership, refreshToken, hostedDomain string) (bool, error) {
 	if p.confirmErr != nil {
 		return false, p.confirmErr
 	}
-	return p.PgPeopleStore.ConfirmSubject(ctx, email, subject, tokenRead, refreshToken, hostedDomain)
+	return p.PgPeopleStore.ConfirmJudged(ctx, email, judged, refreshToken, hostedDomain)
 }
 
 func TestStandingFailsWhileAFailedRefreshIsYoungerThanTwentyFourHours(t *testing.T) {
@@ -754,7 +754,7 @@ func TestStandingAsOfIsTheReadItRestsOn(t *testing.T) {
 	}
 
 	at := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	fixed := &Membership{People: peoplestore.NewPgPeopleStore(fixedDatabaseClock(t, r.database, at), testSigningKey, nil), Sessions: r.sessions, SignIn: r.refresher, Rule: r.rule}
+	fixed := &Membership{People: peoplestore.NewPgPeopleStore(fixedDatabaseClock(t, r.database, at), testSigningKey, nil), SignIn: r.refresher, Rule: r.rule}
 	for _, tc := range []struct {
 		email string
 		held  bool
