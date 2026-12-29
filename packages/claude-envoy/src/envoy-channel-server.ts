@@ -62,6 +62,7 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
+import { recordsOutage } from "@legion/envoy-client/host/records-outage"
 import {
   inboundRestoredNoticeText,
   inboundUnavailableNoticeText,
@@ -239,7 +240,6 @@ import {
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
 import { type ModSession, type ModStopSession, modSession, SHOW_TIMEOUT_MS } from "./mod-session"
-import { recordsOutage } from "./records-outage"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
