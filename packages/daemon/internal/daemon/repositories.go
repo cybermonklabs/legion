@@ -1514,7 +1514,7 @@ func (w *workflowRuntime) keptRepository(key string) (ghbranch.Repository, bool)
 	if !held {
 		return ghbranch.Repository{}, false
 	}
-	if w.workspaceHeld != nil && w.workspaceHeld(key, kept.Name) {
+	if w.workspaceHeld != nil {
 		return kept, true
 	}
 	delete(w.launched, strings.ToLower(key))
