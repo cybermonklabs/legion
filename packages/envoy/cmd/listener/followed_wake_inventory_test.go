@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -145,7 +146,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
+			server, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
 			uri = asListenerUser(t, uri)
 			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 			if err != nil {
@@ -160,7 +161,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 			seen := make(chan *natsgo.MsgMetadata, 2)
 			item := listenerTestEnvelope(followedTeamTopic, "followed-grant")
 			acks := watchAcks(t, uri)
-			run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+			run := startEnvelopeDeliveryThrough(t, harness, func(_ context.Context, msg *natsgo.Msg) {
 				meta, err := msg.Metadata()
 				if err != nil {
 					t.Errorf("read followed delivery metadata: %v", err)
@@ -191,7 +192,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 				if !sentBack.waited(durableRetryDelay) {
 					t.Fatalf("the handler sent %s to the denied delivery, want a NAK asking the server to wait %s", sentBack, durableRetryDelay)
 				}
-				if err := server.Reload(t, listenerGrant()); err != nil {
+				if err := server.Reload(t, listenerGrantConfig()); err != nil {
 					t.Fatalf("give the listener its wake grant: %v", err)
 				}
 				acks.redeliverNow(t, sentBack)
