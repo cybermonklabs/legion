@@ -24,9 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func serverURL(t testing.TB) string {
+	t.Helper()
+	return testnats.URL(t)
+}
+
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := bustest.Connect(t, testnats.URL(t))
+	conn := bustest.Connect(t, serverURL(t))
 	return conn, conn.Close
 }
 

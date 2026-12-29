@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Button } from "./Button";
+import { Button, type ButtonProps } from "./Button";
 import { TooltipsOff } from "./TooltipsOff";
 
 test("a button is a native button of type button that runs its press", () => {
@@ -93,12 +93,61 @@ test("inside TooltipsOff a refused button shows no reason on hover and still say
   render(
     <TooltipsOff>
       <Button refused="Checks have not passed">Merge</Button>
+      <p id="closed">This change is closed</p>
+      <Button refused={{ id: "closed", words: "This change is closed" }}>Rebase</Button>
     </TooltipsOff>
   );
   const button = screen.getByRole("button", { name: "Merge" });
   expect(button.hasAttribute("title")).toBe(false);
+  expect(screen.getByRole("button", { name: "Rebase" }).hasAttribute("title")).toBe(false);
   const reason = document.getElementById(button.getAttribute("aria-describedby") ?? "");
   expect(reason?.textContent).toBe("Checks have not passed");
+});
+
+test.each([
+  ["that nothing refuses", {}],
+  ["that is pending", { pending: true }],
+  ["that is refused", { refused: "Checks have not passed" }],
+] as const)("inside TooltipsOff a button %s shows no title of its own", (_, props) => {
+  const drawn = (
+    <Button title="Merge into main" {...props}>
+      Merge
+    </Button>
+  );
+  const { rerender } = render(drawn);
+  expect(screen.getByRole("button", { name: "Merge" }).hasAttribute("title")).toBe(true);
+  rerender(<TooltipsOff>{drawn}</TooltipsOff>);
+  expect(screen.getByRole("button", { name: "Merge" }).hasAttribute("title")).toBe(false);
+});
+
+test("a refused button whose reason is on the page is described by that text and does not repeat it", () => {
+  const press = mock(() => {});
+  const drawn = (refused: ButtonProps["refused"]) => (
+    <>
+      <p id="reason">Checks have not passed</p>
+      <Button
+        aria-describedby="hint"
+        onClick={press}
+        {...(refused === undefined ? {} : { refused })}
+      >
+        Merge
+      </Button>
+      <p id="hint">Merges into main</p>
+    </>
+  );
+  const { rerender } = render(drawn({ id: "reason", words: "Checks have not passed" }));
+  const button = screen.getByRole("button", { name: "Merge" });
+  expect(screen.getAllByText("Checks have not passed")).toHaveLength(1);
+  expect(button.getAttribute("aria-describedby")).toBe("hint reason");
+  expect(button.title).toBe("Checks have not passed");
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(button);
+  expect(press).not.toHaveBeenCalled();
+  rerender(drawn(undefined));
+  expect(button.getAttribute("aria-describedby")).toBe("hint");
+  expect(button.hasAttribute("title")).toBe(false);
+  fireEvent.click(button);
+  expect(press).toHaveBeenCalledTimes(1);
 });
 
 test("a button that nothing refuses keeps its own title, pending or not", () => {

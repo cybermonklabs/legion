@@ -11,7 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,7 +76,7 @@ func lastExpiry(t *testing.T, database *store.Store, eventID int64, role string)
 	return outcome, settledAt
 }
 
-func endAfterEveryKeep(t *testing.T, rig *roleRig, outbox *Outbox, role string, eventID int64, forwardUnconfirmed bool) (comment undeliveredComment, last bus.KeptCopyExpiry) {
+func endAfterEveryKeep(t *testing.T, rig *roleRig, outbox *Outbox, role string, eventID int64, forwardUnconfirmed bool) (comment undeliveredComment, last envoybustest.KeptCopyExpiry) {
 	t.Helper()
 	ctx := context.Background()
 	firstKept := time.Date(2026, 11, 3, 10, 2, 33, 0, time.UTC)
@@ -138,7 +138,7 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.client.JS().Publish(bus.KeptExpiredSubject(role), repeated, natsgo.MsgId("another-listener's-store")); err != nil {
+	if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(role), repeated, natsgo.MsgId("another-listener's-store")); err != nil {
 		t.Fatalf("store the last notice under a second message id: %v", err)
 	}
 	outbox.passKeptExpiries(ctx, unfenced{})
@@ -247,7 +247,7 @@ func projectEventCopy(t *testing.T, rig *roleRig, role string) model.Event {
 		t.Fatalf("build event %d's envelope: %v", event.ID, err)
 	}
 	item.Topic = contracts.RoleTopicPrefix + role
-	if err := rig.client.PublishStoredAs(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
+	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(role), item, envoybustest.KeptMsgID(item.DedupeKey, role)); err != nil {
 		t.Fatalf("keep event %d's copy for role %s: %v", event.ID, role, err)
 	}
 	return event
@@ -319,7 +319,7 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 			}
 			expire(t, rig.client, role, newestCopyOf(t, rig, role, event))
 			expire(t, rig.client, laterRole, newestCopyOf(t, rig, laterRole, later.ID))
-			next, err := rig.client.LastStoredMessage(ctx, bus.KeptExpiredSubject(laterRole))
+			next, err := rig.client.LastStoredMessage(ctx, envoybustest.KeptExpiredSubject(laterRole))
 			if err != nil {
 				t.Fatalf("read the later notice back: %v", err)
 			}

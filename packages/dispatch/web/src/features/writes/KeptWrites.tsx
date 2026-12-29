@@ -1,11 +1,8 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { focusableIn } from "../../components/focus-place";
-import {
-  dangerText,
-  secondaryButtonCompact,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { EVERY_WRITE } from "./write-groups";
@@ -62,8 +59,7 @@ export function KeptWrites(): ReactNode {
                           ? notConfirmedRowText(row.label, row.made)
                           : `${row.label} — Not saved`}
                       </span>
-                      <button
-                        className={secondaryButtonCompact}
+                      <Button
                         onClick={(event) => {
                           const button = event.currentTarget;
                           const next =
@@ -72,10 +68,10 @@ export function KeptWrites(): ReactNode {
                               : null;
                           if (discardWrite(writes, row)) next?.focus({ preventScroll: true });
                         }}
-                        type="button"
+                        variant="secondary-compact"
                       >
                         {DISCARD_LABEL}
-                      </button>
+                      </Button>
                     </>
                   ) : (
                     <span className="min-w-0 flex-1">{row.label}</span>

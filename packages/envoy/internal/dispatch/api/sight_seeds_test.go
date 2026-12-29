@@ -4,6 +4,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func sightTourRig(tour *routeTour) *brokerTokenRig {
@@ -147,4 +149,10 @@ func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
 		f.walkValues[route+" {owner}"] = owner
 		f.walkValues[route+" {repo}"] = repo
 	}
+}
+
+func sightHiddenDaemon(t *testing.T) string {
+	daemon := httptest.NewServer(http.NotFoundHandler())
+	testcleanup.Add(t, daemon.Close)
+	return daemon.URL
 }

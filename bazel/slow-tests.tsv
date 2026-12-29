@@ -35,7 +35,6 @@
 //packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageAnswersAsTheGeneralListing	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestAProjectionRowCommitsOnlyWithItsNode	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne	300	no repair named yet

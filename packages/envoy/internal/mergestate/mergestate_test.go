@@ -3,6 +3,7 @@ package mergestate
 import (
 	"context"
 	"errors"
+	"hash/fnv"
 	"log/slog"
 	"maps"
 	"slices"
@@ -226,6 +227,19 @@ func TestTheQueryReadsEachPullRequestUnderItsAlias(t *testing.T) {
 	if answers, err := ParseAnswer(pulls, []byte(`{"data":null,"errors":[{"message":"Something went wrong"}]}`)); err == nil || answers != nil || !strings.Contains(err.Error(), "Something went wrong") {
 		t.Errorf("a refused query answered %v, %v; want GitHub's error and no answers", answers, err)
 	}
+	for name, tc := range map[string]struct {
+		errors  string
+		refused bool
+	}{
+		"each does not exist": {`{"type":"NOT_FOUND","path":["r0","p6932"],"message":"no such"},{"type":"NOT_FOUND","path":["r0","p2147483647"],"message":"no such"},{"type":"NOT_FOUND","path":["r1"],"message":"no such"}`, false},
+		"one is refused":      {`{"type":"NOT_FOUND","path":["r0","p6932"],"message":"no such"},{"type":"RESOURCE_LIMITS_EXCEEDED","path":["r0","p2147483647"],"message":"too much"},{"type":"NOT_FOUND","path":["r1"],"message":"no such"}`, true},
+		"one has no error":    {`{"type":"NOT_FOUND","path":["r0","p6932"],"message":"no such"},{"type":"NOT_FOUND","path":["r1"],"message":"no such"}`, true},
+	} {
+		answers, err := ParseAnswer(pulls, []byte(`{"data":{"r0":{"p6932":null,"p2147483647":null},"r1":null},"errors":[`+tc.errors+`]}`))
+		if refused := err != nil && answers == nil; refused != tc.refused || !refused && len(answers) != len(pulls) {
+			t.Errorf("no pull request can be read and %s: %v, %v; want the query to fail: %t", name, answers, err, tc.refused)
+		}
+	}
 
 	tooMany := make([]PullRequest, QueryChunk+1)
 	for i := range tooMany {
@@ -263,7 +277,7 @@ func TestTheReaderReadsDueRecordsAHundredToAQuery(t *testing.T) {
 	}
 	unanswered := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "1"}
 	gh := &countingGitHub{fail: unanswered}
-	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
+	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Installation: byOwner, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
 	for range 4 {
 		now = now.Add(PassInterval)
 		reader.Pass(context.Background())
@@ -296,7 +310,7 @@ type countingGitHub struct {
 	fail  PullRequest
 }
 
-func (g *countingGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+func (g *countingGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	if err := CheckPulls(pulls); err != nil {
 		return Read{}, err
 	}
@@ -305,6 +319,14 @@ func (g *countingGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Re
 	delete(read.Answers, g.fail)
 	return read, nil
 }
+
+func ownerID(owner string) int64 {
+	sum := fnv.New32a()
+	_, _ = sum.Write([]byte(strings.ToLower(owner)))
+	return int64(sum.Sum32()) + 1
+}
+
+func byOwner(_ context.Context, owner, _ string) (int64, error) { return ownerID(owner), nil }
 
 func readEach(pulls []PullRequest, answer Answer) Read {
 	read := Read{Answers: make(map[PullRequest]Answer, len(pulls)), Sent: true}

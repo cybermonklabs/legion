@@ -856,8 +856,29 @@ func TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositoriesAtTwice(t *testi
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
 func TestMergeStateReadsKeepTheirHourlyLimitWithAPullRequestThatAlwaysFails(t *testing.T) {
 	row := tenTimesThePushes()
-	row.fails = func(pulls []PullRequest, _ time.Duration) bool { return slices.Contains(pulls, legionPull(57)) }
-	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 60)
+	bad := legionPull(57)
+	row.fails = func(pulls []PullRequest, _ time.Duration) bool { return slices.Contains(pulls, bad) }
+	result := runLoad(t, row)
+	checkHourlyLimit(t, row, result, loadMain.owner, 60)
+	if len(result.asked(bad)) == 0 {
+		t.Errorf("no query named #%s, which always fails", bad.Number)
+	}
+}
+
+//nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
+func TestManyThatFailLeaveTheOthersTheirTurn(t *testing.T) {
+	const least = 60
+	fails := func(p PullRequest) bool {
+		return p.Owner == loadMain.owner && (strings.HasSuffix(p.Number, "0") || strings.HasSuffix(p.Number, "5"))
+	}
+	row := recordedHour()
+	row.order, row.failTook = 1, 10*time.Second
+	row.fails = func(pulls []PullRequest, _ time.Duration) bool { return slices.ContainsFunc(pulls, fails) }
+	told := runLoad(t, row).delays(func(p PullRequest) bool { return !fails(p) })
+	t.Logf("%d conflicts told beside every fifth pull request that fails, half of them within %s", len(told), shareOf(told, 0.5))
+	if len(told) < least {
+		t.Errorf("%d conflicts were told, want at least %d", len(told), least)
+	}
 }
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
