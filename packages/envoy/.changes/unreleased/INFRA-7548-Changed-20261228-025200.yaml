@@ -7,13 +7,14 @@ body: |-
   (`advances=<id>`) and each `route_status` among them. What stands beside an issue's own row (its
   resolved priority, repository and components, blockers, children, priorities and document) is read
   once for up to 40,000 issues.
-  A list of 120,000 issues or more no longer answers `500` after its 30-second statement limit, and a
-  page no longer gathers the whole list.
+  At 163,710 issues the lists of all issues, of the open ones and of the largest project no longer
+  answer `500` after the 30-second statement limit, and a page no longer gathers the whole list.
   The `priority=` filter reads `issue_resolved` in place of a walk of the parents, and `route_status=`
   is judged in the statement, so only the issues it keeps are read. An issue with no row in
   `issue_resolved` ends its answer as an error, and a list with `priority=` leaves it out. The answers
   keep their bytes.
-  An unpaged read at a past time (`as_of`) keeps its statement and runs it with `enable_material` off.
+  A read at a past time (`as_of`) keeps its statement, but for the label filter, which reads an issue's
+  labels as one text, and runs it with `enable_material` off.
   The list of a project of 75,580 among 163,710 issues ends whole after about 20 seconds, where the
   statement needed 200 and the answer was `500`.
 time: 2026-12-28T02:52:00Z
