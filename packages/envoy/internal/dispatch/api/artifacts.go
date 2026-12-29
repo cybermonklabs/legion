@@ -743,6 +743,10 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		if kind == "doc" && input.precondition != nil && actor.Kind == "session" && issueStatus != nil && *issueStatus == "in_progress" {
+			s.writeHandlerError(w, r, errIssueClosed)
+			return
+		}
 		if err := tx.QueryRow(r.Context(), `select project_key from issues where key = $1`, *target.IssueKey).Scan(&project); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
