@@ -153,9 +153,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
 		return 2
 	}
+	sizes := seedSizes(*profile, *scale, login)
 	if *plan {
-		sizes := seedSizes(*profile, *scale)
-		sizes.inboxReader = model.CanonicalLogin(login)
 		counts, err := planSearch(ctx, sizes)
 		if err == nil {
 			err = json.NewEncoder(stdout).Encode(counts)
@@ -166,8 +165,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
-		InboxReader: login, Out: stdout}); err != nil {
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Sizes: sizes, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -200,15 +198,13 @@ func runStoredQuestions(ctx context.Context, flags *flag.FlagSet, urlFlag, datab
 	return 0
 }
 
-// Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
+// Options are one run of the seed: the database it fills, how much it writes (Sizes), whether it
+// brings the database to the current schema itself, and where it reports.
 type Options struct {
 	DatabaseURL string
-	Profile     string
-	Scale       float64
+	Sizes       sizes
 	Migrate     bool
 	Out         io.Writer
-	InboxReader string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -225,13 +221,6 @@ type Options struct {
 // release's schema changes to somebody else's database, and a refusal afterwards does not take
 // that back.
 func Seed(ctx context.Context, options Options) error {
-	if !validProfile(options.Profile) {
-		return errors.New("profile must be empty or expert-press")
-	}
-	s := seedSizes(options.Profile, options.Scale)
-	if s.expertPress {
-		s.inboxReader = model.CanonicalLogin(options.InboxReader)
-	}
 	out := options.Out
 	if out == nil {
 		out = io.Discard
@@ -256,7 +245,7 @@ func Seed(ctx context.Context, options Options) error {
 		}
 	}
 	return withBlockHistory(ctx, database, func() error {
-		_, err := seed(ctx, database, s, out)
+		_, err := seed(ctx, database, options.Sizes, out)
 		return err
 	})
 }
@@ -290,9 +279,11 @@ func withBlockHistory(ctx context.Context, database *store.Store, fill func() er
 	return fill()
 }
 
-func seedSizes(profile string, scale float64) sizes {
+func seedSizes(profile string, scale float64, inboxReader string) sizes {
 	if profile == expertPressProfile {
-		return newExpertPressSizes(scale)
+		s := newExpertPressSizes(scale)
+		s.reader = heavyInboxReader(model.CanonicalLogin(inboxReader))
+		return s
 	}
 	return newSizes(scale)
 }
