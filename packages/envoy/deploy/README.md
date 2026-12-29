@@ -46,6 +46,13 @@ Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
 to read `latest`'s digest and revision with `imagetools inspect`.
 
+The tests need no Docker daemon. Bazel supplies standalone Compose 2.12.2 and 2.40.3. Both
+resolve the real Compose file; the harnesses record rather than execute container operations.
+
+```sh
+bazel test //packages/envoy/deploy/scripts:autodeploy_test //packages/envoy/deploy/scripts:up_dispatch_test //packages/envoy/deploy/scripts:compose_nats_token_test
+```
+
 Run it continuously in its supervised host service, or use one pass for a
 smoke check:
 

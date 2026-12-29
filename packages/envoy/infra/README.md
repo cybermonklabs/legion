@@ -49,6 +49,22 @@ A separate `aws` provider instance for the component suits a new stack only: mov
 
 ## `envoy-infra roles generation`
 
+### How the commands are proved
+
+`rolegeneration`'s tests run against `rolegeneration/rolegenerationtest`, a fake of the two Cloud Storage JSON API calls the package makes, a media read and a multipart upload under `ifGenerationMatch`, which applies the condition as Cloud Storage does and logs each request.
+They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is refused as a refused write and never sent.
+CI's build graph selects them as `//packages/envoy/rolegeneration:rolegeneration_test`, which runs under the race detector.
+
+The command lives in package `roles`, beside `seed`, `render`, `buckets`, `routes` and `topology`.
+Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
+The tests check that missing or malformed flags fail before any request, that `show` prints
+`object_generation` above 2^53 without rounding, and that `advance` does not store that field.
+`TestRolesGenerationCommandNeedsNoNATS` runs the built binary's create, advance and show commands
+against the local storage fake. Both `NATS_URL` and `NATS_URLS` point at a loopback listener, and the
+test requires it to receive zero connections. The credential tests check that an unusable
+credentials file causes exit 1 without printing its contents, and an invalid `--object` causes
+exit 2 before the client reads that file.
+
 ### The released command
 
 `scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
