@@ -59,7 +59,7 @@ Once any request of a read went out, its claim stays until the lease ends, also 
 A denied, rate-limited or server-error answer tells nothing of the object, so the receipt is read again once the claim's lease ends.
 A 404, 410 or 422 answer, or a body too large for the GitHub client or for the hub (which then stores the answer with no body), ends reads of the receipt's status version through the answer's boundary (`ci_receipt_ends`): the receipt is no longer owed, and it stays uncovered evidence, its context reading `ci_copy_not_applied`.
 An answer that shows neither the receipt's object nor its status version counts one read of that version, and after 3 such reads reads of the version end the same way.
-A proof added later starts the count again for the versions it proves.
+A proof added later starts the count again for a version it proves only where its copy boundary reaches every receipt of that version, so a late proof through an earlier copy leaves the count of a later receipt.
 A GraphQL read after the status list that the pass's request budget refuses is never sent and counts as none of the three; the status list request went out, so the claim stays until its lease ends.
 A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.

@@ -308,6 +308,8 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 		}
 	}
 	coverSelf := key.stream == bus.Stream || r.Reason == contracts.RepairColdStart && r.Kind == contracts.GithubStatusKind
+	// A proof starts the miss count of a status version again (restarted) only where its boundary
+	// reaches every receipt of that version, each of which it then covers.
 	var added bool
 	if err := tx.QueryRow(ctx, `with admitted as (
 			select $12 or exists (select from ci_event_positions where durable = $13 and worker = 0 and stream_epoch = $2) as ok
@@ -336,6 +338,11 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 				and (e.raw_stream, e.stream_epoch, e.repo, e.head_sha, e.kind, e.object_id, e.context, e.attempt) =
 					($1, $2, $3, $4, $5, $6, $7, $8)
 				and e.ended_through = 0 and e.unproved_reads > 0 and (e.status_at, e.status_id) <= (v.at, v.id)
+				and not exists (select from ci_receipt_debts d
+					where (d.raw_stream, d.stream_epoch, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt) =
+							(e.raw_stream, e.stream_epoch, e.repo, e.head_sha, e.kind, e.object_id, e.context, e.attempt)
+						and (coalesce(d.status_created_at, '-infinity'), coalesce(d.status_id, 0)) = (e.status_at, e.status_id)
+						and d.raw_seq > $9)
 		), cleared as (
 			update ci_receipt_repairs c
 			set claim_through = 0, claim_until = null, answer_stored_at = null, updated_at = clock_timestamp()

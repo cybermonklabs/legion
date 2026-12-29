@@ -15,8 +15,10 @@ body: |-
   key a day for each stored answer (`envoy_dispatch_ci_repair_rereads_total{reason}`). A 404, 410,
   422 or too-large answer, an answer the hub stores without its body included,
   or 3 answers that do not show the receipt's status version, end reads of that version
-  (`ci_receipt_ends`); the receipt stays uncovered evidence. A claim hides no receipt from the loss
-  scan. No pass stores a finished loss range: each pass reads whether a range is finished, inspects
+  (`ci_receipt_ends`); the receipt stays uncovered evidence. A later proof starts that count of 3
+  again only where its copy boundary reaches every receipt of the version. A claim hides no
+  receipt from the loss scan. No pass stores a finished loss range: each pass reads whether a
+  range is finished, inspects
   at most 8 ranges least recently inspected first and moves each to the back, keeps a range whose
   receipt window is complete in discovery, and writes its cursors only from the position it read.
   The prune deletes a receipt only while that row is covered, and marks a receipt whose own delivery
