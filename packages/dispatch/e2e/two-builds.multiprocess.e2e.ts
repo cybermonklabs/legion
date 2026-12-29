@@ -337,6 +337,8 @@ const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
 
 const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
 
+const threadsTabChunk = /^\/assets\/ThreadsTab-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -347,6 +349,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
+  const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
   return [
     {
       after: async (page) => {
@@ -505,6 +508,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
         }),
       ],
       url: `${issue}/conversation`,
+    },
+    {
+      loads: ["issue-threads"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        threadsTab
+          ? [page.getByRole("list", { name: "Threads" }).getByText(shown.comment)]
+          : [heading(page, "Page not found")],
+      url: `${issue}/threads?threads=1`,
     },
     {
       loads: ["issue-map"],
