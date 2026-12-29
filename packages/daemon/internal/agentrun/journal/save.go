@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -45,6 +46,7 @@ type entry struct {
 	Deferred  bool               `json:"deferred,omitempty"`
 	Stopped   bool               `json:"stopped,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
+	Window    Window             `json:"window,omitzero"`
 	At        time.Time          `json:"at"`
 }
 
@@ -54,6 +56,25 @@ func (s *state) prove(message string, proof launcherwire.Proof, turn string, now
 	if m := s.Messages[message]; m.Proof == "" {
 		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, At: now}
 	}
+}
+
+func (s *state) lastEnd() (End, bool) {
+	for _, end := range slices.Backward(s.Ends) {
+		if end.Conversation == s.Conversation.ID && end.Number == s.Ended[end.Conversation] {
+			return end, true
+		}
+	}
+	return End{}, false
+}
+
+func (s *state) window(start time.Time) Window {
+	window := Window{Conversation: s.Conversation.ID}
+	if before, known := s.lastEnd(); known {
+		window.Since = before.At
+	} else if s.Ended[window.Conversation] > 0 {
+		window.Since = start
+	}
+	return window
 }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
@@ -73,9 +94,6 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 		}
 	case launcherwire.EndReasonFailed:
 		s.Retry.Failures++
-		if first {
-			s.Retry.Kind = kind
-		}
 		if first || !end.NextTry.IsZero() {
 			s.Retry.Due = end.NextTry
 		}

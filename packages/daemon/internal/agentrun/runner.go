@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -49,6 +50,10 @@ const (
 // When the journal could not be saved in time, the error also says of how many turns it lacks the end,
 // and Run returns that error after the end of ctx too. The next run ends the turn whose start is in the
 // journal as interrupted, and knows nothing of the others.
+//
+// Before Run, the caller has ended every process of the program from an earlier run. One that still
+// lives can write its prompt into the conversation after the runner has looked for it, and then the
+// message of that prompt is there twice.
 //
 // The socket listens before the program starts, and answers not-open until the conversation is open.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
@@ -85,6 +90,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("make the directory of the saved requests: %w", err)
 	}
+	if err := syncDirectory(filepath.Dir(settings.Saved)); err != nil {
+		return fmt.Errorf("sync the directory above the saved requests: %w", err)
+	}
 	r := &runner{
 		settings: settings,
 		program:  program,
@@ -114,8 +122,6 @@ type runner struct {
 	lost     chan error
 	prompts  sync.WaitGroup
 	watchers sync.WaitGroup
-
-	earlier []journal.End
 
 	reading sync.Mutex
 	sending sync.Mutex
@@ -203,7 +209,6 @@ func (r *runner) recover(ctx context.Context) error {
 		}
 		r.catchUp(ctx)
 	}
-	r.earlier = r.journal.Ends()
 	debt, _ = r.journal.Owed()
 	if debt.End.Reason == launcherwire.EndReasonInterrupted && debt.End.Conversation == r.settings.Conversation {
 		r.owed = debt.End.Turn
@@ -283,7 +288,7 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	return r.begin("", interruptedPrompt(r.calls.open(), r.hasTask()))
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }

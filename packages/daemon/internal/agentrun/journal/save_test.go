@@ -144,7 +144,7 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 		{"Busy", busy("message-2")},
 		{"Read", func() error { return j.Read(turn, "message-2") }},
 		{"EndTurn completed", func() error { first = turn; return end(Ending{Reason: launcherwire.EndReasonCompleted}, "report-1")() }},
-		{"BeginTurn of a compaction", begin(KindCompact, "")},
+		{"BeginTurn without a message", begin(KindWork, "")},
 		{"EndTurn failed", end(Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Hour)})},
 		{"BeginTurn of the program", begin(KindProgram, "")},
 		{"Busy before the stop", busy("message-3")},

@@ -83,12 +83,17 @@ func (r *rig) fail(turn string, nextTry time.Time) End {
 
 func (r *rig) wantMessage(when, message string, want Message) {
 	r.t.Helper()
-	if got := r.Message(message); got != want {
+	stateOf := func(j *Journal) Message {
+		got := j.Message(message)
+		got.Window = Window{}
+		return got
+	}
+	if got := stateOf(r.Journal); got != want {
 		r.t.Errorf("%s: %s is %+v, want %+v", when, message, got, want)
 	}
 	reopened, err := Open(copyOf(r.t, r.dir), func() time.Time { return r.at })
 	r.must(err)
-	if got := reopened.Message(message); got != want {
+	if got := stateOf(reopened); got != want {
 		r.t.Errorf("%s, opened again: %s is %+v, want %+v", when, message, got, want)
 	}
 	r.must(reopened.Close())
@@ -454,7 +459,7 @@ func TestATurnThatSavedAReportGetsNoNewTry(t *testing.T) {
 	if ends := r.Unconfirmed(); len(ends) != 1 || !reflect.DeepEqual(ends[0], end) || end.Turn != turn || !end.NextTry.IsZero() {
 		t.Errorf("the ends are %+v, and EndTurn gave %+v", ends, end)
 	}
-	if retry, _ := r.Retry(); retry != (Retry{Failures: 1, Kind: KindWork}) {
+	if retry, _ := r.Retry(); retry != (Retry{Failures: 1}) {
 		t.Errorf("Retry = %+v, want one failure and no new try", retry)
 	}
 	if _, open := r.OpenTurn(); open {
@@ -546,10 +551,8 @@ func TestTheFailedTriesAreCountedUntilATurnCompletes(t *testing.T) {
 	}
 	want("at the start", Retry{})
 	r.fail(r.begin(""), start.Add(time.Minute))
-	compaction, err := r.BeginTurn(KindCompact, "")
-	r.must(err)
-	r.fail(compaction.ID, start.Add(2*time.Minute))
-	failed := Retry{Failures: 2, Kind: KindCompact, Due: start.Add(2 * time.Minute)}
+	r.fail(r.begin(""), start.Add(2*time.Minute))
+	failed := Retry{Failures: 2, Due: start.Add(2 * time.Minute)}
 	want("after two failures", failed)
 	r.end(r.begin(""), launcherwire.EndReasonInterrupted)
 	want("after an interruption", failed)
@@ -557,7 +560,7 @@ func TestTheFailedTriesAreCountedUntilATurnCompletes(t *testing.T) {
 	r.must(r.NewRun("run-2"))
 	want("after a restart", failed)
 	r.fail(r.begin(""), time.Time{})
-	want("after a failure at the limit", Retry{Failures: 3, Kind: KindWork})
+	want("after a failure at the limit", Retry{Failures: 3})
 	r.end(r.begin(""), launcherwire.EndReasonCompleted)
 	want("after a completed turn", Retry{})
 }
@@ -753,35 +756,51 @@ func TestAThousandConfirmedEndsAreKept(t *testing.T) {
 	}
 }
 
-func TestEndsAreAllThatTheJournalKeeps(t *testing.T) {
+func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	if got := r.Ends(); len(got) != 0 {
-		t.Errorf("Ends of an empty journal = %+v, want none", got)
+	at := func(minutes time.Duration) time.Time { return start.Add(minutes * time.Minute) }
+	want := func(when, message string, want Window) {
+		t.Helper()
+		r.reopen()
+		if got := r.Message(message).Window; got != want {
+			t.Errorf("%s: the window of %s is %+v, want %+v", when, message, got, want)
+		}
 	}
-	r.must(r.NewRun("run-1"))
-	first := r.begin("")
-	r.end(first, launcherwire.EndReasonCompleted, "report-1")
-	second := r.end(r.begin(""), launcherwire.EndReasonFailed).Turn
-	third := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
-	r.must(r.Confirm(first))
-	r.must(r.Confirm(third))
-	r.reopen()
-	ends := r.Ends()
-	if got := turnsOf(ends); !slices.Equal(got, []string{first, second, third}) {
-		t.Fatalf("Ends = %q, want the confirmed ends too, oldest first: %q", got, []string{first, second, third})
-	}
-	if !ends[0].Confirmed || ends[1].Confirmed || !slices.Equal(ends[0].Saved, []string{"report-1"}) {
-		t.Errorf("Ends = %+v, want each end as it was saved", ends)
-	}
-	ends[0].Saved[0] = "changed"
-	if got := r.Ends()[0].Saved[0]; got != "report-1" {
-		t.Errorf("a caller changed the journal's end: it has the key %q", got)
-	}
+	first := r.begin("message-1")
+	r.busy("message-2")
+	r.at = at(1)
+	r.end(first, launcherwire.EndReasonInterrupted)
 	r.must(r.NewRun("run-2"))
-	if got := turnsOf(r.Ends()); !slices.Equal(got, []string{second, third}) {
-		t.Errorf("after a new run: Ends = %q, want %q without the dropped end", got, []string{second, third})
+	want("before a later turn", "message-1", Window{Conversation: "conversation-1"})
+	r.at = at(2)
+	own, err := r.BeginTurn(KindProgram, "")
+	r.must(err)
+	closed := Window{Conversation: "conversation-1", Until: at(2)}
+	want("in a turn of the program", "message-1", closed)
+	want("without a turn of its own", "message-2", Window{})
+	r.busy("message-1")
+	r.at = at(3)
+	r.end(own.ID, launcherwire.EndReasonCompleted)
+	r.at = at(4)
+	second := r.begin("message-2")
+	want("after busy and a third turn", "message-1", closed)
+	want("in its own turn", "message-2", Window{Conversation: "conversation-1", Since: at(3)})
+	r.must(r.Stop(second))
+	want("after a stop", "message-2", Window{Conversation: "conversation-1", Since: at(3)})
+	r.must(r.Shown(second, "message-2"))
+	want("with its proof", "message-2", Window{})
+	r.end(second, launcherwire.EndReasonStopped)
+	r.must(r.Confirm(second))
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.must(r.NewRun("run-3"))
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	if last, known := r.LastEnd(); known {
+		t.Fatalf("the journal still has the end %+v, so the next check shows nothing", last)
 	}
+	r.at = at(5)
+	r.begin("message-3")
+	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5)})
 }
 
 func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {
@@ -930,10 +949,10 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 		"interrupted, and the launcher completes a turn":        {first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: completed}},
 		"interrupted, and a turn of the launcher fails": {
 			first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: failed, NextTry: later}, owed: "second",
-			retry: Retry{Failures: 1, Kind: KindWork, Due: later}, noCalls: true,
+			retry: Retry{Failures: 1, Due: later}, noCalls: true,
 		},
 		"interrupted, and a turn of the launcher fails for good": {
-			first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: failed}, retry: Retry{Failures: 1, Kind: KindWork},
+			first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: failed}, retry: Retry{Failures: 1},
 		},
 		"interrupted twice": {first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: interrupted}, owed: "second"},
 		"interrupted, and then with a report": {
@@ -941,19 +960,19 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 		},
 		"failed, and the program completes a turn": {
 			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: completed}, owed: "first",
-			retry: Retry{Failures: 1, Kind: KindCompact, Due: due}, noCalls: true,
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
 		},
 		"failed, and the program fails": {
 			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "first",
-			retry: Retry{Failures: 2, Kind: KindCompact, Due: later}, noCalls: true,
+			retry: Retry{Failures: 2, Due: later}, noCalls: true,
 		},
 		"failed, and the program fails for good": {
 			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed}, owed: "first",
-			retry: Retry{Failures: 2, Kind: KindCompact, Due: due}, noCalls: true,
+			retry: Retry{Failures: 2, Due: due}, noCalls: true,
 		},
 		"failed, and a turn of the program is stopped":            {first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: stopped}},
 		"failed for good, and the program completes a turn":       {first: Ending{Reason: failed}, kind: KindProgram, then: Ending{Reason: completed}},
-		"completed, and a turn of the program fails":              {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "second", retry: Retry{Failures: 1, Kind: KindProgram, Due: later}, noCalls: true},
+		"completed, and a turn of the program fails":              {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "second", retry: Retry{Failures: 1, Due: later}, noCalls: true},
 		"completed, and a turn of the program is interrupted too": {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: interrupted}, owed: "second"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -968,7 +987,7 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 				r.must(err)
 				r.reopen()
 			}
-			end("first", KindCompact, tc.first, nil)
+			end("first", KindWork, tc.first, nil)
 			end("second", tc.kind, tc.then, tc.keys)
 			debt, owed := r.Owed()
 			if owed != (tc.owed != "") || debt.End.Turn != turns[tc.owed] {

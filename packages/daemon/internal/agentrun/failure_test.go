@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 func TestModelErrorGetsANewTry(t *testing.T) {
@@ -123,36 +122,6 @@ func TestTurnThatSavedAReportGetsNoNewTry(t *testing.T) {
 		if len(ends) != 1 || ends[0].Error.Code != "529" || !ends[0].NextTry.IsZero() || len(ends[0].Saved) != 1 || ends[0].Saved[0] != key {
 			t.Fatalf("the daemon got the ends %+v, want the error, the report %s and no new try", ends, key)
 		}
-	})
-}
-
-func TestNewTryOfACompactionIsACompaction(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		r.turn("m1", "Do it.").next()
-		pass(time.Second)
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		kept, err := journal.Open(r.settings.Journal, time.Now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		turn, err := kept.BeginTurn(journal.KindCompact, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := kept.EndTurn(turn.ID, journal.Ending{Reason: launcherwire.EndReasonFailed, NextTry: time.Now().Add(time.Minute)}, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := kept.Close(); err != nil {
-			t.Fatal(err)
-		}
-		r.launch()
-		wantPrompts(t, r, "Do it.")
-		pass(time.Minute)
-		wantPrompts(t, r, "Do it.", "/compact")
 	})
 }
 
