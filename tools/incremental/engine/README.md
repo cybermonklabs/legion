@@ -46,7 +46,22 @@ Four questions exist for every language:
   Give them as a value: `{"value": [{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}]}`.
   For a unit with `"makes": true` the engine asks `{"units": "<its name>"}` once it is settled.
   Use this if running a unit decides which units there are or what they need.
+  A unit that has no result yet can say where its run writes, as its outputs are named: `"writes": ["out/new.txt"]`.
+  A status then says that a unit that read there, and that nothing orders after it, waits for it; without `writes`, nobody waits for a unit that never ran.
   The engine asks for all units when it starts and again when everything ran, and not in between.
+
+  A unit whose run can take another way each time, such as a test that goes by the clock, can say `"older": 10`.
+  It then rests on what its last 10 runs with a complete record asked.
+  The record of its next run also holds each question that they asked and this run did not, with today's answer and with how many runs ago it was asked last.
+  Such a question makes the unit run when its answer changes, as a question of the run does, and it goes away after 10 runs that did not ask it.
+  An earlier record holds only if it has all these questions too, so after a step back to an earlier state the unit can run once more than without the word.
+  So use no name between the marks that is new in each run, such as a directory with a random name: that nothing was there is a question too, no earlier record has it, and then every step back runs the unit.
+  Without the word, a unit rests only on what the run of its record asked.
+
+  A record that is gone takes no question away, because each later one has what it carries.
+  If the file of a unit's last run is damaged, the engine can't know what that run asked, and each unit with the word runs that has no later record.
+  If somebody removes that file, or lets `collect --drop-refused` remove it, nothing is left of the run, and the unit is decided as if it had not been.
+  Say what your own questions rest on: the engine asks a carried one before and after the run, and if nobody can tell whether it changed meanwhile, the record holds for nothing.
 
 - `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.
 
@@ -184,7 +199,13 @@ Use them only if the new result is the same as one from nothing.
   Then only the newest result of the unit is kept, and only while that file is there: without it, the unit begins from nothing.
   Name the output that it reads of its last run in `parts`.
 
-An output that is a symbolic link is kept as what it points to.
+An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
+A link in a directory that is an output is kept the same way.
+Where an output is itself a link, what it leads to is one more question of its unit, `file` or `tree` of the path that the link names from its own directory, as a reader of the output gets that; the unit runs when it is another one.
+Not where the link leads into another output of the same unit, which comes back with it.
+A link that leads nowhere when the unit ends is no output: the unit fails, `it says that it made <path>, which is not there`.
+Whoever reads through a link has a question of its own about the path that it read by.
+A record of an engine before this one has the content behind such a link: while the link leads to that content the unit is kept, and where it does not the unit runs, and nothing is put over the link.
 
 Before you write the `ran` line of a unit with a `path` output, wait until the clock of each output's file system has moved past the unit's last write.
 To do that, make a file without a name in the output's directory (`O_TMPFILE`) and wait until its change time is later than that of every output.

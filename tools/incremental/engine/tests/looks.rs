@@ -136,6 +136,42 @@ fn an_output_that_is_put_back_and_seen_through_a_link_to_its_directory_keeps_no_
     seen_by_another_path("link/a", |scratch| std::os::unix::fs::symlink("out", scratch.path("link")).unwrap(), "1");
 }
 
+/// The same for a program that a name leads to: neither where it is nor what it holds is a question that says its path. `a`
+/// makes a file that can be run or can not, and the others say which of the two it is.
+#[test]
+fn an_output_that_is_put_back_and_is_a_program_keeps_no_unit_by_the_old_look() {
+    for kind in [Question::Program as fn(String) -> Question, Question::OnPath] {
+        let scratch = Scratch::new();
+        let question = kind(scratch.path("out/a").display().to_string());
+        let run = |name: &str| {
+            let at = scratch.path("out/a");
+            if name == "a" {
+                scratch.write("out/a", "text");
+                let mode = if scratch.read("in") == "1" { 0o755 } else { 0o644 };
+                fs::set_permissions(&at, fs::Permissions::from_mode(mode)).unwrap();
+                return with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "out/a");
+            }
+            let runs = fs::metadata(&at).is_ok_and(|there| there.permissions().mode() & 0o100 != 0);
+            let to = format!("{name}.out");
+            scratch.write(&to, if runs { "1" } else { "2" });
+            with_path(done(name, vec![Asked::Alone(question.clone())]), "text", &to)
+        };
+        let units = vec![unit("a"), needs("b", &["a"]), unit("c")];
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+        for text in ["1", "2"] {
+            scratch.write("in", text);
+            (0..3).for_each(|_| drop(scratch.drive(&mut plugin)));
+            assert_eq!([scratch.read("b.out"), scratch.read("c.out")], [text, text], "{question:?}");
+            later();
+        }
+        scratch.write("in", "1");
+        later();
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!([scratch.read("b.out"), scratch.read("c.out")], ["1", "1"], "{question:?}: {ends:?}");
+        assert!(ends.values().all(|end| !matches!(end, End::Ran(..))), "{question:?}: each has a result: {ends:?}");
+    }
+}
+
 /// A unit writes into the file, which has two names, and the engine puts another file in its place. So the other name keeps
 /// what the unit wrote, and the look at it stays right.
 #[test]

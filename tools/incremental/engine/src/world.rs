@@ -1,7 +1,8 @@
 //! The questions that no language owns: files, directories, variables and programs.
 //!
 //! The content of a file is the digest of its bytes, and `… x` where it may be executed. The content of a directory is
-//! `tree …`, with the digest of a list that has the name and the content of each entry.
+//! `tree …`, with the digest of a list that has the name and the content of each entry. The content of a symbolic link is
+//! `link …`, with where it leads: an output that is a link is kept as that link, and not as what it leads to.
 
 use crate::apart::apart;
 use crate::foreseen::{Entry, Foreseen, Reach, listed_with};
@@ -36,6 +37,31 @@ pub const NO_DIRECTORY: &str = "no directory";
 
 /// What stands before the target of a symbolic link in a list.
 pub const LINK: &[u8] = b"link ";
+
+/// What stands before the target of a symbolic link that is no text, which follows in hexadecimal.
+const LINK_BYTES: &str = "link-bytes ";
+
+/// The content of a symbolic link that leads to these bytes, which is also the answer to `link` at its path: `link …`, or
+/// `link-bytes …` with the bytes in hexadecimal where they are no text. Two links have one content only where they lead to
+/// the same bytes.
+pub fn link_content(to: &[u8]) -> String {
+    match std::str::from_utf8(to) {
+        Ok(to) => format!("link {to}"),
+        Err(_) => to.iter().fold(LINK_BYTES.to_owned(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        }),
+    }
+}
+
+/// Where the link of this content leads, or `None` where it is no link's content.
+pub fn link_target(content: &str) -> Option<Vec<u8>> {
+    if let Some(hex) = content.strip_prefix(LINK_BYTES) {
+        let pairs = hex.as_bytes().chunks(2);
+        return pairs.map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect();
+    }
+    content.strip_prefix("link ").map(|to| to.as_bytes().to_vec())
+}
 
 /// How long ago a file must have changed before its times can show a later change. A file system gives the same time to
 /// all that happens within one tick of the kernel, which is at most 10 ms.
@@ -766,7 +792,9 @@ impl World {
         let looks = self.looks.borrow_mut().take().filter(|looks| !looks.put.is_empty());
         let answers = looks.into_iter().flat_map(|looks| looks.answers);
         answers
-            .filter(|(question, _)| path_of(question).is_some() || matches!(question, Question::Program(_)))
+            .filter(|(question, _)| {
+                path_of(question).is_some() || matches!(question, Question::Program(_) | Question::OnPath(_))
+            })
             .map(|(question, (answer, _))| (question, answer))
             .collect()
     }
@@ -1434,11 +1462,22 @@ impl World {
         }
         // The answer keeps no error: it is read again, to name the part and say why.
         let at = self.places.at(output).unwrap_or_default();
-        match content_where(&at, &mut |object, _| object.digest()) {
+        let found = match kind_of(content).0 {
+            Kind::Link => link(&at).map_err(unread(&at)),
+            _ => content_where(&at, &mut |object, _| object.digest()),
+        };
+        match found {
             Ok(found) => Ok(found == content),
             Err(unread) if matches!(unread.error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
             Err(unread) => Err(unread),
         }
+    }
+
+    /// Whether a symbolic link is where this output has to be.
+    pub fn is_link(&self, output: &Below) -> bool {
+        let at = self.places.at(output).unwrap_or_default();
+        let question = Question::Link(at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy().into_owned());
+        matches!(self.answer(&question), Some(Answer::Found(found)) if link_target(&found).is_some())
     }
 
     fn file(&self, path: &Path) -> io::Result<String> {
@@ -1797,10 +1836,15 @@ pub enum Kind {
     Program,
     /// A directory.
     Tree,
+    /// A symbolic link, which the store has in the content itself ([`link_target`]).
+    Link,
 }
 
-/// What a content is of, and its digest.
+/// What a content is of, and its digest. A link's has none: it is the content itself.
 pub fn kind_of(content: &str) -> (Kind, &str) {
+    if link_target(content).is_some() {
+        return (Kind::Link, content);
+    }
     match (content.strip_prefix("tree "), content.strip_suffix(" x")) {
         (Some(digest), _) => (Kind::Tree, digest),
         (None, Some(digest)) => (Kind::Program, digest),
@@ -1813,6 +1857,7 @@ pub fn question_of(path: &str, content: &str) -> Question {
     match kind_of(content).0 {
         Kind::Tree => Question::Tree(path.to_owned()),
         Kind::File | Kind::Program => Question::File(path.to_owned()),
+        Kind::Link => Question::Link(path.to_owned()),
     }
 }
 
@@ -1961,8 +2006,7 @@ fn link(path: &Path) -> io::Result<String> {
     if !there.is_symlink() {
         return Ok(kind(there).to_owned());
     }
-    let to = fs::read_link(path)?.into_os_string().into_string();
-    to.map(|to| format!("link {to}")).map_err(|_| io::Error::other("the link points to no text"))
+    Ok(link_content(fs::read_link(path)?.as_os_str().as_bytes()))
 }
 
 fn kind(there: FileType) -> &'static str {

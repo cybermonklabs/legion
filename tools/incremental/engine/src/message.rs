@@ -237,6 +237,18 @@ pub struct Unit {
     /// it again. A unit that was alone in its request failed, and others are asked for again, each alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_ms: Option<u64>,
+    /// `"older": N`: it rests on what its last N runs with a complete record asked. The record of its next run also holds
+    /// what they asked and this run did not, each with how many runs ago that was, and it decides as what the run asked
+    /// does. An earlier record holds only if it has all of that too. For work that takes another way from run to run. With 0,
+    /// it rests on what the run of its record asked.
+    #[serde(rename = "older", default, skip_serializing_if = "is_zero")]
+    pub carry_runs: usize,
+    /// The paths, as an output's are given, at which a run of it writes, where the plug-in knows them before it has a
+    /// result, as for a unit that is new. Once it has one, the outputs of its results say where it writes. A status says
+    /// that a unit that holds and that read at such a path waits for it, as nothing orders the two in the run. Without them
+    /// nobody waits for a unit without a result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<Below>,
 }
 
 /// What is known to matter before a unit runs.
@@ -793,4 +805,8 @@ impl fmt::Display for Unplaced {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }

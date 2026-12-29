@@ -188,6 +188,11 @@ impl Plan {
         reads.map(|other| self.all[*other].unit.unit.as_str())
     }
 
+    /// The unit of this name, where it was added.
+    pub fn unit(&self, name: &str) -> Option<&Unit> {
+        self.by_name.get(name).map(|no| &self.all[*no].unit)
+    }
+
     /// All units that were added.
     pub fn all(&self) -> impl Iterator<Item = &str> {
         self.all.iter().map(|one| one.unit.unit.as_str())
