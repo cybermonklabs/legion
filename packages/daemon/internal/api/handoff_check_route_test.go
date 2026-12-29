@@ -105,6 +105,15 @@ func newCheckLookClaim(t *testing.T, h *harness, key string, role claim.Role, lo
 	return c
 }
 
+func closeWithPendingGrant(t *testing.T, c liveClaim) string {
+	t.Helper()
+	grant := c.grant(t)
+	setIssue(t, c.h, c.issue, func(issue *record.Issue) {
+		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
+	})
+	return grant
+}
+
 func taskTurnBeforeClose(t *testing.T, issue, root string, role claim.Role, configure ...func(*Options)) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
 	t.Helper()
 	ctx := t.Context()
@@ -361,7 +370,9 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-			seedIssueAt(t, h, "LEGION-208", phase.Done)
+			seedIssueAt(t, h, "LEGION-208", phase.Admitted)
+			session := newLiveClaim(t, h, "LEGION-208", tc.role)
+			grant := closeWithPendingGrant(t, session)
 			if tc.check {
 				seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
 			}
@@ -372,9 +383,8 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 				}
 				seedRetroAfterClose(t, h, "LEGION-208", agent, 0)
 			}
-			session := newLiveClaim(t, h, "LEGION-208", tc.role)
 			req := tc.req
-			req.GrantID = session.grant(t)
+			req.GrantID = grant
 
 			message := refused(t, h.complete(req), http.StatusConflict, tc.refusal)
 			for _, want := range tc.wants {
@@ -458,13 +468,14 @@ func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-			seedIssueAt(t, h, "LEGION-208", phase.Done)
+			seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 			if tc.check != nil {
 				tc.check(t, h)
 			}
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+			grant := closeWithPendingGrant(t, implementer)
 
-			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: implementer.grant(t),
+			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: grant,
 				Summary: "production carries it", Verdict: "pass", LookID: checkLookID}, checkOpenedAt), http.StatusConflict, "CHECK_NOT_OPEN")
 			for _, want := range []string{"no open production check", checkOpenedAt.Format(time.RFC3339Nano), "changed nothing"} {
 				if !strings.Contains(message, want) {

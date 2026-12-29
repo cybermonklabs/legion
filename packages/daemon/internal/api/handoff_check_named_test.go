@@ -134,6 +134,10 @@ func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
 		t.Run(which, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 			at := phase.Done
+			withoutOpenCheck := which == "closed" || which == "absent"
+			if withoutOpenCheck {
+				at = phase.Admitted
+			}
 			if which == "step without a check" {
 				at = phase.Testing
 			}
@@ -155,7 +159,13 @@ func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
 			} else {
 				c.worksLook(t, 2, opened)
 			}
-			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: c.grant(t), Summary: "passes", Verdict: "pass", LookID: checkLookID}, opened), http.StatusConflict, "CHECK_NOT_OPEN")
+			var grant string
+			if withoutOpenCheck {
+				grant = closeWithPendingGrant(t, c)
+			} else {
+				grant = c.grant(t)
+			}
+			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: grant, Summary: "passes", Verdict: "pass", LookID: checkLookID}, opened), http.StatusConflict, "CHECK_NOT_OPEN")
 			if which == "replaced" || which == "wrong time" {
 				for _, detail := range []string{"production check is open", "look 2", intake.LookIDRule} {
 					if !strings.Contains(message, detail) {
@@ -198,9 +208,10 @@ func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
 func TestAReportNamingAnotherRolesCheckIsRefused(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
 	c := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
-	refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: c.grant(t), Summary: "passes", Verdict: "pass", LookID: checkLookID}, checkOpenedAt), http.StatusConflict, "CHECK_ROLE_MISMATCH")
+	grant := closeWithPendingGrant(t, c)
+	refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: grant, Summary: "passes", Verdict: "pass", LookID: checkLookID}, checkOpenedAt), http.StatusConflict, "CHECK_ROLE_MISMATCH")
 	assertNoNamedFact(t, h, facts)
 }
