@@ -29,7 +29,7 @@ func (r *recordAnswers) RequestWithContext(_ context.Context, _ string, _ []byte
 	return &nats.Msg{Data: []byte(next)}, nil
 }
 
-const recordInfo = `{"config":{"name":"KV_envoy_session_records","metadata":{"envoy_stream_id":"records-a"},"max_age":259200000000000,"max_msgs_per_subject":1,"max_msg_size":393216,"max_bytes":68719476736,"max_msgs":-1,"deny_delete":true,"storage":"file","num_replicas":3,"discard":"new"},"state":{"first_seq":1,"last_seq":9},"cluster":{"leader":"n1"}}`
+const recordInfo = `{"config":{"name":"KV_envoy_session_records","metadata":{"envoy_stream_id":"records-a"},"max_age":259200000000000,"max_msgs_per_subject":1,"max_msg_size":393216,"max_bytes":68719476736,"max_msgs":-1,"deny_delete":true,"storage":"file","num_replicas":3,"discard":"new"},"state":{"first_seq":1,"last_seq":9},"cluster":{"leader":"n1","leader_since":"2026-01-01T00:00:00Z"}}`
 
 func storedRecord(t *testing.T, value string, seq uint64) string {
 	t.Helper()

@@ -133,9 +133,8 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	require.NotEqual(t, main, text, "the head renders main's text: the barrier deny is missing")
 
 	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
-	denied := append(slices.Clone(barriers), bus.ListTopicPrefix+">")
 	withoutDenies := text
-	for _, subject := range denied {
+	for _, subject := range barriers {
 		withoutDenies = strings.ReplaceAll(withoutDenies, `, "`+subject+`"`, "")
 	}
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
