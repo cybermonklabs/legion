@@ -9,13 +9,10 @@ Dispatch's document editor.
 
 - Biome lints and formats every file under `packages/proof-editor/src`.
 
-- Bumping a package that one of the root `package.json`'s `patchedDependencies` patches means redoing its patch;
-  a new micromark must also keep the tokenizer's `_closeFlow` and `resolveAll`, which `src/directive-container.ts` relies on.
+- Bumping a package that one of the root `package.json`'s `patchedDependencies` patches means redoing its patch.
 
-- React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`) take one range each from the root `package.json`'s `catalog`, and every workspace declares them as `catalog:`:
-  a bump changes the catalog alone, and a new package of the stack joins the catalog before a workspace declares it.
-
-- `maxBlockNesting` in `src/block-nesting.ts` equals `maxNesting` in `packages/envoy/internal/dispatch/pmdoc/nesting.go`; change both together.
+- Change or add React and editor-stack version ranges in the root `package.json`'s `catalog` and use `catalog:` when declaring those dependencies in a workspace.
+  See [Decisions](ARCHITECTURE.md#decisions) for the shared dependency rules and [Invariants](ARCHITECTURE.md#invariants) for the document nesting bound.
 
 ## Tools run by hand
 
