@@ -201,6 +201,7 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
 	}
 	before := databaseFingerprint(t, rig.database)
+	want := contracts.IdempotencyKeyHeader + ` "reused" was already used for a different request; this request was not run: a changed request needs a new key`
 	for name, request := range map[string]struct {
 		target string
 		body   any
@@ -212,9 +213,9 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			response := keyedRequest(t, rig.handler, http.MethodPost, request.target, request.body, "alice", "reused")
 			code, text := refusalOf(t, response)
-			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused ||
-				!strings.Contains(text, "POST /test/a/writes") || !strings.Contains(text, "this request was not run") {
-				t.Fatalf("status=%d code=%s error=%q, want 422 %s naming POST /test/a/writes", response.Code, code, text, contracts.IdempotencyKeyReused)
+			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused || text != want {
+				t.Fatalf("status=%d code=%s error=%q, want 422 %s and %q, which name nothing of the first request",
+					response.Code, code, text, contracts.IdempotencyKeyReused, want)
 			}
 		})
 	}

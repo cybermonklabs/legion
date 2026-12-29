@@ -59,7 +59,7 @@ type preparedClose struct {
 // PreparedDocumentMarkdown returns a successfully prepared private rendering and its
 // queued or unchanged version number. Deferred and untouched documents are absent.
 func (l *Ledger) PreparedDocumentMarkdown(artifactID string) (markdown string, version int, prepared bool) {
-	if l == nil || l.sealed {
+	if l == nil || l.writes.Sealed() {
 		return "", 0, false
 	}
 	for _, entry := range l.closing {
@@ -77,14 +77,14 @@ func (l *Ledger) PreparedDocumentMarkdown(artifactID string) (markdown string, v
 // Like every settlement, it is made for no run, whatever run the close is made for.
 func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) ([]model.Ask, error) {
 	ledger := ledgerFrom(ctx)
-	if ledger == nil || ledger.service != s || ledger.tx == nil || ledger.writer != ledger.tx {
+	if ledger == nil || ledger.service != s || ledger.tx == nil {
 		return nil, errUnjoined
 	}
-	if ledger.sealed {
-		return nil, ErrQueueSealed
+	if err := ledger.writes.Refusal(); err != nil {
+		return nil, err
 	}
 	ctx = store.WithRun(withOwnerVerified(ctx), "")
-	queued, afterWrites := len(ledger.queue), len(ledger.afterWrites)
+	mark := ledger.writes.Mark()
 	tx := ledger.tx
 	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
 	if err != nil {
@@ -120,7 +120,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 		if !owed && !queued && !s.roomHeld(write.artifactID) && len(write.updates) == 0 {
 			continue
 		}
-		head, deletes, err := headUnderDocumentLock(ctx, tx, write.artifactID)
+		stored, deletes, err := historyHeadUnderDocumentLock(ctx, tx, write.artifactID)
 		if err != nil {
 			return nil, err
 		}
@@ -129,12 +129,21 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 			return nil, err
 		}
 		snapshot := CloseSnapshot{document: write.artifactID, stored: stamp, deletes: deletes}
-		if slices.Contains(deferred, snapshot) && s.roomToForkFrom(ctx, write, head, deletes) == nil {
-			continue
+		if slices.Contains(deferred, snapshot) {
+			live, err := s.roomToForkFrom(ctx, write, stored, deletes)
+			if err != nil {
+				return nil, err
+			}
+			if live == nil {
+				continue
+			}
 		}
 		fork, err := s.forkLive(ctx, write)
 		if err != nil {
 			return nil, closePreparationFailure(snapshot, err)
+		}
+		if err := write.state.failure(); err != nil {
+			return nil, err
 		}
 		snapshot.forked, snapshot.content = true, sha256.Sum256(crdt.EncodeStateAsUpdateV1(fork, nil))
 		if slices.Contains(deferred, snapshot) {
@@ -152,13 +161,13 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 			return nil, closePreparationFailure(candidate.snapshot, err)
 		}
 	}
-	ledger.nameNoRunSince(queued, afterWrites)
+	ledger.writes.WithoutRunSince(mark)
 	projected := map[string]model.Ask{}
 	for _, document := range documents {
-		for _, ask := range ledger.askBlocks[document] {
+		for _, ask := range ledger.Asks.Blocks(document) {
 			projected[ask.ID] = ask
 		}
-		if request := ledger.approvals[document]; request != nil && request.IssueKey != nil && *request.IssueKey == issueKey {
+		if request := ledger.Asks.Approval(document); request != nil && request.IssueKey != nil && *request.IssueKey == issueKey {
 			projected[request.ID] = *request
 		}
 	}
@@ -282,10 +291,11 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	} else {
 		write.tree, write.markdown, write.offsets = st.versioned, st.markdown, st.offsets
 	}
-	st.snapshotCursor, err = transactionHead(ctx, tx, room)
+	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
 		return err
 	}
+	st.snapshotCursor = stored.head
 	versioning, err := st.queueVersion(ctx)
 	if err != nil {
 		return err

@@ -1106,26 +1106,12 @@ func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[strin
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate ask blocks: %w", err)
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		for blockID, ask := range ledger.askBlocks[artifactID] {
-			asks[blockID] = ask
-		}
-	}
+	maps.Copy(asks, unsentAsks(ctx, tx).Blocks(artifactID))
 	return asks, nil
 }
 
 func recordAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, ask model.Ask) {
-	ledger := queueFor(ctx, tx)
-	if ledger == nil || ask.BlockID == nil {
-		return
-	}
-	if ledger.askBlocks == nil {
-		ledger.askBlocks = make(map[string]map[string]model.Ask)
-	}
-	if ledger.askBlocks[artifactID] == nil {
-		ledger.askBlocks[artifactID] = make(map[string]model.Ask)
-	}
-	ledger.askBlocks[artifactID][*ask.BlockID] = ask
+	unsentAsks(ctx, tx).KeepBlock(artifactID, ask)
 }
 
 func createAskBlock(
@@ -1196,12 +1182,7 @@ func createAskBlock(
 	ask.Urgency = block.urgency
 	ask.State = "open"
 	ask.Kind = "question"
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		if ledger.newAsks == nil {
-			ledger.newAsks = make(map[string]bool)
-		}
-		ledger.newAsks[id] = marked
-	}
+	unsentAsks(ctx, tx).KeepNew(id, marked)
 	recordAskBlock(ctx, tx, artifactID, ask)
 	return ask, opening, nil
 }
