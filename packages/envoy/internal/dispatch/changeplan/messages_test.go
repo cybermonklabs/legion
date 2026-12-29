@@ -733,16 +733,23 @@ func TestAMessageWithNoIssueIsLeftOutAloneForARestrictedMember(t *testing.T) {
 // none of them is the one the request means.
 func TestAMessageToAnAgentWithNoIssueIsLeftOutWithNoQuestionAsked(t *testing.T) {
 	t.Parallel()
-	for name, issues := range map[string][]string{"the agent works on no issue": nil,
-		"no issue of the agent is meant": {"DEMO-6", "DEMO-7"}} {
-		triage := Agent{ID: "session-triage-01", Title: "Triage agent", Role: "triage", State: "live", Issues: issues}
+	for name, tc := range map[string]struct {
+		issues []string
+		words  string
+		asks   string
+	}{
+		"the agent works on no issue": {nil, "tell the triage agent that the export is frozen", "Which issue do you mean?"},
+		"no issue of the agent is meant": {[]string{"DEMO-6", "DEMO-7"}, "tell the triage agent that the export is frozen, as DEMO-6 and DEMO-7 say",
+			"I found nothing to change on DEMO-6 and DEMO-7. What should be different?"},
+	} {
+		triage := Agent{ID: "session-triage-01", Title: "Triage agent", Role: "triage", State: "live", Issues: tc.issues}
 		var notes []string
 		source := scripted{issues: board(demo("DEMO-6", nil), demo("DEMO-7", nil)), agents: map[string][]Agent{"": {triage}}, notes: &notes,
 			yes:     yesTo("op:send", "only:send", "pick:send:session-triage-01"),
 			choices: map[string]string{"val:send:session-triage-01:delivery": "aside"},
 			bodies:  `{"items":[{"id":"send:session-triage-01","body":"The export is frozen."}]}`}
-		want := []string{"Which issue do you mean?"}
-		if got := calls(t, source, Request{Words: "tell the triage agent that the export is frozen", Project: "DEMO", Restricted: true}); !slices.Equal(got, want) {
+		want := []string{tc.asks}
+		if got := calls(t, source, Request{Words: tc.words, Project: "DEMO", Restricted: true}); !slices.Equal(got, want) {
 			t.Errorf("%s: plan = %q; want %q, since the member may message an agent only on an issue", name, got, want)
 		}
 		line := "Left out: the message to Triage agent, since I could not tell which issue it goes on, and you send a message to an agent only on an issue"
