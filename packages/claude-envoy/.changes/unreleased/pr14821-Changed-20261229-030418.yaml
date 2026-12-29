@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The nats.js v3 transport replaces `nats.ws` 1.30.3 for WebSocket connections. It immediately
+  refuses a `wss://` address that holds a second address or an inbox prefix with a wildcard.
+  A dial its caller abandoned looks up no further name and dials no further address. It reports
+  only the `-ERR` its own server sent, and a peer's bytes never reach the console. A session token
+  file that is not ready fails only that dial. Where a name has several addresses, the last
+  address's failure decides.
+  A server's authentication timeout ends no session's reconnects. If the server reports it on a
+  live connection and leaves it open, the plugin dials again. Only the same refusal twice in a row
+  closes the connection for good. A reconnect for a renewed token or a session switch waits up to
+  5 seconds for the server to take the connection's publishes.
+  An unreadable `INFO` fails its dial immediately. This lets a session try a second address or
+  server and keeps a session with no broker token from closing for good on that failure.
+time: 2026-12-29T03:04:18Z
+custom:
+  Issue: pr14821

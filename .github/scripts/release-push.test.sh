@@ -1687,7 +1687,7 @@ for planted in without with; do
 done
 no_repo_run fold-orphans packages/quiet
 check "fold-orphans, no repository: refused, never an exit 0 over files it never read" \
-  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: listing the files HEAD holds under packages/ and plugins/ failed, so none of them was read$')" "1|true")"
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: listing the files HEAD holds failed, so none of them was read$')" "1|true")"
 
 # fold-check without changie: one refusal naming the tool, where rendering each fragment to find
 # the refusals would report every one of them refused with `changie: command not found` inside
@@ -1749,7 +1749,7 @@ check "fold-check, sort failing over refused entries: refused naming the sort" \
   "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: sorting the entries of packages/two/\.changes/unreleased/ failed$')" "1|true")"
 fail_run "$rt" '' sort fold-orphans packages/quiet
 check "fold-orphans, sort failing over the unlisted files: refused naming the sort, never an exit 0" \
-  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: sorting the files under packages/ and plugins/ failed$')" "1|true")"
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: sorting the files under \.changes/ directories failed$')" "1|true")"
 fail_run "$rt" '' '' fold-orphans packages/quiet
 check "fold-orphans through the stubs failing nothing: the unlisted files are refused, sorted, as without them" \
   "$(is "$rc|$(contains "$err" "^::error::release-push\.sh fold-orphans: packages/link/$u/INFRA-1-fine\.yaml .* at HEAD: each is under the \.changes/ of a package this command was not given")" "1|true")"
@@ -1893,7 +1893,7 @@ before_orphans_checks=$FAIL
 check "fold-orphans: the daemon's fragment is refused, with one error naming it and nothing on stdout" \
   "$(is "$rc|$out|$(grep -c "^::error::release-push\.sh fold-orphans: packages/daemon/$u/pr-1-daemon\.yaml at HEAD: " <<<"$err")" "1||1")"
 check "fold-orphans: that refusal names the directories it was given and says what to do about the file" \
-  "$(is "$(contains "$err" 'here packages/envoy,')|$(contains "$err" 'remove it, or give its package a \.changie\.yaml and a CHANGELOG\.md and add it to \.github/changelog-packages$')" "true|true")"
+  "$(is "$(contains "$err" 'here packages/envoy,')|$(contains "$err" 'remove it, or give its package a \.changie\.yaml, a CHANGELOG\.md, a release in \.github/workflows/release-plan-reserve\.yaml and a line in \.github/changelog-packages$')" "true|true")"
 if [ "$FAIL" -gt "$before_orphans_checks" ]; then
   printf '    rc=%s\n    stdout=%q\n    stderr=%q\n' "$rc" "$out" "$err"
 fi

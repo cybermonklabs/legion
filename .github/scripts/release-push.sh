@@ -575,6 +575,11 @@ changie_config_at_head() {
   [ -n "$listed" ]
 }
 
+is_fragment() {
+  local name=${2#"$3/.changes/unreleased/"}
+  [[ ($1 == 100644 || $1 == 100755) && $name != "$2" && $name != */* && $name == *.yaml ]]
+}
+
 # fragments_of <package-dir>: set fragments to the changelog fragments of
 # <package-dir> that HEAD holds, in name order, for fold-check to render: regular .yaml files
 # directly in <package-dir>/.changes/unreleased/ in Git's tree, not the working tree. Any other
@@ -591,7 +596,7 @@ fragments_of() {
   if ! git ls-tree -z HEAD -- "$dir/.changes/unreleased/" |
     while IFS= read -r -d '' entry; do
       meta=${entry%%$'\t'*} path=${entry#*$'\t'}
-      if ! [[ $meta == 100644\ blob\ * || $meta == 100755\ blob\ * ]] || [[ $path != *.yaml ]]; then
+      if ! is_fragment "${meta%% *}" "$path" "$dir"; then
         unexpected+=("$path")
         continue
       fi
@@ -608,24 +613,34 @@ fragments_of() {
 }
 
 unlisted_files() {
-  local dir path
+  local dir entry path package
   local -A listed=()
-  unlisted=()
+  unlisted=() misplaced=()
   for dir in "$@"; do
     listed[$dir]=1
   done
   # pipefail gives git's status: a listing git could not make read no file, and
   # is refused rather than taken for a tree holding none.
-  if ! git ls-tree -r -z --name-only HEAD -- packages/ plugins/ |
-    while IFS= read -r -d '' path; do
-      [[ $path == */.changes/* ]] || continue
-      [ -n "${listed[${path%%/.changes/*}]-}" ] || unlisted+=("$path")
+  if ! git ls-tree -r -z --full-tree HEAD |
+    while IFS= read -r -d '' entry; do
+      path=${entry#*$'\t'}
+      [[ $path == .changes/* || $path == */.changes/* ]] || continue
+      package=${path%%/.changes/*}
+      if [[ $path == .changes/* ]] || [ -z "${listed[$package]-}" ]; then
+        unlisted+=("$path")
+      elif ! is_fragment "${entry%% *}" "$path" "$package"; then
+        misplaced+=("$path")
+      fi
     done; then
-    fail_error "listing the files HEAD holds under packages/ and plugins/ failed, so none of them was read"
+    fail_error "listing the files HEAD holds failed, so none of them was read"
   fi
   if [ ${#unlisted[@]} -gt 0 ]; then
     printf '%s\0' "${unlisted[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unlisted ||
-      fail_error "sorting the files under packages/ and plugins/ failed"
+      fail_error "sorting the files under .changes/ directories failed"
+  fi
+  if [ ${#misplaced[@]} -gt 0 ]; then
+    printf '%s\0' "${misplaced[@]}" | LC_ALL=C sort -z | mapfile -d '' -t misplaced ||
+      fail_error "sorting the files under .changes/ directories failed"
   fi
 }
 
@@ -633,7 +648,11 @@ unlisted_files() {
 # paths unlisted_files left in unlisted: every one of them, the directories the
 # command was given, and what to do with the file.
 unlisted_message() {
-  printf '%s at HEAD: each is under the .changes/ of a package this command was not given, here %s, and it reads the fragments of the packages it is given alone, so no release renders it and it stays where it is; remove it, or give its package a .changie.yaml and a CHANGELOG.md and add it to .github/changelog-packages' "$(quote_all "${unlisted[@]}")" "$(quote_all "$@")"
+  printf '%s at HEAD: each is under the .changes/ of a package this command was not given, here %s, and it reads the fragments of the packages it is given alone, so no release renders it and it stays where it is; remove it, or give its package a .changie.yaml, a CHANGELOG.md, a release in .github/workflows/release-plan-reserve.yaml and a line in .github/changelog-packages' "$(quote_all "${unlisted[@]}")" "$(quote_all "$@")"
+}
+
+misplaced_message() {
+  printf "%s at HEAD: each is under the .changes/ of a package this command was given, but a release renders only a regular file whose name ends in .yaml directly in the package's .changes/unreleased/, never a symbolic link or a file in a directory below it; make it such a file or remove it" "$(quote_all "${misplaced[@]}")"
 }
 
 # render_notes <package-dir> <out> <fragment>...: run `changie batch 0.0.0` over
@@ -919,7 +938,13 @@ case "$command" in
     shift
     check_package_dirs "$@"
     unlisted_files "$@"
-    [ ${#unlisted[@]} -eq 0 ] || fail_error "$(unlisted_message "$@")"
+    if [ ${#unlisted[@]} -gt 0 ]; then
+      echo "::error::release-push.sh $command: $(unlisted_message "$@")" >&2
+    fi
+    if [ ${#misplaced[@]} -gt 0 ]; then
+      echo "::error::release-push.sh $command: $(misplaced_message)" >&2
+    fi
+    [ ${#unlisted[@]} -eq 0 ] && [ ${#misplaced[@]} -eq 0 ] || exit 1
     ;;
   fold-check)
     shift

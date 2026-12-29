@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  With the daemon API serving floor at 193, settings responses omit `max_fix_attempts`.
+  Only contracts below 59 exposed it as a typed setting.
+time: 2026-12-29T03:13:18Z
+custom:
+  Issue: pr13483

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Pi Envoy sends to-do lists and subagent status as `plan` and `subagents` frames on the live agent stream.
+  The replay response omits both kinds. Pi Envoy sends the current state on the live stream after answering replay.
+time: 2026-12-29T03:13:18Z
+custom:
+  Issue: pr15524

@@ -30,7 +30,11 @@ at_head() {
   local path
   git read-tree --empty
   for path; do
-    printf '100644 %s\t%s\n' "$blob" "$path"
+    if [ "$path" = "$symlink" ]; then
+      printf '120000 %s\t%s\n' "$link" "$path"
+    else
+      printf '100644 %s\t%s\n' "$blob" "$path"
+    fi
   done | git update-index --index-info
   git update-ref HEAD "$(git commit-tree -m fixture "$(git write-tree)")"
 }
@@ -52,11 +56,17 @@ plugin=plugins/pi-dispatch/.changes/unreleased/pr2-Added-20260101-000000.yaml
 nested=packages/daemon/component/.changes/unreleased/pr3-Added-20260101-000000.yaml
 unlisted=packages/unlisted/.changes/unreleased/pr4-Added-20260101-000000.yaml
 unlisted_plugin=plugins/unlisted/.changes/unreleased/pr5-Added-20260101-000000.yaml
+symlink=packages/daemon/.changes/unreleased/pr6-Added-20260101-000000.yaml
+link=$(printf '%s' "${daemon##*/}" | git hash-object -w --stdin)
+second=packages/daemon/.changes/unreleased/nested/.changes/unreleased/pr7-Added-20260101-000000.yaml
+outside=tools/.changes/unreleased/pr8-Added-20260101-000000.yaml
+spaced='packages/daemon/.changes/unreleased/pr9 café notes.yaml'
 listed=(packages/daemon plugins/pi-dispatch)
 
-at_head "$daemon" "$plugin"
+at_head "$daemon" "$plugin" "$spaced"
 fold_orphans "${listed[@]}"
-check 'the fragments of listed packages pass' "$([ "$rc|$out" = '0|' ] && echo true)"
+check 'the fragments of listed packages pass, one named with a space and a letter outside ASCII' \
+  "$([ "$rc|$out" = '0|' ] && echo true)"
 
 at_head "$daemon" "$plugin" "$unlisted" "$nested" "$unlisted_plugin"
 fold_orphans "${listed[@]}"
@@ -68,5 +78,20 @@ check 'that refusal names no fragment of a listed package' \
 at_head "$daemon" "$plugin" "$nested"
 fold_orphans "${listed[@]}" packages/daemon/component
 check 'a nested package listed as itself passes' "$([ "$rc|$out" = '0|' ] && echo true)"
+
+at_head "$daemon" "$symlink"
+fold_orphans "${listed[@]}"
+check 'a symbolic link in a listed package, though it names a fragment, is refused by name' \
+  "$([ "$rc" = 1 ] && names "$symlink" && ! names "$daemon" && echo true)"
+
+at_head "$daemon" "$second"
+fold_orphans "${listed[@]}"
+check 'a fragment under a second .changes/ in a listed package is refused by name' \
+  "$([ "$rc" = 1 ] && names "$second" && ! names "$daemon" && echo true)"
+
+at_head "$daemon" "$outside"
+fold_orphans "${listed[@]}"
+check 'a fragment under a .changes/ outside packages/ and plugins/ is refused by name' \
+  "$([ "$rc" = 1 ] && names "$outside" && echo true)"
 
 exit "$failed"

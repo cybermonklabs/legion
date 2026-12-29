@@ -523,6 +523,7 @@ tool_harness_test(
     src = ".github/scripts/changelog-fragments.test.sh",
     data = [
         ".github/changelog-packages",
+        ".github/workflows/release-plan-reserve.yaml",
         "//packages/claude-envoy:changelog",
         "//packages/daemon:changelog",
         "//packages/envoy:changelog",

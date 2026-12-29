@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Pi Envoy marks a targeted comment with no issue or document as `direct` and suggests
+  `dispatch_comment` with `reply_to` on the card. On servers that support direct replies,
+  the client posts replies to `POST /api/v1/comments/{id}/direct-replies` and accepts
+  the comment through the direct delivery path.
+time: 2026-12-29T03:13:18Z
+custom:
+  Issue: pr14739

@@ -13,7 +13,7 @@ check() {
   [ -d "$package/.changes/unreleased" ] || return 0
   rm -rf -- "$work/package"
   mkdir -p "$work/package/.changes"
-  cp -RL "$package/.changes/unreleased" "$work/package/.changes/unreleased"
+  cp -RP "$package/.changes/unreleased" "$work/package/.changes/unreleased"
   # changie renders a fragment with no body as an empty line, so its own template reports that one.
   {
     while IFS= read -r line || [ -n "$line" ]; do
@@ -23,6 +23,11 @@ check() {
   } > "$work/package/.changie.yaml"
   (
     cd "$work/package"
+    find .changes/unreleased -type l |
+      while IFS= read -r line; do
+        printf '%s: a symbolic link, which the release reads as the name it holds\n' "$line"
+      done
+    find .changes/unreleased -type l -delete
     find .changes/unreleased -type f \( -path '.changes/unreleased/*/*' -o ! -name '*.yaml' \) |
       while IFS= read -r line; do
         printf '%s: the release takes only .yaml files directly in .changes/unreleased\n' "$line"
@@ -52,10 +57,16 @@ check() {
 }
 
 check_packages() (
-  local tree=$1 package packages=0
+  local tree=$1 package packages=0 planned listed=$'\n'
   failed=0
+  planned=$'\n'$(awk '$1 == "plan_family" && NF == 4 { print $4 }' "$tree/.github/workflows/release-plan-reserve.yaml")$'\n' ||
+    exit 1
   while IFS= read -r package || [ -n "$package" ]; do
     packages=$((packages + 1))
+    listed+=$package$'\n'
+    if [[ $planned != *$'\n'"$package"$'\n'* ]]; then
+      fail "$package is in .github/changelog-packages, but .github/workflows/release-plan-reserve.yaml plans no release of it, so no release renders its fragments"
+    fi
     if [ ! -f "$tree/$package/.changie.yaml" ]; then
       fail "$package has no .changie.yaml here, so its fragments go unread; in Bazel, add //$package:changelog to the data"
     elif ! check "$tree/$package" >&2; then
@@ -63,6 +74,10 @@ check_packages() (
     fi
   done < "$tree/.github/changelog-packages" || exit 1
   [ "$packages" -gt 0 ] || fail '.github/changelog-packages names no package'
+  while IFS= read -r package; do
+    [ -z "$package" ] || [[ $listed == *$'\n'"$package"$'\n'* ]] ||
+      fail "$package has a release in .github/workflows/release-plan-reserve.yaml, but .github/changelog-packages leaves it out, so its fragments go unchecked here and Check changelog fragment ownership refuses each one"
+  done <<< "$planned"
   exit "$failed"
 )
 
@@ -103,9 +118,25 @@ refuses 'a misspelled body' misspelled.yaml 'it has no body' $'kind: Added\nbdy:
 refuses 'a file of another extension' note.md 'takes only .yaml files' 'text'
 refuses 'a fragment in a directory' nested/deep.yaml 'takes only .yaml files' $'kind: Added\nbody: text'
 
+rm -rf -- "$work/control"
+cp -R "$work/good" "$work/control"
+ln -s good.yaml "$work/control/.changes/unreleased/link.yaml"
+if output=$(check "$work/control"); then
+  fail 'a symbolic link to a good fragment is taken'
+elif [[ $output != *link.yaml* || $output == *good.yaml* ]]; then
+  fail "a symbolic link to a good fragment is refused with: $output"
+fi
+
 list_fixture=$work/package-list
-mkdir -p "$list_fixture/.github" "$list_fixture/packages/first" "$list_fixture/packages/final"
+mkdir -p "$list_fixture/.github/workflows" "$list_fixture/packages/first" "$list_fixture/packages/final"
 printf 'packages/first\npackages/final' > "$list_fixture/.github/changelog-packages"
+plans() {
+  local package
+  for package; do
+    printf '          plan_family %s %s-v %s\n' "${package##*/}" "${package##*/}" "$package"
+  done > "$list_fixture/.github/workflows/release-plan-reserve.yaml"
+}
+plans packages/first packages/final
 cp "$work/good/.changie.yaml" "$list_fixture/packages/first/"
 if output=$(check_packages "$list_fixture" 2>&1); then
   fail 'missing configuration for the final package is taken'
@@ -114,5 +145,18 @@ elif [[ $output != *'//packages/final:changelog'* ]]; then
 fi
 cp "$work/good/.changie.yaml" "$list_fixture/packages/final/"
 check_packages "$list_fixture" || fail 'the final package with its configuration is refused'
+
+plans packages/first
+if output=$(check_packages "$list_fixture" 2>&1); then
+  fail 'a listed package that no release plans is taken'
+elif [[ $output != *packages/final*release-plan-reserve.yaml* || $output == *packages/first* ]]; then
+  fail "a listed package that no release plans is refused with: $output"
+fi
+plans packages/first packages/final packages/extra
+if output=$(check_packages "$list_fixture" 2>&1); then
+  fail 'a planned package that the list leaves out is taken'
+elif [[ $output != *packages/extra*changelog-packages* || $output == *packages/f* ]]; then
+  fail "a planned package that the list leaves out is refused with: $output"
+fi
 
 exit "$failed"

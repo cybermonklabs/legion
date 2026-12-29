@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  When Envoy reads an older envelope, `expects_reply` set to `"none"` reads as `false`.
+  An `expects_reply` value of `null` reads as an omitted field.
+time: 2026-12-29T03:13:18Z
+custom:
+  Issue: pr14952

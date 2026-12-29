@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  When `dispatch results --as-of` omits `not_counted`, the `Left out at` line calls it
+  “why a result counts for nothing against the current deploy or workflow.”
+time: 2026-12-29T03:13:18Z
+custom:
+  Issue: pr7004

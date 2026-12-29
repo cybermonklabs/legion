@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch's live agent view still shows the original event for a background-job message
+  with no recorded job metadata.
+time: 2026-12-29T03:13:18Z
+custom:
+  Issue: pr14250
