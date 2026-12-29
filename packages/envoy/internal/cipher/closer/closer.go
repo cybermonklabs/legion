@@ -1,9 +1,10 @@
 // Package closer lists the connections of the NATS hub and ends those of a record that has ended.
 //
-// It knows no cause, no database and no session. Its caller gives each look the open rows, each a
-// record as the hub shows it among a connection's labels and the time since the row was found, and
-// learns what still stands in the way of each. A connection is its row's where it began before the row
-// was found, by the age that its own server gives it, so no two clocks have to agree.
+// It knows no cause and no database. Its caller gives each look the open rows, each a record as the hub
+// shows it among a connection's labels and the time since the row was found, and learns what still stands
+// in the way of each. A connection is its row's where it began before the row was found, by the age that
+// its own server gives it, so no two clocks have to agree. A look can also ask which servers hold a
+// connection of a session, and it ends none for that.
 //
 // A sign-in that was judged just before the record ended shows no label until the hub has its answer,
 // which is within the hub's auth_timeout. So a list finishes a row only where it was asked for at least
@@ -72,6 +73,7 @@ type Closer struct {
 	held    map[string]*nats.Conn
 	kicks   map[connectionID]time.Time
 	dialErr error
+	replies []Reply
 	ended   bool
 }
 
