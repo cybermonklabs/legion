@@ -51,6 +51,8 @@ const schedules: readonly Schedule[] = [
   { case: "handled", name: "source-collisions", placement: ["local"] },
   { case: "handled", name: "two-routes", placement: ["local"] },
   { case: "handled", name: "later-attempts", placement: ["local"] },
+  { case: "handled", name: "retry-in-the-other-mode", placement: ["local"] },
+  { case: "handled", name: "retry-in-the-other-mode-by-bridge", placement: ["local"] },
   { case: "handled", name: "nats-restore", placement: ["local", "pod"] },
   { case: "handled", name: "terminal-retained-handle", placement: ["local"] },
   { case: "handled", name: "bridge-repeat-echo", placement: ["local"] },

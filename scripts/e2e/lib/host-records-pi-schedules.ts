@@ -21,6 +21,7 @@ import {
   messageKinds,
   modelWaitsForLine,
   sideQuestion,
+  storeGivesNoAnswer,
   streamRestored,
   twoRoutes,
 } from "./host-records-pi-handled";
@@ -29,6 +30,7 @@ import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
 import { commandCut, legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
+import { piRetriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -55,10 +57,17 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "handled", name: "source-collisions", placement: ["local"] },
   { case: "handled", name: "two-routes", placement: ["local"], run: twoRoutes },
   { case: "handled", name: "later-attempts", placement: ["local"], run: laterAttempts },
+  {
+    case: "handled",
+    name: "retry-in-the-other-mode",
+    placement: ["local"],
+    run: piRetriedInTheOtherMode,
+  },
   { case: "handled", name: "nats-restore", placement: ["local"], run: streamRestored },
   { case: "handled", name: "outage-line", placement: ["local"] },
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
+  { case: "outage", name: "records-silent", placement: ["local"], run: storeGivesNoAnswer },
   { case: "outage", name: "database-stall", placement: ["local"], run: modelWaitsForLine },
   {
     case: "outage",
