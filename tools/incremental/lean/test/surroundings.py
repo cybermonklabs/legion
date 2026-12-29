@@ -311,7 +311,8 @@ def look_meanwhile(what, act, step, **more):
     """A case in which this happens after a module looked at something, and before its compile ends."""
     text = WITH + act + LATER
     again = lambda one: (write("Garden/Look.lean", text + "-- again\n")(one), during("Garden.Look", step, after=4)(one))
-    return Case(what, files(**{"Garden/Look.lean": text}) | {"seeds/bean": "", "notes.txt": "one\n"}, [("it happens", again)], lake=False, **more)
+    there = {"seeds/bean": "", "seeds/deep/pea": "", "notes.txt": "one\n"}
+    return Case(what, files(**{"Garden/Look.lean": text}) | there, [("it happens", again)], lake=False, **more)
 
 
 two_changes = lambda path, first, second: [(f"{path} is another one", write(path, second)), ("and as it was", write(path, first))]
@@ -799,6 +800,40 @@ CASES = {
         "nobody may read a directory any more, and then it gets another entry, after a module opened it",
         OPEN("seeds", "read"),
         lambda one: (mode("seeds", 0o333)(one), time.sleep(0.05), write("seeds/pea", "")(one)),
+        rights=True,
+    ),
+    "hidden-above-meanwhile": look_meanwhile(
+        "nobody may search a directory further up any more, after a module read a file below it",
+        SAY('← IO.FS.readFile "seeds/deep/pea"'),
+        mode("seeds", 0o000),
+        rights=True,
+    ),
+    "unhidden-above-meanwhile": look_meanwhile(
+        "a directory further up may be searched, after a module looked for a file below it",
+        TRY('IO.FS.readFile "seeds/deep/pea"'),
+        mode("seeds", 0o755),
+        first=[mode("seeds", 0o600)],
+        rights=True,
+    ),
+    "unlocked-meanwhile": look_meanwhile(
+        "a file may be read, after a module tried to",
+        TRY('IO.FS.readFile "notes.txt"'),
+        mode("notes.txt", 0o644),
+        first=[mode("notes.txt", 0o000)],
+        rights=True,
+    ),
+    "unlocked-for-writing-meanwhile": look_meanwhile(
+        "a file may be written, after a module tried to open it to read and to write",
+        TRY('IO.FS.Handle.mk "notes.txt" .readWrite'),
+        mode("notes.txt", 0o644),
+        first=[mode("notes.txt", 0o444)],
+        rights=True,
+    ),
+    "unlocked-directory-meanwhile": look_meanwhile(
+        "a directory may be read, after a module tried to open it",
+        TRY('IO.FS.Handle.mk "seeds" .read'),
+        mode("seeds", 0o755),
+        first=[mode("seeds", 0o111)],
         rights=True,
     ),
     "rights-meanwhile": look_meanwhile(

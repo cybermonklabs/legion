@@ -125,6 +125,44 @@ FAULTS = {
             )
         ],
     ),
+    "denied": (
+        "nothing is said of the files that a compile read by itself, nor of how they can be opened",
+        [
+            (
+                "plug.rs",
+                "        ran.asked = compiled.asked;\n",
+                '        ran.asked = compiled.asked;\n        if crate::fault("denied") {\n            ran.asked.retain(|one| !["File(", "\\"opens\\""].iter().any(|what| format!("{one:?}").contains(what)));\n        }\n',
+            )
+        ],
+    ),
+    "programs": (
+        "nothing is said of the programs that a compile started",
+        [
+            (
+                "compile.rs",
+                "            _ => {\n                missing.push(format!(\"no question stands for `{op}` of {path}\"));\n",
+                '            "exec" if crate::fault("programs") => continue,\n            _ => {\n                missing.push(format!("no question stands for `{op}` of {path}"));\n',
+            )
+        ],
+    ),
+    "before": (
+        "nobody notices that the rights to a directory changed while a compile ran",
+        [("opens.rs", "        there.uid() == 0 || !self.changed(there)\n", '        there.uid() == 0 || !self.changed(there) || crate::fault("before")\n')],
+    ),
+    "during": (
+        "nobody notices that a file changed while a compile ran",
+        [
+            (
+                "engine/engine.rs",
+                "        if !World::answers(question) {\n            return None;\n        }\n        let seen = held.seen.get(&note.question);\n",
+                '        if !World::answers(question) || crate::fault("during") {\n            return None;\n        }\n        let seen = held.seen.get(&note.question);\n',
+            )
+        ],
+    ),
+    "unread": (
+        "a file of the build directory that nobody can read counts as whole",
+        [("engine/world.rs", "            Err(unread) => Err(unread),\n", '            Err(_) if crate::fault("unread") => Ok(true),\n            Err(unread) => Err(unread),\n')],
+    ),
     "code": (
         "nothing is said of the native code that a compile loads",
         [
@@ -185,6 +223,8 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
+OF_RIGHTS = {"rights", "denied", "programs", "before", "during", "unread"}
+
 
 def names():
     """Each fault, and what it does."""
@@ -193,9 +233,9 @@ def names():
 
 def controls(command):
     """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
-    toolchain or an access right: with those two faults of the toolchain `toolchain.py` has to fail, and with `rights`
-    `surroundings.py`."""
-    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name != "rights"] if command else []
+    toolchain, starts a program or changes an access right: with those two faults of the toolchain `toolchain.py` has to fail,
+    and with those in `OF_RIGHTS` the cases of `surroundings.py` that name them."""
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_RIGHTS] if command else []
 
 
 def plant(root):
