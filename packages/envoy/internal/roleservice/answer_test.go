@@ -231,8 +231,6 @@ func TestALostMarkKeepsItsAnswer(t *testing.T) {
 			s.wants(suspendedSeries, 60)
 			if what != "another mark of its owner stands" {
 				s.wants(unmarkedSeries, 1)
-			}
-			if what != "another mark of its owner stands" {
 				_ = s.on(storetest.Around(s.world.Stores(), refuses("Links.Keys roles.>"))).Pass(t.Context())
 				s.wants(unmarkedSeries, 1)
 			}
@@ -482,6 +480,7 @@ func TestAnAnswerIsKeptWhileItsSessionHasAReference(t *testing.T) {
 			s.Fatalf("the hard claim takes the role from %s: %+v", by.Session, got)
 		}
 	}
+	later := func(s *passScene) { put(s.T, &s.world.Links, answerOfA, `{"id":"`+standing.ID+`","state":"later"}`) }
 	for _, row := range []struct {
 		what  string
 		rests func(s *passScene)
@@ -494,6 +493,13 @@ func TestAnAnswerIsKeptWhileItsSessionHasAReference(t *testing.T) {
 		{"a link from its session", func(s *passScene) { s.world.LoseMarks(); releases(s); link(t, s, "ses_a", "ses_c", "person-1") }, true},
 		{"its mark", releases, true},
 		{"a mark that nobody can read", func(s *passScene) { releases(s); s.world.Mark(markOfA, rolelease.Mark{}) }, true},
+		{"nothing, in the form of a later release", func(s *passScene) { s.world.LoseMarks(); releases(s); later(s) }, false},
+		{"its role, in the form of a later release", func(s *passScene) { s.world.LoseMarks(); later(s) }, true},
+		{"a mark that nobody can read, in the form of a later release", func(s *passScene) {
+			releases(s)
+			s.world.Mark(markOfA, rolelease.Mark{})
+			later(s)
+		}, true},
 		{"a mark whose owner has not completed its marks", func(s *passScene) { releases(s); s.world.LoseMarks("owner-1") }, true},
 	} {
 		t.Run(row.what, func(t *testing.T) {

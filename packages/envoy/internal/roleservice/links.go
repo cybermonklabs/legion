@@ -168,12 +168,7 @@ func (e *Engine) markOn(ctx context.Context, all AllMarks, answers func() (allAn
 		if !listed {
 			return unknown, nil
 		}
-		key, err := native.RolesKey(name.Owner, name.Session)
-		if err != nil {
-			return unknown, err
-		}
-		answer, _, err := e.answer(ctx, key)
-		if err != nil || answer != nil && !mark.Ends(answer.ID) {
+		if answer, err := e.answerBeside(ctx, name, mark); err != nil || answer != nil {
 			return unknown, err
 		}
 	}

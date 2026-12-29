@@ -186,6 +186,11 @@ func TestTheSignalOfAnswersWithoutTheirMark(t *testing.T) {
 	s := newPassScene(t)
 	s.quiet()
 	s.wants(unmarkedSeries, 0)
+	s.world.Mark(markOfA, endOfA(s))
+	if err := s.on(storetest.Around(s.world.Stores(), refuses("Marks.Read owner-1.ses_a"))).Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot read the end of a mark again is whole")
+	}
+	s.wants(unmarkedSeries, 0)
 	s.world.LoseMarks("owner-1")
 	s.pass()
 	s.wants(unmarkedSeries, 1)

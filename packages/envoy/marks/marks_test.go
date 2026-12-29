@@ -197,6 +197,8 @@ func TestAStoredAnswerCarriesItsIDWhateverElseItHolds(t *testing.T) {
 		`{"id":"` + strings.ToUpper(id) + `"}`:                        "",
 		`{"id":"` + id[1:] + `"}`:                                     "",
 		`{"id":7}`:                                                    "",
+		`{"id":"` + id + `","state":"` + "\xff" + `"}`:                id,
+		`{"id":"` + id + `","state":"\ud800"}`:                        id,
 		`{"state":"none"}`:                                            "",
 		`["` + id + `"]`:                                              "",
 		`null`:                                                        "",

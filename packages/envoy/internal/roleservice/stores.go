@@ -46,7 +46,8 @@ type Bucket interface {
 	Keys(ctx context.Context, filter string) ([]string, error)
 }
 
-// LinkStore is a Bucket that says which store it is. A store that is made again has another identity.
+// LinkStore is a Bucket that says which store it is. A store that is made again has another identity. An answer to a
+// suspend mark of which no good value is left is found, with no value.
 type LinkStore interface {
 	Bucket
 	Identity(ctx context.Context) (string, error)
