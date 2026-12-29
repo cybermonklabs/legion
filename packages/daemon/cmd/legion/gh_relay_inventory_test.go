@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -169,4 +171,93 @@ func TestTheParentLookupGoesThroughTheRelay(t *testing.T) {
 		t.Errorf("the lookup sent %+v upstream, want its one GET of /repos/acme/widgets", sent)
 	}
 	ghRelayRequireSocket(t, env)
+}
+
+func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T) {
+	t.Parallel()
+	const (
+		uri            = "/repos/example-org/widgets/commits/main"
+		sessionMarker  = "github-session-fixture-marker"
+		proxiedReply   = `{"source":"cipher"}`
+		directReply    = `{"source":"owner-token"}`
+	)
+	for _, tc := range []struct {
+		name        string
+		status      int
+		unreachable bool
+		want        string
+	}{
+		{name: "signed session", status: http.StatusOK, want: proxiedReply},
+		{name: "policy refused", status: http.StatusForbidden},
+		{name: "ambiguous upstream failure", status: http.StatusBadGateway},
+		{name: "proxy connection failed before sending", status: http.StatusBadGateway, unreachable: true, want: directReply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, upstream := ghRelayRig(t)
+			upstream.relayReplies("api.github.com", "GET", uri, ghRelayReply{Body: directReply})
+			ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: uri})
+			dir, err := os.MkdirTemp("/tmp", "legion-cipher-test-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			env["LEGION_GH_CIPHER_DIR"] = dir
+			env["LEGION_ROLE"] = "implementer"
+			if err := os.WriteFile(filepath.Join(dir, "hosts.yml"), []byte("github.com:\n    user: x-access-token\n    oauth_token: "+sessionMarker+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			listener, err := net.Listen("unix", filepath.Join(dir, "github.sock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			requests := make(chan string, 4)
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				select {
+				case requests <- req.Header.Get("Authorization"):
+				default:
+				}
+				if req.Method != "GET" || req.RequestURI != uri || req.Host != "api.github.com" {
+					http.Error(w, "wrong request to Cipher", http.StatusBadRequest)
+					return
+				}
+				if tc.unreachable {
+					w.Header().Set("X-Legion-Cipher-Unreachable", "1")
+				}
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					fmt.Fprint(w, proxiedReply)
+				}
+			})}
+			t.Cleanup(func() { _ = server.Close() })
+			go func() { _ = server.Serve(listener) }()
+
+			run := ghRelayRun(t, env, "api", uri[1:])
+			select {
+			case auth := <-requests:
+				if auth != "Bearer "+sessionMarker && auth != "token "+sessionMarker {
+					t.Error("the Cipher relay received a credential other than its session marker")
+				}
+			default:
+				t.Error("agent gh sent no request to its Cipher relay")
+			}
+			if len(requests) != 0 {
+				t.Error("agent gh repeated the request to Cipher")
+			}
+			direct := upstream.relayTake()
+			if tc.unreachable {
+				if len(direct) != 1 || direct[0].uri != uri || direct[0].auth != "token ghs_example_org_write" {
+					t.Errorf("direct GitHub requests = %d; want one request with the named owner's token", len(direct))
+				}
+			} else if len(direct) != 0 {
+				t.Errorf("direct GitHub requests = %d; want none after Cipher answered", len(direct))
+			}
+			if tc.want == "" {
+				if run.code == 0 {
+					t.Error("agent gh reported success after Cipher refused the request")
+				}
+			} else if run.code != 0 || run.stdout != tc.want {
+				t.Errorf("agent gh = exit %d, stdout %q, stderr %q; want %s", run.code, run.stdout, run.stderr, tc.want)
+			}
+		})
+	}
 }
