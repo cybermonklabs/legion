@@ -94,6 +94,7 @@ func TestFirstTaskLaunchRespectsTheClaimStop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newReadmitTaskRig(t)
 			r.sup.deps.StopRow = outboxStopRow(r.st)
+			r.sup.deps.LiftStop = r.st.LiftClaimStop
 			token, err := claim.AgentToken(r.w.projectID, r.root, claim.Agent(r.definition.Agent))
 			if err != nil {
 				t.Fatal(err)
