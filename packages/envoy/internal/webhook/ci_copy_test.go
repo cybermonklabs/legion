@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -258,6 +259,66 @@ func TestCICopyPublishErrorRefreshesEpoch(t *testing.T) {
 	post := serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", "")
 	if post.Code != http.StatusServiceUnavailable || reads != 1 {
 		t.Fatalf("copy error returned HTTP %d and read the epoch %d times; want 503 and one read", post.Code, reads)
+	}
+}
+
+// A failed copy publish can follow a replacement of ENVOY_CI_COPIES, so the webhook reads the
+// stream's epoch again before it answers 503. The answer waits for that read, so the read keeps
+// to the request's deadline. While NATS is unreachable every publish fails and each read waits
+// its whole timeout, so concurrent failures share one read.
+func TestCICopyPublishFailuresShareOneRefreshWithinTheRequestDeadline(t *testing.T) {
+	t.Parallel()
+	const deadline = 2 * time.Second
+	publisher := &copyFailingPublisher{copyErr: errors.New("CI copy publish unavailable")}
+	var reads atomic.Int32
+	reading := make(chan struct{}, 4)
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		WithCICopies(true, func() int64 { return 12345 }, func(ctx context.Context) (int64, error) {
+			reads.Add(1)
+			reading <- struct{}{}
+			select { // A read that NATS does not answer, bounded so that the test ends.
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(5 * deadline):
+				return 0, errors.New("the read ignored the request's deadline")
+			}
+		}))
+	body := recordedJob(t, "completed")
+	type answer struct {
+		code    int
+		elapsed time.Duration
+	}
+	answers := make(chan answer, 3)
+	post := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), deadline)
+		defer cancel()
+		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body)).WithContext(ctx)
+		req.Header.Set("X-GitHub-Delivery", uuid.NewString())
+		req.Header.Set("X-GitHub-Event", "workflow_job")
+		req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
+		rec := httptest.NewRecorder()
+		start := time.Now()
+		handler.ServeHTTP(rec, req)
+		answers <- answer{rec.Code, time.Since(start)}
+	}
+	go post()
+	select {
+	case <-reading:
+	case <-time.After(deadline):
+		t.Fatal("the first failed publish did not read the copy stream's epoch")
+	}
+	go post() // Both fail while the first read waits.
+	go post()
+	for range 3 {
+		a := <-answers
+		if a.code != http.StatusServiceUnavailable || a.elapsed > deadline+time.Second {
+			t.Errorf("a failed copy publish answered HTTP %d after %s; want 503 within its request's deadline of %s",
+				a.code, a.elapsed.Round(time.Millisecond), deadline)
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("three concurrent failed publishes read the copy stream's epoch %d times; want one read they share", n)
 	}
 }
 

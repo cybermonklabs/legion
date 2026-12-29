@@ -71,7 +71,9 @@ func TestTwoReadsNameOneLeaderOnlyWhereTheySayItIsOneTerm(t *testing.T) {
 // leader. Its answer gives the old creation time, so only the leader's answer is an epoch.
 func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 	t.Parallel()
-	created := time.Date(2026, 12, 28, 21, 36, 48, 123456000, time.UTC)
+	// The fixture's creation time, 2026-12-28T21:36:48.123456Z, in Unix microseconds: the expected
+	// epoch is written out, not computed with the StreamEpoch the code under test calls.
+	const created = 1798493808123456
 	info := func(cluster string) []byte {
 		return []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2026-12-28T21:36:48.123456Z","cluster":` + cluster + `}`)
 	}
@@ -81,8 +83,8 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 		epoch  int64
 		fails  bool
 	}{
-		{name: "the leader of a replicated stream", answer: info(`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`), epoch: StreamEpoch(created)},
-		{name: "a server that runs no cluster", answer: info(`{"leader":"n1"}`), epoch: StreamEpoch(created)},
+		{name: "the leader of a replicated stream", answer: info(`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`), epoch: created},
+		{name: "a server that runs no cluster", answer: info(`{"leader":"n1"}`), epoch: created},
 		{name: "a member answering while its group has no leader", answer: info(`{"name":"envoy-nats","replicas":[{"name":"n1"},{"name":"n2"},{"name":"n3"}]}`), fails: true},
 		{name: "a member naming another peer as the leader", answer: info(`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`), fails: true},
 		{name: "no stream", answer: []byte(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`)},

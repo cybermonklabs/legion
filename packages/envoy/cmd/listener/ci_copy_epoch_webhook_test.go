@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -53,13 +52,15 @@ func newCopyEpochRig(t *testing.T) *copyEpochRig {
 	return rig
 }
 
+// createCopies and liveEpoch give a stream's epoch as its broker creation time in Unix
+// microseconds, computed here rather than with the bus.StreamEpoch that the code under test calls.
 func (r *copyEpochRig) createCopies(t *testing.T) int64 {
 	t.Helper()
 	info, err := r.js.AddStream(&nats.StreamConfig{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return bus.StreamEpoch(info.Created)
+	return info.Created.UnixMicro()
 }
 
 func (r *copyEpochRig) liveEpoch(t *testing.T) int64 {
@@ -68,7 +69,7 @@ func (r *copyEpochRig) liveEpoch(t *testing.T) int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return bus.StreamEpoch(info.Created)
+	return info.Created.UnixMicro()
 }
 
 // replaceCopies deletes ENVOY_CI_COPIES and creates it again, and returns the new epoch.
