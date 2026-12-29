@@ -526,7 +526,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill` and
+  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass person-answers-fill` and
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -769,8 +769,12 @@ take first has been published, so the recipient takes them in order. The recipie
 or, for a mention of a role, that role: such a mention waits behind an earlier event the outbox
 still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
 mention for a role no live session holds, the first session that holds the role live takes the
-role's kept copies in the order they were kept. The wait ends a day after the mention was written
-at the latest: the mention then ends `failed`. The cause of a long wait is what keeps the earlier
+role's kept copies in the order they were kept. The wait ends at the mention's send limit at the
+latest, and the mention then ends `failed`. The limit is 72 hours after the commit of its delivery
+intent or the creation of its delivery attempt, whichever is earlier. If a process first tries to
+send the mention within 24 hours of that commit, the limit is the end of those 24 hours instead,
+unless the 72 hours end sooner (`model.DeliveryIntent.RetryDeadline`).
+The cause of a long wait is what keeps the earlier
 event unpublished: a failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a wait for its role's
 holder, which logs at INFO (above), or a mention of the earlier comment that is still being sent,
@@ -1516,7 +1520,7 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the decisions step's first phase, the parent status repair
+   the `person_answers` fill, the decisions step's first phase, the parent status repair
    (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
    artifact index, zero included. After the release passes, it builds the
@@ -1652,6 +1656,11 @@ What most of the release passes leave, and how some of them fail:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
+- The `person_answers` fill writes the row of each answer and each reply stored before the table's
+  triggers; `GET /api/v1/me/answers` and `GET /api/v2/me/answers` would leave such an item out
+  without its row. It commits up to 1,000 rows at a time, and a run that stops halfway goes on from
+  what is missing. It ends with a vacuum of the table, and records a receipt in
+  `release_pass_receipts` for this build.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
@@ -1674,9 +1683,10 @@ What most of the release passes leave, and how some of them fail:
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256
-of the text it counts as applied: the earliest text the file is or names whose statements are the
-file's, so that a release before an edit starts on a database that this one created from empty.
-Before applying anything, the migration runner compares each recorded
+of the text it counts as applied. For an edited file that is the first text its `-- replaces:` lines
+name, whichever text ran, also where the edit changed a statement, so that a release before the
+edit starts on a database that this one created from empty. A few older files record a later text,
+their own or one that they name. Before applying anything, the migration runner compares each recorded
 migration with the file of the same version in the release it runs. A migration recorded before
 this check, with no name, takes the identity the release records of the file and is never
 refused, so the first start of the release that brings the check refuses nothing; its applied text
@@ -1791,7 +1801,11 @@ allows, and otherwise fix the new version forward. Do not roll Dispatch back pas
 `legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor: a build without #14683 takes the owner
 lock of an issue that a write names before it looks for that issue
 ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
-`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready. Dispatch can start against a
+`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.
+Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): #13801 makes a create take its project's rank lock before its project-owner locks.
+Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
+PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load

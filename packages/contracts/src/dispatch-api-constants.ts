@@ -100,7 +100,8 @@ export function isExplicitOnlyScope(
  *  among them, since it settles what only the person settles. The broker
  *  (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read this list;
  *  `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`. Token readers also retain
- *  `settings`, so they can deploy before a flow that grants it. */
+ *  `settings`, so they can deploy
+ *  before a flow that grants it. */
 export const DISPATCH_SIGN_IN_SCOPES = [
   "person",
   "p0",
@@ -398,16 +399,16 @@ export const SHELL_INPUT_CAPABILITY = "shell-input";
 /**
  * The four states one delivery attempt, of a message or of a mention, is in.
  *
- * `pending` is an attempt Dispatch committed and has not settled: it is before the listener
- * call, or its outcome was never learned. `sent` and `queued` are both the listener having
- * taken the message, and every reader that asks whether it took it counts the two alike - the
- * outbox publishes no second copy, the delivery sweep settles neither as failed, and the
- * session may take either as its own turn. They differ in one thing: a sent message is with a
- * session that is running now, and a queued one waits in the consumer of a session the listener
- * knows and that is not running, for the `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or,
- * sent to a role nobody holds, stays with the listener for the role's next holder, for a shorter
- * time. `failed` is everything else. A queued attempt is already stored, so a message's repeat in
- * another mode would store a second copy.
+ * `pending` is an attempt Dispatch committed and has not settled: it is before the listener call,
+ * or its outcome was never learned. `sent` and `queued` are both the listener having taken the
+ * message, and every reader that asks whether it took it counts the two alike - the outbox
+ * publishes no second copy, the delivery sweep settles neither as failed, and the session may take
+ * either as its own turn. They differ in one thing: a sent message is with a session that is
+ * running now, and a queued one waits in the consumer of a session the listener knows and that is
+ * not running, for the `DELIVERY_DUPLICATE_WINDOW_MS` the stream keeps it, or, sent to a role
+ * nobody holds, stays with the listener for the role's next holder, for a shorter time. `failed` is
+ * everything else. A queued attempt is already stored, so a message's repeat in another mode can
+ * store a second copy.
  */
 export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] as const;
 
@@ -456,48 +457,49 @@ export const REFERENCE_TARGETS_MAX = 256;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
- * different for every new press. Dispatch accepts it, optionally, on the routes that take a key
- * (`keyedMethod` in `packages/envoy/internal/dispatch/api/request_keys.go`). The `/api/v1` `DELETE`
- * of a subscriber stores an unsubscribe request of its own at each call, so a caller that repeats
- * one uses `/api/v2` and a key. A repeat with the same key and the same request, once the first has
- * finished, is answered from the first's stored answer, with `IDEMPOTENCY_REPLAYED_HEADER`; the
- * same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first
- * still holds it is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks
- * again after. Some answers, such as most 5xx, are not stored (`storedAnswer`), so the next attempt
- * runs the request again - unless the first attempt's write committed, for which most routes answer
+ * different for every new press. Dispatch accepts it on the routes that take a key (`keyedMethod`
+ * in `packages/envoy/internal/dispatch/api/request_keys.go`). Without a key, each `DELETE` of a
+ * subscriber stores an unsubscribe request of its own, so a caller that repeats one
+ * uses `/api/v2` and a key. On most of them, a repeat with the same key and the same request, once
+ * the first has finished, is answered from the first's stored answer, with
+ * `IDEMPOTENCY_REPLAYED_HEADER`; the same key with a different request is
+ * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first still holds it is
+ * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. Some
+ * answers, such as most 5xx, are not stored (`storedAnswer`), so the next attempt runs the request
+ * again - unless the first attempt's write committed, for which most routes answer
  * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v1/definitions` that committed its
  * definition is answered that definition instead, without another model call.
  * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's verdict that its wait ran out,
  * from a release whose `test` handoff waits for its issue's check states. A repeat under that key
  * receives the refusal again and never writes the handoff after a later settle. Keys belong to the
- * signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`. A repeat of a failed sync
- * of a project's architecture sources imports what the first attempt did not, and is never
- * `409 IDEMPOTENCY_KEY_COMMITTED`. Five routes answer a repeat from the record they made rather
- * than the stored body: `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`,
- * `POST /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and
- * `POST /api/v1/artifacts/{id}/comments` answer `201` with `IDEMPOTENCY_REPLAYED_HEADER` and the
- * resource read afresh in the first answer's shape (a broadcast with the first answer's
- * `excluded`), so a recipient whose attempt a live sender holds can still read `pending`, and a
- * repeat after a lost answer is that replay, never `409 IDEMPOTENCY_KEY_COMMITTED`. An upload's
- * route (`POST` to `/artifacts` of a session, an issue or a project) does the same from the file it
- * stored, where the first answer was lost, was too large to keep or was ended by a delete.
- * `POST /api/v1/issues/{key}/status-change` keeps a recovery point too: a repeat of a finished call
- * answers its `200` from what its steps stored, each issue as its step's write answered it, and a
- * repeat that takes the key of a call that stopped runs only the steps the point does not hold. A
- * 4xx that stops it part way is stored and never resumed: read `changed`, then send the change
- * under a new key. A repeat of a `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx
- * reverses the rows that still stand, and is never `409 IDEMPOTENCY_KEY_COMMITTED`. Where a first
- * answer was a comment or an issue message, eight routes answer its repeat with that post read
- * afresh, under the first answer's status: a comment's edit, resolve, reopen, accept and reject, an
- * issue message's edit, and a session's reply to a comment or a message. Any other stored success
- * is not replayed once it holds a comment or an issue message that is deleted (an object whose own
- * id is the post, such as a related-item hit with its snippet) or a document version a delete
- * renamed: such a repeat is the first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where
- * one of the five routes above answers a repeat of an answer a delete so ended from what it made,
- * that replay keeps none of the first answer's other members, such as its `advice`. A post named
- * only in a text, a citation, holds no part of it and ends nothing, and a stored refusal is
- * replayed as it was. A write without the header is run as it always was, with no replay (the IETF
- * `Idempotency-Key` draft; Google AIP-155).
+ * signed-in login that sent them and are kept at least `IDEMPOTENCY_KEY_TTL_MS`. A repeat of a
+ * failed sync of a project's architecture sources imports what the first attempt did not, and is
+ * never `409 IDEMPOTENCY_KEY_COMMITTED`. Some routes answer a repeat from the record they made
+ * rather than the stored body: `POST /api/v1/agents/{session_id}/messages`,
+ * `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`,
+ * `POST /api/v1/issues/{key}/comments` and `POST /api/v1/artifacts/{id}/comments` answer `201` with
+ * `IDEMPOTENCY_REPLAYED_HEADER` and the resource read afresh in the first answer's shape (a
+ * broadcast with the first answer's `excluded`), so a recipient whose attempt a live sender holds
+ * can still read `pending`, and a repeat after a lost answer is that replay, never
+ * `409 IDEMPOTENCY_KEY_COMMITTED`. An upload's route (`POST` to `/artifacts` of a session, an issue
+ * or a project) does the same from the file it stored, where the first answer was lost, was too
+ * large to keep or was ended by a delete. `POST /api/v1/issues/{key}/status-change` keeps a
+ * recovery point too: a repeat of a finished call answers its `200` from what its steps stored,
+ * each issue as its step's write answered it, and a repeat that takes the key of a call that
+ * stopped runs only the steps the point does not hold. A stored 4xx that stops it part way is never
+ * resumed: read `changed`, then send the change under a new key. A repeat of a
+ * `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx reverses the rows that still stand,
+ * and is never `409 IDEMPOTENCY_KEY_COMMITTED`. Where a first answer was a comment or an issue
+ * message, eight routes answer its repeat with that post read afresh, under the first answer's
+ * status: a comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a
+ * session's reply to a comment or a message. Any other stored success is not replayed once it holds
+ * a comment or an issue message that is deleted (an object whose own id is the post, such as a
+ * related-item hit with its snippet) or a document version a delete renamed: such a repeat is the
+ * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of these routes answers a
+ * repeat of an answer a delete so ended from what it made, that replay keeps none of the first
+ * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
+ * part of it and ends nothing, and a stored refusal is replayed as it was. Without the header there
+ * is no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
@@ -593,22 +595,22 @@ export function answerNotKept(status: number, replayed: boolean, body: unknown):
   );
 }
 
-/** How long Dispatch keeps a key's answer: 24 hours. */
+/** The shortest time that Dispatch keeps a key's answer: 24 hours. */
 export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * How long a repeated delivery is recognised, in milliseconds: the window behind the dashboard's
- * promise that a same-mode Retry "won't deliver it twice". This comment is where that promise is
- * stated; every other place that relies on it points here.
+ * promise that a same-mode Retry of a message "won't deliver it twice". This comment is where that
+ * promise is stated; every other place that relies on it points here.
  *
  * Dispatch keys a targeted message's send by message and mode (`<message>:<mode>`) and a comment
- * mention's by comment, target and the mode the comment recorded on that mention
- * (`<comment>:<target>:<the mention's mode>`, whatever mode each attempt went in), the same for
- * every attempt, and the listener makes that key, scoped to the recipient
- * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
- * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
- * key, and only that: the listener mints a new
- * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * mention's by comment, target, the mode the comment recorded on that mention and, from the
+ * second attempt on, the attempt's number (`<comment>:<target>:<the mention's mode>[:<attempt>]`,
+ * whatever mode the attempt went in), and the listener makes that key, scoped to the recipient
+ * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a message in the mode of a
+ * send that already landed, and a resend of any one attempt, therefore repeat that frame's dedupe
+ * key, and only that: the listener mints a new `event_id` for every send. A Retry of a mention
+ * has a key of its own and reaches the session again. Two things recognise the repeat inside this window. The notification
  * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
  * listener's routes, whatever the key's form, and of every key that names its event
  * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
@@ -623,27 +625,27 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`, which catches a repeat the
  *   stream's own window no longer holds. A frame the host answered with an error instead (under Oh
  *   My Pi, a BTW whose side turn failed) was never handed over, so the host releases its key,
- *   though the stream still suppresses a same-mode re-send inside its window.
+ *   though the stream still suppresses a re-send under that key inside its window.
  *
  * It fails in three places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
  * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
  * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
- * channel process on the same conversation, and a Sandbox pod resumes its session in a new
- * process. pi-envoy and claude-envoy, from the releases that carry
- * `@legion/envoy-client/delivery-ledger`, also keep a ledger of the frames their session was handed (pi-envoy in the session's
- * transcript, claude-envoy in a file per session id) and drop a repeat it holds after a restart,
- * for 72 hours and up to 20,000 frames; only a crash between the hand-over and the ledger write
- * still lets that Retry through. Older plugins still forget, and the dashboard cannot tell which
- * one a session runs. The stream stores a re-send of an attempt the session answered with an
- * error no more than any other repeat, so the session never receives it, and its attempt reads as a
- * duplicate. The dashboard therefore offers no same-mode Retry for such an attempt and points at a
- * mode change, which is a new key for a targeted message - a comment mention's mode change repeats
- * the mention's one key, so it delivers nothing once an attempt of that mention reached the
- * session; sending that Retry under a new key is LEGION-431. And a host keeps at most
- * `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest past it, so a re-send of a key it was
- * handed before that many later ones reaches the agent again. The limit is two and a half times
- * what the whole stream stored in one window when it was set, so a host reaches it only once
- * traffic grows past that or a producer floods a topic it follows.
+ * channel process on the same conversation, and a Sandbox pod resumes its session in a new process.
+ * pi-envoy and claude-envoy, from the releases that carry `@legion/envoy-client/delivery-ledger`,
+ * also keep a ledger of the frames their session was handed (pi-envoy in the session's transcript,
+ * claude-envoy in a file per session id) and drop a repeat it holds after a restart, for 72 hours
+ * and up to 20,000 frames; only a crash between the hand-over and the ledger write still lets that
+ * Retry through. Older plugins still forget, and the dashboard cannot tell which one a session
+ * runs. The stream stores a re-send of an attempt the session answered with an error no more than
+ * any other repeat, so the session never receives it, and its attempt reads as a duplicate. The
+ * dashboard therefore offers no same-mode Retry for such an attempt. For a targeted message it
+ * points at a mode change, which is a new key for a person's or an agent's message, and for a
+ * mention at a new comment. A Retry of a comment's mention
+ * is an attempt with a key of its own in every mode, so it reaches the session again. And a host
+ * keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest past it, so a re-send of a
+ * key it was handed before that many later ones reaches the agent again. The limit is two and a
+ * half times what the whole stream stored in one window when it was set, so a host reaches it only
+ * once traffic grows past that or a producer floods a topic it follows.
  *
  * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
  * under a key of the caller's own form is recognised by the stream alone, so after this window it
@@ -669,11 +671,10 @@ export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_
 /**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
- * the recipient — which is what makes re-sending a targeted message in another mode a genuine
- * second delivery, and what the dashboard keys that wording on (`POSSIBLY_DELIVERED_CAUSES`).
- * Generated into Go as
- * `contracts.ReceiptTimeoutCause`, so the string the server writes and the string the dashboard
- * recognises are one literal.
+ * the recipient — which is what makes re-sending a person's or an agent's targeted message in
+ * another mode a genuine second delivery, and what the dashboard keys that wording on
+ * (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as `contracts.ReceiptTimeoutCause`, so the
+ * string the server writes and the string the dashboard recognises are one literal.
  *
  * It is the CAUSE only: the advice that follows from it expires with
  * `DELIVERY_DUPLICATE_WINDOW_MS`, so it is composed at render time and never stored.

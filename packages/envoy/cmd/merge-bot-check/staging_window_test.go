@@ -62,6 +62,16 @@ func setSteps(r *windowRun, jobConclusion string, steps map[string]string) {
 	}
 }
 
+func addWindowPackageJobs(run *windowRun) {
+	run.Jobs = stagingPackageJobs(run.Jobs[0], run.Run.HeadSHA)
+	run.JobsTotal = new(len(run.Jobs))
+	if run.BazelBEP != nil {
+		for index := range run.BazelBEP.Invocations {
+			run.BazelBEP.Invocations[index].BEPComplete = true
+		}
+	}
+}
+
 func runStagingWindow(t *testing.T, w stagingWindowRecord) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(w)
@@ -88,6 +98,58 @@ func TestStagingWindowFromFile(t *testing.T) {
 		fault string
 	}{
 		{"window-pass", nil, 0, "3 pushes under automation/merge-bot/ in 2 stagings, 3 runs of .github/workflows/ci.yaml; verdicts: passed 1, splits 1"},
+		{"package-jobs-pass-retry-and-split", func(t *testing.T, window *stagingWindowRecord) {
+			for _, id := range []int64{9001, 9002, 9003} {
+				addWindowPackageJobs(windowRunOf(t, window, id))
+			}
+		}, 0, "verdicts: passed 1, splits 1"},
+		{"package-jobs-partial", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.JobsTotal = new(4)
+		}, 3, "attempt-1 jobs list 3 of their total_count 4"},
+		{"package-jobs-missing-artifact", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP = nil
+		}, 1, "no bazel-bep artifact of that run and commit"},
+		{"package-jobs-missing-test", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.Jobs[1].Steps = nil
+			entry.BazelBEP.Invocations = entry.BazelBEP.Invocations[:1]
+		}, 3, "bazel-bep artifact holds no test invocation"},
+		{"package-jobs-missing-build", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations = entry.BazelBEP.Invocations[1:]
+		}, 3, "bazel-bep artifact holds no build invocation"},
+		{"package-jobs-incomplete-build", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations[0].BEPComplete = false
+		}, 3, "incomplete Bazel invocation evidence"},
+		{"package-jobs-success-before-retry-without-artifact", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9002)
+			addWindowPackageJobs(entry)
+			entry.Run.Conclusion, entry.Jobs[1].Conclusion = "success", "success"
+			entry.Jobs[1].Steps = nil
+		}, 1, "ci job succeeded, but the run has no bazel-bep artifact"},
+		{"package-jobs-failed-build-only", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9003)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations = entry.BazelBEP.Invocations[:1]
+		}, 0, "PASS: staging"},
+		{"package-jobs-missing-ci-steps", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9002)
+			addWindowPackageJobs(entry)
+			entry.Jobs[1].Steps = nil
+		}, 3, "attempt-1 job record holds no steps"},
+		{"package-jobs-do-not-prove-loss", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9002)
+			setSteps(entry, "failure", map[string]string{"Run actions/checkout": "success", "Run actions/upload-artifact": "failure"})
+			addWindowPackageJobs(entry)
+		}, 1, "shows no failed step before"},
 		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "lands" }, 0, "lands 1"},
 		{"red-group-leaves", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "leaves" }, 0, "leaves 1"},
 		{"red-group-unknown", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "unknown" }, 0, "unknown 1"},
@@ -340,6 +402,11 @@ func writeWindowStream(t *testing.T, z *zip.Writer, name string, invocations []c
 		if err := bep.Encode(map[string]any{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical", "sections": []any{map[string]any{"sectionLabel": "command options", "optionList": map[string]any{"option": list}}}}}); err != nil {
 			t.Fatal(err)
 		}
+		if invocation.BEPComplete {
+			if err := bep.Encode(map[string]any{"finished": map[string]any{"exitCode": map[string]any{"name": "SUCCESS", "code": 0}}, "lastMessage": true}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -456,6 +523,7 @@ func sscan(path, format string, id *int64) bool {
 
 func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+	addWindowPackageJobs(windowRunOf(t, &fixture, 9001))
 	for _, tc := range []struct {
 		name, fail, fault string
 		code              int
