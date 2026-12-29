@@ -65,6 +65,7 @@ _FAILOVER_CASES = [
     "TestEachWriteTheMixCanSendHasAFailoverRule",
     "TestTheFailoverIsNotJudgedAfterASecondStart",
     "TestTheFailoverJournalHoldsEachWriteAndCountsACutLine",
+    "TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice",
     "TestTheFailoverRecordReadsTheLoadsOfferedRate",
     "TestTheFailoverTakesGooglesEndOfItsOwnOperationAlone",
     "TestTheFailoverTimesAServerFromItsLastFailedProbe",
@@ -80,6 +81,16 @@ _FAILOVER_MATCH_PARTS = {
     "loadtest_failover_match_test": "TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy",
     "loadtest_failover_damage_even_test": "TestTheFailoverMatchFindsDamageToEachEvenRoute",
     "loadtest_failover_damage_odd_test": "TestTheFailoverMatchFindsDamageToEachOddRoute",
+    "loadtest_mutants_answersrow_test": "TestMutantsOfTheAnswersRow",
+    "loadtest_mutants_markersrow_test": "TestMutantsOfTheMarkersRow",
+    "loadtest_mutants_event_test": "TestMutantsOfTheEvent",
+    "loadtest_mutants_newdocument_test": "TestMutantsOfANewDocument",
+    "loadtest_mutants_secondone_test": "TestMutantsOfASecondOne",
+    "loadtest_mutants_otherwrites_test": "TestMutantsOfOtherWrites",
+    "loadtest_mutants_realfirst_test": "TestMutantRealFirstVersion",
+    "loadtest_mutants_realrow_test": "TestMutantRealSecondRow",
+    "loadtest_mutants_realtext_test": "TestMutantRealOtherText",
+    "loadtest_mutants_realany_test": "TestMutantRealAnyNewVersion",
 }
 
 _COPY_MARKED_SEED_CASES = [
@@ -1310,6 +1321,7 @@ go_test(
         "copy_test_target_test.go",
         "delivery_settings_test.go",
         "failover_gates_test.go",
+        "failover_mutants_test.go",
         "failover_rules_test.go",
         "failover_run_test.go",
         "failover_test.go",
