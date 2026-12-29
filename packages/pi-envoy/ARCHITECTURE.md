@@ -25,7 +25,8 @@ claude-envoy is the same design for Claude Code.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
-- The session receives only from its durable consumer's relay subject, and answers `done` only after its durable effect and append-only host record (`envoy-host-record`) are committed in the original journal.
+- The session receives only from its durable consumer's relay subject, and answers `done` only after its effect and its append-only host record (`envoy-host-record`) were handed to the original journal.
+  On a host that confirms a save it also waits for that confirmation. Today's Oh My Pi confirms none, so a kill in that moment can still show a message again.
   The parent session receives a card only through its own relay; a task subagent receives only the topics it follows through that relay.
   If the relay closes while a parent card is prepared, the frame goes back and a later relay of that session shows it.
   Once a confirming host has taken the card, the frame is not answered before the card's receipt settles, for at most 30 seconds after the close, within which one try of Oh My Pi to store a row ends: a message that went back earlier could show again while its first card is still on its way into the transcript.

@@ -220,6 +220,8 @@ The session answers each frame `received` as it decodes.
 It answers `done` only after the durable effect and its append-only `envoy-host-record` completion
 are confirmed in the original journal (through `sendMessageConfirmed` and `appendEntryConfirmed` on
 confirming hosts, or after writing on older hosts), or when it deliberately skips the frame.
+Today's Oh My Pi is such an older host: it confirms no save, so a kill in that moment can still show a
+message again.
 While the session store does not answer, the frame stays pending with `progress` and is never failed
 or given up; on a confirming host, Oh My Pi holds model requests that would act on an unconfirmed
 message, tells the person which store does not answer, keeps their prompt to send once the store

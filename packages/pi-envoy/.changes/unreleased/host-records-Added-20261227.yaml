@@ -1,14 +1,14 @@
 kind: Added
 body: |-
   Record handled relay messages, person turns, command states, told losses, follows and relay
-  positions as append-only `envoy-host-record` entries of the session's own journal, and answer
-  `done` only after a message's line and record are written. Handled messages stay handled for the
-  conversation's lifetime, at a restart, after an upgrade and after a rollback, for which the start
+  positions as append-only `envoy-host-record` entries of the session's own journal, and hand a
+  message's line and record to the journal before answering `done`. Handled messages stay handled for
+  the conversation's lifetime, at a restart, after an upgrade and after a rollback, for which the start
   takes over what an older plugin recorded.
   On an Oh My Pi release that confirms its entries (`sendMessageConfirmed`, `appendEntryConfirmed`),
   the plugin waits until the session's store holds them, keeps messages open while the store does not
-  answer, and confirms a told loss to the listener. On an older release the records say that they are
-  not confirmed.
+  answer, and confirms a told loss to the listener. On an older release, today's included, the records
+  say that they are not confirmed, and a kill right after `done` can still show a message again.
   An agent whose message, or whose start, has waited more than a minute for the records gets one
   notice with the reason, and one more when they answer again.
   A card for a session that Oh My Pi has left goes back to the stream and shows only in that session.
