@@ -371,7 +371,7 @@ with Docker, Bun, and Go installed:
    PostgreSQL 18 is the version Dispatch's tests and dev databases run.
    It starts or reuses that container when it is already there.
    Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
-   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
+   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
    With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
    The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
@@ -769,9 +769,11 @@ or, for a mention of a role, that role: such a mention waits behind an earlier e
 still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
 mention for a role no live session holds, the first session that holds the role live takes the
 role's kept copies in the order they were kept. The wait ends a day after the mention was written
-at the latest: the mention then ends `failed`. The cause of a long wait is the earlier event's
-failed publish, which logs `dispatch outbox: publish event` at ERROR at each attempt and counts in
-`envoy_dispatch_outbox_publish_failures_total`.
+at the latest: the mention then ends `failed`. The cause of a long wait is what keeps the earlier
+event unpublished: a failed publish, which logs `dispatch outbox: publish event` at ERROR at each
+attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a wait for its role's
+holder, which logs at INFO (above), or a mention of the earlier comment that is still being sent,
+which no log line shows.
 
 A server process with the role `worker` looks at its start for copies of comments that a build
 without delivery intents still owes. Where it finds any, it logs one ERROR with two counts and goes
@@ -834,6 +836,11 @@ Its 26 buckets run from 5 milliseconds to 60 seconds and hold each response-time
 judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact.
 A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
 app's pages and files write no request line, so they are not timed.
+
+`envoy_dispatch_priorities_request_duration_seconds` times each priorities read in the same way,
+labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
+`code`. A read that fails counts under the form that it tried, and one refused before a form was
+chosen is not counted.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -1122,7 +1129,7 @@ Dispatch runs as more than one server against one database, so a new version rol
 taking Dispatch away from everyone. Run the new image's `migrate` step while the old version
 serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`. With the step off, the
 new version does the release work at boot, and its `/readyz` also waits for the optional indexes
-that a process whose roles include `worker` builds after it starts serving. An optional index's migration that `/readyz` still names after
+that a process whose roles include `worker` builds in the background from its start. An optional index's migration that `/readyz` still names after
 a `worker` process logged `dispatch: apply deferred index migrations` as an error means its build failed;
 `envoy-dispatch migrate` or a restart builds it. Wait for `/readyz` to return `200` on the new
 processes before sending them traffic or stopping the old version. Three things have to be true
@@ -1194,7 +1201,6 @@ What a reader sees while two servers are serving:
   stored history holds all of them.
 - Notifications are published by one worker at a time, so a second worker does not reorder an issue's notifications.
   When the publisher stops, is killed or loses its connection to NATS, another worker takes over within ten seconds; the health check's `outbox_publisher` says which worker publishes.
-  A publishing worker whose NATS goes silent without the connection dropping, while it has nothing to send, is found out only by its next send, which waits five seconds for NATS to answer and then two for a probe of the connection: another worker then takes over within ten seconds of the next notification, not of the moment NATS went silent.
 - Two people on one document see each other's typing, cursors and presence, whichever server each
   one is on. Each server tells the others through Postgres, so this works while the message bus
   is down. A read never returns text older than what is stored. An agent's edit sees what a
@@ -1431,7 +1437,7 @@ Below-threshold heaps get no run line.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
-Both settings are refused unless `DISPATCH_TEST_HOOKS=1`.
+Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
 Neither belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
 The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
@@ -1570,6 +1576,39 @@ select (select count(*) from session_titles_backfill)
 ```
 
 Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
+`GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
+With `priority=` it leaves that issue out.
+
+After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
+
+```sh
+DATABASE_URL='<your database URL>' envoy-dispatch census --issue-lists
+```
+
+It exits `0` when both tables are right, `1` when a row is not, and `2` when it could not compare them.
+For `issue_resolved` and `priority_members` it prints how many rows are `missing`, `differing` and `unexpected`, and names up to 20 on each side.
+For `priority_members` it also prints `fields_differing`, the rows whose copy of an issue's status, rank or dates is out of date, and `issue_gone`, the rows whose issue does not exist.
+A row that differs is named on both sides, so one such row prints `differing=1` and ends in `REFUSED (2 difference(s))`.
+
+A list mostly reports no error for such a row, so this command is what finds it. What a list does:
+
+- **A row that differs:** the list shows its old value, leaves the issue out (with `priority=`) or puts it in the wrong place. A wrong `repo_too_deep` makes the list answer an error.
+- **A row of `priority_members` that is missing:** the list of that priority (`GET /api/v1/issues?advances=<id>`) leaves the issue out.
+- **A row of `priority_members` whose issue is gone:** the list of its priority answers `500`, or, once it has written, ends its body early.
+
+The command changes nothing and takes no lock that holds up a write.
+It reads both tables whole: about half a second at 30,000 issues, and 5 seconds at 163,710, where it also writes about 300 MB of temporary files on the database's disk.
+
+If the command exits `1`, delete the rows whose issue is gone and write every row again, in this order, then run the command once more:
+
+```sql
+delete from issue_resolved r where not exists (select from issues i where i.key = r.issue_key);
+delete from priority_members m where not exists (select from issues i where i.key = m.issue_key);
+select issue_resolved_recompute(array(select key from issues), false);
+select priority_members_recompute(array(select key from issues), null, false);
+```
+
+While each of the last two runs, writes of issues, of their components and of the priorities they advance wait: about half a second at 30,000 issues, and 4 seconds at 163,710.
 
 **Before a release older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9`, starts on a restored database, raise its event ids by hand.**
 `legion-envoy-v56.0.0` and each later release raise them at each start ([Restoring the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-operations.md#restoring-the-database)), and an older one does not.
@@ -1736,8 +1775,10 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v51.5.9`, the rollback floor: an earlier release reads tables that this version drops,
-so it does not start or never becomes ready. Dispatch can start against a
+`legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor: a build without #14683 takes the owner
+lock of an issue that a write names before it looks for that issue
+([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
+`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready. Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load
@@ -1833,8 +1874,8 @@ lists no refusal codes for them, a query key they do not declare is not refused,
 and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging at both versions.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
-The test hooks under `/api/v2/_test/`, which a server
-serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
+The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built
+with the Go tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 `GET /api/v2` lists every route with its method, who may call it, what it serves and a
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
 the same list.

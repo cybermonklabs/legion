@@ -159,7 +159,7 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 		t.Fatalf("hold the search index build's key: %v", err)
 	}
 	env := stepEnvironment(t, database)
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_SEARCH_INDEX_BACKGROUND"] = "1", "1"
+	env["DISPATCH_TEST_SEARCH_INDEX_BACKGROUND"] = "1"
 	env["DISPATCH_TEST_SEARCH_INDEX_RETRY"] = (200 * time.Millisecond).String()
 	output := releaseResult(t, env, 0, "", "migrate")
 	if !logLine(searchIndexesMigrateBackgroundLine).in(output) {
