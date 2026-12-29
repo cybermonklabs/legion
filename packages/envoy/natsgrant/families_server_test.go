@@ -160,6 +160,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 			if strings.HasPrefix(name, "Operator") {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 			}
+			if name == "Fanout" {
+				options = append(options, nats.CustomInboxPrefix(natsgrant.FanoutInbox))
+			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true

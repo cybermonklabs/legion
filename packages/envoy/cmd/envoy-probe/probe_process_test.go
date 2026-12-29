@@ -461,7 +461,7 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 		}
 		return answer, err
 	}
-	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machine})
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machine}, nil)
 	if err != nil {
 		t.Fatalf("build the protected-consumer inventory: %v", err)
 	}

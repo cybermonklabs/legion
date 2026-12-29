@@ -1,13 +1,13 @@
-# nats-readiness-clients-import-dropped: at the containment cut CLIENTS imports no readiness get.
+# nats-readiness-clients-import-returns: at the containment cut CLIENTS again imports the readiness get.
 # package: ./infra/core/
 # must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/clients
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -263,7 +263,6 @@
+@@ -268,6 +268,7 @@
  				}
  			}
  		}
--		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
++		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
  		for _, read := range natsgrant.DispatchControlReads() {
  			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
  		}

@@ -40,6 +40,18 @@ var madeLines = []string{
 	"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
 }
 
+func init() {
+	madeLines = append(madeLines, "made stream KV_envoy_fanout")
+	for slice := range 8 {
+		madeLines = append(madeLines, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
+	}
+	madeLines = append(madeLines, "made stream KV_envoy_fanout_liveness")
+	for slice := range 8 {
+		madeLines = append(madeLines, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
+			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
+	}
+}
+
 func TestTopologyCommandsOnARealHub(t *testing.T) {
 	t.Parallel()
 	bin := binaries{

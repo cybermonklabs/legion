@@ -72,16 +72,22 @@ func TestNoStaticGrantReachesThePrivateProjectsBucket(t *testing.T) {
 	}
 	everyStreamsInfo := []string{"$JS.API.STREAM.INFO.* collides with $JS.API.STREAM.INFO.KV_envoy_private_projects"}
 	everyConsumersDelete := []string{"$JS.API.CONSUMER.DELETE.*.* collides with $JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>"}
+	topology := []string{
+		"$JS.API.STREAM.INFO.KV_envoy_private_projects collides with $JS.API.STREAM.INFO.KV_envoy_private_projects",
+		"$JS.API.STREAM.CREATE.KV_envoy_private_projects collides with $JS.API.STREAM.CREATE.KV_envoy_private_projects",
+		"$JS.API.STREAM.UPDATE.KV_envoy_private_projects collides with $JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+	}
 	require.Equal(t, map[string][]string{
 		"Measure()":                           everyStreamsInfo,
 		"JSRead()":                            everyStreamsInfo,
 		"Operator(held)":                      everyConsumersDelete,
 		"OperatorHeldIn(ENVOY_NOTIFICATIONS)": everyConsumersDelete,
-		"Topology()": {
+		"Fanout()": {
+			"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects collides with $JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
 			"$JS.API.STREAM.INFO.KV_envoy_private_projects collides with $JS.API.STREAM.INFO.KV_envoy_private_projects",
-			"$JS.API.STREAM.CREATE.KV_envoy_private_projects collides with $JS.API.STREAM.CREATE.KV_envoy_private_projects",
-			"$JS.API.STREAM.UPDATE.KV_envoy_private_projects collides with $JS.API.STREAM.UPDATE.KV_envoy_private_projects",
 		},
+		"Topology()":          topology,
+		"TopologyForOwners()": topology,
 	}, got)
 	t.Run("control: the writer reaches every read and a key write", func(t *testing.T) {
 		grant := natsgrant.Permissions{Publish: natsgrant.PrivateProjectsWrite()}

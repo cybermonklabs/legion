@@ -119,7 +119,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 			return NATSCallout{}, fmt.Errorf("BROKER_NATS_LISTENER_MACHINE_IDS entry %d is no machine id a BROKER_NATS_SERVICES entry can name; write a static listener's id in json=[...]", index+1)
 		}
 	}
-	settings.Protected, err = natsgrant.NewProtectedConsumers(list(projects), machineIDs)
+	settings.Protected, err = natsgrant.NewProtectedConsumers(list(projects), machineIDs, nil)
 	if err != nil {
 		return NATSCallout{}, fmt.Errorf("BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS: %w", err)
 	}

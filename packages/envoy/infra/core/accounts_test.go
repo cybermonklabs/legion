@@ -123,15 +123,17 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
 
-// With no layout step the render is default-render-main.golden but the barrier deny, Dispatch's two
-// reads of the control store, its reply prefix and the callout's timeout: the render of
-// defaultRenderInput differs from that frozen text only by the entries of its publish denies that
-// name a barrier, by the two reads, which end the publish allow list of the user built on
-// natsgrant.Dispatch and no other user's, by that user's subscribe of its reply prefix, and by the
-// line `timeout: 2` of its authorization block. It declares no account and carries no step tag, and
-// no rendered grant takes a flow-control entry. no-roll: the render with the two reads and that
-// subscribe and the render without them carry the same pod-template annotations, so they roll no
-// pod.
+// With no layout step the render is default-render-main.golden but the barrier deny, fan-out's
+// question and its answers, Dispatch's two reads of the control store, its reply prefix and the
+// callout's timeout: the render of defaultRenderInput differs from that frozen text only by the
+// entries of its publish denies that name a barrier, by the question who follows a topic and the
+// subscribes of its answers that the listeners' and Dispatch's grants hold (natsgrant.FanoutAsk,
+// FanoutListenerAnswers, FanoutDispatchAnswers), by the two reads, which end the publish allow list
+// of the user built on natsgrant.Dispatch and no other user's, by that user's subscribe of its reply
+// prefix, and by the line `timeout: 2` of its authorization block. It declares no account and
+// carries no step tag, and no rendered grant takes a flow-control entry. no-roll: the render with the
+// two reads and that subscribe and the render without them carry the same pod-template annotations,
+// so they roll no pod.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -142,9 +144,10 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	require.NotEqual(t, main, text, "the head renders main's text: the barrier deny is missing")
 
 	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
+	fanout := []string{natsgrant.FanoutAsk, natsgrant.FanoutListenerAnswers + ".>", natsgrant.FanoutDispatchAnswers + ".>"}
 	withoutBarriers := text
-	for _, barrier := range barriers {
-		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
+	for _, entry := range append(slices.Clone(barriers), fanout...) {
+		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+entry+`"`, "")
 	}
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
 	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
@@ -720,7 +723,7 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 	t.Run("topology-rows", func(t *testing.T) {
 		t.Parallel()
 		fault := errors.New("natslayout: the context-source service row example.subject names no local subject")
-		faulty := func([]string) (natslayout.Inputs, error) { return natslayout.Inputs{}, fault }
+		faulty := func([]string, []string) (natslayout.Inputs, error) { return natslayout.Inputs{}, fault }
 		for _, step := range layoutSteps {
 			t.Run(string(step), func(t *testing.T) {
 				t.Parallel()
@@ -952,4 +955,36 @@ func TestAPrivateHubsStepRenderKeepsBothTags(t *testing.T) {
 	require.Equal(t, []string{`server_tags: ["` + natsgrant.PrivateProjectsServerTag + `", "` + natslayout.StepTag(natslayout.StepFirstHold) + `"]`}, tagLines)
 	require.ElementsMatch(t, []string{natsgrant.PrivateProjectsServerTag, natslayout.StepTag(natslayout.StepFirstHold)},
 		[]string(authorizationRequestTags(t, true, natslayout.StepFirstHold)))
+}
+
+// The authorization's mark owners, the stack's ENVOY_MARK_OWNERS, reach the account layout's inputs
+// through the render at each step: with two owners the inputs hold each owner's mail reader and the
+// render passes; with none they hold no owner reader. Fan-out's 24 readers stand in both.
+func TestTheRenderHandsTheMarkOwnersToTheLayoutInputs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		owners []string
+		want   []natslayout.Reader
+	}{
+		{"two-owners", []string{"alpha", "beta"}, []natslayout.Reader{{Stream: "KV_envoy_fanout", Durable: "marks-alpha"}, {Stream: "KV_envoy_fanout", Durable: "marks-beta"}}},
+		{"no-owner", nil, nil},
+	} {
+		for _, step := range layoutSteps {
+			t.Run(row.name+"/"+string(step), func(t *testing.T) {
+				t.Parallel()
+				a := stepRenderInput(t, step)
+				a.MarkOwners = row.owners
+				var got natslayout.Inputs
+				_, err := core.RenderFrom(a, hubHeader, func(edgeMachines, markOwners []string) (natslayout.Inputs, error) {
+					in, err := natslayout.TopologyInputs(edgeMachines, markOwners)
+					got = in
+					return in, err
+				})
+				require.NoError(t, err)
+				require.Equal(t, row.want, got.OwnerReaders)
+				require.Len(t, got.FanoutReaders, 24)
+			})
+		}
+	}
 }

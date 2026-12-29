@@ -116,7 +116,7 @@ func protectedServerAck(t *testing.T, conn *nats.Conn, msg *nats.Msg) {
 }
 
 func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
-	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
+	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}, nil)
 	require.NoError(t, err)
 	listener, daemon := natsgrant.Listener("hub-a"), natsgrant.Daemon()
 	edge, err := natsgrant.Edge("hub-a", []string{"INFRA"})

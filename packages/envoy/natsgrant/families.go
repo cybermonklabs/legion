@@ -16,7 +16,7 @@ const envoyLane = bus.NotificationTopicPrefix + "envoy."
 const (
 	writerBrokerWake    = "kind:broker-wake"
 	writerCatchupStore  = "kind:" + KindCatchupStore
-	writerFanout        = "kind:" + KindFanout
+	writerFanout        = "Fanout"
 	writerOwner         = "kind:owner"
 	writerRoleService   = "kind:role-service"
 	writerHeldOperator  = "Operator(" + string(OperatorPhaseHeld) + ")"

@@ -62,6 +62,15 @@ func protectedTestNames() []protectedTestName {
 	for _, project := range []string{"INFRA", "AB2"} {
 		names = append(names, protectedTestName{name: "proof-frontier-dispatch-" + project, family: "proof-frontier", key: project})
 	}
+	for slice := range 8 {
+		names = append(names, protectedTestName{name: "fanout-rows-" + strconv.Itoa(slice), family: "fanout", stream: "KV_envoy_fanout"})
+	}
+	for slice := range 8 {
+		names = append(names,
+			protectedTestName{name: "fanout-log-" + strconv.Itoa(slice), family: "fanout"},
+			protectedTestName{name: "fanout-oldlog-" + strconv.Itoa(slice), family: "fanout"},
+		)
+	}
 	return names
 }
 
@@ -134,7 +143,9 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 	case "ossv-find-consumers":
 		return name.family == "ossv-find" && call == "create"
 	case "topology":
-		return name.family == "provisioned" && call == "create"
+		return (name.family == "provisioned" || name.family == "fanout") && call == "create"
+	case "fanout":
+		return name.family == "fanout" && (call == "reset" || call == "pull" || call == "ack")
 	}
 	return false
 }
@@ -212,7 +223,7 @@ func requireNothingDenied(t *testing.T, grant natsgrant.Permissions, forms []str
 
 func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 	projects, machines := []string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}
-	pc, err := natsgrant.NewProtectedConsumers(projects, machines)
+	pc, err := natsgrant.NewProtectedConsumers(projects, machines, nil)
 	require.NoError(t, err)
 	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
@@ -230,8 +241,10 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.OSSVFindOwner(), "ossv-find"
 			case "OSSVFindConsumers()":
 				owner, kind = natsgrant.OSSVFindConsumersOwner(), "ossv-find-consumers"
-			case "Topology()":
+			case "Topology()", "TopologyForOwners()":
 				owner, kind = natsgrant.TopologyOwner(), "topology"
+			case "Fanout()":
+				owner, kind = natsgrant.FanoutOwner(), "fanout"
 			case "ProofFrontier(AB2, INFRA)":
 				owner, kind, key = natsgrant.ProofFrontierOwner([]string{"AB2", "INFRA"}), "proof-frontier", "AB2,INFRA"
 			case "Operator(held)", "OperatorHeldIn(ENVOY_NOTIFICATIONS)":
@@ -323,13 +336,14 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"ossv-find", "", natsgrant.OSSVFindOwner()},
 		{"ossv-find-consumers", "", natsgrant.OSSVFindConsumersOwner()},
 		{"topology", "", natsgrant.TopologyOwner()},
+		{"fanout", "", natsgrant.FanoutOwner()},
 	} {
 		require.Equal(t, protectedTestExpected(all, row.kind, row.key, current), pc.Deny(all, row.owner).PublishDeny, "%s %s", row.kind, row.key)
 	}
 }
 
 func TestProtectedConsumerGrantsCoverTheNextRetentionGeneration(t *testing.T) {
-	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"})
+	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"}, nil)
 	require.NoError(t, err)
 	next := protectedTestGeneration(t, bus.NextRetentionDurable)
 	require.Equal(t, protectedTestGeneration(t, bus.RetentionDurable)+1, next)
@@ -338,7 +352,7 @@ func TestProtectedConsumerGrantsCoverTheNextRetentionGeneration(t *testing.T) {
 }
 
 func TestProtectedConsumerGrantsCheckNamesEachDroppedDeny(t *testing.T) {
-	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
+	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}, nil)
 	require.NoError(t, err)
 	grant := natsgrant.Listener("hub-a")
 	got := pc.Deny(grant, natsgrant.SessionListenerOwner("hub-a"))
@@ -357,7 +371,7 @@ func TestProtectedConsumerGrantsNameEachMachineIDAHubTakes(t *testing.T) {
 	for id, durable := range map[string]string{
 		"example host": "listener-example-host", "host/a": "listener-host%2Fa", "hub.*": "listener-hub%2E%2A",
 	} {
-		pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{id})
+		pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{id}, nil)
 		require.NoError(t, err, id)
 		require.Contains(t, pc.Deny(natsgrant.Daemon(), natsgrant.DaemonOwner()).PublishDeny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable, id)
 	}
@@ -395,7 +409,7 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 		{"seed split across machines", "listenerMachineIds:", []string{"INFRA"}, []string{string(seed[:29]), string(seed[29:])}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			pc, err := natsgrant.NewProtectedConsumers(row.projects, row.machines)
+			pc, err := natsgrant.NewProtectedConsumers(row.projects, row.machines, nil)
 			require.Error(t, err)
 			require.Nil(t, pc)
 			require.True(t, strings.HasPrefix(err.Error(), row.field), "%s", err)
@@ -410,7 +424,7 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 		require.Equal(t, []string{"already-denied", ">"}, pc.Deny(grant, natsgrant.ConsumerOwner{}).PublishDeny)
 	}
 	projects, machines := []string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}
-	pc, err := natsgrant.NewProtectedConsumers(projects, machines)
+	pc, err := natsgrant.NewProtectedConsumers(projects, machines, nil)
 	require.NoError(t, err)
 	projects[0], machines[0] = "OTHER", "other"
 	gotProjects, gotMachines := pc.Projects(), pc.ListenerMachineIDs()
@@ -456,4 +470,45 @@ func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {
 	for _, deny := range grant.PublishDeny {
 		require.False(t, natsserver.SubjectMatchesFilter("notifications.legion.wake", deny), "%s", deny)
 	}
+}
+
+// Each owner's mail reader is protected under that owner: under a grant that allows every consumer
+// call, the owner's own login keeps the reset, the pull and the acknowledgement of its reader and is
+// denied those of the other owner's, FANOUT is denied each call of both, and topology keeps their
+// creation alone. With no owner listed no mail reader is protected.
+func TestEachOwnerAloneUsesItsMailReader(t *testing.T) {
+	t.Parallel()
+	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"}, []string{"alpha", "beta"})
+	require.NoError(t, err)
+	wide := natsgrant.Permissions{Publish: []string{"$JS.API.CONSUMER.>", "$JS.ACK.>"}, Subscribe: []string{"_INBOX.>"}}
+	use := func(name string) []string {
+		return []string{"$JS.API.CONSUMER.RESET." + name, "$JS.API.CONSUMER.MSG.NEXT." + name, "$JS.ACK." + name + ".>", "$JS.ACK._.*." + name + ".>"}
+	}
+	create := func(name string) []string {
+		return []string{"$JS.API.CONSUMER.CREATE." + name, "$JS.API.CONSUMER.CREATE." + name + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + name}
+	}
+	fanout := pc.Deny(wide, natsgrant.FanoutOwner()).PublishDeny
+	provisioner := pc.Deny(wide, natsgrant.TopologyOwner()).PublishDeny
+	for _, row := range []struct{ owner, other string }{{"alpha", "beta"}, {"beta", "alpha"}} {
+		own, other := "KV_envoy_fanout.marks-"+row.owner, "KV_envoy_fanout.marks-"+row.other
+		login := pc.Deny(wide, natsgrant.MarkOwner(row.owner)).PublishDeny
+		for _, form := range use(own) {
+			require.NotContains(t, login, form, row.owner)
+		}
+		for _, form := range append(append(use(other), create(own)...), "$JS.API.CONSUMER.DELETE."+own) {
+			require.Contains(t, login, form, row.owner)
+		}
+		for _, form := range append(append(use(own), create(own)...), "$JS.API.CONSUMER.DELETE."+own) {
+			require.Contains(t, fanout, form, row.owner)
+		}
+		for _, form := range create(own) {
+			require.NotContains(t, provisioner, form, row.owner)
+		}
+		for _, form := range append(use(own), "$JS.API.CONSUMER.DELETE."+own) {
+			require.Contains(t, provisioner, form, row.owner)
+		}
+	}
+	empty, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"}, nil)
+	require.NoError(t, err)
+	require.NotContains(t, empty.Deny(wide, natsgrant.FanoutOwner()).PublishDeny, "$JS.API.CONSUMER.RESET.KV_envoy_fanout.marks-alpha")
 }

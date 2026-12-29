@@ -17,8 +17,14 @@ three replicas, with rollup headers refused and no subject delete marker; a clie
 bucket `envoy_presence`, and an apply over the bucket nats.go makes with those settings turns its
 rollup headers off and changes nothing else.
 None of the three has a byte limit.
-`apply` and `check` read only the stores the table declares.
-They do not report, change, or delete undeclared streams such as `ENVOY_CI_REVISIONS`.
+The table also holds `envoy_fanout`, its eight row readers, and `envoy_fanout_liveness`.
+After the stores, apply creates the sixteen named log readers on `ENVOY_NOTIFICATIONS` without changing that stream's configuration.
+`ENVOY_MARK_OWNERS` is a comma-separated list of the stack's mark owners; an empty value adds no owner reader.
+Each listed owner adds its `marks-<owner>` reader on `KV_envoy_fanout`, filtered to `$KV.envoy_fanout.mail.<owner>.*`.
+The topology login needs `natsgrant.TopologyForOwners` with that same list.
+The owners' readers on the marks store and role store are provisioned by those stores' owners.
+`apply` and `check` compare the stores the table declares and the fixed readers above.
+They do not change the configuration of a stream the table does not declare, or report unrelated streams such as `ENVOY_CI_REVISIONS`.
 The CI evidence lane's copies and receipts use `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its
 repair answers `ENVOY_NOTIFICATIONS`; see
 [the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).

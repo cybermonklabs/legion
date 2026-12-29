@@ -27,7 +27,7 @@ import (
 
 func protectedInventory(t testing.TB, projects, machines []string) *natsgrant.ProtectedConsumers {
 	t.Helper()
-	inventory, err := natsgrant.NewProtectedConsumers(projects, machines)
+	inventory, err := natsgrant.NewProtectedConsumers(projects, machines, nil)
 	require.NoError(t, err)
 	return inventory
 }
