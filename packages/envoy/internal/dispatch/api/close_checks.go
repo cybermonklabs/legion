@@ -262,6 +262,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if _, open, err := admittedIssueStatus(ctx, pool, key); err != nil || !open {
 		return nil, err
 	}
+	ctx = withAdmittedReads(ctx)
 	inputs, err := s.readCloseCheckInputs(ctx, pool, key)
 	if err != nil {
 		return nil, err

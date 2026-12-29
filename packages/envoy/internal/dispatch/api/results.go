@@ -217,8 +217,9 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	ctx := withAdmittedReads(r.Context())
 	if request.input.CarriedFrom != nil {
-		if _, err := s.prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+		if _, err := s.prepareResultCarry(ctx, pool, request.check, &request.input); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -227,7 +228,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	role, err := readIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
+	role, err := readIssueActorRole(ctx, pool, request.issueKey, request.actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -286,26 +287,27 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err != nil {
 		return refused(err)
 	}
+	ctx := withAdmittedReads(r.Context())
 	var waitedForIndex bool
-	check, err := withResultIndexRetry(r.Context(), s, &waitedForIndex, func() (resolvedCheck, error) {
-		return s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
+	check, err := withResultIndexRetry(ctx, s, &waitedForIndex, func() (resolvedCheck, error) {
+		return s.resolveCheck(ctx, pool, issueKey, callerProject, input.Check)
 	})
 	if err != nil {
 		return refused(err)
 	}
-	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
+	if err := refuseUncoveredCheck(ctx, pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
 
 	var checkRepo *string
 	if input.CarriedFrom == nil && s.deps.resultsGitHub() != nil {
-		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
+		checkRepo = checkIssueRepository(ctx, pool, check.IssueKey).repo
 	}
 	request := resultRequest{
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
 		repo: checkRepo, waitedForIndex: waitedForIndex,
 	}
-	request.check.checkResolution, err = s.resolveResultRequestCommit(r.Context(), &request, check.checkResolution)
+	request.check.checkResolution, err = s.resolveResultRequestCommit(ctx, &request, check.checkResolution)
 	if err != nil {
 		return refused(err)
 	}
@@ -1358,7 +1360,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
 	}
-	known, err := s.deps.Attributor.HeadAttributedTo(ctx, s.deps.Store.Pool, checkIssueKey, sha)
+	known, err := s.deps.Attributor.HeadAttributedTo(withAdmittedReads(ctx), s.deps.Store.Pool, checkIssueKey, sha)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a recorded result", "issue", checkIssueKey, "error", err)
 		return

@@ -89,7 +89,7 @@ func (s *server) prepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 	}
 	var project string
 	var parent *string
-	if err := pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
+	if err := pool.QueryRow(withAdmittedReads(ctx), `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return nil
 	} else if err != nil {

@@ -52,6 +52,11 @@ _ISSUE_SURFACE_GROUPS = {
         "TestARecoveredAdmissionNamesTheBlockersItsReaderSees",
         "TestAnAdmissionGrantedBesideAHiddenBlockerIsRecoveredAsItWasAnswered",
     ],
+    "api_issue_admitted_reads_test": [
+        "TestAResultInAPrivateProjectIsHeldToItsIssue",
+        "TestAnOrdinaryCloseInAPrivateProjectWaitsForItsChecks",
+        "TestTheDaemonOfAPrivateProjectClosesItsIssueByItsChecks",
+    ],
     "api_issue_plan_admitted_reads_test": [
         "TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork",
         "TestATerminalPullRequestBoundByAPlanTellsAHiddenDependentOfItsInput",

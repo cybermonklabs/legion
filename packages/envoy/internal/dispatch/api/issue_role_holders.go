@@ -399,7 +399,7 @@ func putIssueRoleHoldersFrom[A any](
 			if !writer.actor.Proven {
 				var project string
 				var provenSessions bool
-				if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+				if err := s.deps.Store.Pool.QueryRow(withAdmittedReads(r.Context()), `
 					select i.project_key, p.proven_sessions
 					from issues i join projects p on p.key = i.project_key where i.key = $1
 				`, key).Scan(&project, &provenSessions); err != nil {

@@ -217,19 +217,9 @@ func (s *server) judgeHolder(
 
 func (s *server) readIssueClaim(ctx context.Context, key string) (*model.IssueClaim, error) {
 	var claim claimScan
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	if err := s.deps.Store.Pool.QueryRow(withAdmittedReads(ctx), `
 		select `+issueClaimColumns+` from issues i where i.key = $1
-	`, key).Scan(claim.targets()...)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if listed := admittedIssueWriteProject(ctx); listed != "" {
-			err = store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
-				return q.QueryRow(ctx, `
-					select `+issueClaimColumns+` from issues i where i.key = $1 and i.project_key = $2
-				`, key, listed).Scan(claim.targets()...)
-			})
-		}
-	}
-	if err != nil {
+	`, key).Scan(claim.targets()...); err != nil {
 		return nil, err
 	}
 	return claim.resolve(key)

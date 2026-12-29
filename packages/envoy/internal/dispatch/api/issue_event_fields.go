@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -204,19 +203,10 @@ func admittedIssueWriteProject(ctx context.Context) string {
 }
 
 func admittedIssueStatus(ctx context.Context, q queryer, key string) (string, bool, error) {
-	status, open, err := issueStatus(ctx, key, pooledOwnerRead(q))
-	if !errors.Is(err, pgx.ErrNoRows) || hidesIssue(ctx, key) {
-		return status, open, err
+	if !hidesIssue(ctx, key) {
+		ctx = withAdmittedReads(ctx)
 	}
-	listed := admittedIssueWriteProject(ctx)
-	if listed == "" {
-		return status, open, err
-	}
-	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select status, closed_at is null from issues where key = $1 and project_key = $2`, key, listed).
-			Scan(&status, &open)
-	})
-	return status, open, err
+	return issueStatus(ctx, key, pooledOwnerRead(q))
 }
 
 func (s *server) queueEligibilityNotices(ctx context.Context, q store.Queryer, ledger *docs.Ledger, notices []model.Event) ([]*model.Event, error) {

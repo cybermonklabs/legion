@@ -19,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const listedWritesOwner = "bob"
+const (
+	listedWritesOwner = "bob"
+	listedDaemon      = "the project's Legion daemon"
+)
 
 var listedCallers = map[string]func(*compatibilityWorld, *testing.T, []string, string) tourCaller{
 	"a session's token": func(world *compatibilityWorld, t *testing.T, projects []string, session string) tourCaller {
@@ -29,6 +32,13 @@ var listedCallers = map[string]func(*compatibilityWorld, *testing.T, []string, s
 		answer.Projects, answer.Session = projects, session
 		token := "a-listed-writer-" + uuid.NewString()
 		world.tour.brokerSays(token, answer)
+		return tourCaller{Token: token, Broker: caller}
+	},
+	listedDaemon: func(world *compatibilityWorld, t *testing.T, projects []string, _ string) tourCaller {
+		t.Helper()
+		caller := newBrokerCaller(t)
+		token := "a-listed-daemon-" + uuid.NewString()
+		world.tour.brokerSays(token, liveDaemonTokenOf(caller.jkt, projects[0]))
 		return tourCaller{Token: token, Broker: caller}
 	},
 	"a token of the person's sessions": func(world *compatibilityWorld, t *testing.T, projects []string, _ string) tourCaller {
@@ -67,6 +77,7 @@ var listedWritesTaken = []string{
 	"POST /api/v1/issues/{key}/status-writes", "POST /api/v2/issues/{key}/status-writes",
 	"POST /api/v2/issues/{key}/tasks/{task}/take",
 	"PUT /api/v1/issues/{key}/plans/{id}: a first plan of tasks", "PUT /api/v2/issues/{key}/plans/{id}: a first plan of tasks",
+	"PUT /api/v2/issues/{key}/role-holder-session-set: the set it holds, in another order", "PUT /api/v2/issues/{key}/role-holder-set",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
 }
 
@@ -187,10 +198,17 @@ func sendListedWrite(t *testing.T, worlds []*compatibilityWorld, drive compatibi
 			targets = []string{compatibilityAdmitted}
 		}
 		if own = sent.As.Broker != nil; !own {
-			original := sent.As
-			sent = compatibilitySessionRequest(t, world.tour, drive.route, sent, world.callers["shared-agent"])
+			original, acts := sent.As, world.callers["shared-agent"]
+			if kind == listedDaemon {
+				acts = listedCallers[kind](world, t, targets, "")
+			}
+			sent = compatibilitySessionRequest(t, world.tour, drive.route, sent, acts)
 			world.prepareSessionDrive(t, drive, &sent, original, "as-the-drive")
-			sent.As = listedCallers[kind](world, t, targets, writingSession(t, sent))
+			if kind == listedDaemon {
+				sent.As = acts
+			} else {
+				sent.As = listedCallers[kind](world, t, targets, writingSession(t, sent))
+			}
 		}
 		world.server.awaitWork(t)
 		for _, project := range targets {
