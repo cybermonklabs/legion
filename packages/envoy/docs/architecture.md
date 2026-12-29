@@ -2321,14 +2321,16 @@ Where that end is older too, the stream is whole and a change of leader set its 
 Where the clock catches up between the two lists, the pass fails on a whole stream, and passes of more than one sweep can fail so until the clock has caught up with the messages stored before it went back.
 A role message whose keep time ends before a pass goes through is not delivered from there, as after any other failed pass.
 What a failed pass copied is stored once, since the next pass sends it with the same message id.
-Seven ways to pass over mail are left, each with a loss or a former leader's answer in the middle of a pass:
+Eight ways to pass over mail are left, each with a loss or a former leader's answer in the middle of a pass:
 a loss between a pass's last read and the write of its record;
 a held message that the stream lost and has grown past again, with no younger message to tell of it;
 a second list that ends before the first one and is older than the younger message, which looks like a clock that went back;
+a loss between two requests of one list, where the stream has grown past its earlier end again by the second, so that the list looks whole;
 a loss just before a message that the scan reads after its second list, since the pass takes that message without a look at its time, and mail can stand before it, below a held message that is gone or on a form that the second list leaves out;
 a former leader that answers the search and the end of a subject while the leader answers the stream's info between them;
 one answer of a former leader to the read of the former holder's newest message, which can end a takeover's record early;
 and two answers of a former leader about one form in a hand-over's last pass, that the form has no newest message and then a list that leaves it out, from a stream that reaches the record, which end the record with the form's message unread.
+With no loss at all, a record's last pass leaves a message that is stored for the former session while the pass runs: it copies up to the newest message that it read at its start, and then ends the record (`lastTakenSequence`).
 A read that finds nothing then reads the subject's end (`bus.Client.NextStoredMessage`), and a failed read of the end never means empty.
 Every read of a form names the former holder's session to the bus (`bus.WithStoredReadOwner`), so a message the leader lists and cannot read holds the pass and is logged at ERROR under that session.
 A pass with no saved sequence and no floor starts at the lowest message it finds, and never past the end that the stream had before the first of those reads (`takenSubjectScan.start`).
