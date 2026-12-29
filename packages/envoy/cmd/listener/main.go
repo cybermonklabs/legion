@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1821,6 +1822,7 @@ type listenerParts struct {
 	handovers   *roleKeepGuards
 	stopPrivate func()
 	privateDone <-chan struct{}
+	clock       clock.Clock
 }
 
 const (
@@ -1847,7 +1849,8 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	parts.handovers.end()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
+	clk := cmp.Or(parts.clock, clock.Real())
+	shutdownCtx, cancel := clock.WithShownTimeout(clk, context.Background(), stopHTTPGrace)
 	defer cancel()
 	parts.sockets.stop()
 	parts.relays.stop(shutdownCtx)
@@ -1885,10 +1888,12 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		c.cache.StopWatch()
 	}
 	parts.known.StopWatch()
+	clientCtx, endClient := clock.WithShownTimeout(clk, context.Background(), stopClientDrain)
+	defer endClient()
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
-	if !parts.reports.await(shutdownCtx, parts.lane.forwards) {
+	if !parts.reports.await(clientCtx, parts.lane.forwards) {
 		logger.Warn("a delivery or a report of one still running at shutdown")
 	}
 

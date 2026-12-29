@@ -2934,7 +2934,8 @@ The line is ERROR `listener exception publish failed` for an exception and ERROR
 The stop waits for that line within its 10 s, also where NATS refused the report just then.
 A report made after that is tried once, and the listener waits for its end after the drain.
 There it first waits for each delivery that still runs, for the role forwards that one started and for the `listener_ready` loop, since each can raise a report and a drain without a connection waits for no delivery.
-It begins no other then, and all of these waits share what is left of the 10 s.
+It begins no other then.
+The drain and all of these waits share 13 s (`stopClientDrain`), however long the steps before them took.
 A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, and no later one of the same key, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
 An exception that is kept leaves that record.
 
