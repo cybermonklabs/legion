@@ -308,9 +308,7 @@ export async function startTask(
           attempt: answer.attempt,
           launch: answer.launch,
           bindingId: answer.binding_id,
-          ...(answer.earlier_report !== undefined
-            ? { earlierReport: answer.earlier_report }
-            : {}),
+          ...(answer.earlier_report !== undefined ? { earlierReport: answer.earlier_report } : {}),
         };
 
         const agentIdentity = await queryAgentIdentity(socket);
@@ -859,7 +857,7 @@ export async function runReportCommand(
     const resolved = await resolveWorkerCredential(env, identity.session, "report");
     if ("reason" in resolved) {
       io.stderr(
-        `dispatch report: ${resolved.reason}; report saved and will be sent by the daemon\n`,
+        `dispatch report: ${resolved.reason}; report saved and will be sent by the daemon\n`
       );
       io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
       return OK;
@@ -874,12 +872,16 @@ export async function runReportCommand(
       return text;
     }
     function savedNotSent(detail: string): number {
-      io.stderr(`dispatch report: ${redact(detail)}; report is saved and will be sent by the daemon\n`);
+      io.stderr(
+        `dispatch report: ${redact(detail)}; report is saved and will be sent by the daemon\n`
+      );
       io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
       return OK;
     }
     function savedAndSent(detail: string): number {
-      io.stderr(`dispatch report: ${redact(detail)}; report is saved and will be sent by the daemon\n`);
+      io.stderr(
+        `dispatch report: ${redact(detail)}; report is saved and will be sent by the daemon\n`
+      );
       io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
       return OK;
     }
@@ -892,7 +894,7 @@ export async function runReportCommand(
       credHeaders = await credential.headers("PUT", url);
     } catch (error) {
       return savedNotSent(
-        `credential failed: ${error instanceof Error ? error.message : String(error)}`,
+        `credential failed: ${error instanceof Error ? error.message : String(error)}`
       );
     }
     const currentSecret = credential.secret();
@@ -938,11 +940,9 @@ export async function runReportCommand(
     } catch {}
 
     if (response.status === 200 && isHistoricalStatus(responseBody)) {
-      io.stderr(
-        "dispatch report: Dispatch kept the report but it does not count toward the task because the launch is over\n",
+      return savedAndSent(
+        "Dispatch kept the report but it does not count toward the task because the launch is over"
       );
-      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
-      return OK;
     }
 
     if (response.status === 409 && responseCode === "KEY_COMMITTED") {
@@ -976,22 +976,18 @@ export async function runReportCommand(
     saveAnswer(identity.saved, key, answer);
 
     if (response.status >= 200 && response.status < 300) {
-      io.stdout(
-        `${JSON.stringify({ key, saved: true, sent: true, status: response.status })}\n`,
-      );
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: true, status: response.status })}\n`);
       return OK;
     }
 
     // Permanent refusal: show the reason safely.
     io.stderr(`dispatch report: refused (${response.status}): ${redact(responseBody)}\n`);
-    io.stdout(
-      `${JSON.stringify({ key, saved: true, sent: true, status: response.status })}\n`,
-    );
+    io.stdout(`${JSON.stringify({ key, saved: true, sent: true, status: response.status })}\n`);
     return REFUSED;
   } catch (error) {
     if (saved) {
       io.stderr(
-        "dispatch report: unexpected error after save; report is saved and will be sent by the daemon\n",
+        "dispatch report: unexpected error after save; report is saved and will be sent by the daemon\n"
       );
       io.stdout(`${JSON.stringify({ saved: true, sent: false })}\n`);
       return OK;

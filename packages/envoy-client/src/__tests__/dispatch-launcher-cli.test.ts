@@ -30,11 +30,7 @@ import {
   runReportCommand,
   runStartTaskCommand,
 } from "../dispatch-launcher-cli";
-import {
-  newIdempotencyKey,
-  readSavedRequest,
-  saveRequest,
-} from "../dispatch-saved-request";
+import { newIdempotencyKey, readSavedRequest, saveRequest } from "../dispatch-saved-request";
 import type { LauncherWireLine } from "../launcher-client";
 import { LAUNCHER_SOCKET_VARIABLE } from "../launcher-client";
 import { brokerStandIns } from "./broker-stand-ins";
@@ -185,7 +181,6 @@ describe("command classification", () => {
   test("isDeclareWaitCommand", () => {
     expect(isDeclareWaitCommand(["declare-wait"])).toBe(true);
   });
-
 
   test("isReportCommand", () => {
     expect(isReportCommand(["report"])).toBe(true);
@@ -1302,10 +1297,9 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stdout } = collectIo();
     io.fetchImpl = async () =>
-      new Response(
-        JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }),
-        { status: 200 },
-      );
+      new Response(JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
 
     const code = await runStartTaskCommand(
       {
@@ -1313,12 +1307,14 @@ describe("start-task reads task text after may-start", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      io,
+      io
     );
 
     expect(code).toBe(0);
     const output = stdout.join("");
-    expect(output).toContain("An earlier start of this work saved a report that came too late to count.");
+    expect(output).toContain(
+      "An earlier start of this work saved a report that came too late to count."
+    );
     expect(output).toContain(reportPath);
     expect(output).toContain("dispatch report");
     expect(output).toContain("do the task");
@@ -1347,10 +1343,9 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stdout } = collectIo();
     io.fetchImpl = async () =>
-      new Response(
-        JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }),
-        { status: 200 },
-      );
+      new Response(JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
 
     const code = await runStartTaskCommand(
       {
@@ -1358,7 +1353,7 @@ describe("start-task reads task text after may-start", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      io,
+      io
     );
 
     expect(code).toBe(0);
@@ -1387,10 +1382,9 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stdout } = collectIo();
     io.fetchImpl = async () =>
-      new Response(
-        JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }),
-        { status: 200 },
-      );
+      new Response(JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
 
     const code = await runStartTaskCommand(
       {
@@ -1398,7 +1392,7 @@ describe("start-task reads task text after may-start", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      io,
+      io
     );
 
     expect(code).toBe(0);
@@ -1435,7 +1429,7 @@ describe("start-task reads task text after may-start", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      io,
+      io
     );
 
     expect(code).not.toBe(0);
@@ -1804,7 +1798,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("saved");
@@ -1840,7 +1834,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("saved");
@@ -1877,7 +1871,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("saved");
@@ -3419,24 +3413,18 @@ describe("spawned dispatch command integration", () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
-    const result1 = await spawnDispatch(
-      ["report", "--body", JSON.stringify({ outcome: "a" })],
-      {
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-        HOME: dir,
-        PATH: process.env.PATH ?? "",
-      }
-    );
+    const result1 = await spawnDispatch(["report", "--body", JSON.stringify({ outcome: "a" })], {
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      HOME: dir,
+      PATH: process.env.PATH ?? "",
+    });
     expect(result1.code).toBe(0);
 
-    const result2 = await spawnDispatch(
-      ["report", "--body", JSON.stringify({ outcome: "b" })],
-      {
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-        HOME: dir,
-        PATH: process.env.PATH ?? "",
-      }
-    );
+    const result2 = await spawnDispatch(["report", "--body", JSON.stringify({ outcome: "b" })], {
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      HOME: dir,
+      PATH: process.env.PATH ?? "",
+    });
     expect(result2.code).toBe(0);
 
     const savedFiles = readdirSync(dir).filter(
@@ -4413,8 +4401,9 @@ describe("report sends once, daemon files after (contract v17)", () => {
     );
 
     expect(code).toBe(0);
-    const combined = stdout.join("") + stderr.join("");
-    expect(combined).toContain(HISTORICAL_NOTICE);
+    const errText = stderr.join("");
+    expect(errText).toContain(HISTORICAL_NOTICE);
+    expect(errText).toContain("report is saved and will be sent by the daemon");
     const jsonLine = stdout.join("").trim().split("\n").pop()!;
     const parsed = JSON.parse(jsonLine);
     expect(parsed.saved).toBe(true);
@@ -4780,7 +4769,7 @@ describe("report sends once, daemon files after (contract v17)", () => {
             controller.error(new Error("connection reset"));
           },
         }),
-        { status: 200, headers },
+        { status: 200, headers }
       );
     };
 
@@ -4822,6 +4811,7 @@ describe("report sends once, daemon files after (contract v17)", () => {
 
     const errText = stderr.join("");
     expect(errText).toContain("the launch is over");
+    expect(errText).toContain("report is saved and will be sent by the daemon");
     expect(errText).not.toContain("present launch");
     expect(errText).not.toContain("reassign");
   });
@@ -4835,8 +4825,11 @@ describe("report sends once, daemon files after (contract v17)", () => {
     io.fetchImpl = async (_input, init) =>
       echoKeyResponse(
         init,
-        JSON.stringify({ code: "RUN_REPORT_FORBIDDEN", message: `token ${secretToken} is not authorized` }),
-        403,
+        JSON.stringify({
+          code: "RUN_REPORT_FORBIDDEN",
+          message: `token ${secretToken} is not authorized`,
+        }),
+        403
       );
 
     const code = await runReportCommand(
@@ -4913,7 +4906,8 @@ describe("saved request size limit (contract v17: 983040 bytes)", () => {
     baseFields.body = JSON.stringify(bodyObj);
     const overhead = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
     const paddingNeeded = targetSize - overhead;
-    if (paddingNeeded < 0) throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
+    if (paddingNeeded < 0)
+      throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
     bodyObj.p = "x".repeat(paddingNeeded);
     baseFields.body = JSON.stringify(bodyObj);
     const check = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
@@ -4942,7 +4936,8 @@ describe("saved request size limit (contract v17: 983040 bytes)", () => {
     baseFields.body = JSON.stringify(waitObj);
     const overhead = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
     const paddingNeeded = targetSize - overhead;
-    if (paddingNeeded < 0) throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
+    if (paddingNeeded < 0)
+      throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
     waitObj.waiting_on = "x".repeat(paddingNeeded);
     baseFields.body = JSON.stringify(waitObj);
     const check = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
@@ -5007,9 +5002,7 @@ describe("saved request size limit (contract v17: 983040 bytes)", () => {
     const errText = stderr.join("");
     expect(errText).toContain("983041");
     expect(errText).toContain("983040");
-    const savedFiles = readdirSync(dir).filter(
-      (f) => f.endsWith(".json") && !f.endsWith(".lock")
-    );
+    const savedFiles = readdirSync(dir).filter((f) => f.endsWith(".json") && !f.endsWith(".lock"));
     expect(savedFiles).toHaveLength(0);
   });
 
@@ -5060,9 +5053,7 @@ describe("saved request size limit (contract v17: 983040 bytes)", () => {
     const errText = stderr.join("");
     expect(errText).toContain("983041");
     expect(errText).toContain("983040");
-    const savedFiles = readdirSync(dir).filter(
-      (f) => f.endsWith(".json") && !f.endsWith(".lock")
-    );
+    const savedFiles = readdirSync(dir).filter((f) => f.endsWith(".json") && !f.endsWith(".lock"));
     expect(savedFiles).toHaveLength(0);
   });
 
@@ -5217,7 +5208,11 @@ describe("--body-file for report and declare-wait (contract v17)", () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
-    const bodyContent = JSON.stringify({ waiting_on: "test", wake_at: "2026-12-29T12:00:00Z", own_job: false });
+    const bodyContent = JSON.stringify({
+      waiting_on: "test",
+      wake_at: "2026-12-29T12:00:00Z",
+      own_job: false,
+    });
     const { io, stdout } = collectIo();
     (io as Record<string, unknown>).readText = (_path: string) => bodyContent;
 
