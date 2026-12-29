@@ -4,6 +4,7 @@ package natslayout
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -67,3 +68,11 @@ func StepFromTags(tags []string) (Step, error) {
 	}
 	return StepNone, fmt.Errorf("natslayout: the server tags %q name more than one layout step", stepTags)
 }
+
+// ClosedHubTag is the server tag of a new hub that is closed until its stores have moved in: the auth
+// service lets the operator alone into it. It names no step and stands beside the step's tag. The
+// command that moves the stores writes it and takes it out again; no render does.
+const ClosedHubTag = "closed"
+
+// ClosedFromTags reports whether a server's tags close its hub.
+func ClosedFromTags(tags []string) bool { return slices.Contains(tags, ClosedHubTag) }
