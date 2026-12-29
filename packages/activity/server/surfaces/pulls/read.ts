@@ -30,9 +30,9 @@ import {
 import {
   decisionsAtSql,
   failedQueueAction,
+  pullsHistoryRevision,
   pullsSurface,
   statesAtSql,
-  pullsHistoryRevision,
   statusSeenAtSql,
 } from "./schema";
 import { unitUrl } from "./units";
