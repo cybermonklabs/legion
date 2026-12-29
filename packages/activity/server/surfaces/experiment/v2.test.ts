@@ -126,6 +126,30 @@ test("each item route refuses the session query key with the keys it reads", asy
   }
 });
 
+test("a session count the reader cannot give is null with its reason at status 200, never 0", async () => {
+  using model = experimentModel();
+  withProject(model);
+  model.db.run(
+    "INSERT INTO coverage VALUES ('sessions being added', NULL, NULL, 'partial', 'New sessions wait for the next refresh.', NULL)"
+  );
+  const served = await get(model, collectionPath, window);
+  expect(served.status).toBe(200);
+  expect(served.body.items).toEqual([
+    {
+      label: "experiment:linux-exp-a",
+      experiment: "linux-exp-a",
+      sessions: null,
+      sessions_unknown: "New sessions wait for the next refresh.",
+    },
+    {
+      label: "experiment:linux-exp-b",
+      experiment: "linux-exp-b",
+      sessions: null,
+      sessions_unknown: "New sessions wait for the next refresh.",
+    },
+  ]);
+});
+
 test("the collection lists each experiment of the window under its label, as the schema publishes it", async () => {
   using model = experimentModel();
   withProject(model);
