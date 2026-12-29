@@ -381,7 +381,7 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	carried, _ := model.EventBody(frame.body)
 	_, err = s.deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
-		ExpectsReply: frame.expects,
+		ExpectsReply: frame.expects, Project: s.deps.SessionCopyForm.SendProject(""),
 	})
 	return err
 }

@@ -142,7 +142,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		directSend = &listenerwire.DirectSend{MessageID: m.message.ID, Attempt: pending.attempt}
 	}
 	return resolvedDelivery{
-		target: pending.resolved, route: messageTarget(m.message.Target),
+		project: pending.project, target: pending.resolved, route: messageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,

@@ -2,6 +2,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -26,6 +27,8 @@ import (
 // subject itself.
 type destination struct {
 	subject  string
+	topic    string
+	unnamed  error
 	label    string
 	id       string
 	role     string
@@ -76,8 +79,8 @@ func recordedKeyLane(key string) string {
 	return key
 }
 
-// key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
-// subject, so its key is that subject, the key of every other route to the same session: a role
+// key is the destination's key (destinationKey). A role route's forward goes to its holder, so its
+// key is the holder's agent subject, the key of every other route to the same session: a role
 // forward and a session, author or follower route to one session share one chain, and an earlier
 // event whose role route has not reached the holder holds the holder's later events back. What the
 // role route records once reached is its role topic, not the holder's subject: a role route reached
@@ -97,6 +100,7 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
+	copyForm      subjectnames.SessionCopyForm
 	item          contracts.Envelope
 	reachesNobody bool
 	// delivered is the set of the event's published_destinations and of its refused_destinations
@@ -578,7 +582,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
-		routed.Topic = send.dest.subject
+		routed.Topic = cmp.Or(send.dest.topic, send.dest.subject)
 		if send.dest.followsThread {
 			routed.Payload = followerFrame(routed.Payload)
 		}
@@ -610,7 +614,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
+			if send.dest.unnamed != nil {
+				warnNoForm(routed.EventID, send.dest.subject, send.dest.unnamed)
+			}
+			send.answer, send.published = publishCopy(sender, send.dest.subject, routed), plainSendKind(send.dest.subject)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -846,10 +853,15 @@ func followerFrame(frame string) string {
 	return strings.TrimSuffix(frame, "}") + `,"follows_thread":true}`
 }
 
-func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+func publishCopy(sender bus.Sender, subject string, item contracts.Envelope) <-chan error {
 	old := item
-	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
-		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+	if old.Topic = subjectnames.OldForm(subject); old.Topic != subject {
+		return sender.PublishStoredAsync(subject, item, bus.StoredMsgID(old))
 	}
 	return sender.PublishAsync(item)
+}
+
+func warnNoForm(eventID, subject string, err error) {
+	slog.Warn("dispatch outbox: a copy stays on the session's agent subject, since Dispatch's form cannot name it",
+		"event_id", eventID, "subject", subject, "error", err)
 }

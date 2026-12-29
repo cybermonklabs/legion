@@ -2625,7 +2625,9 @@ when it is back.
 
 Dispatch's outbox forwards its own role-routed events to the holder itself: it resolves the
 holder through the one resolution the listener's routes and its lane use (`roles.ResolveHolder`,
-`internal/roles`) and sends the envelope, its role topic kept, to the holder's agent subject, so
+`internal/roles`) and sends the envelope, its role topic kept, to the holder's agent subject, or,
+with `DISPATCH_SESSION_COPY_FORM=on`, to Dispatch's own form for the event's project and that
+holder (`notifications.dispatch.agent.<project>.<session>`), so
 Dispatch's events no longer cross `notifications.role.*`. That resolution writes nothing to the
 role bucket here either. A role with no claim, and one whose holder is `gone`, is kept on that
 role's kept lane for one hour for the holder that claims it next, as the listener's own copies
@@ -2775,8 +2777,9 @@ moment the hour began and the events it names, so a post made again writes no se
 An `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
 session answers or its record passes the gone horizon: a copy kept for it would spend one of
 those three keeps on a session that is still alive. The outbox raises no exception.
-That forward is stored only: one copy on the holder's agent subject under its own
-`Nats-Msg-Id` (`bus.ForwardMsgID` of the forward's dedupe key and that subject), counted
+That forward is stored only: one copy on the holder's subject under its own
+`Nats-Msg-Id` (`bus.ForwardMsgID` of the forward's dedupe key and the holder's agent subject,
+whichever of the two subjects the copy is stored on), counted
 reached on the stream's acknowledgement of the copy and on nothing else, with no receipt from
 any holder, since the holder reads the copy from its own session consumer; a forward the stream
 did not acknowledge stays pending in the outbox and is retried.

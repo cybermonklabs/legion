@@ -33,6 +33,13 @@ type pendingEvent struct {
 	asksUnfollow bool
 }
 
+func (e *pendingEvent) project() string {
+	if e.record != nil {
+		return e.record.project
+	}
+	return e.event.Project
+}
+
 type recordIssue struct {
 	key     string
 	project string

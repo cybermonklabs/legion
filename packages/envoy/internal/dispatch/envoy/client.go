@@ -268,6 +268,7 @@ type SendInput struct {
 	ConnectedOnly  bool
 	DirectSend     *listenerwire.DirectSend
 	Role           string
+	Project        string
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -1174,6 +1175,7 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 		ConnectedOnly: input.ConnectedOnly,
 		DirectSend:    input.DirectSend,
 		Role:          input.Role,
+		Project:       input.Project,
 	})
 	if err != nil {
 		return SendResult{}, err
