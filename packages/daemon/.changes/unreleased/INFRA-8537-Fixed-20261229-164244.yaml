@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  When a root is admitted again and both its Verification document and its spec were approved at an
+  older version, the daemon keeps both approvals and tells the new architect of each. Before, it kept
+  one and lost the other. The second one comes in a catch-up right after the start or the catch-up
+  that tells the first. A start whose turn a provider error ended, and that another task then
+  replaced, no longer loses the approval that it named: a catch-up tells the architect of it.
+  Migration `20261229163244_readmitted_approval_step_key` changes the key of
+  `readmitted_approvals` to the root and the step, and an earlier release cannot write that table then:
+  move the daemons of every project on one database to this release together, and before a rollback
+  run the migration's way back with every daemon stopped.
+time: 2026-12-29T16:42:44Z
+custom:
+  Issue: INFRA-8537

@@ -1,0 +1,171 @@
+package daemon
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func (r *owingStart) owedApprovals() []string {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `select step || ' ' || approved_version || '/' || latest_version
+		|| case when held_by_delivery is null then '' else ' held' end from readmitted_approvals where issue = $1 order by step`, r.key)
+	if err != nil {
+		r.t.Fatalf("read the approvals owed: %v", err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read the approvals owed: %v", err)
+	}
+	return owed
+}
+
+func (r *owingStart) wantOwed(when string, want ...string) {
+	r.t.Helper()
+	if owed := r.owedApprovals(); !slices.Equal(owed, want) {
+		r.t.Fatalf("the approvals owed %s are %q, want %q", when, owed, want)
+	}
+}
+
+func (r *owingStart) turnOfTheStartEndsInAProviderError(during func()) string {
+	r.t.Helper()
+	r.admitPass()
+	r.finishes(r.runs(r.startRow()))
+	r.bringUp()
+	machine := r.machine()
+	task := machine.Claim().Pending
+	if task == nil {
+		r.t.Fatal("the ready architect holds no task, want its start's")
+	}
+	r.wantOwed("while the start is held", "criteria 7/8 held", "spec 7/8")
+	handle := func(ev supervise.Event) {
+		r.t.Helper()
+		if err := machine.Handle(r.ctx, ev); err != nil {
+			r.t.Fatalf("handle %T for the architect: %v", ev, err)
+		}
+		r.waitMachine()
+	}
+	handle(supervise.StreamTurnStart{Claim: r.token, DeliveryID: task.ID})
+	r.wantOwed("once the start's turn began", "spec 7/8")
+	during()
+	handle(supervise.StreamTurnEnd{Claim: r.token})
+	handle(supervise.StreamPromptResult{Claim: r.token, DeliveryID: task.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
+	owed := machine.Claim().Pending
+	if owed == nil || owed.ID != task.ID || !owed.ConfirmedAt.IsZero() || owed.ProviderErrorRetries != 1 {
+		r.t.Fatalf("the architect holds %+v after the provider error, want its start's task taken back", owed)
+	}
+	return task.ID
+}
+
+func (r *owingStart) hearsTheCatchUps() []string {
+	r.t.Helper()
+	var heard []string
+	for range 3 {
+		rows := catchUpRows(r.t, r.pool, r.key)
+		if len(rows) == 0 {
+			return heard
+		}
+		heard = append(heard, noticeText(r.t, rows[0]))
+		r.finishes(r.runs(rows[0]))
+	}
+	r.t.Fatalf("the catch-ups of %s do not end, after %q", r.key, heard)
+	return nil
+}
+
+func aReplacedStartLosesNoApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace func(r *owingStart)
+	}{
+		{"by the root's next start", func(r *owingStart) {
+			root := r.issue()
+			r.write("start the architect again", func(ctx context.Context, tx pgx.Tx) error { return r.engine.StartArchitect(ctx, tx, root) })
+			r.finishes(r.runs(r.startRow()))
+		}},
+		{"by the operator's task", func(r *owingStart) {
+			if err := r.machine().Handle(r.ctx, supervise.RequestDeliver{Claim: r.token, Task: "Read the log of the last run."}); err != nil {
+				r.t.Fatalf("give the architect the operator's task: %v", err)
+			}
+			r.waitMachine()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwingStart(t)
+			start := r.turnOfTheStartEndsInAProviderError(func() {})
+			r.wantOwed("after the provider error", "criteria 7/8 held", "spec 7/8")
+			before := len(r.prompts())
+			heard := r.hearsTheCatchUps()
+			r.wantOwed("once the other step's catch-up was told", "criteria 7/8 held")
+			tc.replace(r)
+			if task := r.machine().Claim().Pending; task == nil || task.ID == start {
+				t.Fatalf("the architect holds %+v, want the newer task in the place of its start's %s", task, start)
+			}
+			r.takeTheTask()
+			heard = append(heard, r.hearsTheCatchUps()...)
+			for _, prompt := range r.prompts()[before:] {
+				heard = append(heard, prompt.Message)
+			}
+			for _, words := range []string{toldCriteria, toldSpec} {
+				if times := strings.Count(strings.Join(heard, "\n"), words); times != 1 {
+					t.Errorf("the architect was told %q %d times after its start was replaced, want once, in %q", words, times, heard)
+				}
+			}
+			r.wantOwed("once every message was sent")
+		})
+	}
+}
+
+func aTakenBackStartRestoresNoOldApproval(t *testing.T) {
+	newer := criteriaApproval
+	newer.Approved, newer.Latest = 8, 9
+	gate := func(change func(gate *record.DesignGate)) func(*owingStart) {
+		return func(r *owingStart) {
+			criteria := approvedOlder(r.key, criteriaApproval)
+			change(&criteria)
+			r.write("change the gate of the criteria", func(ctx context.Context, tx pgx.Tx) error { return r.records.PutGate(ctx, tx, criteria) })
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		during func(r *owingStart)
+		want   []string
+	}{
+		{"nothing", func(*owingStart) {}, []string{"criteria 7/8 held", "spec 7/8"}},
+		{"a person approved the latest version", gate(func(gate *record.DesignGate) { gate.ApprovedVersion = new(8) }), []string{"spec 7/8"}},
+		{"the step was registered on another document", gate(func(gate *record.DesignGate) {
+			gate.ArtifactID, gate.LatestVersion, gate.ApprovedVersion, gate.ApprovedMark = "artifact-other", 1, nil, record.EventMark{}
+		}), []string{"spec 7/8"}},
+		{"the step was registered on the approved version", gate(func(gate *record.DesignGate) { gate.LatestVersion = 7 }), []string{"spec 7/8"}},
+		{"a later admission decided on the step", func(r *owingStart) {
+			r.write("decide on the criteria in the next run", func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `update issues set generation = generation + 1, tree_generation = tree_generation + 1 where key = $1`, r.key); err != nil {
+					return err
+				}
+				root, err := r.records.Issue(ctx, tx, r.key)
+				if err != nil {
+					return err
+				}
+				return record.MarkApprovalDecided(ctx, tx, r.records, *root, record.DesignStepCriteria)
+			})
+		}, []string{"spec 7/8"}},
+		{"a newer approval was kept", func(r *owingStart) {
+			r.write("keep the newer approval", func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.KeepReadmittedApproval(ctx, tx, r.key, newer)
+			})
+		}, []string{"criteria 8/9", "spec 7/8"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwingStart(t)
+			r.turnOfTheStartEndsInAProviderError(func() { tc.during(r) })
+			r.wantOwed("after the provider error", tc.want...)
+		})
+	}
+}

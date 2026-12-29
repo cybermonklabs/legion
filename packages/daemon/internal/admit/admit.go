@@ -1669,6 +1669,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.store.CarryRunRetro(ctx, tx, stored.Key, oldGeneration, stored.Generation, stored.Tree); err != nil {
 			return fmt.Errorf("carry the run record to re-admitted orphan %s: %w", stored.Key, err)
 		}
+		if err := record.MarkApprovalsOwed(ctx, tx, a.store, stored); err != nil {
+			return fmt.Errorf("record the approvals owed to re-admitted orphan %s: %w", stored.Key, err)
+		}
 		if err := a.engine.WritePlan(ctx, tx, stored); err != nil {
 			return fmt.Errorf("write the plan of re-admitted orphan %s: %w", stored.Key, err)
 		}
@@ -1799,10 +1802,11 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 // KeepStaleApproval decides, for a root that is admitted again as root, on the approval of each gated step
 // that has a gate: it keeps one that a person gave below its document's latest version for the new run, and
 // drops one that the gate no longer bears out. A step without a gate says nothing about its approval, so
-// the one that an earlier run owes stays owed. ClearTreeGeneration clears the gates after it.
+// the one that an earlier run owes stays owed. It records which approvals the new run owes.
+// ClearTreeGeneration clears the gates after it.
 func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) error {
 	decided := record.DesignSteps()
-	var stale *record.KeptApproval
+	var stale []record.KeptApproval
 	if len(steps) > 0 {
 		gates, err := store.GatesOf(ctx, tx, root.Key)
 		if err != nil {
@@ -1815,9 +1819,9 @@ func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps
 				continue
 			}
 			decided = append(decided, step)
-			if approved := gate.ApprovedByPerson(); stale == nil && approved != nil && approved.Version < gate.LatestVersion &&
+			if approved := gate.ApprovedByPerson(); approved != nil && approved.Version < gate.LatestVersion &&
 				!record.GateOpen(record.CloseBasis(gate)) {
-				stale = &record.KeptApproval{Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion}
+				stale = append(stale, record.KeptApproval{Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion})
 			}
 		}
 	}
@@ -1826,14 +1830,18 @@ func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps
 			return err
 		}
 	}
-	switch {
-	case stale != nil:
-		return store.KeepReadmittedApproval(ctx, tx, root.Key, *stale)
-	case len(steps) == 0:
+	if len(steps) == 0 {
 		return store.DropReadmittedApproval(ctx, tx, root.Key)
-	default:
-		return store.DropReadmittedApprovalOf(ctx, tx, root.Key, decided)
 	}
+	if err := store.DropReadmittedApprovalOf(ctx, tx, root.Key, decided); err != nil {
+		return err
+	}
+	for _, approval := range stale {
+		if err := store.KeepReadmittedApproval(ctx, tx, root.Key, approval); err != nil {
+			return err
+		}
+	}
+	return record.MarkApprovalsOwed(ctx, tx, store, root)
 }
 
 func lockIssueForAdmission(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
