@@ -35,6 +35,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
+import { restingColumn } from "./inbox-pane-scroll";
 import {
   ADDED_WORD,
   ANCHORED_QUESTION,
@@ -108,11 +109,16 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       await expect
         .poll(async () => {
           const offsets = await paneOffsets(page, DECISION_BLOCK);
-          return offsets.heading - offsets.columnTop;
+          return offsets.head - offsets.columnTop;
         })
-        .toBeLessThanOrEqual(8);
+        .toBeLessThanOrEqual(48);
+      expect((await restingColumn(page)).top, "the column opens at its top").toBe(0);
       const placed = await paneOffsets(page, DECISION_BLOCK);
-      expect(placed.heading - placed.columnTop).toBeGreaterThanOrEqual(0);
+      expect(placed.head - placed.columnTop).toBeGreaterThanOrEqual(0);
+      expect(placed.head - placed.columnTop).toBeLessThanOrEqual(48);
+      expect(placed.heading, "the document's heading stands below the card's head").toBeGreaterThan(
+        placed.headBottom
+      );
       expect(placed.block).toBeGreaterThan(placed.heading);
       expect(placed.block).toBeGreaterThan(placed.columnBottom);
     }

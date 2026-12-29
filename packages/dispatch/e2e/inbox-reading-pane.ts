@@ -450,8 +450,11 @@ export function paneOffsets(page: Page, blockId: string) {
     }
     const block = pane.querySelector<HTMLElement>(`[data-dispatch-ask-block="${CSS.escape(id)}"]`);
     const heading = pane.querySelector<HTMLElement>("h1");
-    if (block === null || heading === null) {
-      throw new Error("the pane has not drawn the document's heading and its decision block");
+    const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (block === null || heading === null || head === null) {
+      throw new Error(
+        "the pane has not drawn the card's head, the document's heading and its block"
+      );
     }
     let column = pane;
     for (let node = heading.parentElement; node !== null && node !== pane; ) {
@@ -463,10 +466,13 @@ export function paneOffsets(page: Page, blockId: string) {
       node = node.parentElement;
     }
     const columnBox = column.getBoundingClientRect();
+    const headBox = head.getBoundingClientRect();
     return {
       block: block.getBoundingClientRect().top,
       columnBottom: columnBox.bottom,
       columnTop: columnBox.top,
+      head: headBox.top,
+      headBottom: headBox.bottom,
       heading: heading.getBoundingClientRect().top,
     };
   }, blockId);
