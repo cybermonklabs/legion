@@ -13,5 +13,6 @@ func TestAWriteOfTheReviewsOutsideQueueReviewIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), reviewwrite.Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/api",
-		"github.com/sjawhar/envoy/internal/dispatch/docs")
+		"github.com/sjawhar/envoy/internal/dispatch/docs",
+		"github.com/sjawhar/envoy/loadtest")
 }

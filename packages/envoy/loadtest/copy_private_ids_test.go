@@ -345,3 +345,64 @@ func TestTheIDRuleReplacesAnAuthorOnlyFindingsWordsWithNoPrivateProject(t *testi
 		}
 	}
 }
+
+// TestTheIDRuleCountsWordsWithParallelWorkers: the id rule counts its words over every row of each
+// table, public rows included, so at ten times production's data one backend would take hours. Each
+// of those counts has a plan with parallel workers once allowScanWorkers has run, and none before it
+// on these small tables. A fill's cursor table holds one row, which no plan reads in parallel.
+func TestTheIDRuleCountsWordsWithParallelWorkers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	byTable, err := keptTextColumns(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := readCopyIDSchema(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := copyIDTables(schema, byTable)
+	if len(tables) == 0 {
+		t.Fatal("the id rule reads no table")
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	parallel := func(sql string) bool {
+		rows, err := tx.Query(ctx, "explain "+sql+" group by 1", []string{"alpha", "beta"})
+		if err != nil {
+			t.Fatalf("explain %s: %v", sql, err)
+		}
+		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("explain %s: %v", sql, err)
+		}
+		return strings.Contains(strings.Join(plan, "\n"), "Gather")
+	}
+	if parallel(tables[0].countWords()) {
+		t.Errorf("the count over %s has a parallel plan before allowScanWorkers, so this test cannot tell what it changes", tables[0].name)
+	}
+	if err := allowScanWorkers(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, table := range tables {
+		var rows int
+		if err := tx.QueryRow(ctx, "select count(*) from "+quoteIdent(table.name)).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows == 1 {
+			continue
+		}
+		checked++
+		if !parallel(table.countWords()) {
+			t.Errorf("the count over %s has no parallel plan", table.name)
+		}
+	}
+	if checked == 0 {
+		t.Error("the id rule reads no table of more than one row")
+	}
+}

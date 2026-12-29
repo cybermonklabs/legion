@@ -63,10 +63,11 @@ import (
 // rule no longer sees as it says.
 var Analyzer = newAnalyzer(Census{Writers: Writers, Stops: Stops})
 
-// Census is what the rule judges by: the module's own (Writers, Stops), or a test's.
+// Census is what the rule judges by: the module's own writers, route stops and lock exemptions.
 type Census struct {
-	Writers []Function
-	Stops   []Stop
+	Writers        []Function
+	Stops          []Stop
+	LockExemptions []LockExemption
 }
 
 // newAnalyzer is the rule over census.
@@ -92,6 +93,12 @@ type Function struct {
 // Stop is a function the route walk does not follow, with why the writes past it run in no
 // person's or agent's write.
 type Stop struct {
+	Function
+	Reason string
+}
+
+// LockExemption permits one function to write without the lock, but never on a route's path.
+type LockExemption struct {
 	Function
 	Reason string
 }
