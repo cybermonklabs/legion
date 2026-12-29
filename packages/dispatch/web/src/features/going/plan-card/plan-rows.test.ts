@@ -458,3 +458,29 @@ test("a changed word in one line of a document block shows that line out and in,
     { kind: "same", text: "- Watch the errors." },
   ]);
 });
+
+test("a document suggestion's title names the issue by its title and key, once", () => {
+  const titled = (title: string, issue: string) =>
+    shown(
+      planRow(0, {
+        after: {
+          edits: [{ after: "New.", before: "Old.", block: "b1" }],
+          summary: "Changes a line.",
+          title,
+        },
+        before: { token: "sha256:0", version: 1 },
+        class: "document",
+        fields: ["document"],
+        issue,
+        item: "artifact-1",
+        tool: "dispatch_suggest",
+      })
+    ).sentence;
+  expect(titled("Suggest a change to the spec of DEMO-1", "DEMO-1")).toBe(
+    "Suggest a change to the spec of “Footnotes in documents” DEMO-1"
+  );
+  expect(titled("Suggest a change to Runbook", "DEMO-1")).toBe(
+    "Suggest a change to Runbook on “Footnotes in documents” DEMO-1"
+  );
+  expect(titled("Suggest a change to Roadmap", "")).toBe("Suggest a change to Roadmap");
+});

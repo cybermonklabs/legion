@@ -334,6 +334,19 @@ function blockDiff(was: unknown, now: unknown): readonly DiffLine[] {
   ];
 }
 
+function documentSentence(
+  title: string | undefined,
+  issue: string | undefined,
+  subject: Part
+): readonly Part[] {
+  if (issue === undefined) return [text(title ?? "Suggest a change to a document")];
+  if (title === undefined) return [text("Suggest a change to a document of"), subject];
+  const named = ` ${issue}`;
+  return title.endsWith(named)
+    ? [text(title.slice(0, -named.length)), subject]
+    : [text(`${title} on`), subject];
+}
+
 export function documentDiff(after: Values): readonly DiffLine[] {
   if (Array.isArray(after.edits)) {
     return after.edits.flatMap((edit: unknown, at: number) => {
@@ -443,18 +456,13 @@ export function rowView(
           row.issue === undefined ? [text(verb.replace(/ on$/u, ""))] : [text(verb), subject],
       };
     }
-    case "document": {
-      const title = textOf(after.title);
+    case "document":
       return {
         ...base,
         diff: documentDiff(after),
-        sentence: [
-          text(title === undefined ? "Suggest a change to a document of" : `${title} on`),
-          subject,
-        ],
+        sentence: documentSentence(textOf(after.title), textOf(row.issue), subject),
         summary: textOf(after.summary),
       };
-    }
     case "send":
       return {
         ...base,
