@@ -170,7 +170,7 @@ func (l *standInListener) accept() {
 }
 
 func (l *standInListener) serve(conn net.Conn) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	lines := bufio.NewReader(conn)
 	line, err := lines.ReadString('\n')
 	if err != nil {
