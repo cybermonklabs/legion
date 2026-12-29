@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Define and Rewrite read generated status comments in a thread as the person asking sees them.
+time: 2026-12-29T07:30:01.000000000Z
+custom:
+    Issue: status-comment-define

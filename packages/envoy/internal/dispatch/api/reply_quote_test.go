@@ -858,3 +858,113 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		requireQuoted(t, "the reply's own "+own.deleted, deleted[0], own.id, unquoted)
 	}
 }
+
+func TestAQuoteOfAStatusCommentIsSoughtInTheTextItsWriterSees(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of the change", nil)
+	visible := rig.issue(t, brokerTestProject, "Visible issue of the change", nil)
+	hidden := rig.issue(t, privateTestProject, "Other issue of the change", nil)
+	const owner, colleague, absent = brokerTestPerson, "bob", privateTestProject + "-77"
+	body := "Dispatch reopened " + visible + " with " + hidden + ", because " + hidden + " is still open after a re-read.\n\n- " +
+		hidden + " moved from `icebox` to `done` (`include_children`)\n- " + visible + " moved from `todo` to `done` (`include_children`)"
+	generated := storeLegacyStatusComment(t, rig, parent, body)
+	as := func(login, method, path string, input any) *httptest.ResponseRecorder {
+		return rig.serve(withPerson(brokerRequest(t, method, path, input, "", ""), login))
+	}
+	comments := "/api/v1/issues/" + parent + "/comments"
+	copied := createdID(t, as(colleague, http.MethodPost, comments, map[string]any{"body": body}))
+	blocks := map[string][]string{}
+	for _, id := range []string{generated, copied} {
+		read := as(owner, http.MethodGet, "/api/v2/comments/"+id+"/body", nil)
+		requireTaken(t, "read the comment's blocks", read, http.StatusOK)
+		for _, block := range decodeBody[commentBodyV2](t, read).Blocks {
+			blocks[id] = append(blocks[id], block.ID)
+		}
+		if len(blocks[id]) != 2 {
+			t.Fatalf("the comment has the blocks %v, want its summary and its list", blocks[id])
+		}
+	}
+	rig.makePrivate(t)
+	reply := func(login, comment string, block int, quote string, occurrence int) *httptest.ResponseRecorder {
+		return as(login, http.MethodPost, comments,
+			withQuote(map[string]any{"body": "On these words.", "reply_to": comment}, "reply_to_block", blocks[comment][block], quote, occurrence))
+	}
+	const summary, list = 0, 1
+
+	for _, guess := range []struct {
+		block        int
+		right, wrong string
+		occurrence   int
+	}{
+		{summary, hidden, absent, -1},
+		{summary, hidden, absent, 1},
+		{summary, "with " + hidden, "with " + absent, -1},
+		{list, hidden, absent, -1},
+		{list, hidden + " moved from icebox", absent + " moved from icebox", 0},
+		{list, "icebox", "triage", -1},
+	} {
+		t.Run(fmt.Sprintf("guess %q at %d", guess.right, guess.occurrence), func(t *testing.T) {
+			answer := func(quote string) string {
+				response := reply(colleague, generated, guess.block, quote, guess.occurrence)
+				refusal := decodeBody[refusalAnswer](t, response)
+				if response.Code != http.StatusNotFound || refusal.Code != "TARGET_NOT_FOUND" || !strings.Contains(refusal.Error, "is not in the text of block") {
+					t.Errorf("a quote of %q: %d %s, want the refusal of words that are not there", quote, response.Code, response.Body)
+				}
+				return fmt.Sprint(response.Code, " ", strings.ReplaceAll(response.Body.String(), quote, "<the words>"))
+			}
+			if right, wrong := answer(guess.right), answer(guess.wrong); right != wrong {
+				t.Errorf("the right guess and the wrong one differ:\n%s\n%s", right, wrong)
+			}
+		})
+	}
+
+	for _, neutral := range []struct {
+		block      int
+		quote      string
+		occurrence int
+	}{
+		{summary, "an issue", 0},
+		{summary, "an issue", 1},
+		{summary, "because an issue is still open", -1},
+		{list, "an issue moved", -1},
+		{list, "include_children", 0},
+	} {
+		t.Run(fmt.Sprintf("neutral %q at %d", neutral.quote, neutral.occurrence), func(t *testing.T) {
+			response := reply(colleague, generated, neutral.block, neutral.quote, neutral.occurrence)
+			refusal := decodeBody[refusalAnswer](t, response)
+			if response.Code != http.StatusNotFound || refusal.Code != "TARGET_NOT_FOUND" || !strings.Contains(refusal.Error, "stand for an issue you may not see") {
+				t.Errorf("a quote of the words in place of an issue: %d %s", response.Code, response.Body)
+			}
+		})
+	}
+
+	for _, kept := range []struct {
+		login, comment string
+		block          int
+		quote          string
+		sent, stored   int
+	}{
+		{colleague, generated, summary, "Dispatch reopened " + visible, -1, 0},
+		{colleague, generated, summary, "-", 0, 0},
+		{colleague, generated, summary, "-", 1, 3},
+		{colleague, generated, list, "done", -1, 1},
+		{colleague, generated, list, "include_children", 1, 1},
+		{owner, generated, summary, hidden, 1, 1},
+		{owner, generated, list, "icebox", -1, 0},
+		{colleague, copied, summary, hidden, 1, 1},
+	} {
+		t.Run(fmt.Sprintf("%s keeps %q at %d", kept.login, kept.quote, kept.sent), func(t *testing.T) {
+			response := reply(kept.login, kept.comment, kept.block, kept.quote, kept.sent)
+			id := createdID(t, response)
+			answered := quoting(kept.quote, kept.stored)
+			if kept.login == colleague && kept.comment == generated {
+				answered = unquoted
+			}
+			requireQuoted(t, "the write's answer", response.Body.Bytes(), id, answered)
+			read := as(owner, http.MethodGet, "/api/v1/comments/"+id, nil)
+			requireTaken(t, "read the reply with both projects", read, http.StatusOK)
+			requireQuoted(t, "the reply as a reader of both projects sees it", read.Body.Bytes(), id, quoting(kept.quote, kept.stored))
+		})
+	}
+}

@@ -243,3 +243,77 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		t.Errorf("a carried read that failed answers %v, want %v", err, errViewerCallerMismatch)
 	}
 }
+
+func TestMyThreadsShowAStatusCommentByTheGrantsThatChoseTheirRows(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		path  string
+		asks  bool
+		reads int64
+	}{
+		{"/api/v1/me/replies?state=inbox", false, 2},
+		{"/api/v2/me/threads?state=inbox", false, 2},
+		{"/api/v2/me/inbox", true, 1},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			t.Parallel()
+			hook := &afterTheViewerRead{}
+			rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+			seedSnapshotReader(t, rig.database)
+			parent := rig.issue(t, brokerTestProject, "Parent of the change", nil)
+			hidden := rig.issue(t, privateTestProject, "Other issue of the change", nil)
+			asked := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+parent+"/asks", map[string]any{
+				"question": "Which way?", "asked_of": snapshotReader, "actor": sessionActor(),
+			})
+			requireTaken(t, "ask the reader", asked, http.StatusCreated)
+			root := rig.serve(withPerson(brokerRequest(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Is it moving?"}, "", ""), snapshotReader))
+			requireTaken(t, "the reader starts a thread", root, http.StatusCreated)
+			reopened := "Dispatch reopened " + parent + " because "
+			seedExec(t, rig.database, "the status comment in the ask's thread",
+				`insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, $3, $4::uuid)`,
+				parent, parentStatusRuleActor, reopened+hidden+" is open.", decodeBody[model.Ask](t, asked).ID)
+			seedExec(t, rig.database, "the status comment in the reader's thread",
+				`insert into comments (issue_key, author, body, reply_to) values ($1, $2::jsonb, $3, $4::uuid)`,
+				parent, parentStatusRuleActor, reopened+hidden+" is waiting.", decodeBody[model.Comment](t, root).ID)
+			takeProjectFromTheReader(t, rig.database, rig.deps.Events, brokerTestProject)
+			hook.act = func() {
+				takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+				accessWrite(t, rig.database, "open "+brokerTestProject+" to the reader", func(tx pgx.Tx) error {
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, brokerTestProject, model.ProjectPublic,
+						model.Actor{Kind: "user", ID: brokerTestPerson})
+					return err
+				})
+			}
+			read := func() string {
+				t.Helper()
+				response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, route.path, nil, "", ""), snapshotReader))
+				requireTaken(t, "read "+route.path, response, http.StatusOK)
+				return response.Body.String()
+			}
+			hook.armed.Store(true)
+			answer := read()
+			if !hook.ran.Load() {
+				t.Fatalf("%s read nothing of what its caller sees, so the grants did not change", route.path)
+			}
+			want := []string{reopened + "an issue is waiting."}
+			if route.asks {
+				want = append(want, reopened+"an issue is open.")
+			}
+			for _, text := range want {
+				if !strings.Contains(answer, text) {
+					t.Errorf("%s does not hold %q: %s", route.path, text, answer)
+				}
+			}
+			if strings.Contains(answer, hidden) {
+				t.Errorf("%s names %s, of a project the reader lost before the rows were read: %s", route.path, hidden, answer)
+			}
+			awaitBackgroundWrites(t, rig.served)
+			before := hook.reads.Load()
+			read()
+			awaitBackgroundWrites(t, rig.served)
+			if reads := hook.reads.Load() - before; reads != route.reads {
+				t.Errorf("%s read what its caller sees in %d statements of their own, want %d", route.path, reads, route.reads)
+			}
+		})
+	}
+}
