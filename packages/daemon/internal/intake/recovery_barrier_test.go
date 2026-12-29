@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ import (
 
 func sourceNow(t *testing.T, consumers *Consumers) DispatchSource {
 	t.Helper()
-	generation, names := consumers.dispatchGen.Load(), consumers.dispatchConsumers()
+	names := consumers.dispatchConsumers()
 	infos := make([]*jetstream.ConsumerInfo, len(names))
 	for i, name := range names {
 		info, err := consumers.consumerInfo(testwait.Context(t), name)
@@ -27,7 +28,7 @@ func sourceNow(t *testing.T, consumers *Consumers) DispatchSource {
 		}
 		infos[i] = info
 	}
-	return dispatchSource(generation, infos...)
+	return dispatchSource(consumers.selections.Load(), infos...)
 }
 
 func barrierNow(t *testing.T, consumers *Consumers, sequence uint64) RecoveryBarrier {
@@ -177,6 +178,56 @@ func TestATargetOfAnEarlierStreamCoversNothingOfTheOneThatReplacesIt(t *testing.
 	}
 }
 
+func TestOnlyAChangeOfTheRankProjectsThatTookEffectMovesTheSource(t *testing.T) {
+	t.Parallel()
+	for _, scoped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoped %t", scoped), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			js := testnats.JetStream(t)
+			testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+			spec := consumerSpec(&lockedBuffer{})
+			spec.Scoped = scoped
+			consumers := openLagConsumers(t, js, migratedPool(t), spec)
+			t.Cleanup(consumers.Close)
+			target, err := consumers.DispatchTarget(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reached := func() bool {
+				t.Helper()
+				position, err := consumers.DispatchPosition(ctx, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return position.Reached(target)
+			}
+			if !scoped {
+				ended, end := context.WithCancel(ctx)
+				end()
+				if err := consumers.SetRankProjects(ended, []string{"ACME"}); err == nil {
+					t.Fatal("control: the change of the rank projects took effect, want it to fail")
+				}
+				if !reached() {
+					t.Error("a change of the rank projects that failed left no position for a target read before it")
+				}
+			}
+			if err := consumers.SetRankProjects(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !reached() {
+				t.Error("the same rank projects set again left no position for a target read before that")
+			}
+			if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+				t.Fatal(err)
+			}
+			if reached() {
+				t.Error("a position read with other rank projects reaches a target read before the change")
+			}
+		})
+	}
+}
+
 type afterReads struct {
 	consumerNaming
 	left atomic.Int32
@@ -258,6 +309,100 @@ func TestAReadThatSeesTwoConsumersGivesNoTargetAndNoPosition(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type lostAnswer struct {
+	lose   atomic.Bool
+	expire func()
+}
+
+func (l *lostAnswer) after(ctx context.Context, err error) error {
+	if err == nil && l.lose.CompareAndSwap(true, false) {
+		l.expire()
+		return ctx.Err()
+	}
+	return err
+}
+
+type lostCreate struct {
+	jetstream.JetStream
+	answer *lostAnswer
+}
+
+func (j lostCreate) CreateConsumer(ctx context.Context, stream string, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	consumer, err := j.JetStream.CreateConsumer(ctx, stream, config)
+	return consumer, j.answer.after(ctx, err)
+}
+
+type lostOpen struct {
+	consumerNaming
+	answer *lostAnswer
+}
+
+func (n lostOpen) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	consumer, err := n.consumerNaming.open(ctx, config)
+	return consumer, n.answer.after(ctx, err)
+}
+
+func TestADispatchReaderMadeAgainWithoutAnAnswerAsksForRecovery(t *testing.T) {
+	t.Parallel()
+	for _, fresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh names %t", fresh), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := migratedPool(t)
+			js, stream, _ := freshJetStream(t)
+			answer := &lostAnswer{}
+			var served jetstream.JetStream = lostCreate{js, answer}
+			spec := consumerSpec(&lockedBuffer{})
+			physical := func() string { return dispatchConsumerName(spec.Project) }
+			if fresh {
+				cutover(t, pool, consumernames.CutoverDone)
+				served, spec = js, freshSpec(t, &lockedBuffer{}, js)
+				physical = func() string { return currentName(t, pool, dispatchConsumerName(spec.Project)) }
+			}
+			clock := clocktest.New(time.Now())
+			spec.Clock = clock
+			var asked atomic.Int64
+			spec.DispatchGap = func() { asked.Add(1) }
+			consumers := openLagConsumers(t, served, pool, spec)
+			t.Cleanup(consumers.Close)
+			if fresh {
+				consumers.names = lostOpen{consumers.names, answer}
+			}
+			if err := stream.DeleteConsumer(ctx, physical()); err != nil {
+				t.Fatal(err)
+			}
+			attempt, end := clock.WithTimeout(ctx, 5*time.Second)
+			defer end()
+			answer.expire = func() {
+				clock.Advance(5 * time.Second)
+				<-attempt.Done()
+			}
+			answer.lose.Store(true)
+			if err := consumers.SetRankProjects(attempt, []string{"ACME"}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("control: the attempt whose answer comes after its deadline = %v, want the deadline", err)
+			}
+			if _, err := stream.Consumer(ctx, physical()); err != nil {
+				t.Fatalf("control: NATS did not make the reader again: %v", err)
+			}
+			before := asked.Load()
+			if err := consumers.SetRankProjects(attempt, []string{"ACME"}); err == nil {
+				t.Fatal("control: an attempt after its deadline succeeded")
+			}
+			if got := asked.Load() - before; got != 0 {
+				t.Fatalf("an attempt that failed asked for recovery %d times, want none before the reader is known to exist", got)
+			}
+			for range 2 {
+				if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := asked.Load() - before; got != 1 {
+				t.Errorf("a reader made again without an answer asked for recovery %d times once it was found, want once", got)
+			}
+		})
 	}
 }
 

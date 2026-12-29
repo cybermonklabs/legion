@@ -121,6 +121,8 @@ type Consumers struct {
 	mu             sync.Mutex
 	dispatchTopics []string
 	dispatchGen    atomic.Uint64
+	selections     atomic.Uint64
+	openFailed     bool
 	positionMu     sync.Mutex
 	coverage       coverageBackoff
 }
@@ -407,16 +409,28 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 	c.dispatchGen.Add(1)
 	defer c.dispatchGen.Add(1)
 	if c.spec.Scoped {
-		c.dispatchTopics = config.FilterSubjects
+		c.selectDispatch(config.FilterSubjects)
 		return nil
 	}
 	dispatch, err := c.open(ctx, config)
 	if err != nil {
+		c.openFailed = true
 		return fmt.Errorf("update the Dispatch durable consumer's rank projects: %w", err)
 	}
-	c.dispatchTopics = config.FilterSubjects
+	if c.openFailed {
+		c.openFailed = false
+		c.spec.toldOfGap(config.Durable)
+	}
+	c.selectDispatch(config.FilterSubjects)
 	c.replaceLane(config.Durable, dispatch)
 	return nil
+}
+
+func (c *Consumers) selectDispatch(topics []string) {
+	if !slices.Equal(topics, c.dispatchTopics) {
+		c.selections.Add(1)
+	}
+	c.dispatchTopics = topics
 }
 
 func (c *Consumers) Records() Records {
@@ -546,7 +560,7 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (RecoveryBarrier, error)
 	if !c.spec.Scoped {
 		return c.sharedDispatchTarget(ctx)
 	}
-	generation := c.dispatchGen.Load()
+	fence := c.fenceDispatch()
 	names := c.dispatchConsumers()
 	infos, lasts := make([]*jetstream.ConsumerInfo, len(names)), make([]uint64, len(names))
 	var group errgroup.Group
@@ -567,8 +581,8 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (RecoveryBarrier, error)
 	if err := group.Wait(); err != nil {
 		return RecoveryBarrier{}, err
 	}
-	source := dispatchSource(generation, infos...)
-	if err := c.confirmDispatchSource(ctx, generation, source); err != nil {
+	source := dispatchSource(fence.selection, infos...)
+	if err := c.confirmDispatchSource(ctx, fence, source); err != nil {
 		return RecoveryBarrier{}, err
 	}
 	return BarrierAt(source, int64(slices.Max(append(lasts, 0)))), nil
@@ -584,7 +598,7 @@ func (c *Consumers) dispatchConsumers() []string {
 	return names
 }
 
-func (c *Consumers) confirmDispatchSource(ctx context.Context, generation uint64, source DispatchSource) error {
+func (c *Consumers) confirmDispatchSource(ctx context.Context, fence dispatchFence, source DispatchSource) error {
 	names := c.dispatchConsumers()
 	infos := make([]*jetstream.ConsumerInfo, len(names))
 	var group errgroup.Group
@@ -599,10 +613,10 @@ func (c *Consumers) confirmDispatchSource(ctx context.Context, generation uint64
 	if err := group.Wait(); err != nil {
 		return err
 	}
-	if !c.dispatchFiltersStable(generation) {
+	if !c.dispatchFenceHolds(fence) {
 		return errDispatchFiltersChanged
 	}
-	if dispatchSource(generation, infos...) != source {
+	if dispatchSource(fence.selection, infos...) != source {
 		return errDispatchConsumersChanged
 	}
 	return ctx.Err()
@@ -610,14 +624,14 @@ func (c *Consumers) confirmDispatchSource(ctx context.Context, generation uint64
 
 func (c *Consumers) sharedDispatchTarget(ctx context.Context) (RecoveryBarrier, error) {
 	name := dispatchConsumerName(c.spec.Project)
-	generation := c.dispatchGen.Load()
+	fence := c.fenceDispatch()
 	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
 	defer cancel()
-	barrier, err := c.lastStoredFor(read, name, generation)
+	barrier, err := c.lastStoredFor(read, name, fence)
 	switch {
 	case ctx.Err() != nil:
 		err = ctx.Err()
-	case err == nil && !c.dispatchFiltersStable(generation):
+	case err == nil && !c.dispatchFenceHolds(fence):
 		err = errDispatchFiltersChanged
 	}
 	if err != nil {
@@ -626,13 +640,13 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (RecoveryBarrier, 
 	return barrier, nil
 }
 
-func (c *Consumers) lastStoredFor(ctx context.Context, name string, generation uint64) (RecoveryBarrier, error) {
+func (c *Consumers) lastStoredFor(ctx context.Context, name string, fence dispatchFence) (RecoveryBarrier, error) {
 	info, err := c.consumerInfo(ctx, name)
 	if err != nil {
 		return RecoveryBarrier{}, fmt.Errorf("read consumer info: %w", err)
 	}
-	source := dispatchSource(generation, info)
-	last, err := c.readSharedDispatchLast(ctx, info, generation, source)
+	source := dispatchSource(fence.selection, info)
+	last, err := c.readSharedDispatchLast(ctx, info, fence, source)
 	if err != nil {
 		return RecoveryBarrier{}, err
 	}
@@ -647,10 +661,6 @@ var (
 	errDispatchFiltersChanged   = errors.New("the Dispatch consumer's rank filters changed during the read")
 	errDispatchConsumersChanged = errors.New("a Dispatch consumer was made again during the read")
 )
-
-func (c *Consumers) dispatchFiltersStable(generation uint64) bool {
-	return generation%2 == 0 && generation == c.dispatchGen.Load()
-}
 
 // ReconcileDispatch reads the target and position used by repository recovery.
 func (c *Consumers) ReconcileDispatch(ctx context.Context) (RecoveryBarrier, DispatchConsumerPosition, error) {
@@ -695,8 +705,8 @@ func (c *Consumers) sharedDispatchPosition(ctx context.Context, barrier Recovery
 	c.positionMu.Lock()
 	defer c.positionMu.Unlock()
 
-	generation := c.dispatchGen.Load()
-	if !c.dispatchFiltersStable(generation) {
+	fence := c.fenceDispatch()
+	if !c.dispatchFenceHolds(fence) {
 		return DispatchConsumerPosition{}, errDispatchFiltersChanged
 	}
 	name := dispatchConsumerName(c.spec.Project)
@@ -704,15 +714,15 @@ func (c *Consumers) sharedDispatchPosition(ctx context.Context, barrier Recovery
 	if err != nil {
 		return DispatchConsumerPosition{}, fmt.Errorf("read Dispatch consumer %s info: %w", name, err)
 	}
-	position := DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Source: dispatchSource(generation, info)}
+	position := DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Source: dispatchSource(fence.selection, info)}
 	if info.NumAckPending == 0 {
 		position.CoveredThrough = int64(info.Delivered.Stream)
 	}
 	if barrier.ReadThrough(position.Source) && !position.Reached(barrier) && info.NumPending == 0 && info.NumAckPending == 0 &&
-		c.dispatchCovers(ctx, info, generation, position, barrier) {
+		c.dispatchCovers(ctx, info, fence, position, barrier) {
 		position.CoveredThrough = barrier.sequence
 	}
-	if !c.dispatchFiltersStable(generation) {
+	if !c.dispatchFenceHolds(fence) {
 		return DispatchConsumerPosition{}, errDispatchFiltersChanged
 	}
 	if ctx.Err() != nil {
@@ -721,7 +731,7 @@ func (c *Consumers) sharedDispatchPosition(ctx context.Context, barrier Recovery
 	return position, nil
 }
 
-func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.ConsumerInfo, generation uint64, position DispatchConsumerPosition, barrier RecoveryBarrier) bool {
+func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.ConsumerInfo, fence dispatchFence, position DispatchConsumerPosition, barrier RecoveryBarrier) bool {
 	if len(consumerFilters(info)) == 0 {
 		return false
 	}
@@ -733,7 +743,7 @@ func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.Consumer
 	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	latest, err := c.readSharedDispatchLast(read, info, generation, position.Source)
+	latest, err := c.readSharedDispatchLast(read, info, fence, position.Source)
 	if ctx.Err() != nil {
 		return false
 	}
@@ -748,16 +758,16 @@ func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.Consumer
 	return false
 }
 
-func (c *Consumers) readSharedDispatchLast(ctx context.Context, consumer *jetstream.ConsumerInfo, generation uint64, source DispatchSource) (uint64, error) {
+func (c *Consumers) readSharedDispatchLast(ctx context.Context, consumer *jetstream.ConsumerInfo, fence dispatchFence, source DispatchSource) (uint64, error) {
 	last, err := c.scopedReads.lastStoredOnFilters(ctx, c.js, consumer, true)
 	if err != nil {
 		return 0, err
 	}
-	return last, c.confirmDispatchSource(ctx, generation, source)
+	return last, c.confirmDispatchSource(ctx, fence, source)
 }
 
 func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) (DispatchConsumerPosition, error) {
-	generation := c.dispatchGen.Load()
+	fence := c.fenceDispatch()
 	names := c.dispatchConsumers()
 	infos, positions := make([]*jetstream.ConsumerInfo, len(names)), make([]DispatchConsumerPosition, len(names))
 	var group errgroup.Group
@@ -770,8 +780,8 @@ func (c *Consumers) scopedDispatchPosition(ctx context.Context, reconcile bool) 
 	if err := group.Wait(); err != nil {
 		return DispatchConsumerPosition{}, err
 	}
-	source := dispatchSource(generation, infos...)
-	if err := c.confirmDispatchSource(ctx, generation, source); err != nil {
+	source := dispatchSource(fence.selection, infos...)
+	if err := c.confirmDispatchSource(ctx, fence, source); err != nil {
 		return DispatchConsumerPosition{}, err
 	}
 	combined := DispatchConsumerPosition{Source: source}

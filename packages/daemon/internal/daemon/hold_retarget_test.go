@@ -103,6 +103,29 @@ func TestAHoldBehindAnEarlierStreamIsReleasedThroughTheConsumerThatRuns(t *testi
 	}
 }
 
+type failingRankChange struct {
+	*intake.Consumers
+	t *testing.T
+}
+
+func (r failingRankChange) DispatchPosition(ctx context.Context, barrier intake.RecoveryBarrier) (intake.DispatchConsumerPosition, error) {
+	ended, end := context.WithCancel(ctx)
+	end()
+	if err := r.SetRankProjects(ended, []string{"ACME"}); err == nil {
+		r.t.Error("control: the change of the rank projects took effect, want it to fail")
+	}
+	return r.Consumers.DispatchPosition(ctx, barrier)
+}
+
+func TestAHoldIsReleasedWhileTheRankProjectsCannotBeChanged(t *testing.T) {
+	t.Parallel()
+	r := newRetargetRig(t, "LEGION-EDGE")
+	consumers, _ := captureConsumers(t, r, nil)
+	r.hold(t, "LEGION-EDGE", intake.BarrierAt(earlierSource, 1000))
+	r.poll(t, failingRankChange{consumers, t})
+	testwait.Eventually(t, "the hold released although each read follows a failed change of the rank projects", func() bool { return !r.admission.Held() })
+}
+
 type steppedReader struct {
 	position chan intake.DispatchConsumerPosition
 	asked    chan struct{}

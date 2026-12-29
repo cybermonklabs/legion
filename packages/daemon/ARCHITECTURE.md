@@ -58,12 +58,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - The intake runs without the notification stream's own metadata, so its NATS user needs no right to read it.
   It does not look for messages that the stream lost.
   Instead the daemon reads the current Dispatch roster at each start, at each NATS connect and whenever it makes a missing Dispatch consumer again, without waiting for a read of the stream.
+  An attempt to open that consumer that fails can have made it all the same, so the next one that succeeds has the roster read too.
   That read repairs the state of issues; a wake report, a stored notice or a hand-off that the stream lost stays lost.
   It takes the stream's age to be `subjectforms.NotificationRetention`, which Envoy makes the stream with; a deployed stream with another age is not noticed.
   What a reconcile must know of the stream, it asks through a probe consumer on the Dispatch consumer's own subjects.
   A probe with no answer is unknown: it never reads as idle or caught up, and the reconcile keeps its hold.
-  A stream that is made again takes its consumers with it and starts at sequence 1, so a sequence means something only together with the Dispatch consumers it was read through: their names, creation times and filters, and the daemon's rank projects (`intake.DispatchSource`).
+  A stream that is made again takes its consumers with it and starts at sequence 1, so a sequence means something only together with the Dispatch consumers it was read through: their names, creation times and filters, and the rank projects that the daemon selected last (`intake.DispatchSource`).
   Those are compared for equality alone, since a creation time comes from the clock of whichever server led.
+  A failed attempt to change the rank projects moves no source by itself; it only refuses the reads that it overlaps.
   A target and a position of two sources release nothing, and neither does a position read before the hold it would release, or before the hold's present target.
   Where the held work's target is not of the consumers that run, the hold poll reads one new target for all of it, which can include events stored since.
   A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
