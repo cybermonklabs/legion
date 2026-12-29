@@ -33,6 +33,7 @@ So each later fetch and push of the clone, a role's included, trusts the bundle 
 `gh` reads only remotes on GitHub to find which repository a command is about, so the clone also keeps a `github` remote at `https://github.com/<owner>/<name>`, marked as `gh`'s default, with no fetch refspec and left out of `git fetch --all` (`keepGitHubRemote`).
 A `github` remote the clone already held stays as it was set.
 A reviewer's role-init fetches the recorded review commits from the same origin and trusts the copy of the bundle the shared clone keeps; it reads no configuration of the workspace (`workspace.PreparePodReviewObjects`, `packages/daemon/internal/workspace/review_prepare.go`).
+When `legion review-read diff` needs missing history, it uses the same origin and the current launch's certificate file. If the launch has no file, the reader uses the copy in the shared clone.
 
 **The bundle trusts one URL.**
 git applies `http.<base>/.sslCAInfo` only to URLs under that scheme, host, port and path prefix, so a fetch or push to any other host keeps the system's trust.
