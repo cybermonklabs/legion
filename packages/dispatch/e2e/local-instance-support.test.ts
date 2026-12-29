@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   databaseUrlRefusal,
-  dropConnectionRedirects,
+  holdConnectionsToTheUrl,
   otherRunRefusal,
 } from "./local-instance-support";
 
@@ -46,12 +46,13 @@ test.each([
 
 test("its children get no variable that moves a connection away from the URL's address", () => {
   const env: NodeJS.ProcessEnv = {
+    DISPATCH_E2E_PG_RELAY_PORT: "6433",
     PGHOSTADDR: "203.0.113.5",
     PGPORT: "6433",
     PGSERVICE: "production",
     PGSERVICEFILE: "/services.conf",
     PGUSER: "dispatch",
   };
-  dropConnectionRedirects(env);
-  expect(env).toEqual({ PGUSER: "dispatch" });
+  holdConnectionsToTheUrl(env);
+  expect(env).toEqual({ PGPORT: "5432", PGUSER: "dispatch" });
 });

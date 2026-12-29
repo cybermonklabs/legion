@@ -1,7 +1,7 @@
 import { type Harness, startHarness } from "../harness-start";
 import {
   databaseUrlRefusal,
-  dropConnectionRedirects,
+  holdConnectionsToTheUrl,
   otherRunRefusal,
 } from "../local-instance-support";
 
@@ -20,7 +20,7 @@ try {
   const refusal =
     otherRunRefusal(process.env) ?? databaseUrlRefusal(process.env.DATABASE_URL ?? "");
   if (refusal !== undefined) throw new Error(refusal);
-  dropConnectionRedirects(process.env);
+  holdConnectionsToTheUrl(process.env);
   harness = await startHarness({
     logDir: process.env.PREVIEW_LOG_DIR || undefined,
     signal: stop.signal,

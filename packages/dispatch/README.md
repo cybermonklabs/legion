@@ -435,7 +435,7 @@ The script refuses a `dispatch-pg` on any other image or major and prints the co
 The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
 unset, the OS chooses each, so two instances never collide.
 Set, the port is used as given, and an occupied one fails with `address already in use`.
-The command drops `PGHOSTADDR`, `PGPORT`, `PGSERVICE` and `PGSERVICEFILE`, so everything it starts connects where the URL says.
+The command drops `PGHOSTADDR`, `PGSERVICE`, `PGSERVICEFILE` and `DISPATCH_E2E_PG_RELAY_PORT` and sets `PGPORT` to 5432, so everything it starts connects where the URL says.
 A Ctrl-C ends a psql in flight too.
 
 `DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `e2e/run-server.sh`

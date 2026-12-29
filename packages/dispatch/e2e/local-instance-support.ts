@@ -4,7 +4,7 @@ import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 import type { Ask, InboxRow } from "../web/src/api/types";
-import { stacksVariable } from "./harness-ports";
+import { harnessVariables, stacksVariable } from "./harness-ports";
 import { groupKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
 import { type DatabaseAddress, DatabaseUrlRefused, databaseAddress } from "./pg-url";
 
@@ -303,8 +303,12 @@ export function otherRunRefusal(env: NodeJS.ProcessEnv): string | undefined {
   return `unset ${named}: it names the servers and the database of another run, and this command truncates its database`;
 }
 
-export function dropConnectionRedirects(env: NodeJS.ProcessEnv): void {
-  for (const name of ["PGHOSTADDR", "PGPORT", "PGSERVICE", "PGSERVICEFILE"]) delete env[name];
+/** Leaves `env` no variable that takes a connection away from the address of its URL. PGPORT is set, not dropped: Debian's `psql` wrapper gives an unset one the port of its own cluster. */
+export function holdConnectionsToTheUrl(env: NodeJS.ProcessEnv): void {
+  for (const name of ["PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", harnessVariables.pgRelay]) {
+    delete env[name];
+  }
+  env.PGPORT = "5432";
 }
 
 const loopbackHosts = ["127.0.0.1", "localhost", "::1"];
