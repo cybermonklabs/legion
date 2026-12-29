@@ -25,11 +25,9 @@ type WaitingPair struct {
 
 var pushWaits = `
 	from viewers viewer
-	join lateral ` + askrows.Seen("viewer.visibility", askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.ProjectKey, askrows.Question,
-	askrows.Open, askrows.IssueOpen, askrows.Turn, askrows.Person) + ` a on a.person = viewer.login
+	join lateral ` + askrows.Seen("viewer.visibility", askrows.ID, askrows.IssueKey, askrows.ProjectKey, askrows.Question,
+	askrows.Open, askrows.IssueOpen, askrows.Turn, askrows.Person, askrows.IssueTitle, askrows.DocumentSlug, askrows.DocumentName) + ` a on a.person = viewer.login
 	left join ` + askrows.SnoozedUnchecked + ` sn on sn.ask_id = a.id and sn.login = viewer.login
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id
 	where a.open and a.issue_open and ` + access.OpenClause("viewer.visibility")
 
 var pushViewerScope = `viewers as materialized (
@@ -64,7 +62,7 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `with `+pushViewerScope+`
-		select a.id::text, viewer.login, coalesce(a.project_key, ''), i.key, i.title, ar.slug, ar.name,
+		select a.id::text, viewer.login, coalesce(a.project_key, ''), a.issue_key, a.issue_title, a.document_slug, a.document_name,
 		       a.question, statement_timestamp(), a.turn, sn.snoozed_until`+pushWaits, credentials)
 	if err != nil {
 		return nil, err

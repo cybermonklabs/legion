@@ -63,10 +63,9 @@ var FactsStatement = `
 		case when a.block_id is not null then a.block_artifact_id::text end,
 		a.kind, a.question, a.state, a.row_open, a.turn, a.moved,
 		case when a.author->>'kind' = 'session' then a.author->>'id' end,
-		` + refs.AskScopeColumn(`a`, `sp`) + `::text, ar.slug, ` + events.AskOpenedEventExistsSQL + `
-	from ` + rows.Judged(rows.ID, rows.IssueKey, rows.ArtifactID, rows.ProjectKey, rows.BlockID, rows.BlockArtifactID,
+		` + refs.AskScopeColumn(`a`, `sp`) + `::text, a.document_slug, ` + events.AskOpenedEventExistsSQL + `
+	from ` + rows.Judged(rows.ID, rows.IssueKey, rows.ArtifactID, rows.ProjectKey, rows.DocumentSlug, rows.BlockID, rows.BlockArtifactID,
 	rows.Anchor, rows.Kind, rows.Question, rows.State, rows.RowOpen, rows.Turn, rows.Moved, rows.Author) + ` a
-	left join artifacts ar on ar.id = a.artifact_id
 	` + refs.AskScopeJoin(`a`, `sp`) + `
 	where a.id = $1`
 

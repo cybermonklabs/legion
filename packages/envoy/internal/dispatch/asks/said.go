@@ -52,10 +52,10 @@ type SaidReply struct {
 // SaidIssue is the issue of an ask. Project is "" where the issue's row is gone.
 type SaidIssue struct{ Key, Title, Project string }
 
-var saidItem = rows.ItemRoute + ` as ref,
+var saidItem = rows.OwnRoute + ` as ref,
 			       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
-			       i.key, i.title, ar.project_key, ar.slug, ar.name, a.person as waiting_on_person,
-			       i.project_key, ` + refs.TopIssueOf("coalesce(a.issue_key, ar.issue_key)") + `,
+			       a.issue_key, a.issue_title, a.document_project, a.document_slug, a.document_name, a.person as waiting_on_person,
+			       a.project_key, ` + refs.TopIssueOf("coalesce(a.issue_key, a.document_issue)") + `,
 			       ` + readerScope(`$4`) + `,
 			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
@@ -89,10 +89,9 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 			from page m
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id
-			join `+rows.Unchecked(rows.ID, rows.IssueKey, rows.ArtifactID, rows.Question, rows.Kind, rows.EditedAt,
-		rows.RowState, rows.RowAnswer, rows.NodeAnswer, rows.Person)+` a on a.id = coalesce(c.ask_id, (e.payload->>'id')::uuid)
-			left join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
+			join `+rows.Unchecked(rows.ID, rows.IssueKey, rows.Question, rows.Kind, rows.EditedAt,
+		rows.RowState, rows.RowAnswer, rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle,
+		rows.DocumentProject, rows.DocumentSlug, rows.DocumentName, rows.DocumentIssue)+` a on a.id = coalesce(c.ask_id, (e.payload->>'id')::uuid)
 			limit $2
 		) item on true
 		order by item.at desc, item.event_id desc nulls last, item.reply_id desc nulls last
