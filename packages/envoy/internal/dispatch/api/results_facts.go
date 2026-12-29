@@ -801,7 +801,7 @@ type closeCopies struct {
 	holds      map[[3]string]delivery.HoldAnswer
 	branches   map[[3]string]delivery.BranchAnswer
 	defaults   map[string]defaultBranchAnswer
-	deploys     map[string]currentDeploysAnswer
+	deploys    map[string]currentDeploysAnswer
 	exact      map[[3]string]delivery.BranchAnswer
 	containing map[[2]string][]workflowstore.ContainingMerge
 	request    *closeRequest
