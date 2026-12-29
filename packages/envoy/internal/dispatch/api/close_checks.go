@@ -386,7 +386,7 @@ func closeChecksRefusal(key string, results issueCheckResults) error {
 	unpassed, unread := 0, 0
 	for _, check := range results.Checks {
 		stands := check.PassStands
-		if stands.Answer == model.PassStandsYes {
+		if stands.Answer == model.PassStandsYes || stands.Reason == model.PassStandsReasonNoResult {
 			continue
 		}
 		reason := closeCheckReason(check)
