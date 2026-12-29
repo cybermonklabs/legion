@@ -30,6 +30,7 @@ import {
   type ChangePlan,
   type RunContext,
   runEnded,
+  runNotLatest,
   startChangeRun,
   stopChangeRun,
 } from "./run-api";
@@ -389,6 +390,19 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       },
       (error: unknown) => {
         if (ticket.cancelled) return;
+        if (runNotLatest(error) && continues !== undefined) {
+          start({
+            choices,
+            context,
+            continues: undefined,
+            earlier,
+            line,
+            turns: [words],
+            typed,
+            words,
+          });
+          return;
+        }
         const said = errorWords(error, "Dispatch could not start the change.");
         const retryKey = isRefusal(error) ? undefined : key;
         setShown((current) =>

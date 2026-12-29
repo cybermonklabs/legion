@@ -1138,10 +1138,10 @@ const KEPT_LEADS: Readonly<Record<Exclude<RunPhase, "result">, string>> = {
   working: "Working on",
 };
 
-function keptLead(run: ChangeRun | undefined): string {
-  if (run === undefined) return "Your request";
+function keptLead(run: ChangeRun | undefined): string | undefined {
+  if (run === undefined) return undefined;
   const { ended, phase } = phaseOf(run);
-  if (phase === "failure" && !ended) return "Your plan cannot be shown";
+  if (!ended) return undefined;
   if (phase !== "result") return KEPT_LEADS[phase];
   return run.plan === undefined ? "Done" : resultWords(run.plan);
 }
@@ -1163,7 +1163,9 @@ function KeptLineItem({ line }: { readonly line: KeptLine }): ReactNode {
     if (gone) forgetRun(line.id);
   }, [gone, line.id]);
   if (gone) return null;
-  const status = `${keptLead(run)}: “${run?.words ?? line.typed}”`;
+  const lead = keptLead(run);
+  const asked = `“${run?.words ?? line.typed}”`;
+  const status = lead === undefined ? asked : `${lead}: ${asked}`;
   return (
     <li className="flex min-w-0 items-center gap-2 px-3 py-2" data-testid="kept-run">
       <p

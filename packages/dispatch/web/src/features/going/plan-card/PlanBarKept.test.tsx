@@ -58,7 +58,7 @@ test("the bar opened again on a waiting plan's page gives search, with the plan 
     bar.reopen();
     await flush();
     expect(screen.queryByTestId("plan-run")).toBeNull();
-    expect(keptLine()?.textContent).toContain(`Your plan waits: “${ASKED}”`);
+    expect(keptLine()?.textContent).toContain(`“${ASKED}”`);
     await typeWords(bar, "astrolabe history");
     await bar.user.keyboard("{Enter}");
     await flush();
@@ -159,16 +159,84 @@ test("a follow-up on a kept plan opened on another page keeps the page it was ma
   }
 });
 
+test("a follow-up on an earlier result of a conversation starts a new request instead of refusing", async () => {
+  const bar = openBar();
+  let first = true;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    const words = typeof body === "object" && body !== null ? Reflect.get(body, "words") : "";
+    const continues =
+      typeof body === "object" && body !== null ? Reflect.get(body, "continues") : undefined;
+    if (continues !== undefined && !first) {
+      throw new ApiError(409, {
+        code: "GOING_RUN_NOT_LATEST",
+        error: "continue the conversation from its newest run",
+      });
+    }
+    first = false;
+    const id = `run-${bar.runs.size + 1}`;
+    const made = changeRun({ id, words: typeof words === "string" ? words : "" });
+    bar.runs.set(id, made);
+    return made;
+  });
+  try {
+    await startRun(bar);
+    await showPlan(bar, changePlan(threeRows));
+    await tick(700, 100);
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const sent = bar.sent.filter(
+      (one) => one.method === "POST" && one.path === "/api/v2/going-runs"
+    );
+    expect(sent.map((one) => Reflect.get(one.body as object, "continues"))).toEqual([
+      undefined,
+      "run-1",
+      undefined,
+    ]);
+    expect(runView().textContent).not.toContain("newest run");
+    const heading = runView().querySelector<HTMLElement>("[data-plan-turn]");
+    expect(heading?.querySelector("h2")?.textContent).toBe("and DEMO-16 too");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a kept line names the request alone while its run can still move on, and its result when it ends", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await showPlan(bar, changePlan(threeRows));
+    await tick(700, 100);
+    bar.reopen();
+    await flush();
+    expect(keptLine()?.textContent).toBe(`“${ASKED}”Open`);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        threeRows.map((row) => ({ ...row, state: "done" as const })),
+        { state: "done" }
+      ),
+      state: "done",
+      undoable: true,
+    });
+    bar.reopen({ forgetReads: true });
+    await flush();
+    expect(keptLine()?.textContent).toContain(`Made 3 changes: “${ASKED}”`);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a kept run is offered on every page of the tab", async () => {
   const bar = openBar();
   try {
     await planSeen(bar);
     bar.reopen({ path: "/projects/DEMO/board" });
     await flush();
-    expect(keptLine()?.textContent).toContain(`Your plan waits: “${ASKED}”`);
+    expect(keptLine()?.textContent).toContain(`“${ASKED}”`);
     bar.reopen({ path: PAGE });
     await flush();
-    expect(keptLine()?.textContent).toContain(`Your plan waits: “${ASKED}”`);
+    expect(keptLine()?.textContent).toContain(`“${ASKED}”`);
   } finally {
     bar.restore();
   }

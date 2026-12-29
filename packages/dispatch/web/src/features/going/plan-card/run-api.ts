@@ -46,6 +46,12 @@ export type RunEvent =
 
 const ENDED_STATES: Readonly<Record<string, true>> = { done: true, failed: true, stopped: true };
 
+const NOT_LATEST = "GOING_RUN_NOT_LATEST";
+
+export function runNotLatest(error: unknown): boolean {
+  return error instanceof ApiError && error.code === NOT_LATEST;
+}
+
 export function runEnded(state: string | undefined): boolean {
   return state !== undefined && ENDED_STATES[state] === true;
 }

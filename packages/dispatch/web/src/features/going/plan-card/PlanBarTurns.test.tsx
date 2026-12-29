@@ -266,9 +266,9 @@ test("every waiting run of the tab keeps a line, three at most and then a press 
       await flush();
     }
     expect(keptLines().map((line) => line.textContent)).toEqual([
-      expect.stringContaining("Your plan waits: “set DEMO-14 to P1”"),
-      expect.stringContaining("Your plan waits: “set DEMO-13 to P1”"),
-      expect.stringContaining("Your plan waits: “set DEMO-12 to P1”"),
+      expect.stringContaining("“set DEMO-14 to P1”"),
+      expect.stringContaining("“set DEMO-13 to P1”"),
+      expect.stringContaining("“set DEMO-12 to P1”"),
     ]);
     await bar.user.click(screen.getByRole("button", { name: "and 1 more" }));
     await flush();
@@ -297,7 +297,7 @@ test("a follow-up after Made 3 changes keeps that result and its Undo above the 
     bar.reopen();
     await flush();
     expect(keptLines().map((line) => line.textContent)).toEqual([
-      expect.stringContaining("Working on: “and set DEMO-16 to P2”"),
+      expect.stringContaining("“and set DEMO-16 to P2”"),
       expect.stringContaining(`Made 3 changes: “${ASKED}”`),
     ]);
     await openKept(bar, 1);
@@ -640,7 +640,7 @@ test("Escape does nothing to a kept plan that has not been read yet", async () =
     await act(async () => read.resolve());
     bar.reopen();
     await flush();
-    expect(keptLines()[0]?.textContent).toContain(`Your plan waits: “${ASKED}”`);
+    expect(keptLines()[0]?.textContent).toContain(`“${ASKED}”`);
   } finally {
     bar.restore();
   }
