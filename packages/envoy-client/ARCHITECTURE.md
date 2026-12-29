@@ -17,12 +17,29 @@ This package has no `AGENTS.md`.
   "Role mail" below says how it is divided.
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
+- Transport selection (`src/host/transport-path.ts`): a session gives each connection path-filtered broker token functions.
+  A token reaches a connection only when its answer selects that path, with authority on native.
+  A selectable path change closes the old transport before a new factory starts, and the newest answer after that close decides which one; ordinary drops stay inside nats.js or the native library.
+  Every token that a connection may present, also one read from the broker client's cache, counts as the newest answer, so no later decision follows an older one.
+  A connection that stands keeps its token while an incomplete renewal is held back, and a relay that stands is kept until native delivery modes are known; a relay that still dials or has dropped is closed.
+  Factories honour their signal during startup and report each connection's up and down transitions, including its first admission.
+  The controller tells the agent of a silence only after two minutes in which no transport runs, since the native library tells its own outages and two sources would tell one outage twice.
+  A native start that keeps failing counts as such a silence, since no library runs to tell it; a relay that fails to start or loses its connection is not told.
+  It adds none to a notice that the path is unknown or unavailable while that notice stands.
+  Delivery modes are read from a function for current presence, never used to restart a running native library.
+  A pending mode update retains the last known list, since removing a capability from presence makes the library refuse queued mail in that mode.
+  No host uses this controller or advertises native yet.
+
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
   Every Dispatch and listener HTTP attempt, including the local proxy's upstream request, disables connection reuse: Bun can replay an idempotent request after a kept connection breaks, but its one-use proof is already spent.
   Only an explicit retry in the client or proxy can send another attempt, with a fresh proof and the original idempotency key where the write has one.
+  A path-selecting host opts into a new trade before an admitted token could be presented again on redial.
+  Until that trade answers, its dials end before CONNECT with the error code of a missing token file: a server with a fallback user admits a CONNECT that has no credential, and that user may read other sessions' mail.
+  An unpresented renewal survives its planned reconnect; callers without that option can still redial with a live token while the broker is away.
+  The credential tells its token functions each token that a connection stood with, since another sign-in has a credential of its own and cannot know it.
 
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 
