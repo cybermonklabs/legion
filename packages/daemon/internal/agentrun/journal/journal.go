@@ -9,9 +9,10 @@
 // One agent has one journal, in a directory of its own. Open takes a lock on a second file there, and
 // refuses at once, with ErrInUse, a journal that is open already. The lock ends with Close, and with
 // the process, however it ends. No program that the process started keeps it. Where the file system
-// has no locks, Open works without one, Locked says so, and nothing keeps a second process away. The
-// lock keeps away the processes of the same kernel only: under gVisor, a process in another pod that
-// has the same volume opens the journal too.
+// has no locks, Open works without one, Locked says so, and nothing keeps a second process away.
+//
+// The lock keeps two launchers apart in one pod. It does not reach a launcher in another pod with the
+// same volume: the daemon waits until the old pod is gone before the volume is used again.
 //
 // The journal is one file. Each change writes all of it: to a temporary name in the same directory,
 // which is synced and renamed, and then the directory is synced. A method that changes the journal
@@ -228,8 +229,8 @@ func (j *Journal) Close() error {
 }
 
 // Locked says whether the journal holds its lock. An open journal without one lies on a file system
-// that has no locks, and only the caller keeps a second process away from it. True says nothing about a
-// process of another kernel.
+// that has no locks, and only the caller keeps a second process away from it. True says nothing about
+// another pod.
 func (j *Journal) Locked() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -467,9 +468,9 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 }
 
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal
-// keeps the newest 1,000 confirmed ends, and the newest end of the present conversation beside them.
-// It returns ErrUnknownTurn for a turn that has not ended, and for one whose confirmed end it has
-// dropped.
+// keeps at most 1,000 confirmed ends. The oldest go first, but not the newest end of the present
+// conversation, which is one of the 1,000. Confirm returns ErrUnknownTurn for a turn that has not
+// ended, and for one whose confirmed end the journal has dropped.
 func (j *Journal) Confirm(turn string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		i := slices.IndexFunc(s.Ends, func(end End) bool { return end.Turn == turn })
