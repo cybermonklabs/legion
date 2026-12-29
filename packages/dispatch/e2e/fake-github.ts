@@ -59,7 +59,6 @@ interface FakePull {
   readonly created_at?: string;
   readonly labels?: readonly string[];
   readonly messages?: readonly string[];
-  readonly id?: number;
 }
 
 interface FakeCheckRun {
@@ -113,7 +112,7 @@ function listedPulls(
           url: `https://api.github.com/repos/${own}`,
         },
       },
-      id: pullDatabaseIdOf(pull?.base_repo ?? baseName, number, pull),
+      id: pullIdOf(pull?.base_repo ?? baseName, number),
       number,
       url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
     };
@@ -152,7 +151,7 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
       sha: pull.head_sha,
     },
     html_url: `https://github.com/${fullName}/pull/${number}`,
-    id: pullDatabaseIdOf(baseName, number, pull),
+    id: pullIdOf(baseName, number),
     labels: (pull.labels ?? []).map((name) => ({ name })),
     merged: pull.merged ?? false,
     merge_commit_sha: pull.merge_commit_sha ?? null,
@@ -230,8 +229,7 @@ function repositoryIdOf(fullName: string): number {
   return databaseIdOf(fullName, repos.get(fullName));
 }
 
-function pullDatabaseIdOf(baseName: string, number: number, pull: FakePull | undefined): number {
-  if (pull?.id !== undefined) return pull.id;
+function pullIdOf(baseName: string, number: number): number {
   return pullRequestIdOf(repositoryIdOf(baseName), number);
 }
 
@@ -258,7 +256,7 @@ function pullIdFault(): string | undefined {
     for (const [number, pull] of Object.entries(repo.pulls ?? {})) {
       const baseName = pull.base_repo ?? fullName;
       const holder = `${currentName(baseName)}#${Number(number)}`;
-      const id = pullDatabaseIdOf(baseName, Number(number), pull);
+      const id = pullIdOf(baseName, Number(number));
       const held = holders.get(id);
       if (held !== undefined && held !== holder) {
         return `pulls ${held} and ${holder} would both answer the GitHub id ${id}`;
