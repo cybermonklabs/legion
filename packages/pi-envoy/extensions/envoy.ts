@@ -6323,7 +6323,7 @@ function installAgentStream(
             }
           }
           const live = vars.activeSessionContext;
-          if (session === vars.sessionID && live !== undefined) {
+          if (sessionOpen(session) && live !== undefined) {
             agentStreamWork.refresh(() => live.sessionManager.getBranch?.() ?? []);
           }
           const ring = agentStreamOf(session);

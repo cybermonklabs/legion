@@ -22203,6 +22203,21 @@ describe("envoy OMP extension", () => {
       expect(work(natsState.published, "ses_delivery")).toHaveLength(sent);
     });
 
+    test("a viewer that renews its watch while the session moves does not get the next session's list", async () => {
+      const branch: unknown[] = [edit("Of the session left")];
+      let host = "ses_delivery";
+      await bootDirectSession("work-watch-moving", { branch, hostSessionID: () => host });
+      await watched();
+      branch.splice(0, 1, edit("Of the next session"));
+      host = "ses_moved";
+      control("ses_delivery").push(JSON.stringify({ type: "watch", v: 1 }));
+      const { after } = await replay();
+      expect(after).toMatchObject([
+        { entries: [{ content: "Of the session left" }], kind: "plan" },
+        { kind: "subagents", subagents: [] },
+      ]);
+    });
+
     test("a to-do list or subagents that cannot be sent stop no handler, and are logged once", async () => {
       const branch: unknown[] = [edit("First")];
       const { context, fixture } = await bootDirectSession("work-publish-fails", { branch });
