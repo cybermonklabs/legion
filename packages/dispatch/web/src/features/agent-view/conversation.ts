@@ -333,9 +333,8 @@ export function mergeReplay(
     }
     if (previous === undefined) continue;
     const seq = replay.applied[key];
+    if (seq === undefined || seq !== state.applied[key]) continue;
     const completes =
-      seq !== undefined &&
-      seq === state.applied[key] &&
       seq > (state.applied.conversation ?? 0) &&
       isTypedBackgroundNotice(message) &&
       completesBackgroundNotice(previous, message);
@@ -356,9 +355,11 @@ export function mergeReplay(
   }
   const incomingResults = Object.entries(replay.results).flatMap<[string, AgentStreamToolResult]>(
     ([id, result]) => {
-      if (accept(`t:${id}`)) return [[id, result]];
+      const key = `t:${id}`;
+      if (accept(key)) return [[id, result]];
       const known = state.results[id];
-      if (known === undefined) return [];
+      const seq = replay.applied[key];
+      if (known === undefined || seq === undefined || seq !== state.applied[key]) return [];
       const pictured = withNewImages(known, result);
       return pictured === known ? [] : [[id, pictured]];
     }
@@ -511,12 +512,21 @@ function withoutPlaceholderLines(output: string, count: number): string {
 
 const CODE_TEXT = /```[\s\S]*?```|`[^`\n]*`/g;
 
+function escapedAt(text: string, index: number): boolean {
+  let slashes = 0;
+  for (let before = index - 1; before >= 0 && text[before] === "\\"; before -= 1) slashes += 1;
+  return slashes % 2 === 1;
+}
+
 function deliveredPictures(message: AgentStreamMessage): number {
   const addresses = new Set<string>();
   for (const part of message.parts) {
     if (part.type !== "text") continue;
     const prose = part.text.replace(CODE_TEXT, "");
-    for (const match of prose.matchAll(pictureSyntax())) addresses.add(match[1] as string);
+    for (const match of prose.matchAll(pictureSyntax())) {
+      if (escapedAt(prose, match.index)) continue;
+      addresses.add(match[1] as string);
+    }
   }
   return addresses.size;
 }
@@ -597,7 +607,14 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
       }
     }
   }
-  return [{ data, name: AGENT_EVENT_PART, type: "data" }];
+  const listed = shownImages(message.images, message.imagesOmitted);
+  const placeholders = placeholdersOf(listed);
+  const shownData =
+    placeholders === 0 ? data : { ...data, body: withoutPlaceholderLines(data.body, placeholders) };
+  const event = { data: shownData, name: AGENT_EVENT_PART, type: "data" } as const;
+  return listed === undefined
+    ? [event]
+    : [event, { data: listed, name: AGENT_IMAGES_PART, type: "data" }];
 }
 
 function threadParts(
