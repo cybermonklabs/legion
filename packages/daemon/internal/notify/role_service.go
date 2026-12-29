@@ -76,7 +76,7 @@ func (c *RoleServiceClient) Publish(ctx context.Context, topic, message string, 
 	}
 	answer, err := c.ask(ctx, c.send, nil, request)
 	if errors.Is(err, nats.ErrMaxPayload) {
-		return Published{}, notSent(topic, http.StatusRequestEntityTooLarge, err)
+		return Published{}, unsettled(topic, AnswerNone, err)
 	}
 	if err != nil {
 		return Published{}, unsettled(topic, AnswerNone, err)
