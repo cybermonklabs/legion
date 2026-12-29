@@ -30,8 +30,11 @@ func sessionSuccessorsHandler(d *listenerDeps, logger *logging.Logger) http.Hand
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
-		hold := d.privateProjects.holdOf(r)
-		hidden, err := hold.hidesSession(d.sessions, d.known, sessionID)
+		hold, scope := d.privateProjects.holdOf(r), edgeScopeOf(r, nil)
+		hidden, err := hold.hidesNamed(d.sessions, d.known, sessionID)
+		if err == nil && !hidden {
+			hidden, err = scope.hidesNamed(d.sessions, d.known, sessionID)
+		}
 		if err != nil {
 			writePrivateHoldError(w, err)
 			return
@@ -40,14 +43,14 @@ func sessionSuccessorsHandler(d *listenerDeps, logger *logging.Logger) http.Hand
 			writeJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: sessionID, Successors: []string{}})
 			return
 		}
-		sanitize := edgeScopeOf(r, nil) != nil || hold.mayHide()
+		sanitize := scope != nil || hold.mayHide()
 		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
 		readPending := errors.Is(err, session.ErrKnownSessionsUnavailable)
 		if err != nil && !readPending {
 			writeBusUnavailable(w, successorFailure(logger, sessionID, err, sanitize))
 			return
 		}
-		shown, err := shownSuccessors(ctx, edgeScopeOf(r, nil), d.sessions, successors)
+		shown, err := shownSuccessors(ctx, scope, d.sessions, successors)
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return

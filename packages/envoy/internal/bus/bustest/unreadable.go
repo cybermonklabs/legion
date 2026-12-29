@@ -30,6 +30,7 @@ type StoredRead struct {
 	Kind     ReadKind
 	Subject  string
 	Seq      uint64
+	Since    time.Time
 	NoHeader bool
 	Unread   bool
 }
@@ -110,7 +111,7 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	case request.LastFor != "":
 		read.Kind, read.Subject = LastRead, request.LastFor
 	case request.NextFor != "" && request.StartTime != nil:
-		read.Kind, read.Subject = SinceRead, request.NextFor
+		read.Kind, read.Subject, read.Since = SinceRead, request.NextFor, *request.StartTime
 	case request.NextFor != "":
 		read.Kind, read.Subject = NextRead, request.NextFor
 	}

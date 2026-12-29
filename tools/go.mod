@@ -8,7 +8,6 @@ require (
 	github.com/sjawhar/envoy v0.0.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/mod v0.44.0
-	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 	mvdan.cc/sh/v3 v3.14.1
 )
@@ -18,6 +17,7 @@ require (
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 )
 
@@ -25,7 +25,7 @@ replace github.com/sjawhar/envoy => ../packages/envoy
 
 // Keep this equal to the replace in packages/envoy/go.mod: the root go.work refuses conflicting
 // replacements of ygo, and a build with GOWORK=off reads only this one.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.28
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.33
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
 // of this module with no workspace.

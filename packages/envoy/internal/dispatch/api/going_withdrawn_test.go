@@ -178,11 +178,11 @@ type heldAnswerer struct {
 }
 
 func (h *heldAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
-	hits, err := request.Search(ctx, h.searches)
+	found, err := request.Search(ctx, h.searches)
 	if err != nil {
 		return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 	}
-	if _, err := request.Bodies(ctx, hits); err != nil {
+	if _, err := request.Bodies(ctx, found.Hits); err != nil {
 		return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 	}
 	if err := emit(h.first); err != nil {
@@ -378,7 +378,7 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 		t.Fatalf("record the run: %v", err)
 	}
 	given := going.Hit{Kind: "comment", ID: comment.ID}
-	if err := rig.server.recordGoingSources(ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}); err != nil {
+	if err := rig.server.recordGoingSources(ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}, nil); err != nil {
 		t.Fatalf("record the comment as given to run %s: %v", run.ID, err)
 	}
 	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {

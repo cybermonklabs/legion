@@ -3,8 +3,10 @@
 role_shim_sh='
 role=$1
 shift
-shim=
+shim= last=
 for d in "${proc_root:-/proc}"/[0-9]*; do
+  [ "$d" != "$last" ] || continue
+  last=$d
   [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = 1 ] || continue
   [ "$(tr "\0" "\n" 2>/dev/null <"$d/cmdline" | sed -n 2p)" = worker-shim ] || continue
   if [ -n "$shim" ]; then
@@ -23,8 +25,10 @@ exec nsenter -t "$shim" -U --preserve-credentials -- "$@"
 role_enter_sh='
 role=$1
 shift
-init=
+init= last=
 for d in "${proc_root:-/proc}"/[0-9]*; do
+  [ "$d" != "$last" ] || continue
+  last=$d
   tr "\0" "\n" 2>/dev/null <"$d/cmdline" | awk -v role="$role" "
     NR == 2 && \$0 != \"launcher\" { bad = 1; exit }
     NR == 3 && \$0 != \"role-init\" { bad = 1; exit }

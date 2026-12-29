@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -301,25 +302,33 @@ func (k *keptServers) liveCount(ask string) int {
 
 func (k *keptServers) dump() string {
 	k.t.Helper()
-	program, err := exec.LookPath("pg_dump")
-	if err != nil {
+	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(k.t, "pg_dump is not on PATH, and this test dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	path := filepath.Join(k.t.TempDir(), "dump")
-	if output, err := exec.Command(program, "--format=custom", "--file="+path, "--dbname="+k.database.Pool.Config().ConnString()).CombinedOutput(); err != nil {
-		k.t.Fatalf("pg_dump: %v: %s", err, output)
+	if _, err := dbcompare.Client(k.t.Context(), dbcompare.Command{
+		Program:     "pg_dump",
+		Shown:       "--format=custom",
+		DatabaseURL: k.database.Pool.Config().ConnString(),
+		Args:        []string{"--format=custom", "--file=" + path},
+	}); err != nil {
+		k.t.Fatal(err)
 	}
 	return path
 }
 
 func (k *keptServers) restore(path string) time.Time {
 	k.t.Helper()
-	program, err := exec.LookPath("pg_restore")
-	if err != nil {
+	if _, err := exec.LookPath("pg_restore"); err != nil {
 		testdb.SkipOutsideCI(k.t, "pg_restore is not on PATH, and this test restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
-	output, err := exec.Command(program, "--clean", "--if-exists", "--dbname="+k.database.Pool.Config().ConnString(), path).CombinedOutput()
-	k.t.Logf("pg_restore --clean --if-exists: %v: %s", err, output)
+	_, err := dbcompare.Client(k.t.Context(), dbcompare.Command{
+		Program:     "pg_restore",
+		Shown:       "--clean --if-exists",
+		DatabaseURL: k.database.Pool.Config().ConnString(),
+		Args:        []string{"--clean", "--if-exists", path},
+	})
+	k.t.Logf("pg_restore --clean --if-exists: %v", err)
 	var restored time.Time
 	if err := k.database.Pool.QueryRow(k.t.Context(), `select now()`).Scan(&restored); err != nil {
 		k.t.Fatal(err)

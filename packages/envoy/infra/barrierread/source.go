@@ -29,15 +29,10 @@ func OpenKubectl(ctx context.Context, target routes.Target) (Source, error) {
 	return jsonSource{reader: reader}, nil
 }
 
-// jsonSource is a Source over kubectl's JSON, each object decoded from the fields Kubernetes
-// writes.
 type jsonSource struct {
 	reader routes.JSONReader
 }
 
-// get decodes into v the object kubectl's get answers for args in namespace, and is ErrNotFound
-// for an answer that holds nothing, as get prints with --ignore-not-found for an object the
-// namespace does not hold.
 func (s jsonSource) get(ctx context.Context, v any, namespace string, args ...string) error {
 	body, err := s.reader.GetJSON(ctx, namespace, args...)
 	if err != nil {
@@ -52,7 +47,6 @@ func (s jsonSource) get(ctx context.Context, v any, namespace string, args ...st
 	return nil
 }
 
-// kubeMeta is the metadata the reads take of an object.
 type kubeMeta struct {
 	Name            string            `json:"name"`
 	Generation      int64             `json:"generation"`
@@ -65,7 +59,6 @@ type kubeMeta struct {
 	} `json:"ownerReferences"`
 }
 
-// controller is the object's controlling owner, none when it has none.
 func (m kubeMeta) controller() Owner {
 	for _, ref := range m.OwnerReferences {
 		if ref.Controller {
@@ -75,7 +68,6 @@ func (m kubeMeta) controller() Owner {
 	return Owner{}
 }
 
-// kubeTemplate is a pod template: its annotations and its termination grace period.
 type kubeTemplate struct {
 	Metadata kubeMeta `json:"metadata"`
 	Spec     struct {
@@ -83,8 +75,6 @@ type kubeTemplate struct {
 	} `json:"spec"`
 }
 
-// defaultGracePeriod is the termination grace period Kubernetes gives a pod whose template sets
-// none.
 const defaultGracePeriod = 30 * time.Second
 
 func (t kubeTemplate) gracePeriod() time.Duration {
@@ -94,8 +84,6 @@ func (t kubeTemplate) gracePeriod() time.Duration {
 	return time.Duration(*t.Spec.TerminationGracePeriodSeconds) * time.Second
 }
 
-// revisionAnnotation is the Deployment's revision, which its controller writes on the Deployment
-// and on the ReplicaSet of that revision.
 const revisionAnnotation = "deployment.kubernetes.io/revision"
 
 func (s jsonSource) AuthConf(ctx context.Context, namespace, configMap string) ([]byte, error) {
@@ -148,7 +136,6 @@ func (s jsonSource) ControllerRevision(ctx context.Context, namespace, name stri
 	return ControllerRevision{TemplateAnnotations: revision.Data.Spec.Template.Metadata.Annotations}, nil
 }
 
-// kubePod is a pod as kubectl prints it.
 type kubePod struct {
 	Metadata kubeMeta `json:"metadata"`
 	Status   struct {
@@ -215,7 +202,6 @@ func (s jsonSource) Deployment(ctx context.Context, namespace, name string) (Dep
 	return deployment, nil
 }
 
-// selectorArg is selector as kubectl's --selector takes it, its labels in order.
 func selectorArg(selector map[string]string) string {
 	pairs := make([]string, 0, len(selector))
 	for _, key := range slices.Sorted(maps.Keys(selector)) {

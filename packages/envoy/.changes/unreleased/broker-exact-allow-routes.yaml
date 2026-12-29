@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  Broker allow rules can use `pathExact` to match one decoded path and `queryExact` to require a particular raw query, including an empty query.
+time: 2026-12-25T02:42:50Z

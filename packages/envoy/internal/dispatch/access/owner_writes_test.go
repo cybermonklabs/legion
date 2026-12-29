@@ -71,9 +71,16 @@ func TestTheBootsGrantIsRecordedAsTheCommandsIs(t *testing.T) {
 	}
 	broker := events.NewBroker()
 	boot := model.Actor{Kind: "system", ID: "DISPATCH_PROJECT_OWNER_FALLBACK"}
-	committed(t, database, func(tx pgx.Tx) error { return GiveOwnerless(ctx, tx, broker, "STRAY", carol, boot) })
+	var granted model.Event
+	committed(t, database, func(tx pgx.Tx) (err error) {
+		granted, err = GiveOwnerless(ctx, tx, broker, "STRAY", carol, boot)
+		return err
+	})
 	if appended, records, owner := ownerChanges(t, database, "STRAY"); appended != 1 || records != 1 || owner != carol {
 		t.Fatalf("after the grant: %d event(s), %d record(s), owner %q; want one event, one record and carol", appended, records, owner)
+	}
+	if granted.ID == 0 || granted.Type != "project.access_changed" {
+		t.Fatalf("the grant answered %+v, want the project.access_changed it appended", granted)
 	}
 	var change, actor, principal, recordOwner string
 	if err := database.Pool.QueryRow(ctx, `
@@ -87,8 +94,15 @@ func TestTheBootsGrantIsRecordedAsTheCommandsIs(t *testing.T) {
 		t.Errorf("the grant's event = change %q by %q, record principal %q owner %q; want owner by %s, no principal, carol",
 			change, actor, principal, recordOwner, boot.ID)
 	}
-	committed(t, database, func(tx pgx.Tx) error { return GiveOwnerless(ctx, tx, broker, "STRAY", dave, boot) })
+	var again model.Event
+	committed(t, database, func(tx pgx.Tx) (err error) {
+		again, err = GiveOwnerless(ctx, tx, broker, "STRAY", dave, boot)
+		return err
+	})
 	if appended, records, owner := ownerChanges(t, database, "STRAY"); appended != 1 || records != 1 || owner != carol {
 		t.Fatalf("after a second grant: %d event(s), %d record(s), owner %q; want one, one and carol as before", appended, records, owner)
+	}
+	if again.ID != 0 {
+		t.Fatalf("a grant that wrote nothing answered %+v, want the zero event", again)
 	}
 }

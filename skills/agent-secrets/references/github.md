@@ -3,6 +3,12 @@
 `the profile NAME left out …` names permissions the token lacks.
 GitHub returns `403` for calls that need those permissions.
 
+## Send the credential to a public repository too
+
+GitHub answers a call to a public repository that has no `Authorization` header, but it counts the call against its limit for calls with no credential: 60 an hour for each network address.
+Every pod behind the cluster's network address shares those 60 calls, so one session's calls without a credential can make GitHub refuse the calls of other sessions.
+Send the header on every call to `api.github.com`, as `skill://agent-secrets` shows.
+
 ## Call GitHub from a pod
 
 In a pod, `gh` refuses `GH_TOKEN`.

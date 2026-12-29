@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Stage one archive for each change_base declaration in MODULE.bazel."""
+"""Stage one archive for each change_base declaration in MODULE.bazel.
+
+base_kind affects repository evaluation, not selected base bytes, so it stays
+out of snapshot metadata that existing readers validate.
+"""
 
 import argparse
 import ast
@@ -30,8 +34,9 @@ def declarations(module):
         name = config.get("name", "")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", name) or name in repos:
             raise ValueError(f"{module}:{stmt.lineno}: invalid or duplicate change_base name {name!r}")
-        if config.keys() - {"name", "archive", "names", "paths"} or not config.get("paths"):
+        if config.keys() - {"name", "archive", "base_kind", "names", "paths"} or not config.get("paths"):
             raise ValueError(f"{module}:{stmt.lineno}: invalid change_base attributes for {name}")
+        config.pop("base_kind", None)
         repos[name] = {"archive": False, "names": [], **config}
     if not repos:
         raise ValueError(f"{module}: no change_base declarations")

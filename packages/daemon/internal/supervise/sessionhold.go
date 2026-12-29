@@ -86,6 +86,11 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	if err := m.rereadWait(); err != nil {
 		return ReleasedNames{}, err
 	}
+	if m.leaving != nil {
+		if err := m.persist(ctx); err != nil {
+			return ReleasedNames{}, m.clearRefused("release-names", err)
+		}
+	}
 	reading, cancel := m.bounded(ctx)
 	holds, err := m.deps.Store.ClaimHolds(reading, m.claim.Project, m.claim.Token)
 	cancel()

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -23,7 +24,7 @@ const (
 
 func connectWithServiceToken(t *testing.T, url, raw string) (*nats.Conn, error) {
 	t.Helper()
-	nc, err := nats.Connect(url, nats.UserInfo(natscred.ServiceUser, raw), nats.Timeout(10*time.Second), nats.NoReconnect())
+	nc, err := nats.Connect(url, nats.UserInfo(natscred.ServiceUser, raw), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
 	if err == nil {
 		t.Cleanup(nc.Close)
 	}

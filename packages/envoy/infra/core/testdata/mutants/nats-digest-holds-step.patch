@@ -5,16 +5,7 @@
 # must fail: TestEachRenderStateRollsThroughItsOwnAnnotation
 --- a/packages/envoy/infra/core/deny_render.go
 +++ b/packages/envoy/infra/core/deny_render.go
-@@ -10,6 +10,8 @@
- 	"strings"
- 
- 	"github.com/nats-io/nats-server/v2/conf"
-+
-+	"github.com/sjawhar/envoy/natslayout"
- )
- 
- // The pod-template annotations a component that reloads its servers takes from a render
-@@ -248,7 +250,19 @@
+@@ -250,7 +250,19 @@
  	if err != nil {
  		return "", err
  	}

@@ -112,6 +112,7 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 		{name: "write loses person sight during refresh", route: "/results", personScope: true, holdRefresh: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			const repo = "acme/widgets"
 			const linkedRepo = "acme/tools"
 			held := make(chan struct{})

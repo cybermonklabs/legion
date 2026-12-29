@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/artifacts/{id}/_test/socket-pauses/{point}",
-	Auth:        authAny,
+	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightPath,
 	Description: "Test hook: park the token step of the document's next socket on this process at a point (before-token, after-token-read).",
 	Handler:     (*server).armSocketPause,
