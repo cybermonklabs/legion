@@ -163,7 +163,6 @@ test("a project with two architecture sources shows both in Settings, on its Arc
   }
 });
 
-// SLOW(>=2s): a source written, one load of Settings, and a delete held open over two controls
 test("while a delete is out Add source asks for the missing repository, and the project list shows the focus as the box beside it does", async ({
   page,
 }) => {
