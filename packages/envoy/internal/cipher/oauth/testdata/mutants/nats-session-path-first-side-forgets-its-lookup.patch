@@ -1,0 +1,15 @@
+# nats-session-path-first-side-forgets-its-lookup: a listener's word does not count the time that the token's lookup took, so it stores the old path for a token whose time was over by then, which the hub refuses.
+# package: ./internal/cipher/oauth/
+# must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-lookup-as-long-as-its-answer-holds/bound-to-nobody/on-none
+# must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-lookup-as-long-as-its-answer-holds/bound-to-the-listener-alone/on-none
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -194,7 +194,7 @@
+ 		return true
+ 	}
+ 	valid, err := ciphertoken.ValidFor(answer)
+-	return err != nil || now.Sub(asked) >= valid
++	return err != nil || valid <= 0
+ }
+ 
+ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection, login sessionpath.Login, ask func(context.Context, sessionpath.Login) (sessionpath.Standing, error)) (stored sessionpath.Standing, differs []string) {

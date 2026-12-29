@@ -160,14 +160,14 @@ const (
 	servedPath
 )
 
-func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspection, asks pathAsked) oauthwire.Introspection {
+func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspection, asks pathAsked, asked time.Time) oauthwire.Introspection {
 	if answer.Session == "" {
 		return answer
 	}
 	_, notASession := ciphertoken.SessionCaller(answer)
 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
 	if asks == servedPath && notASession == nil {
-		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, p.validityNow())) != nil
+		read, login.Refused = p.paths.Serves, p.hubRefuses(answer, asked)
 	}
 	stored, differs := p.storedPath(ctx, answer, login, read)
 	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place
@@ -182,6 +182,19 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 		answer.PathInstall = p.paths.Install
 	}
 	return answer
+}
+
+// hubRefuses reports whether the hub refuses answer's token before it asks for the path
+// (ciphertoken.HubRefusal). The hub counts how long an answer holds from before the token was looked up,
+// at asked here, so an answer that holds no longer than its lookup took is refused too.
+func (p *Provider) hubRefuses(answer oauthwire.Introspection, asked time.Time) bool {
+	now := p.validityNow()
+	answer = withValidity(answer, now)
+	if ciphertoken.HubRefusal(answer) != nil {
+		return true
+	}
+	valid, err := ciphertoken.ValidFor(answer)
+	return err != nil || now.Sub(asked) >= valid
 }
 
 func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection, login sessionpath.Login, ask func(context.Context, sessionpath.Login) (sessionpath.Standing, error)) (stored sessionpath.Standing, differs []string) {
