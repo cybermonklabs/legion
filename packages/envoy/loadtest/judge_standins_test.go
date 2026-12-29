@@ -63,6 +63,19 @@ func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 		}
 	}
 
+	for _, key := range []string{stubChatKey, stubGatewayKey} {
+		id := "standin." + key + ".served"
+		for name, c := range map[string]struct {
+			served *standInServed
+			gated  bool
+		}{"no call": {alive(0), false}, "a refused call": {&standInServed{Alive: true, Refused: 1}, true}, "not alive": {&standInServed{}, true}} {
+			ms := runJudgeMeasures(judgeInput{StandIns: &stepStandIns{key: sampleOf(1440, c.served)}, MixDay: mixDay})
+			if m := measureByID(t, ms, id); m.State != measureUnmeasured || m.Gated != c.gated || m.Reason == "" {
+				t.Errorf("%s with %s is %+v, want it unmeasured with a reason, gated %t: a day may hold no question for it", id, name, m, c.gated)
+			}
+		}
+	}
+
 	noDay := judgeInput{StandIns: &stepStandIns{"chat": sampleOf(1440, alive(10))}}
 	if m := measureByID(t, runJudgeMeasures(noDay), "standin.chat.served"); m.State != measureUnmeasured || !strings.Contains(m.Reason, "names no day") {
 		t.Errorf("a sample beside a mix of no day is %s (%q), want unmeasured naming the mix's missing day", m.State, m.Reason)

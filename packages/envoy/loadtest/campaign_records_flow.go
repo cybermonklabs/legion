@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 func (c *campaign) startRecords(ctx context.Context) error {
@@ -185,6 +187,21 @@ var campaignFileFlags = []string{"--mix", "--schedule", "--reuse-copy", "--chat-
 	"--embed-sample", "--legion-sample", "--file-store-sample", "--github-fake-graphql-costs", "--webhook-rates", "--background-base", "--hot-set-relations", "--graph-kinds",
 	"--embed-query-delays", "--before-multiply-sql", "--neighbour-profile", "--neighbour-schema", "--instance-file", "--command-file", "--check-input", "--mark-sql", "--guard-sql",
 	"--seed-manifest", "--prepare-record", "--ci-backfill-check"}
+
+func checkCampaignGraphQLCosts(upArgs []string) error {
+	if argAfterFlag(upArgs, "--github-fake") == "" {
+		return nil
+	}
+	path := argAfterFlag(upArgs, "--github-fake-graphql-costs")
+	if path == "" {
+		return errors.New("-up-args gives --github-fake and no --github-fake-graphql-costs, so every run would leave GitHub's GraphQL budgets unmeasured: " +
+			"name the measured cost table, a JSON array of {kind, query_sha256, variables, cost, source}")
+	}
+	if _, _, err := githubfake.ReadGraphQLCosts(path); err != nil {
+		return fmt.Errorf("-up-args: --github-fake-graphql-costs %w", err)
+	}
+	return nil
+}
 
 func keepArgFiles(dir string, args []string) error {
 	kept := map[string]int{}

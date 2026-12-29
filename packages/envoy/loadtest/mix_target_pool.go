@@ -320,11 +320,9 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
 	if !spec.noRefusal && r.Float64() < refusedShare(e.source) {
-		t, held := d.refusal(r, pool, spec, s.drawReplica(r), person, s.pin > 0)
-		if !held {
-			return mixTarget{}, src, 0, false
+		if t, held := d.refusal(r, pool, spec, s.drawReplica(r), person, s.pin > 0); held {
+			return d.advance(t, pool, spec), src, 0, true
 		}
-		return d.advance(t, pool, spec), src, 0, true
 	}
 	t, moved, ok := d.take(r, pool, spec, src, pooled, s.drawReplica(r), person, s.pin > 0)
 	if !ok {

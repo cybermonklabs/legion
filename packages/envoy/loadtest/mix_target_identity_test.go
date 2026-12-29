@@ -564,3 +564,19 @@ func TestReplayFedRetroFamiliesSurviveReload(t *testing.T) {
 		}
 	}
 }
+
+// TestARequestTheDayRefusedIsSentWhereNoTargetRefusesIt: where the copy holds no target that
+// refuses the write, here no issue a person holds, a request drawn as one of the day's refusals
+// goes to a target that takes it, so the entry's offer is still sent.
+func TestARequestTheDayRefusedIsSentWhereNoTargetRefusesIt(t *testing.T) {
+	t.Parallel()
+	const claims = "POST /api/v1/issues/{key}/claim"
+	pool := newMixTargetPool(true, nil)
+	pool.hold(mixTarget{id: "ED-1", source: "ED-1"})
+	d := &mixDrawer{s: &mixSetup{copy: copyRecord{Multiple: 1}}}
+	e := &mixEntry{Name: claims, Method: http.MethodPost, Route: "/api/v1/issues/{key}/claim", source: &mixRoute{Statuses: map[string]float64{"4xx": 10}}}
+	target, _, _, ok := d.drawPooled(rand.New(rand.NewPCG(1, 1)), e, pool, mixTargetSpecs[claims], false)
+	if !ok || target.id != "ED-1" || target.refused {
+		t.Errorf("the draw gave %+v, %t; want ED-1, to be claimed", target, ok)
+	}
+}

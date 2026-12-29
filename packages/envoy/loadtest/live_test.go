@@ -305,6 +305,9 @@ func TestSummarizeLive(t *testing.T) {
 	if want := (stat{N: 4, P50: 110, P90: 110, P95: 110, P99: 110, Max: 120}); got.FrameMsFromCreatedAt != want {
 		t.Errorf("created-to-delivery summary %+v, want %+v", got.FrameMsFromCreatedAt, want)
 	}
+	if got.FramesWithinLimit != 4 {
+		t.Errorf("%d frames came within %g s of their event's created_at, want all 4 that are timed", got.FramesWithinLimit, liveDeliveryLimit)
+	}
 	if want := (stat{N: 1, P50: 50, P90: 50, P95: 50, P99: 50, Max: 50}); got.FrameMsFromWriteResponse != want {
 		t.Errorf("response-to-delivery summary %+v, want %+v", got.FrameMsFromWriteResponse, want)
 	}

@@ -8379,6 +8379,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if class := argAfterFlag(cfg.UpArgs, "--runner-compute-class"); cfg.SQLProxy != nil && (class == "" || class == "none") {
 		return errors.New("-up-args gives no --runner-compute-class: with the Auth Proxy the driving pod asks for more CPUs than Autopilot's default class takes, so every shape run would be refused")
 	}
+	if err := checkCampaignGraphQLCosts(cfg.UpArgs); err != nil {
+		return err
+	}
 	dump := &campaignDump{Index: 1, Bucket: in.bucket, Prefix: in.prefix, Snapshot: in.snapshot, ServerCommit: cfg.ServerCommit}
 	if in.seedManifest != "" {
 		m, _, err := readSeedManifest(in.seedManifest)
