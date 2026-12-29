@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -692,10 +690,7 @@ func TestCoverageFollowsTheRegistry(t *testing.T) {
 	const renamed = "example-org/renamed-proofs"
 	rename := func(t *testing.T, w *coverageWorld) {
 		t.Helper()
-		if err := os.Symlink(w.bare, filepath.Join(filepath.Dir(w.bare), "renamed-proofs.git")); err != nil {
-			t.Fatal(err)
-		}
-		w.github.asked, w.github.name = renamed, renamed
+		w.rename(renamed)
 	}
 	t.Run("RenamedOnGitHubFirst", func(t *testing.T) {
 		t.Parallel()
@@ -795,6 +790,136 @@ func TestCoverageFollowsTheRegistry(t *testing.T) {
 		w.mustRun(120)
 		if newest := w.newest(); newest.BaseVersion != "" || *newest.Segments[0].RepositoryID != coverageID+1 {
 			t.Fatalf("publication follows %q with ID %d; want a start of its own", newest.BaseVersion, *newest.Segments[0].RepositoryID)
+		}
+	})
+}
+
+func TestCoverageWithholdsARepositoryThatAnotherProjectNames(t *testing.T) {
+	t.Parallel()
+	const moved = "MOVED"
+	const one, two = "#1 ref_update no_lean_or_rocq_file", "#2 ref_update complete"
+	const refused = "0..165 published_elsewhere"
+	for name, c := range map[string]struct {
+		tied             bool
+		intervals, facts string
+	}{
+		"OlderResult":  {false, "0..105 proofs_conflict | 105..165 complete", one + " | #2 ref_update incomplete?"},
+		"TiedConflict": {true, "0..10+1ms complete | 10+1ms..165 proofs_conflict", one + " | #2 ref_update incomplete"},
+	} {
+		begin := func(t *testing.T) *coverageWorld {
+			w := newCoverageWorld(t)
+			lose := w.forget
+			if c.tied {
+				lose = func(string) { w.store.compact() }
+			}
+			w.losesTheNewestResult(t, c.tied, lose)
+			return w
+		}
+		t.Run(name+"AfterAMove", func(t *testing.T) {
+			t.Parallel()
+			w := begin(t)
+			w.store.registry = append(w.store.registry, w.registered(2, moved, w.repo))
+			err := w.run(180)
+			former := w.store.newest(coverageStream{coverageProject, w.repo})
+			w.project = moved
+			w.want(refused, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if newest := w.newest(); newest.Seq != 1 || newest.BaseVersion != "" || newest.RepositoryID == nil {
+				t.Fatalf("the new project's publication is number %d after %q for ID %v; want its first, for the repository", newest.Seq, newest.BaseVersion, newest.RepositoryID)
+			}
+			w.mustRun(240)
+			w.want("0..225 published_elsewhere", "")
+			if last := w.store.newest(coverageStream{coverageProject, w.repo}); last.Seq != former.Seq {
+				t.Fatalf("the former project publishes number %d after %d; want nothing more of it", last.Seq, former.Seq)
+			}
+		})
+		t.Run(name+"AfterAMoveWithANewName", func(t *testing.T) {
+			t.Parallel()
+			w := begin(t)
+			const renamed = "example-org/moved"
+			w.rename(renamed)
+			w.store.registry = append(w.store.registry, w.registered(2, moved, renamed, w.repo))
+			err := w.run(180)
+			w.project = moved
+			w.want(refused, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		t.Run(name+"WithoutAMove", func(t *testing.T) {
+			t.Parallel()
+			w := begin(t)
+			wantRefusal(t, w.run(180), "proofs_conflict")
+			w.want(c.intervals, c.facts)
+		})
+	}
+	begin := func(t *testing.T) *coverageWorld {
+		w := newCoverageWorld(t)
+		w.land(1, 10)
+		w.landFiles(2, 20, map[string]string{leanFile: leanText}, provenFile(leanFile, 1, 0))
+		w.mustRun(60)
+		w.want("0..45 complete", one+" | "+two)
+		return w
+	}
+	elsewhere := func(w *coverageWorld, id uint64) coverageFactRow {
+		return coverageFactRow{Project: moved, RepositoryID: id, SHA: "another", Kind: kindConflict, Evidence: resultIncomplete}
+	}
+	t.Run("InBothProjects", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		w.store.registry = append(w.store.registry, w.registered(2, coverageProject, w.repo), w.registered(2, moved, w.repo))
+		w.mustRun(120)
+		w.mustRun(180)
+		for _, w.project = range []string{coverageProject, moved} {
+			w.want(refused, "")
+		}
+	})
+	t.Run("AConflictThatNoPublicationNames", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		w.store.conflicts = append(w.store.conflicts, elsewhere(w, uint64(w.id)))
+		w.mustRun(180)
+		w.want(refused, "")
+	})
+	t.Run("AnotherRepositoryOfTheOtherProject", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		w.store.conflicts = append(w.store.conflicts, elsewhere(w, uint64(w.id)+1))
+		w.mustRun(180)
+		w.want("0..165 complete", one+" | "+two)
+	})
+	t.Run("AFormerRepositoryOfTheName", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		w.store.conflicts = append(w.store.conflicts, elsewhere(w, uint64(w.id)))
+		w.id += 7
+		w.github.id = w.id
+		w.mustRun(180)
+		w.want(refused, "")
+	})
+	t.Run("TheViewRefusesTheBase", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		w.store.fault = "published_elsewhere"
+		w.mustRun(180)
+		w.want(refused, "")
+	})
+	t.Run("TheViewCannotSeeTheOtherProjects", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		w.store.fault = "other_projects_unread"
+		w.mustRun(180)
+		w.want("0..165 publication_unusable", one+" | "+two)
+	})
+	t.Run("AnUnreadStore", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		w.store.refuseNames = errors.New("no other project can be read")
+		wantRefusal(t, w.run(180), "no other project can be read")
+		if got := len(w.store.publications); got != 1 {
+			t.Fatalf("%d publications; want none after the read that failed", got)
 		}
 	})
 }
@@ -1986,6 +2111,43 @@ func TestCoverageReadsTheClaimsOfTheFactsOnEveryReplica(t *testing.T) {
 		if err != nil || claimed != c.want {
 			t.Errorf("with %d facts of no claim on the second replica, claimed = %t, %v; want %t", c.second, claimed, err, c.want)
 		}
+	}
+}
+
+func TestCoverageAsksEveryReplicaForTheOtherProjects(t *testing.T) {
+	t.Parallel()
+	const failed = "a replica that fails"
+	for _, c := range []struct {
+		name    string
+		answers [2]string
+		want    bool
+		err     string
+	}{
+		{"NoReplicaHasARow", [2]string{`{"rows":0}`, `{"rows":0}`}, false, ""},
+		{"TheFirstHasARow", [2]string{`{"rows":1}`, failed}, true, ""},
+		{"TheSecondHasARow", [2]string{`{"rows":0}`, `{"rows":2}`}, true, ""},
+		{"TheSecondFails", [2]string{`{"rows":0}`, failed}, false, "read whether another project names the repository"},
+		{"TheSecondAnswersNothing", [2]string{`{"rows":0}`, ""}, false, "0 rows"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var replicas []replicaClient
+			for _, answer := range c.answers {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if answer == failed {
+						http.Error(w, answer, http.StatusInternalServerError)
+					} else if _, err := fmt.Fprintln(w, answer); err != nil {
+						t.Error(err)
+					}
+				}))
+				t.Cleanup(server.Close)
+				replicas = append(replicas, replicaClient{address: server.URL, client: telemetry.NewClient(server.URL, telemetry.Login{User: "job"})})
+			}
+			named, err := newCoverageStore(replicas).namedElsewhere(t.Context(), coverageProject, []uint64{coverageID})
+			if named != c.want || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+				t.Fatalf("namedElsewhere = %t, %v; want %t and an error that says %q", named, err, c.want, c.err)
+			}
+		})
 	}
 }
 

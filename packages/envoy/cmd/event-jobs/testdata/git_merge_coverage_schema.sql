@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS events.git_merge_publications (
             'registration_changed', 'late_merge', 'merge_changed', 'merge_missing', 'proof_changed', 'publication_unusable'],
         status = 'unknown', ['repository_unreadable', 'name_not_current', 'registration_ambiguous', 'chain_unreadable',
             'pulls_unreadable', 'pulls_unstable', 'pulls_past_limit', 'ref_log_unreadable', 'proofs_conflict', 'proofs_replicas_differ',
-            'proofs_unsupported'],
+            'proofs_unsupported', 'published_elsewhere'],
         []), segments.state, segments.reason)
 ) ENGINE = ReplicatedMergeTree
 ORDER BY (project, repo, seq)
@@ -113,6 +113,26 @@ CREATE OR REPLACE VIEW events.git_merge_registrations
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT version, project, lower(repository) AS repository, arrayMap(n -> lower(n), former_names) AS former_names, start_at
 FROM events.code_repositories FINAL;
+
+CREATE OR REPLACE VIEW events.git_merge_refusals
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+WITH
+    streams AS (
+        SELECT project, repo, min((_block_number, seq, version)).3 AS first_version, max(_block_number) AS last,
+               groupUniqArrayArray(arrayPushBack(segments.repository_id, repository_id)) AS ids
+        FROM events.git_merge_publications
+        GROUP BY project, repo),
+    shared AS (
+        SELECT id FROM (
+            SELECT project, arrayJoin(ids) AS id FROM streams
+            UNION ALL
+            SELECT project, toNullable(repository_id) AS id FROM events.git_merge_fact_versions)
+        WHERE isNotNull(id)
+        GROUP BY id HAVING uniqExact(project) > 1)
+SELECT groupUniqArrayIf(first_version, id IN shared) AS refused, max(last) AS seen
+FROM streams
+LEFT ARRAY JOIN ids AS id
+SETTINGS select_sequential_consistency = 0;
 
 CREATE OR REPLACE VIEW events.git_merge_newest AS
 WITH
@@ -168,7 +188,7 @@ WITH
     newest AS (
         SELECT project, repo, seq, any(p.version) AS version, any(p.run_at) AS run_at,
                any(p.registration_version) AS registration_version, any(p.repository_id) AS repository_id, any(p.ref) AS ref,
-               any(p.facts) AS facts, any(p.segments) AS segments,
+               any(p.facts) AS facts, any(p.segments) AS segments, max(p._block_number) AS stored,
                getSetting('select_sequential_consistency') AS sequential
         FROM events.git_merge_publications AS p
         WHERE phase = 'commit' AND (project, repo, seq) IN (
@@ -212,11 +232,15 @@ WITH
             AND n.ref = f.ref AND n.fact_id = f.fact_id AND n.content = f.content
         LEFT JOIN published AS p ON p.project = f.project AND p.repository_id = f.repository_id AND p.sha = f.sha
         GROUP BY project, repo),
-    attempts AS (SELECT project, repo, max(seq) AS last_seq FROM events.git_merge_publications GROUP BY project, repo)
+    attempts AS (
+        SELECT project, repo, max(seq) AS last_seq, min((_block_number, seq, version)).3 AS first_version
+        FROM events.git_merge_publications GROUP BY project, repo)
 SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest.version AS version, newest.run_at AS run_at,
        newest.registration_version AS registration_version, newest.repository_id AS repository_id, newest.ref AS ref,
        length(newest.facts) AS facts,
        multiIf(
+           getSetting('use_query_cache'), 'query_cache_enabled',
+           getSetting('readonly') = 1, 'reader_readonly_1',
            getSetting('select_sequential_consistency'), 'sequential_read_forced',
            NOT newest.sequential, 'sequential_read_ignored',
            histories.ambiguous, 'publication_ambiguous',
@@ -232,10 +256,13 @@ SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest
                    lineage, arrayEnumerate(lineage)), origins),
                'facts_outside_history',
            outdated > 0, 'proofs_out_of_order',
+           refusals.seen < newest.stored, 'other_projects_unread',
+           has(refusals.refused, attempts.first_version), 'published_elsewhere',
            attempts.last_seq > newest.seq, 'newer_receipt_unresolved',
            '') AS fault,
        fault = '' AS served
 FROM newest
+CROSS JOIN events.git_merge_refusals AS refusals
 LEFT ANY JOIN histories ON histories.project = newest.project AND histories.repo = newest.repo
     AND histories.version = newest.version
 LEFT JOIN events.git_merge_registrations AS registrations ON registrations.version = newest.registration_version

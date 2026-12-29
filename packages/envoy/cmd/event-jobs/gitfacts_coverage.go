@@ -58,6 +58,7 @@ var (
 	proofsConflict        = verdict{"unknown", "proofs_conflict"}
 	proofsUnsupported     = verdict{"unknown", "proofs_unsupported"}
 	proofsReplicasDiffer  = verdict{"unknown", "proofs_replicas_differ"}
+	publishedElsewhere    = verdict{"unknown", "published_elsewhere"}
 
 	sourceRowMissing = verdict{reason: "source_row_missing"}
 	sourceRowAwaited = verdict{reason: "source_row_awaited"}
@@ -272,6 +273,9 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 			}
 		}
 	}
+	if err := r.refuseShared(ctx); err != nil {
+		return err
+	}
 	r.at = stampOf(j.now().UTC())
 	if r.base != nil {
 		r.at = stampOf(runStamp(r.at.time(), int64(r.base.RunAt)))
@@ -308,6 +312,11 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 	r.id, r.ref = identity.id, identity.ref
 	if base == nil && r.base != nil && !slices.ContainsFunc(r.base.Segments, func(i coverageInterval) bool { return i.RepositoryID != nil && *i.RepositoryID == r.id }) {
 		r.base, held = nil, nil
+	}
+	if shared, err := r.sharedElsewhere(ctx); err != nil {
+		return err
+	} else if shared {
+		return r.publishUnknown(ctx, nil, publishedElsewhere)
 	}
 	startsAgain := r.base != nil && !r.base.usable()
 	if startsAgain {
@@ -357,6 +366,30 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 	}
 	freshElsewhere, keptElsewhere := r.recheck(elsewhere)
 	return r.publishFacts(ctx, slices.Concat(others, mine), slices.Concat(fresh, freshElsewhere), slices.Concat(kept, keptElsewhere))
+}
+
+func (r *coverageRun) refuseShared(ctx context.Context) error {
+	if r.base == nil || !r.base.usable() {
+		return nil
+	}
+	var ids []uint64
+	for _, interval := range r.base.Segments {
+		if interval.RepositoryID != nil && !slices.Contains(ids, *interval.RepositoryID) {
+			ids = append(ids, *interval.RepositoryID)
+		}
+	}
+	shared, err := r.j.coverage.store.namedElsewhere(ctx, r.stream.Project, ids)
+	if shared {
+		r.base.fault, r.base.facts = publishedElsewhere.reason, nil
+	}
+	return err
+}
+
+func (r *coverageRun) sharedElsewhere(ctx context.Context) (bool, error) {
+	if r.base != nil && r.base.fault == publishedElsewhere.reason {
+		return true, nil
+	}
+	return r.j.coverage.store.namedElsewhere(ctx, r.stream.Project, []uint64{r.id})
 }
 
 func (r *coverageRun) publishFacts(ctx context.Context, held []heldInterval, fresh []coverageFactRow, kept []storedFact) error {

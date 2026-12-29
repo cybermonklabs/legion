@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -176,6 +177,7 @@ type coverageStore interface {
 	registrations(ctx context.Context) ([]registration, error)
 	streams(ctx context.Context) ([]coverageStream, error)
 	base(ctx context.Context, stream coverageStream) (*basePublication, error)
+	namedElsewhere(ctx context.Context, project string, repositoryIDs []uint64) (bool, error)
 	closes(ctx context.Context, repositoryID uint64, branch string) ([]storedClose, error)
 	proofs(ctx context.Context, names []string) ([]proofRead, error)
 	remember(ctx context.Context, conflicts []coverageFactRow) error
@@ -207,11 +209,12 @@ var (
 	coverageReadOnlyRows = map[string][]string{
 		"git_merge_proofs":        {"repo", "sha", "repository_id", "first_parent", "evidence", "files", "run_at"},
 		"git_merge_newest":        {"project", "repo", "seq", "fault"},
+		"git_merge_refusals":      {"refused", "seen"},
 		"git_merge_registrations": {"version", "project", "repository", "former_names", "start_at"},
 		"github_pull_items":       {"repository_id", "number", "kind", "action", "merged", "merge_commit_sha", "base_ref", "merged_at", "received_at"},
 	}
 	coverageTables = []string{"git_merge_fact_versions", "git_merge_newest", "git_merge_proofs", "git_merge_publications",
-		"git_merge_registrations", "github_pull_items"}
+		"git_merge_refusals", "git_merge_registrations", "github_pull_items"}
 )
 
 func columnNames(row any) string { return strings.Join(jsonColumns(row), ", ") }
@@ -348,6 +351,35 @@ func (s *replicatedCoverageStore) base(ctx context.Context, stream coverageStrea
 	}
 	base.facts = facts
 	return base, nil
+}
+
+func (s *replicatedCoverageStore) namedElsewhere(ctx context.Context, project string, repositoryIDs []uint64) (bool, error) {
+	if len(repositoryIDs) == 0 {
+		return false, nil
+	}
+	listed := make([]string, len(repositoryIDs))
+	for i, id := range repositoryIDs {
+		listed[i] = strconv.FormatUint(id, 10)
+	}
+	among := " IN (" + strings.Join(listed, ", ") + ")"
+	named := "SELECT (SELECT count() FROM " + publicationRows + " WHERE project != " + quote(project) + " AND (repository_id" + among +
+		" OR arrayExists(id -> id" + among + ", segments.repository_id))) + (SELECT count() FROM " + factRows + " WHERE project != " + quote(project) +
+		" AND repository_id" + among + ") AS rows" + plainRead
+	for _, replica := range s.replicas {
+		found, err := rowsOf[struct {
+			Rows uint64 `json:"rows"`
+		}](ctx, replica.client, named)
+		if err != nil {
+			return false, fmt.Errorf("read whether another project names the repository at %s: %w", replica.address, err)
+		}
+		if len(found) != 1 {
+			return false, fmt.Errorf("read whether another project names the repository at %s: %d rows", replica.address, len(found))
+		}
+		if found[0].Rows > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (b *basePublication) named() string {

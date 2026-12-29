@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -193,6 +194,7 @@ type fakeCoverageStore struct {
 	refuseTies   error
 	refusePublic error
 	refuseOpen   error
+	refuseNames  error
 	onCommit     func()
 }
 
@@ -231,7 +233,7 @@ func (f *fakeCoverageStore) base(_ context.Context, stream coverageStream) (*bas
 	base.Segments = slices.Clone(base.Segments)
 	receipts := slices.Clone(f.claims)
 	for _, p := range f.publications {
-		if p.Repo == base.Repo && (p.Seq == base.Seq || p.Seq+1 == base.Seq) || p.Version == base.BaseVersion {
+		if p.Project == base.Project && p.Repo == base.Repo && (p.Seq == base.Seq || p.Seq+1 == base.Seq) || p.Version == base.BaseVersion {
 			receipts = append(receipts, receiptOf(p))
 		}
 	}
@@ -322,6 +324,15 @@ func (f *fakeCoverageStore) remember(_ context.Context, conflicts []coverageFact
 	}
 	f.conflicts = append(f.conflicts, conflicts...)
 	return nil
+}
+
+func (f *fakeCoverageStore) namedElsewhere(_ context.Context, project string, repositoryIDs []uint64) (bool, error) {
+	named := func(id *uint64) bool { return id != nil && slices.Contains(repositoryIDs, *id) }
+	return slices.ContainsFunc(f.publications, func(p publicationRow) bool {
+		return p.Project != project && (named(p.RepositoryID) || slices.ContainsFunc(p.Segments, func(i coverageInterval) bool { return named(i.RepositoryID) }))
+	}) || slices.ContainsFunc(slices.Concat(factRowsOf(f.stored), f.conflicts), func(row coverageFactRow) bool {
+		return row.Project != project && named(&row.RepositoryID)
+	}), f.refuseNames
 }
 
 func (f *fakeCoverageStore) latest(_ context.Context, project string, repositoryID uint64) ([]publishedResult, error) {
@@ -450,17 +461,18 @@ func publicationFault(row publicationRow, facts []coverageFactRow) error {
 }
 
 type coverageWorld struct {
-	t      *testing.T
-	repo   string
-	id     int64
-	bare   string
-	github *coverageGitHub
-	store  *fakeCoverageStore
-	job    *gitFactsJob
-	tip    string
-	names  map[string]string
-	nextID int64
-	clock  time.Time
+	t       *testing.T
+	project string
+	repo    string
+	id      int64
+	bare    string
+	github  *coverageGitHub
+	store   *fakeCoverageStore
+	job     *gitFactsJob
+	tip     string
+	names   map[string]string
+	nextID  int64
+	clock   time.Time
 
 	onWrite func(row sourceRow)
 	onRead  func()
@@ -476,7 +488,7 @@ func newCoverageWorld(t *testing.T) *coverageWorld {
 func newCoverageWorldOf(t *testing.T, repository string) *coverageWorld {
 	t.Helper()
 	remotes := t.TempDir()
-	w := &coverageWorld{t: t, repo: repository, id: coverageID, bare: filepath.Join(remotes, repository+".git"), github: newCoverageGitHub(t, repository), names: map[string]string{}}
+	w := &coverageWorld{t: t, project: coverageProject, repo: repository, id: coverageID, bare: filepath.Join(remotes, repository+".git"), github: newCoverageGitHub(t, repository), names: map[string]string{}}
 	w.store = &fakeCoverageStore{registry: []registration{{Version: 1, Project: coverageProject, Repository: repository, FormerNames: []string{}, Start: stampOf(minute(0))}}}
 	w.job = &gitFactsJob{github: newGitHubClient(w.github.server.URL, "", w.github.server.Client().Transport), gitBase: "file://" + remotes, git: "git",
 		gitEnv: gitTestEnvironment(t), workDir: t.TempDir(), now: func() time.Time { return w.clock },
@@ -611,12 +623,42 @@ func (w *coverageWorld) mustRun(at int) {
 	}
 }
 
+func (w *coverageWorld) registered(version uint32, project, repository string, former ...string) registration {
+	return registration{Version: version, Project: project, Repository: repository, FormerNames: append([]string{}, former...), Start: stampOf(minute(0))}
+}
+
+func (w *coverageWorld) rename(repository string) {
+	w.t.Helper()
+	if err := os.Symlink(w.bare, filepath.Join(filepath.Dir(w.bare), filepath.Base(repository)+".git")); err != nil {
+		w.t.Fatal(err)
+	}
+	w.github.asked, w.github.name = repository, repository
+}
+
+func (w *coverageWorld) losesTheNewestResult(t *testing.T, tied bool, lose func(sha string)) {
+	t.Helper()
+	first := w.land(1, 10)
+	second := w.landFiles(2, 20, map[string]string{leanFile: leanText}, provenFile(leanFile, 0, 1))
+	if tied {
+		w.write(w.source(second, first, provenFile(leanFile, 0, 0), 21))
+		wantRefusal(t, w.run(60), "proofs_conflict")
+		lose(second)
+		return
+	}
+	w.mustRun(60)
+	w.write(w.source(second, first, provenFile(leanFile, 0, 1), 70))
+	w.mustRun(120)
+	w.want("0..105 complete", "#1 ref_update no_lean_or_rocq_file | #2 ref_update complete")
+	lose(second)
+	w.write(w.source(second, first, provenFile(leanFile, 0, 0), 65))
+}
+
 func (w *coverageWorld) newest() publicationRow {
 	w.t.Helper()
 	if w.onRead != nil {
 		w.onRead()
 	}
-	newest := w.store.newest(coverageStream{coverageProject, w.github.asked})
+	newest := w.store.newest(coverageStream{w.project, w.github.asked})
 	if newest == nil {
 		w.t.Fatal("nothing is published")
 	}
