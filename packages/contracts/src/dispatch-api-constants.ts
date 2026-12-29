@@ -482,7 +482,10 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `409 IDEMPOTENCY_KEY_COMMITTED`. `POST /api/v1/issues/{key}/status-change` keeps a recovery
  * point too: a repeat of a finished call answers its `200` from what its steps stored, each issue
  * as its step's write answered it, and a repeat that takes the key of a call that stopped runs
- * only the steps the point does not hold. On the comment, message, ask and result writes that
+ * only the steps the point does not hold.
+ * A repeat of a `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx reverses the rows that
+ * still stand, and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
+ * On the comment, message, ask and result writes that
  * hide unreadable rows, a repeat must pass the caller credential's current read check before
  * replaying an answer kept after that check, recovering a key or answering a committed key.
  * An unreadable row receives exactly the route's missing-row answer instead. A kept refusal
@@ -513,8 +516,8 @@ export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
  *  the first request under the key rather than ran again. */
 export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
 
-/** The code of the `409` (with `Retry-After: 1`) for a key whose first request is still running;
- *  nothing was run, and the client asks again under the same key. */
+/** The code of the `409` (with `Retry-After: 1`) for a key that another attempt holds: the outcome
+ *  of the request is not known yet, and the client asks again under the same key. */
 export const IDEMPOTENCY_KEY_IN_FLIGHT = "KEY_IN_FLIGHT";
 
 /** The code of the `409` for a key whose write landed before its answer was lost: Dispatch will
