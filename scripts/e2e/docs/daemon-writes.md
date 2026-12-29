@@ -34,7 +34,6 @@ The report lists each `workspace_remove` that ran as not counted.
 Every other kind is listed as a kind that writes nothing (`knownReadKinds`).
 A row of a kind in no list is named in the verdict, and it stops a `ZERO`.
 
-The daemon's review route keeps its submissions in `submitted_reviews`.
 A record in the window shows the daemon at work even without an outbox row.
 A review is counted (`review_submit`) only when GitHub shows the recorded review ID on the same pull request, repository and issue branch.
 The App's login alone does not attribute the write.
