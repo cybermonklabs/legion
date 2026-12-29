@@ -503,7 +503,7 @@ func OnReindexPlanForTest(hook func()) {
 	afterReindexPlan = hook
 }
 
-func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
+func ReindexOwed(ctx context.Context, begin func(context.Context) (pgx.Tx, error), source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
@@ -513,7 +513,7 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -621,7 +621,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 // wrote nothing, and its source is left for the next pass to re-index under the installed schema.
 var ErrSchemaOvertaken = errors.New("refs: a block schema install overtook the re-index, which wrote nothing")
 
-func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
+func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(context.Context) (pgx.Tx, error), kind, id string, origins text.Origins) (bool, error) {
 	schema := pmdoc.ServedSchema()
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
 	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
@@ -631,7 +631,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return false, err
 	}

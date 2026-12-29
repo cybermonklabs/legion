@@ -1,0 +1,53 @@
+package docs
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+func underIndexSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
+	made, err := underTransactionSchema(ctx, 1, step)
+	if errors.Is(err, ErrSchemaChangedDuringWrite) {
+		var zero T
+		return zero, refs.ErrSchemaOvertaken
+	}
+	return made, err
+}
+
+func (s *Service) beginIndexTransaction(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.store.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return FenceTransactionSchema(ctx, tx), nil
+}
+
+func (s *Service) reindexOwed(ctx context.Context, source refs.Owed) (bool, error) {
+	indexed, err := underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
+		return refs.ReindexOwed(ctx, s.beginIndexTransaction, source, s.origins)
+	})
+	if errors.Is(err, refs.ErrSchemaOvertaken) {
+		return false, nil
+	}
+	return indexed, err
+}
+
+func (s *Service) indexOwedItemBlocks(ctx context.Context, item refs.OwedItemBlock) (bool, error) {
+	indexed, err := underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
+		return refs.IndexOwedItemBlocks(ctx, s.beginIndexTransaction, item, s.origins)
+	})
+	if errors.Is(err, refs.ErrSchemaOvertaken) {
+		return false, nil
+	}
+	return indexed, err
+}
+
+func (s *Service) reindexScopeSource(ctx context.Context, kind, id string) (bool, error) {
+	return underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
+		return refs.ReindexScopeSource(ctx, s.store.Pool, s.beginIndexTransaction, kind, id, s.origins)
+	})
+}

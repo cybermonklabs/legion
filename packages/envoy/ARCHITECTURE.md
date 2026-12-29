@@ -278,6 +278,14 @@ The three share one module, which pins their dependency versions, and one image;
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
+- A direct write that splits or judges block-schema content owns its schema check at the transaction boundary (`docs.UnderTransactionSchema`, `FenceTransactionSchema`).
+  Its callback stages the whole decision, including refusals, and releases an uncommitted attempt before repeating it once under an installed schema.
+  Two movements refuse the request with retryable 503 and no committed rows or events.
+  A real database commit attempt is final, even if its response is lost.
+  Background item and document indexes use the same transaction fence but leave overtaken work owed for the next tick after the first movement.
+  The refs package receives the owner's transaction opener, so it depends on no document-service package and cannot move the check ahead of its commit.
+  Decision migration work snapshots and zero-work counts name the effective schema; an install invalidates them even if no document edit was needed.
+
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
   it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.

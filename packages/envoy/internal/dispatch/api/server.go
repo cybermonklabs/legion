@@ -803,6 +803,8 @@ func (s *server) background() Background {
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
 		QueueSystemComment:        s.queueSystemComment,
+		UnderWriteSchema:          underBackgroundWriteSchema,
+		FenceWriteSchema:          docs.FenceTransactionSchema,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -864,6 +866,10 @@ type Background struct {
 	// document. Dispatch's outbox says with it that no session took an event's copy for a role
 	// (outbox.Deps.QueueSystemComment).
 	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
+	// UnderWriteSchema and FenceWriteSchema keep a caller-owned system comment transaction under
+	// the schema that judged it, without moving its owner or publisher-hold locks.
+	UnderWriteSchema func(context.Context, func(context.Context) error) error
+	FenceWriteSchema func(context.Context, pgx.Tx) pgx.Tx
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before

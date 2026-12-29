@@ -113,6 +113,10 @@ type Deps struct {
 	// cmd/dispatch passes the API server's own writer of a comment
 	// (api.Background.QueueSystemComment). It is set wherever KeptLanes is.
 	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
+	// UnderWriteSchema owns the whole transaction that may queue a system comment, including its
+	// final publisher-hold check. FenceWriteSchema guards the transaction's actual commit.
+	UnderWriteSchema func(context.Context, func(context.Context) error) error
+	FenceWriteSchema func(context.Context, pgx.Tx) pgx.Tx
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
 	// stored: the message about the events that the build before QueueSystemComment noted as

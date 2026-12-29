@@ -80,3 +80,10 @@ func (s *server) underDecodedWriteSchema(w http.ResponseWriter, r *http.Request,
 		return struct{}{}
 	})
 }
+
+func underBackgroundWriteSchema(ctx context.Context, step func(context.Context) error) error {
+	_, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, step(ctx)
+	})
+	return err
+}

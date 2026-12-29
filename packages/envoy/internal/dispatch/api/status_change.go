@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -589,7 +590,14 @@ func (run *statusChangeRun) namedComment() string {
 }
 
 func (run *statusChangeRun) finish(issue model.Issue) error {
-	s, ctx := run.server, run.outliving
+	_, err := docs.UnderTransactionSchema(run.outliving, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, run.finishUnderSchema(ctx, issue)
+	})
+	return err
+}
+
+func (run *statusChangeRun) finishUnderSchema(ctx context.Context, issue model.Issue) error {
+	s := run.server
 	body := run.namedComment()
 	if body == "" && !run.pointed {
 		return nil

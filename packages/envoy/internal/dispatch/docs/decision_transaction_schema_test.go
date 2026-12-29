@@ -31,6 +31,7 @@ func TestADecisionWorkCountDoesNotKeepZeroAcrossAnEffectiveSchemaChange(t *testi
 
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestADecisionsDocumentIsNotRetiredFromANoEditJudgmentAnInstallOvertakes(t *testing.T) {
+	waiting := pmdoctest.BothWaitingSchema("poll")
 	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
 	issue := newRestoreIssue(t, "# Spec\n\nPlain spec.\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n:::ask{#q-schema urgency=\"med\" multiple=\"false\"}\nKeep this question.\n:::\n")
@@ -38,7 +39,7 @@ func TestADecisionsDocumentIsNotRetiredFromANoEditJudgmentAnInstallOvertakes(t *
 	OnTransactionSchemaCheckForTest(func() {
 		if !installed {
 			installed = true
-			if err := pmdoc.Install(pmdoctest.BothWaitingSchema("poll")); err != nil {
+			if err := pmdoc.Install(waiting); err != nil {
 				t.Errorf("install waiting asks: %v", err)
 			}
 		}

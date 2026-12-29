@@ -28,6 +28,7 @@ func installAtDirectCommit(t *testing.T, schemas ...pmdoc.BlockSchema) {
 
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestADirectMessageAnInstallOvertakesIsValidatedAgainBeforeItStoresAnything(t *testing.T) {
+	waiting := pmdoctest.BothWaitingSchema("poll")
 	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "SCHEMA", "Direct message schema", "Plain spec.")
@@ -35,7 +36,7 @@ func TestADirectMessageAnInstallOvertakesIsValidatedAgainBeforeItStoresAnything(
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from events`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	installAtDirectCommit(t, pmdoctest.BothWaitingSchema("poll"))
+	installAtDirectCommit(t, waiting)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"body": ":::ask{#question}\nShould this be allowed?\n:::\n",
 	}, "alice")

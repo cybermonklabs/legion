@@ -23,10 +23,14 @@ type transactionSchema struct {
 // that overtakes an uncommitted attempt repeats the whole callback once, including its refusals.
 // A commit attempted at the database is final, including an ambiguous commit error.
 func UnderTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
+	return underTransactionSchema(ctx, 2, step)
+}
+
+func underTransactionSchema[T any](ctx context.Context, attempts int, step func(context.Context) (T, error)) (T, error) {
 	if _, held := ctx.Value(transactionSchemaKey{}).(*transactionSchema); held {
 		return step(ctx)
 	}
-	for range 2 {
+	for range attempts {
 		state := &transactionSchema{schema: pmdoc.ServedSchema()}
 		made, err := step(context.WithValue(ctx, transactionSchemaKey{}, state))
 		if state.final || pmdoc.ServedSchema() == state.schema {

@@ -90,12 +90,27 @@ type holderWrite struct {
 	commitComment model.CommitComment
 }
 
-func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, write func(pgx.Tx) (holderWrite, error)) error {
+func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, write func(context.Context, pgx.Tx) (holderWrite, error)) error {
+	if deps.QueueSystemComment == nil {
+		return inHolderTransactionUnderSchema(ctx, deps, instance, write)
+	}
+	if deps.UnderWriteSchema == nil || deps.FenceWriteSchema == nil {
+		return errors.New("the system-comment writer requires its owning schema transaction boundary")
+	}
+	return deps.UnderWriteSchema(ctx, func(ctx context.Context) error {
+		return inHolderTransactionUnderSchema(ctx, deps, instance, write)
+	})
+}
+
+func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uuid.UUID, write func(context.Context, pgx.Tx) (holderWrite, error)) error {
 	tx, err := deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if deps.QueueSystemComment != nil {
+		tx = deps.FenceWriteSchema(ctx, tx)
+	}
 	if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
 		return err
 	} else if !mine {
@@ -104,7 +119,7 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, wri
 	if deps.holdRead != nil {
 		deps.holdRead()
 	}
-	written, err := write(tx)
+	written, err := write(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -463,7 +478,7 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 
 func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row cannotKeep) error {
 	held := row.held
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
+	return inHolderTransaction(ctx, deps, instance, func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 		var carried bool
 		if err := tx.QueryRow(ctx, `
 			select exists (

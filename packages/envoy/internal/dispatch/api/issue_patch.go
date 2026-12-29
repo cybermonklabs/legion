@@ -301,21 +301,15 @@ func (s *server) readIssueWrite(ctx context.Context, call issueWriteCall) (issue
 }
 
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
-	input, actor := call.fields, call.writer.actor
-	mutation := goingMutation(ctx)
-	restoreRank := mutation != nil && mutation.rank != nil
+	input := call.fields
 	read, err := s.readIssueWrite(ctx, call)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	waits, waitsProvided, changesBlockers := read.waits, read.waits.provided, read.changesBlockers
-	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
 	labels, labelsAdd := read.labels, read.labelsAdd
-	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
-	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
-	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
-	key, parentKey, targets, callerProject := call.key, read.parentKey, read.targets, call.writer.callerProject
-	closes, p0 := read.closes, read.p0
+	parent, parentProvided := read.parent, read.parentProvided
+	repo, repoProvided := read.repo, read.repoProvided
+	key, closes, p0 := call.key, read.closes, read.p0
 	if closes {
 		if err := s.probeEqualMove(ctx, call); err != nil {
 			return issueWriteResult{}, err
@@ -345,6 +339,23 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 		}
 	}
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (issueWriteResult, error) {
+		return s.writeIssueTransaction(ctx, call, read)
+	})
+}
+
+func (s *server) writeIssueTransaction(ctx context.Context, call issueWriteCall, read issueWriteRead) (issueWriteResult, error) {
+	input, actor := call.fields, call.writer.actor
+	mutation := goingMutation(ctx)
+	restoreRank := mutation != nil && mutation.rank != nil
+	waits, waitsProvided, changesBlockers := read.waits, read.waits.provided, read.changesBlockers
+	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
+	labels, labelsAdd := read.labels, read.labelsAdd
+	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
+	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
+	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
+	key, parentKey, targets, callerProject := call.key, read.parentKey, read.targets, call.writer.callerProject
+	closes, p0 := read.closes, read.p0
 	pool, err := s.readyPool()
 	if err != nil {
 		return issueWriteResult{}, err
@@ -354,6 +365,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	tx = docs.FenceTransactionSchema(ctx, tx)
 	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
 		return issueWriteResult{}, err
 	}
