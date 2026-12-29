@@ -3,10 +3,8 @@
 package procgroup
 
 import (
-	"errors"
 	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 	"testing"
 )
@@ -24,7 +22,7 @@ func TestStartFreshNeverStartsAFreshChildOffLinux(t *testing.T) {
 		started++
 		return refused
 	}, func(err error) { retries = append(retries, err.Error()) })
-	if started != 1 || len(retries) != 0 || !errors.Is(err, syscall.EPERM) || strings.Contains(err.Error(), "fresh child") {
+	if started != 1 || len(retries) != 0 || err != refused {
 		t.Errorf("a group start refused with EPERM off Linux made %d starts and the retries %q and returned %v, want 1 start, no retry and the start's own error", started, retries, err)
 	}
 }

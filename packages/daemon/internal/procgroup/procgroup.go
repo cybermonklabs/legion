@@ -160,6 +160,12 @@ const FreshTries = 3
 
 const GroupRefusal = "EPERM starting a child with Setpgid or Setsid, from its new group or session or from exec; gVisor returns it for the group when a nested PID namespace made a process group with the child's number in a session led from the child's PID namespace (sessions.go, createSession and CreateProcessGroup), and a fresh child has a new number"
 
+const (
+	// The retry and exhaustion lines, with the attempt and FreshTries.
+	RetrySuffix     = "refused on attempt %d of %d; starting a fresh child"
+	ExhaustedSuffix = "refused on attempt %d of %d, each from a fresh child"
+)
+
 func StartFresh(build func() *exec.Cmd, start func(*exec.Cmd) error, retrying func(error)) (*exec.Cmd, error) {
 	for try := 1; ; try++ {
 		cmd := build()
@@ -168,8 +174,8 @@ func StartFresh(build func() *exec.Cmd, start func(*exec.Cmd) error, retrying fu
 			return cmd, err
 		}
 		if try == FreshTries {
-			return cmd, fmt.Errorf("%w: %s; refused on attempt %d of %d, each from a fresh child", err, GroupRefusal, try, FreshTries)
+			return cmd, fmt.Errorf("%w: %s; "+ExhaustedSuffix, err, GroupRefusal, try, FreshTries)
 		}
-		retrying(fmt.Errorf("%w: %s; refused on attempt %d of %d; starting a fresh child", err, GroupRefusal, try, FreshTries))
+		retrying(fmt.Errorf("%w: %s; "+RetrySuffix, err, GroupRefusal, try, FreshTries))
 	}
 }

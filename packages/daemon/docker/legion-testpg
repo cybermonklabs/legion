@@ -2,15 +2,45 @@
 set -eu
 
 name=legion-testpg
+# Every name, limit and message a test follows is declared here, once, and used by name below.
+data_name=data
+socket_dir_name=sockets
+timing_file=services-start.jsonl
+start_part=process-start
+ready_part=process-ready
+psql_tries=3
+probe_tries=3
+start_tries=3
+psql_retry_format='%s: psql lost its initial connection (possible gVisor refusal, see FATAL:  setsid() failed in %s), trying a fresh connection, %s of %s\n'
+psql_gave_up_format='%s: psql lost its initial connection, giving up after %s attempts\n'
+probe_retry_format='%s: new setsid() refusal in %s, trying pg_isready again, %s of %s\n'
+start_retry_format='%s: pg_ctl could not start a server whose setsid() failed, trying pg_ctl start again, %s of %s\n'
+start_failed_format='pg_ctl start failed; %s holds its output'
+timing_failed_format='cannot append pg_ctl startup command %s timing to %s'
+serving_format='%s: serving %s from %s\n'
+already_serving_format='%s: a server already serves %s\n'
+serving_sql="select has_parameter_privilege('deadlock_timeout', 'SET')"
+grant_sql_format='grant usage on schema pg_toast to %s'
+role_exists_sql_format="select 1 from pg_roles where rolname = '%s'"
+database_exists_sql_format="select 1 from pg_database where datname = '%s'"
 dir=${LEGION_TESTPG_DIR:-/var/run/legion/roles/testpg}
-data=$dir/data
-sockets=$dir/sockets
+data=$dir/$data_name
+sockets=$dir/$socket_dir_name
 aside=$dir/data.reset
 init=$dir/data.init
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
 max_connections=1143
+
+# Writes one of the formats declared above. Every use goes through it, so the rule that a format
+# must be a literal is answered once, here.
+say() {
+	format=$1
+	shift
+	# shellcheck disable=SC2059 # $format is one of this script's own declarations
+	printf "$format" "$@"
+}
 
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
@@ -147,17 +177,17 @@ psql_retry() (
 		head -n 1 "$stderr" |
 			grep -Eq '^psql: error: connection to server .* failed: server closed the connection unexpectedly$' ||
 			exit "$status"
-		if [ "$attempt" -eq 3 ]; then
-			printf '%s: psql lost its initial connection, giving up after 3 attempts\n' "$name" >&2
+		if [ "$attempt" -eq "$psql_tries" ]; then
+			say "$psql_gave_up_format" "$name" "$psql_tries" >&2
 			exit "$status"
 		fi
 		attempt=$((attempt + 1))
-		printf '%s: psql lost its initial connection (possible gVisor refusal, see FATAL:  setsid() failed in %s), trying a fresh connection, %s of 3\n' "$name" "$log" "$attempt" >&2
+		say "$psql_retry_format" "$name" "$log" "$attempt" "$psql_tries" >&2
 	done
 )
 
 serving() {
-	[ "$(PGCONNECT_TIMEOUT=5 psql_retry -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
+	[ "$(PGCONNECT_TIMEOUT=5 psql_retry -X -w -tAq "$LEGION_TEST_PG_DSN" -c "$serving_sql" 2> /dev/null)" = t ]
 }
 
 # Prints what the server log gained from byte $1 to byte $2, less a first line that began before $1:
@@ -176,7 +206,7 @@ probe() {
 		before=$(stat -c %s -- "$log" 2> /dev/null) || before=0
 		probe_status=0
 		pg_isready -q -h "$probe_host" -p "$port" || probe_status=$?
-		[ "$probe_status" -eq 2 ] && [ "$probe_attempt" -lt 3 ] || return "$probe_status"
+		[ "$probe_status" -eq 2 ] && [ "$probe_attempt" -lt "$probe_tries" ] || return "$probe_status"
 		after=$(stat -c %s -- "$log" 2> /dev/null) || return "$probe_status"
 		# The probe sends no statement, so a concurrent log write can only add or miss a probe.
 		[ "$after" -ge "$before" ] || before=0
@@ -187,7 +217,7 @@ probe() {
 			grep -Eq '^.* \[[0-9]*\] FATAL:  setsid\(\) failed: Operation not permitted$' ||
 			return "$probe_status"
 		probe_attempt=$((probe_attempt + 1))
-		printf '%s: new setsid() refusal in %s, trying pg_isready again, %s of 3\n' "$name" "$log" "$probe_attempt" >&2
+		say "$probe_retry_format" "$name" "$log" "$probe_attempt" "$probe_tries" >&2
 	done
 }
 
@@ -264,10 +294,10 @@ start_command() {
 	start_ns=$((process_started - process_began))
 	ready_ns=$((process_ready - process_started))
 	if ! printf '{"service":"postgres","part":"%s","seconds":%d.%09d,"pid":%d}\n' \
-		process-start "$((start_ns / 1000000000))" "$((start_ns % 1000000000))" "$start_pid" \
-		process-ready "$((ready_ns / 1000000000))" "$((ready_ns % 1000000000))" "$start_pid" \
-		>> "$TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl"; then
-		message="cannot append pg_ctl startup command $start_pid timing to $TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl"
+		"$start_part" "$((start_ns / 1000000000))" "$((start_ns % 1000000000))" "$start_pid" \
+		"$ready_part" "$((ready_ns / 1000000000))" "$((ready_ns % 1000000000))" "$start_pid" \
+		>> "$TEST_UNDECLARED_OUTPUTS_DIR/$timing_file"; then
+		message=$(say "$timing_failed_format" "$start_pid" "$TEST_UNDECLARED_OUTPUTS_DIR/$timing_file")
 		printf '%s\n' "$message" >> "$dir/.process-timing-error" ||
 			die "recording a timing failure in $dir/.process-timing-error failed"
 		printf '%s: %s\n' "$name" "$message" >&2
@@ -282,11 +312,11 @@ start_pg_ctl() (
 		status=0
 		(start_command "$@") 2> "$stderr" || status=$?
 		cat "$stderr" >&2
-		[ "$status" -ne 0 ] && [ "$attempt" -lt 3 ] || exit "$status"
+		[ "$status" -ne 0 ] && [ "$attempt" -lt "$start_tries" ] || exit "$status"
 		grep -Fxq 'pg_ctl: could not start server due to setsid() failure: Operation not permitted' "$stderr" ||
 			exit "$status"
 		attempt=$((attempt + 1))
-		printf '%s: pg_ctl could not start a server whose setsid() failed, trying pg_ctl start again, %s of 3\n' "$name" "$attempt" >&2
+		say "$start_retry_format" "$name" "$attempt" "$start_tries" >&2
 	done
 )
 
@@ -332,13 +362,13 @@ start() {
 		start_pg_ctl "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
 			--options "-p $port -k $sockets -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
 			start >> "$log" 2>&1 ||
-			die "pg_ctl start failed; $log holds its output"
+			die "$(say "$start_failed_format" "$log")"
 	fi
 	super -d template1 -c 'create extension if not exists vector' >> "$log" 2>&1 ||
 		die "create extension vector in template1 failed; $log holds its output"
 	super -d template1 -c 'create extension if not exists pg_textsearch' >> "$log" 2>&1 ||
 		die "create extension pg_textsearch in template1 failed; $log holds its output"
-	super -tA -d postgres -c "select 1 from pg_roles where rolname = '$user'" 2>> "$log" |
+	super -tA -d postgres -c "$(say "$role_exists_sql_format" "$user")" 2>> "$log" |
 		grep -q 1 ||
 		super -d postgres -c "create role $user login createdb createrole nosuperuser" >> "$log" 2>&1 ||
 		die "create role $user failed; $log holds its output"
@@ -350,10 +380,10 @@ start() {
 		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
 	super -d postgres -c "grant set on parameter deadlock_timeout to $user" >> "$log" 2>&1 ||
 		die "grant set on parameter deadlock_timeout to $user failed; $log holds its output"
-	super -d template1 -c "grant usage on schema pg_toast to $user" >> "$log" 2>&1 ||
+	super -d template1 -c "$(say "$grant_sql_format" "$user")" >> "$log" 2>&1 ||
 		die "grant usage on schema pg_toast to $user in template1 failed; $log holds its output"
 	if [ "$database" != postgres ]; then
-		super -tA -d postgres -c "select 1 from pg_database where datname = '$database'" 2>> "$log" |
+		super -tA -d postgres -c "$(say "$database_exists_sql_format" "$database")" 2>> "$log" |
 			grep -q 1 ||
 			super -d postgres -c "create database $database owner $user" >> "$log" 2>&1 ||
 			die "create database $database failed; $log holds its output"
@@ -372,14 +402,14 @@ locked() {
 ensure() {
 	need_dsn
 	serving && {
-		echo "$name: a server already serves $where"
+		say "$already_serving_format" "$name" "$where"
 		return 0
 	}
 	locked start-locked
 	serving || sleep 2
 	serving ||
 		die "the server started but $LEGION_TEST_PG_DSN did not answer twice running; it may be slow under load or out of connections (max_connections=$max_connections), or the cluster's role or hba file may be wrong: $log holds the server's output"
-	echo "$name: serving $LEGION_TEST_PG_DSN from $data"
+	say "$serving_format" "$name" "$LEGION_TEST_PG_DSN" "$data"
 }
 
 human() {

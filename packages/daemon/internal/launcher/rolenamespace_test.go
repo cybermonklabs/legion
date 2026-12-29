@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
@@ -64,7 +65,7 @@ func probeRoleNamespaces(ctx context.Context, t *testing.T, self, dir string) st
 	var output []byte
 	if err == nil {
 		probe := exec.CommandContext(ctx, self, reentry(t, "TestRoleNamespaceProbeHelper")...)
-		probe.WaitDelay = time.Second
+		probe.WaitDelay = procgroup.WaitDelayNow()
 		probe.Env = append(os.Environ(), roleProbeEnv+"="+dir)
 		probe.SysProcAttr = attr
 		output, err = probe.CombinedOutput()

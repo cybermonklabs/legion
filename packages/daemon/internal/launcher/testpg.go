@@ -196,6 +196,17 @@ func killGroupAtBound(cmd *exec.Cmd) {
 	}
 }
 
+// TestPGTimeout is what a test database command that outlived its own bound returns, with the
+// bound it was given: a caller that must tell a timeout from any other failure reads the type.
+type TestPGTimeout struct {
+	Command string
+	Bound   time.Duration
+}
+
+func (e *TestPGTimeout) Error() string {
+	return fmt.Sprintf("%s %s did not finish within %s", testPGProgram, e.Command, e.Bound)
+}
+
 func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, run testPGRun) error {
 	pg := cfg.testPG.withDefaults()
 	bounded, cancel := pg.clock.WithTimeout(ctx, run.bound)
@@ -228,7 +239,7 @@ func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, r
 	defer guard.done(pid)
 	if err := cmd.Wait(); err != nil {
 		if bounded.Err() != nil && ctx.Err() == nil {
-			return fmt.Errorf("%s %s did not finish within %s", testPGProgram, run.command, run.bound)
+			return &TestPGTimeout{Command: run.command, Bound: run.bound}
 		}
 		return fmt.Errorf("%s %s: %w", testPGProgram, run.command, err)
 	}

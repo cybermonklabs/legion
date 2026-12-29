@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"golang.org/x/sys/unix"
 )
@@ -67,7 +68,7 @@ func pgCollisionStarter() string {
 	for _, name := range pgCollisionChildEnv {
 		fmt.Fprintf(&script, "printf 'env %%s=%%s\\n' %s \"${%s-%s}\"\n", name, name, pgCollisionUnset)
 	}
-	fmt.Fprintf(&script, "echo \"waiting $$\"\nread -r said < \"$%s\"\necho \"released $$ $said\"\n", pgCollisionGateEnv)
+	fmt.Fprintf(&script, "echo \"%s $$\"\nread -r said < \"$%s\"\necho \"released $$ $said\"\n", pgCollisionWaiting, pgCollisionGateEnv)
 	script.WriteString(`if [ "$said" = stall ]; then
 	sleep 8 &
 	pid=$!
@@ -91,6 +92,10 @@ const pgCollisionStep = `p=0
 while [ "$p" -lt $(($1 - 1)) ]; do : & p=$!; wait "$p"; done
 echo "$p"`
 
+// What the starter says while it waits, a marker of the fixture's own, so that the case does not
+// read the launcher's log prefix.
+const pgCollisionWaiting = "collision-starter-waiting"
+
 const pgCollisionPSQL = `#!/bin/sh
 set -eu
 take() {
@@ -99,7 +104,7 @@ take() {
 for arg; do
 	[ "$arg" = "$PG_COLLISION_SQL" ] || continue
 	[ ! -e "$PG_COLLISION_MARK" ] || break
-	mark=$(wc -c < "$LEGION_TESTPG_LOG")
+	mark=$(wc -c < "$PG_COLLISION_LOG")
 	positioned=0
 	for target in $PG_COLLISION_PIDS; do
 		[ "$target" -gt "$$" ] || continue
@@ -114,8 +119,8 @@ exec "$PG_COLLISION_PSQL" "$@"
 `
 
 type pgCollisionPlan struct {
-	Self, Script, Starter, Gates, RolesDir, PSQL string
-	Env                                          []string
+	Self, Script, Starter, Gates, RolesDir, PSQL, GrantSQL string
+	Env                                                    []string
 }
 
 type pgCollisionReply struct {
@@ -134,6 +139,8 @@ type pgCollisionReply struct {
 	Kept    []int         `json:",omitempty"`
 	Alive   []int         `json:",omitempty"`
 	Elapsed time.Duration `json:",omitempty"`
+	// The bound a test database command outlived, from the typed timeout the launcher returns.
+	TimedOut string `json:",omitempty"`
 }
 
 //nolint:paralleltest // its stage starts and ends 64,000 threads, and gVisor makes each under one lock of the whole sandbox (TaskSet.mu) that every fork also takes, so a parallel test's 5 s reset bound can run out while it runs.
@@ -155,10 +162,10 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 		t.Fatal(err)
 	}
 	env := requirePGDiskBy(ctx, t, link)
-	root := testtmp.Dir(t, filepath.Join("roles", TestPGDirName, "sockets", ".s.PGSQL.65535.lock"))
+	root := testtmp.Dir(t, filepath.Join("roles", TestPGDirName, pgDiskSocketDirName(), ".s.PGSQL.65535.lock"))
 	rolesDir := filepath.Join(root, "roles")
 	dir, log := testPGDir(rolesDir), testPGLog(rolesDir)
-	dsn := fmt.Sprintf("postgres://legion_test@/legion_test?host=%s&port=5432", url.QueryEscape(filepath.Join(dir, "sockets")))
+	dsn := fmt.Sprintf("postgres://legion_test@/legion_test?host=%s&port=5432", url.QueryEscape(filepath.Join(dir, pgDiskSocketDirName())))
 	env = append(env, TestPGVariable+"="+dsn, testPGDirVariable+"="+dir, testPGLogVariable+"="+log)
 	// Under Bazel the stage starts the cluster Bazel built, as the disk rig does, so the case's
 	// bound holds the planted trials and not an initdb. Outside Bazel TEST_SRCDIR is unset,
@@ -181,16 +188,20 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The user the script grants to is the one its DSN names, and the grant the trial plants is
+	// the one the script declares.
+	grantee, _ := scriptPGDSNNames(t)
 	encoded, err := json.Marshal(pgCollisionPlan{
 		Self: self, Script: link, Starter: starter, Gates: t.TempDir(), RolesDir: rolesDir,
 		PSQL: filepath.Join(pgDiskServerBin(t), "psql"), Env: env,
+		GrantSQL: scriptPGSays(t, "grant_sql_format", grantee),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	stage := exec.Command(self)
 	stage.Env = append(os.Environ(), pgCollisionStageEnv+"="+string(encoded))
-	stage.WaitDelay = time.Second
+	stage.WaitDelay = procgroup.WaitDelayNow()
 	stage.SysProcAttr = &syscall.SysProcAttr{
 		Setsid:                     true,
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS,
@@ -315,7 +326,7 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 				t.Logf("reset trial %d missed the planted grant PID %d: %s\n%s", trial+1, reply.At, reply.Started, reply.Log)
 				continue
 			}
-			retries := strings.Count(reply.Log, "trying a fresh connection")
+			retries := strings.Count(reply.Log, longestLiteral(pgDiskPSQLRetryFormat))
 			if !slices.Contains(grantTargets, reply.At) || reply.Started != "" || retries != 1 {
 				t.Fatalf("reset at grant PID %d returned %q and logged %d fresh connections, want exit 0 and one retry after %s\n%s",
 					reply.At, reply.Started, retries, refused, reply.Log)
@@ -348,7 +359,7 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 		}
 		reply = read(t, fmt.Sprintf("connecting at PID %d", n))
 		for line := range strings.Lines(reply.Stderr) {
-			if strings.Contains(line, "trying a fresh connection") {
+			if strings.Contains(line, longestLiteral(pgDiskPSQLRetryFormat)) {
 				retries = append(retries, strings.TrimSpace(line))
 			}
 		}
@@ -367,7 +378,7 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 		reply = read(t, fmt.Sprintf("a group start after the PID numbers up to %d", n-1))
 		children = pgCollisionPIDs(pgCollisionStarted, reply.Log)
 		for line := range strings.Lines(reply.Log) {
-			if strings.Contains(line, "starting a fresh child") {
+			if strings.Contains(line, longestLiteral(procgroup.RetrySuffix)) {
 				retries = append(retries, strings.TrimSpace(line))
 			}
 		}
@@ -430,7 +441,7 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 			if len(retries) > 0 || strings.Contains(reply.Started, "operation not permitted") {
 				startReached = true
 				fault := child(reply, children)
-				if reply.Started != "" || len(retries) != 1 || !strings.Contains(retries[0], "on attempt 1 of 3; starting a fresh child") ||
+				if reply.Started != "" || len(retries) != 1 || !strings.Contains(retries[0], fmt.Sprintf(procgroup.RetrySuffix, 1, procgroup.FreshTries)) ||
 					len(children) != 1 || !free(children[0], h) || fault != "" {
 					t.Errorf("a group start after the PID number %d, whose child was to get the number %d that a role's process group holds, returned %q with the children %v (%s) and logged:\n%s\nwant one retry line and one fresh child after %d that no role's group holds, which got the reset's environment and which the launcher's PID guard held while it ran and forgot once it ended",
 						at, h, reply.Started, children, fault, reply.Log, h)
@@ -456,7 +467,7 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 		for trial, target := range deadlineTargets {
 			at, reply, children, retries := start(t, "deadline", target)
 			if len(retries) == 0 && !strings.Contains(reply.Started, "operation not permitted") {
-				if !strings.Contains(reply.Started, "did not finish within "+pgCollisionResetBound.String()) {
+				if reply.TimedOut != pgCollisionResetBound.String() {
 					t.Fatalf("the deadline trial at PID %d, whose child stalls, returned %q, want its timeout\n%s", target, reply.Started, reply.Log)
 				}
 				t.Logf("deadline trial %d missed the planted PID %d after %d (child %v)", trial+1, target, at, children)
@@ -464,7 +475,7 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 			}
 			descendants := pgCollisionPIDs(pgCollisionDescendant, reply.Log)
 			if len(retries) != 1 || len(children) != 1 || !free(children[0], target) || len(descendants) != 1 ||
-				!strings.Contains(reply.Started, "did not finish within "+pgCollisionResetBound.String()) ||
+				reply.TimedOut != pgCollisionResetBound.String() ||
 				len(reply.Alive) != 0 || len(reply.Kept) != 0 {
 				t.Fatalf("reset after refusal at PID %d returned %q with child %v, descendant %v, live PIDs %v and guard %v; want a timeout after one retry, both processes gone and an empty guard\n%s",
 					target, reply.Started, children, descendants, reply.Alive, reply.Kept, reply.Log)
@@ -667,7 +678,7 @@ func pgCollisionStage() {
 
 func pgCollisionGrant(plan pgCollisionPlan, env []string, targets []int, trial int) (pgCollisionReply, error) {
 	reset := resetRun(pgDiskUnder, pgDiskSize)
-	vars, _, mark, err := pgCollisionWrap(plan, targets, trial, "grant usage on schema pg_toast to legion_test")
+	vars, _, mark, err := pgCollisionWrap(plan, targets, trial, plan.GrantSQL)
 	if err != nil {
 		return pgCollisionReply{}, err
 	}
@@ -733,6 +744,9 @@ func pgCollisionWrap(plan pgCollisionPlan, targets []int, trial int, sql string)
 		"PG_COLLISION_SQL=" + sql,
 		"PG_COLLISION_PIDS=" + strings.Join(pids, " "),
 		"PG_COLLISION_MARK=" + mark,
+		// The gate reads the server's log through a key of its own: the production one is the
+		// script's to read.
+		"PG_COLLISION_LOG=" + testPGLog(plan.RolesDir),
 	}
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\n")
@@ -846,6 +860,10 @@ func pgCollisionStart(plan pgCollisionPlan, gate string, stall bool) (func() pgC
 		run.bound = bound
 		if err := runTestPG(ctx, cfg, &roleLog{stdout: pgCollisionChildLog{log: log, waiting: waiting}, stderr: log}, guard, run); err != nil {
 			reply.Started = err.Error()
+			var timeout *TestPGTimeout
+			if errors.As(err, &timeout) {
+				reply.TimedOut = timeout.Bound.String()
+			}
 		}
 		reply.Elapsed = time.Since(began)
 		close(ended)
@@ -873,7 +891,7 @@ type pgCollisionChildLog struct {
 
 func (l pgCollisionChildLog) Write(p []byte) (int, error) {
 	n, err := l.log.Write(p)
-	if bytes.Contains(p, []byte(testPGProgram+": waiting ")) {
+	if bytes.Contains(p, []byte(pgCollisionWaiting)) {
 		select {
 		case l.waiting <- struct{}{}:
 		default:
