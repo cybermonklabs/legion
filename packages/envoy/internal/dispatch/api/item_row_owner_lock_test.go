@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -123,6 +124,12 @@ var itemRowLockTable = []itemRowLockCase{
 		file:     "internal/dispatch/api/reviews.go",
 		function: "handBackApprovalAsk",
 		ready:    readyApprovalHandBack,
+	},
+	{
+		name:     "the task workflow notice",
+		file:     "internal/dispatch/api/task_dependent_notices.go",
+		function: "appendTaskNoticeMessages",
+		ready:    readyTaskWorkflowNotice,
 	},
 	{
 		name:     "the anchor-block backfill",
@@ -790,6 +797,35 @@ func readyApprovalHandBack(t *testing.T) lockedItemWrite {
 				t.Fatal("the approval ask records no hand-back: the route answered without writing the row it meant to write")
 			}
 		})
+}
+
+func readyTaskWorkflowNotice(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{}, "Task workflow notice", "A spec.\n")
+	database, pid := oneConnectionStore(t, fixture.deps)
+	const body = "The task notice the held lock delays."
+	var appended []model.Event
+	var err error
+	return lockedItemWrite{
+		database: fixture.database,
+		owner:    store.IssueOwner(fixture.issueKey),
+		pid:      pid,
+		writes:   "the issue's task notice",
+		call: func() string {
+			appended, err = writeTaskNoticeBatch(t.Context(), database, fixture.deps.Events, &fixture.issueKey,
+				graphstore.LatestEvent, []taskNoticeMessage{{session: "s1", body: body}})
+			return fmt.Sprint(err)
+		},
+		wrote: func(t *testing.T) {
+			if err != nil || len(appended) != 1 {
+				t.Fatalf("write the notice once the owner lock was released: %d events, %v", len(appended), err)
+			}
+			payload := appended[0].Payload.(model.CommentEventPayload)
+			if got := fixture.commentBody(t, payload.ID); got != body {
+				t.Fatalf("the task notice stored %q, want %q", got, body)
+			}
+		},
+	}
 }
 
 func sessionReplyWrite(

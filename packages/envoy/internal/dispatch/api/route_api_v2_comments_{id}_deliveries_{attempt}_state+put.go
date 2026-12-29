@@ -14,7 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential, the session naming itself in actor, with the plugin's timing fields envoy_stored_at and " +
 			"plugin_receipt_to_accept_ms where it has them, and first_handling, the token of the listener's record of the " +
 			"attempt's first handoff to the session: a cookie caller and another session's attempt are 403 " +
-			"ACCEPT_FORBIDDEN. One compare-and-set: only a post of a direct conversation written to that session " +
+			"ACCEPT_FORBIDDEN, and 503 ENVOY_UNAVAILABLE where the Envoy listener does not say whether that session " +
+			"replaced the post's. One compare-and-set: only a post of a direct conversation written to that session " +
 			"itself, its one mention session:<id>, on no issue and no document, neither a broadcast's copy nor in a " +
 			"copy's thread (409 ACCEPT_NOT_DIRECT), that a person wrote (409 ACCEPT_NOT_WRITTEN_BY_PERSON) themselves, not an agent for them (409 ACCEPT_WRITTEN_BY_AGENT), sent as a Send " +
 			"or an Aside (409 ACCEPT_NOT_ASIDE_OR_STEER); only the post's latest attempt to that session (409 " +
@@ -41,7 +42,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs:            v2CommentIDs(),
 		SessionOwnsKey: true,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, commentMissingRefusal, deliveryMissingRefusal,
+			undeclaredKeyRefusal, commentMissingRefusal, deliveryMissingRefusal, envoyUnreachableRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

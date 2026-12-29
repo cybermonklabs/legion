@@ -9,10 +9,9 @@ import (
 
 const marginChildEnv = "TESTWAIT_MARGIN_CHILD"
 
-// TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline runs this test again as a child under each
-// row's -test.timeout and reads what the child's waits do. The guard RunChild takes is that
-// -test.timeout, the row's subject: a child with a deadline waits on its test with the deadline set
-// Margin from now, so the wait gives up at its first ask and no row waits for its margin to pass.
+// TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline runs itself as a child, because a wait that
+// gives up fails the test it is in. The child's last wait is on a test whose deadline is Margin from
+// now, so it gives up at its first ask and no row lasts as long as its timeout.
 func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 	if os.Getenv(marginChildEnv) == "1" {
 		readTheMarginAsAChild(t)

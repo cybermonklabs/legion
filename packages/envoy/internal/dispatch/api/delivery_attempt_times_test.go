@@ -13,10 +13,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
@@ -264,6 +267,69 @@ func TestAnAttemptTriedElsewhereAfterTheClaimIsNotSent(t *testing.T) {
 	}
 }
 
+// The finding of a failed CI run is sent to the session that fixes it while that fix is active, and
+// to nobody once the fix has ended.
+func TestAFindingIsSentOnlyWhileItsFixIsActive(t *testing.T) {
+	for _, active := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the fix is active %t", active), func(t *testing.T) {
+			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"},
+				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+			work := f.take(t, "work", f.team)
+			implementer := f.worker(t, "session-finding-implementer")
+			f.reportFor(t, work, f.confirmAt(t, work, implementer, taskWorkflowHead), implementer,
+				report.Facts{Summary: "Implemented work", Commit: taskWorkflowHead, Body: "{}"})
+			review := f.take(t, "review", f.team)
+			reviewer := f.worker(t, "session-finding-reviewer")
+			reviewBinding := f.confirmAt(t, review, reviewer, taskWorkflowHead)
+			f.publishAt(t, taskWorkflowHead, nil, failedBuild())
+			view := f.workflow(t)
+			if len(view.CIFailures) != 1 {
+				t.Fatalf("the failed build started the fixes %+v, want one", view.CIFailures)
+			}
+			fix, fixer := view.CIFailures[0].Fix, f.worker(t, tourRecipient)
+			fixBinding := f.confirmAt(t, fix, fixer, taskWorkflowHead)
+			finding := f.reportFor(t, review, reviewBinding, reviewer, report.Facts{
+				Summary: "A finding for the fix", Verdict: "fail", FailedTasks: []string{"work"}, Commit: taskWorkflowHead, Body: "{}",
+			})
+			intents, err := readDeliveryIntents(t.Context(), f.database.Pool, `state = 'pending' and event_id in (
+				select id from events where issue_key = $1 and type = $2 and payload->>'receipt' = $3)`, f.issue.Key, report.Event, finding.ID)
+			if err != nil || len(intents) != 1 || !strings.HasPrefix(intents[0].DedupeID, taskFixFindingIntentPrefix) {
+				t.Fatalf("the finding %s left the intents %+v (%v), want one of its own", finding.ID, intents, err)
+			}
+			if !active {
+				f.reportFor(t, fix, fixBinding, fixer, report.Facts{Summary: "Finished the fix", Commit: taskWorkflowHead, Verdict: "pass", Body: "{}"})
+			}
+			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{fixer.Token: {title: "fixer", capabilities: []string{"btw"}}}, nil)
+			listened := newListenerLog(t, listener.url)
+			f.served.deps.Envoy = envoy.New(listened.url)
+
+			post := intents[0].PostID
+			relaySeededIntents(t, f.served, f.database, post)
+
+			var sends []listenerRequest
+			for _, request := range listened.since(0) {
+				if request.path == "/v1/messages/send" {
+					sends = append(sends, request)
+				}
+			}
+			attempt := attemptOfPost(t, f.database, listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: post}, 1)
+			intent := intentsOf(t, f.database, post)[0]
+			if active {
+				if len(sends) != 1 || sends[0].session != fixer.Token || !strings.Contains(sends[0].message, finding.ID) || attempt.state != model.DeliveryStateSent {
+					t.Errorf("the listener took %v and the attempt is %+v, want the finding sent to %s once", sends, attempt, fixer.Token)
+				}
+				return
+			}
+			if len(sends) != 0 || attempt.state != model.DeliveryStateFailed || attempt.failure != errStaleFixFinding.Error() {
+				t.Errorf("the listener took %v and the attempt is %+v, want no send and the attempt failed as stale", sends, attempt)
+			}
+			if intent.State != model.IntentRefused || intent.FirstTriedAt != nil {
+				t.Errorf("the stale finding's intent reads %+v, want it refused with no first try", intent)
+			}
+		})
+	}
+}
+
 func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
 	return strings.Contains(data.SQL, "comment_relay_first_tried_at = now()")
 }
@@ -477,7 +543,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		exec(t, stamped, refusedMessage, fmt.Sprintf(intentPastBoundFormat, 72), 0)
 		_, stop, _ := strings.Cut(intentTimes(t, rig.database, refusedMessage, refuses, 1), ", stop ")
 		requireTimes(t, "the message", world.readNow(t, messageAt+refusedMessage), refusedMessage, refuses, 1, "first try left out, stop "+stop)
-		exec(t, stamped, comment, mentionSupersededError, 1)
+		exec(t, stamped, comment, mentionSupersededText(model.Comment{IssueKey: &rig.issue}, false), 1)
 		requireTimes(t, "the comment, tried once before its Retry was taken", world.readNow(t, commentAt+comment), comment, refuses, 1,
 			intentTimes(t, rig.database, comment, refuses, 1))
 	})

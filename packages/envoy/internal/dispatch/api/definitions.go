@@ -863,6 +863,20 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }
 
+const notTheSideQuestionsWriter = "only the session a definition's side question went to answers it"
+
+func (s *server) sideQuestionWriter(ctx context.Context, id string) (writer string, asked bool, err error) {
+	whole, ok := postgresUUID(id)
+	if !ok {
+		return "", false, nil
+	}
+	err = s.deps.Store.Pool.QueryRow(ctx, `select coalesce(writer, '') from definitions where id = $1`, whole).Scan(&writer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return writer, err == nil, err
+}
+
 func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, body *string) bool {
 	if s.deps.Store == nil {
 		return false
@@ -871,7 +885,6 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	if _, err := uuid.Parse(id); err != nil {
 		return false
 	}
-	const notTheWriter = "only the session a definition's side question went to answers it"
 	ctx := r.Context()
 	var (
 		writer, question, answer string
@@ -890,7 +903,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	switch {
 	case question == "" || writer != actor.ID:
-		writeError(w, r, apicode.ReplyForbidden, notTheWriter)
+		writeError(w, r, apicode.ReplyForbidden, notTheSideQuestionsWriter)
 		return true
 	case answer != "":
 		WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentAnswered, Body: answer})
@@ -922,7 +935,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		return true
 	}
 	if kept == "" {
-		writeError(w, r, apicode.ReplyForbidden, notTheWriter)
+		writeError(w, r, apicode.ReplyForbidden, notTheSideQuestionsWriter)
 		return true
 	}
 	if err := tx.Commit(ctx); err != nil {

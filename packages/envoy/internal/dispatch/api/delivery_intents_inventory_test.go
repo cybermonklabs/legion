@@ -359,11 +359,11 @@ func (rig *inventoryRig) rows() []inventoryRow {
 			},
 			inventoryRow{
 				name: "a message to a session on the agents route (" + version + ")", routes: []string{"POST /api/" + version + "/agents/{session_id}/messages"},
-				prepare: rig.agentMessage(version), status: http.StatusCreated,
+				prepare: rig.sessionPost("/api/" + version + "/agents/s-alpha/messages"), status: http.StatusCreated,
 			},
 			inventoryRow{
 				name: "a direct post to a session (" + version + ")", routes: []string{"POST /api/" + version + "/agents/{session_id}/comments"},
-				prepare: rig.commentCreate("/api/"+version+"/agents/s-alpha/comments", "session:s-alpha", "agent:s-alpha"), status: http.StatusCreated,
+				prepare: rig.sessionPost("/api/" + version + "/agents/s-alpha/comments"), status: http.StatusCreated,
 			},
 			inventoryRow{
 				name: "a message to a role on the issue route (" + version + ")", routes: []string{"POST /api/" + version + "/issues/{key}/messages"},
@@ -442,18 +442,18 @@ func (rig *inventoryRig) commentEdit(version string) func(*testing.T) inventoryW
 	}
 }
 
-func (rig *inventoryRig) agentMessage(version string) func(*testing.T) inventoryWrite {
+func (rig *inventoryRig) sessionPost(path string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
-		body := inventoryBody("An inventory message to a session")
+		body := inventoryBody("An inventory post to a session")
 		return inventoryWrite{
 			send: func() *httptest.ResponseRecorder {
-				return dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/agents/s-alpha/messages",
+				return dispatchRequest(t, rig.handler, http.MethodPost, path,
 					map[string]any{"body": body, "delivery": "steer"}, "alice")
 			},
 			expect: func(t *testing.T, response *httptest.ResponseRecorder) inventoryExpectation {
-				message := writtenPostID(t, "the message's create", response, http.StatusCreated)
-				return inventoryExpectation{postKind: model.IntentPostComment, postID: message, intents: []wantIntent{
-					mentionIntent(message, "session:s-alpha", 1, "comment.created", "agent:s-alpha"),
+				post := writtenPostID(t, "the post's create", response, http.StatusCreated)
+				return inventoryExpectation{postKind: model.IntentPostComment, postID: post, intents: []wantIntent{
+					mentionIntent(post, "session:s-alpha", 1, "comment.created", "agent:s-alpha"),
 				}}
 			},
 		}

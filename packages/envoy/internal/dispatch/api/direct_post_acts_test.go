@@ -768,8 +768,12 @@ func TestEveryRetryOpensAnAttemptUnderAKeyOfItsOwn(t *testing.T) {
 						if err := rig.served.settleSupersededMentions(t.Context()); err != nil {
 							t.Fatalf("settle the attempts a later one delivered: %v", err)
 						}
+						comment, err := rig.served.loadComment(t.Context(), rig.database.Pool, post)
+						if err != nil {
+							t.Fatalf("read the post %s: %v", post, err)
+						}
 						if attempts := settledCommentDeliveries(t, rig.database, post); attempts[0].State != model.DeliveryStateFailed ||
-							deref(attempts[0].Error) != mentionSupersededError {
+							deref(attempts[0].Error) != mentionSupersededText(comment, false) {
 							t.Errorf("attempt 1 = %+v, want it failed as one a later attempt delivered in its place", attempts[0])
 						}
 					}

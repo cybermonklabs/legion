@@ -26,7 +26,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"posts nothing and answers 200 the stored reply, marked duplicate; with follow_up=true it posts the body " +
 			"as the session's follow-up under that reply. command_outcome is taken from the session that took an " +
 			"accepted command post. An error marks the attempt failed and answers 200 the " +
-			"attempt. 404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
+			"attempt. An answer to a post of a direct conversation goes to that conversation alone: one that names " +
+			"mentions is 400 MENTION_INPUT and stores nothing. " +
+			"404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
 			replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
 		Handler:  s.replyCommentV2,
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
@@ -41,7 +43,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadCommentReply, AuthorizeStoredSuccess: s.admitsStoredDirectAnswer,
+		Reread: (*server).rereadCommentReply,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			mentionInvalidRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,

@@ -12,7 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Description: "The attempt's session records that it took the message as its user's own turn, " +
 			"under a bearer credential, the session naming itself in actor: a cookie caller and another " +
-			"session's attempt are 403 ACCEPT_FORBIDDEN. One compare-and-set: only a direct message to " +
+			"session's attempt are 403 ACCEPT_FORBIDDEN, and 503 ENVOY_UNAVAILABLE where the Envoy listener does not say " +
+			"whether that session replaced the message's. One compare-and-set: only a direct message to " +
 			"that session, on no issue, neither a broadcast's copy nor a reply in a broadcast's thread, in a thread whose " +
 			"root targets it (409 ACCEPT_NOT_DIRECT), that a person wrote (409 ACCEPT_NOT_WRITTEN_BY_PERSON) themselves, " +
 			"not an agent for them (409 ACCEPT_WRITTEN_BY_AGENT), sent as a Send or an Aside (409 " +
@@ -39,7 +40,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeSession,
 		IDs:   v2MessageIDs(), AuthorizeStoredSuccess: s.admitsStoredTake,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, deliveryMissingRefusal,
+			undeclaredKeyRefusal, messageMissingRefusal, deliveryMissingRefusal, envoyUnreachableRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

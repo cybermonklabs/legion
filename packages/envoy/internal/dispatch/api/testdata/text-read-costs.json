@@ -1493,16 +1493,16 @@
   },
   "GET /api/v1/issues/{key}/references": {
     "cold": {
-      "statements": 15,
-      "round_trips": 24
+      "statements": 14,
+      "round_trips": 22
     },
     "not modified": {
-      "statements": 15,
-      "round_trips": 15
+      "statements": 14,
+      "round_trips": 14
     },
     "warm": {
-      "statements": 15,
-      "round_trips": 15
+      "statements": 14,
+      "round_trips": 14
     }
   },
   "GET /api/v1/issues/{key}/references [paged incoming links]": {
@@ -1535,16 +1535,16 @@
   },
   "GET /api/v1/issues/{key}/references trees": {
     "cold": {
-      "statements": 15,
-      "round_trips": 24
+      "statements": 14,
+      "round_trips": 22
     },
     "not modified": {
-      "statements": 15,
-      "round_trips": 15
+      "statements": 14,
+      "round_trips": 14
     },
     "warm": {
-      "statements": 15,
-      "round_trips": 15
+      "statements": 14,
+      "round_trips": 14
     }
   },
   "GET /api/v1/me/answers": {

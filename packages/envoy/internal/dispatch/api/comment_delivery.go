@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -407,22 +408,42 @@ func commentDeliveryReceipt(
 	)
 }
 
-const mentionSupersededError = "not sent: a later attempt of this post superseded it"
+// mentionSupersededText is the reason of an attempt of comment that a later attempt delivered in the
+// place of. The first send of an attempt can arrive and lose its answer, so only one that nobody
+// tried (attemptUntriedSQL) reads "not sent".
+func mentionSupersededText(comment model.Comment, untried bool) string {
+	what := "mention"
+	if comment.IssueKey == nil && comment.ArtifactID == nil {
+		what = "post"
+	}
+	if untried {
+		return "not sent: a later attempt of this " + what + " superseded it"
+	}
+	return "superseded by a later attempt of this " + what + "; it may already have been delivered"
+}
+
+// attemptUntriedSQL is true of the comment_deliveries row named row while each intent that names it
+// shows no try. A build before the intents left no record of its tries, so it is false of an attempt
+// that no intent names.
+func attemptUntriedSQL(row string) string {
+	return `coalesce((select bool_and(tried.first_tried_at is null and tried.attempt_count = 0)
+		from delivery_intents tried where ` + model.IntentAttemptSQL("tried", row) + `), false)`
+}
 
 func (s *server) supersedeCommentDelivery(
 	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim attemptClaim,
 ) (model.CommentDelivery, error) {
-	failed := bound
-	failed.State, failed.Error = deliveryOutcome(mentionSupersededError, false)
-	return settleDeliveryAttempt(ctx, s, failed,
+	return settleDeliveryAttempt(ctx, s, bound,
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			return scanCommentDelivery(tx.QueryRow(ctx, `
-				update comment_deliveries set state = 'failed', error = $5, claimed_at = null
+				update comment_deliveries set state = 'failed', claimed_at = null,
+				       error = case when `+attemptUntriedSQL("comment_deliveries")+` then $5 else $6 end
 				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
 				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+`
 				returning `+inboxsql.CommentDeliveryColumns,
-				comment.ID, bound.Target, claim.attempt, claim.claimedAt, mentionSupersededError,
+				comment.ID, bound.Target, claim.attempt, claim.claimedAt,
+				mentionSupersededText(comment, true), mentionSupersededText(comment, false),
 			))
 		},
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {
@@ -780,7 +801,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	eventID, eventSeq, err := s.loadMentionRetryEvent(r.Context(), s.deps.Store.Pool, comment, target)
+	origin, err := s.loadRetryOrigin(r.Context(), s.deps.Store.Pool, comment, target)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -791,7 +812,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
-			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, eventID, eventSeq, target, claimed)
+			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, origin, target, claimed)
 			return err
 		},
 	); err != nil {
@@ -840,7 +861,7 @@ func intentsOfRetry(committed retriedIntent) []string {
 }
 
 func (s *server) commitMentionRetryIntent(
-	ctx context.Context, tx pgx.Tx, eventID *int64, eventSeq int64, target string, claimed claimedCommentDelivery,
+	ctx context.Context, tx pgx.Tx, origin retryOrigin, target string, claimed claimedCommentDelivery,
 ) (model.CommentDelivery, retriedIntent, error) {
 	attempt, err := loadCommentDelivery(ctx, tx, claimed.comment.ID, target, claimed.attempt)
 	if err != nil {
@@ -855,8 +876,9 @@ func (s *server) commitMentionRetryIntent(
 		addressee:  intentAddressee(target),
 		reason:     model.IntentReasonMention,
 		delivery:   attempt.Delivery,
-		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode, attempt.Attempt),
-	}, eventID, eventSeq, claimed.claimedAt)
+		dedupeID: cmp.Or(origin.dedupeID,
+			model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode, attempt.Attempt)),
+	}, origin.eventID, origin.eventSeq, claimed.claimedAt)
 	if err != nil {
 		return model.CommentDelivery{}, retriedIntent{}, err
 	}
@@ -1129,7 +1151,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if followUp && input.Body != nil {
-			posted, resent, err := s.followUpOf(r.Context(), tx, actor, reply, input)
+			posted, resent, err := s.followUpOf(r.Context(), tx, actor, reply, input, attempt.Target)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -1221,11 +1243,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if followsUp != nil {
 		plan.thread.Answers = &followsUp.ID
 	}
-	// The row's id and created_at were taken above, so the reply's own index and references
-	// could be planned for them with nothing held; both are written explicitly here, as the
-	// comments route writes them (comment_create.go). The reply's node goes in before the row,
-	// whose foreign key names it, in the one batch that writes the row (commentStoreWrite), and
-	// a reply left out of the store writes none.
 	var reply model.Comment
 	nodeKind, nodeAddress := plan.stored.rowNode()
 	quote, occurrence := replyQuote(plan.replyBlock)
@@ -1235,11 +1252,11 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		b.Queue("", `
 			insert into comments (id, issue_key, artifact_id, direct_session_id, author, body, reply_to, ask_id, turn, replies_to_block,
-			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at, answer_target)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 			returning `+inboxsql.CommentColumns+`
 		`, plan.id, comment.IssueKey, comment.ArtifactID, comment.DirectSessionID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
-			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
+			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt, attempt.Target).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = scanComment(row)
 			return err
@@ -1328,7 +1345,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 }
 
 func (s *server) followUpOf(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, answer model.Comment, input commentReplyInput,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, answer model.Comment, input commentReplyInput, target string,
 ) (model.Comment, bool, error) {
 	if input.ReplyToBlock != nil {
 		return model.Comment{}, false, errorf(apicode.InvalidComment,
@@ -1344,9 +1361,9 @@ func (s *server) followUpOf(
 		select `+inboxsql.CommentColumns+`
 		from comments
 		where (id = $1 or answers = $1) and body = $2
-		  and author->>'kind' = 'session' and author->>'id' = $3
+		  and author->>'kind' = 'session' and author->>'id' = $3 and answer_target = $4
 		order by created_at desc limit 1
-	`, answer.ID, *input.Body, actor.ID))
+	`, answer.ID, *input.Body, actor.ID, target))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Comment{}, false, nil
 	}

@@ -405,8 +405,8 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	var blocks *displaymodel.ItemBlocks
 	var err error
 	if opts.includeBlocks {
-		reader, err := s.graphReader(ctx, who)
-		if err != nil {
+		var reader model.Actor
+		if reader, err = s.graphReader(ctx, who); err != nil {
 			return commentRead{}, nil, err
 		}
 		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -673,7 +673,7 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 func loadAnswerTargets(ctx context.Context, q queryer, comments []model.Comment) error {
 	answers := map[string]*model.Comment{}
 	for index := range comments {
-		if comment := &comments[index]; comment.Author.Kind == "session" && comment.Answers != nil {
+		if comment := &comments[index]; comment.Answers != nil {
 			answers[comment.ID] = comment
 		}
 	}
@@ -681,14 +681,11 @@ func loadAnswerTargets(ctx context.Context, q queryer, comments []model.Comment)
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select post.id::text, d.target
-		from comments post
-		join comments answer on answer.id in (post.id, post.answers)
-		 and answer.author->>'kind' = 'session' and answer.author->>'id' = post.author->>'id'
-		join comment_deliveries d on d.comment_id = answer.answers and d.reply_id = answer.id
-		where post.id = any($1::uuid[])`, slices.Collect(maps.Keys(answers)))
+		select id::text, answer_target
+		from comments
+		where id = any($1::uuid[]) and answer_target is not null`, slices.Collect(maps.Keys(answers)))
 	if err != nil {
-		return fmt.Errorf("read whom the posts that sessions' answers answer were written to: %w", err)
+		return fmt.Errorf("read stored answer targets: %w", err)
 	}
 	var id, target string
 	_, err = pgx.ForEachRow(rows, []any{&id, &target}, func() error {

@@ -267,8 +267,8 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 						insert into comments (issue_key, author, body, reply_to, answers)
 						select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $2::text, id, id from comments where id = $1
 					), root as (
-						insert into comments (issue_key, author, body)
-						values ($3, '{"kind":"user","id":"alice"}', $2)
+						insert into comments (issue_key, author, body, moved)
+						values ($3, '{"kind":"user","id":"alice"}', $2, true)
 						returning id
 					)
 					insert into comment_mentions (comment_id, target, delivery)

@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,9 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mentionSupersededText is the cause an attempt is settled with when a later attempt of the same
-// mention delivered the comment in its place (api's mentionSupersededError).
-const mentionSupersededText = "not sent: a later attempt of this post superseded it"
+// The reason of an attempt that a later one delivered in the place of, over what the post is
+// (retriedPost.what): one that nobody tried was not sent, and the send of any other can have landed.
+const (
+	untriedSupersededFormat = "not sent: a later attempt of this %s superseded it"
+	triedSupersededFormat   = "superseded by a later attempt of this %s; it may already have been delivered"
+)
 
 // TestARelayGivesUpAnIntentAfterADay: a mention whose sends fail in the transport is tried again on
 // the outbox's back-off for a day, holding its key meanwhile, and is then given up: first tried
@@ -104,22 +108,24 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 }
 
 // retriedPost is a post to s-retry whose attempt 1 waits, by what wrote it: an issue comment's
-// mention, a direct post, or a message of the build before release 1.
+// mention, a direct post, or a message of the build before release 1. what is the word for it in the
+// reason of an attempt that a later one overtook.
 type retriedPost struct {
 	name  string
+	what  string
 	write func(t *testing.T, rig *relayRig) string
 }
 
 const retriedSession = "s-retry"
 
 var retriedPosts = []retriedPost{
-	{"an issue comment's mention", func(t *testing.T, rig *relayRig) string {
+	{"an issue comment's mention", "mention", func(t *testing.T, rig *relayRig) string {
 		return rig.mention(t, "s-retry, a mention retried beside its first attempt.", nil, "session:"+retriedSession)
 	}},
-	{"a direct post", func(t *testing.T, rig *relayRig) string {
+	{"a direct post", "post", func(t *testing.T, rig *relayRig) string {
 		return rig.directMessage(t, retriedSession, "s-retry, a direct post retried beside its first attempt.")
 	}},
-	{"an old message", func(t *testing.T, rig *relayRig) string {
+	{"an old message", "post", func(t *testing.T, rig *relayRig) string {
 		return rig.baseDirectMessage(t, retriedSession, "s-retry, an old message retried beside its first attempt.")
 	}},
 }
@@ -146,15 +152,15 @@ func (rig *relayRig) retry(t *testing.T, post, mode string) model.DeliveryIntent
 	return model.DeliveryIntent{}
 }
 
-// requireNeverSent fails t unless attempt 1 of post and its intent first are settled as an attempt a
-// later one delivered in its place, with no send the listener took.
-func (rig *relayRig) requireNeverSent(t *testing.T, post string, first model.DeliveryIntent) {
+// requireNeverSent fails t unless attempt 1 of post and its intent first are settled for reason, as
+// an attempt a later one delivered in its place, with no send the listener took.
+func (rig *relayRig) requireNeverSent(t *testing.T, post string, first model.DeliveryIntent, reason string) {
 	t.Helper()
 	target := "session:" + retriedSession
 	attempt := commentAttempt(t, rig.database, post, target, 1)
-	if attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != mentionSupersededText || attempt.claimedAt != nil {
+	if attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != reason || attempt.claimedAt != nil {
 		t.Errorf("attempt 1 reads %s with error %v and claim %v, want failed with %q and no claim",
-			attempt.state, attempt.failure, attempt.claimedAt, mentionSupersededText)
+			attempt.state, attempt.failure, attempt.claimedAt, reason)
 	}
 	if receipts := commentReceipts(t, rig.database, post, target, 1); receipts != 1 {
 		t.Errorf("the log holds %d receipts of attempt 1, want the one its settle appends", receipts)
@@ -176,7 +182,7 @@ func (rig *relayRig) requireNeverSent(t *testing.T, post string, first model.Del
 func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range append([]retriedPost{
-		{"a mention whose event an older build's outbox published", func(t *testing.T, rig *relayRig) string {
+		{"a mention whose event an older build's outbox published", "mention", func(t *testing.T, rig *relayRig) string {
 			comment := retriedPosts[0].write(t, rig)
 			awaitFailedTry(t, rig.database, requireCommittedIntents(t, rig.database, comment, 1)[0].ID, 1)
 			if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -211,7 +217,31 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 			awaitFiring(t, timers, "attempt 1 settled once the Retry was sent", func() bool {
 				return commentAttempt(t, rig.database, post, "session:"+retriedSession, 1).state != model.DeliveryStatePending
 			})
-			rig.requireNeverSent(t, post, first)
+			rig.requireNeverSent(t, post, first, fmt.Sprintf(triedSupersededFormat, row.what))
+		})
+	}
+}
+
+// An attempt that nobody tried before a later one delivered the post says that it was not sent. The
+// Retry is written before the outbox runs, so the relay never sends the attempt that it overtook.
+func TestAnAttemptOvertakenBeforeItsFirstTrySaysItWasNotSent(t *testing.T) {
+	t.Parallel()
+	for _, row := range retriedPosts {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newStandInListener(t, map[string]string{retriedSession: answersStored}, nil)
+			rig := newRelayRig(t, listener)
+			post := row.write(t, rig)
+			first := requireCommittedIntents(t, rig.database, post, 1)[0]
+			second := rig.retry(t, post, "steer")
+
+			rig.runRelay(t, nil)
+
+			if settled := awaitIntentSettled(t, rig.database, second.ID); settled.State != model.IntentSent {
+				t.Fatalf("the Retry's intent settled as %+v, want sent", settled)
+			}
+			awaitIntentSettled(t, rig.database, first.ID)
+			rig.requireNeverSent(t, post, first, fmt.Sprintf(untriedSupersededFormat, row.what))
 		})
 	}
 }
@@ -316,7 +346,7 @@ func TestAnAttemptWaitsBehindALaterOneThatWaitsToo(t *testing.T) {
 				if settled := intentByID(t, rig.database, second.ID); settled.State != model.IntentSent {
 					t.Errorf("the Retry's intent settled as %+v, want sent", settled)
 				}
-				rig.requireNeverSent(t, post, first)
+				rig.requireNeverSent(t, post, first, fmt.Sprintf(triedSupersededFormat, row.what))
 			})
 		}
 	}

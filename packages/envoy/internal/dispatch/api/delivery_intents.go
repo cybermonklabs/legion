@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,13 +67,6 @@ func commentEventOwnerKey(comment model.Comment) string {
 	return owner.LockKey()
 }
 
-func messageEventOwnerKey(message model.Message, target string) string {
-	if message.IssueKey != nil {
-		return store.IssueOwner(*message.IssueKey).LockKey()
-	}
-	return "agent:" + intentAddressee(target)
-}
-
 type attemptDelivery struct {
 	urgency              *string
 	connectedOnly        bool
@@ -84,7 +76,7 @@ type attemptDelivery struct {
 }
 
 func queueMentionAttempt(
-	ledger *docs.Ledger, commentID string, mention model.Mention, delivery attemptDelivery, attempt *model.CommentDelivery,
+	ledger writeQueue, commentID string, mention model.Mention, delivery attemptDelivery, attempt *model.CommentDelivery,
 ) error {
 	var requester []byte
 	if delivery.requestedBy != nil {
@@ -112,7 +104,7 @@ func queueMentionAttempt(
 }
 
 func queueMentionIntents(
-	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, delivery attemptDelivery, ids *[]string,
+	ledger writeQueue, comment model.Comment, mentions []model.Mention, delivery attemptDelivery, ids *[]string,
 ) error {
 	ownerKey := commentEventOwnerKey(comment)
 	return ledger.Queue(func(b *store.WriteBatch) error {
@@ -211,32 +203,51 @@ func (s *server) commitRetryIntent(
 	return committed, s.beforeDeliveryCommit(ctx, tx, committed.write)
 }
 
-// loadMentionRetryEvent is the event that orders a Retry of comment's mention of target: its
-// comment.created; else the event of the mention's first attempt, which is the edit's where an edit
-// added the mention to an answer or to a carried post; else the event of the message a carried post
-// was; and none where the log holds none of them.
-func (s *server) loadMentionRetryEvent(ctx context.Context, q queryer, comment model.Comment, target string) (*int64, int64, error) {
+// retryOrigin is what a Retry of a mention repeats of the attempts before it: the event that orders it
+// (eventID and eventSeq), and dedupeID, the key of the finding of a failed CI run, which names the fix
+// that the finding is about (commentRelay.checkFixFinding). It is "" for every other post, whose
+// attempts each go under a key of their own.
+type retryOrigin struct {
+	eventID  *int64
+	eventSeq int64
+	dedupeID string
+}
+
+// loadRetryOrigin reads the origin of a Retry of comment's mention of target. The event of a finding is
+// the one that its first attempt waited for. That of any other post is its comment.created; else the
+// event of the mention's first attempt, which is the edit's where an edit added the mention to an
+// answer or to a carried post; else the event of the message a carried post was; and none where the
+// log holds none of them.
+func (s *server) loadRetryOrigin(ctx context.Context, q queryer, comment model.Comment, target string) (retryOrigin, error) {
+	var origin retryOrigin
+	if comment.Author.Kind == "system" && comment.Author.ID == "dispatch-task-workflow" {
+		err := q.QueryRow(ctx, `
+			select dedupe_id, event_id, coalesce(event_seq, 0) from delivery_intents
+			where post_kind = any($1) and post_id = $2 and target = $3 and attempt = 1 and dedupe_id like $4 || '%'
+			order by created_at, id
+			limit 1
+		`, model.IntentPostKinds, comment.ID, target, taskFixFindingIntentPrefix).Scan(&origin.dedupeID, &origin.eventID, &origin.eventSeq)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return origin, err
+		}
+	}
 	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
 	if err == nil {
-		return &created.ID, int64(created.Seq), nil
+		return retryOrigin{eventID: &created.ID, eventSeq: int64(created.Seq)}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, 0, err
+		return retryOrigin{}, err
 	}
-	var id, seq int64
 	err = q.QueryRow(ctx, `
 		select event_id, coalesce(event_seq, 0) from delivery_intents
 		where post_kind = any($1) and post_id = $2 and target = $3 and attempt = 1 and event_id is not null
 		order by created_at, id
 		limit 1
-	`, model.IntentPostKinds, comment.ID, target).Scan(&id, &seq)
+	`, model.IntentPostKinds, comment.ID, target).Scan(&origin.eventID, &origin.eventSeq)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return loadMessageFirstEvent(ctx, q, comment.ID)
+		origin.eventID, origin.eventSeq, err = loadMessageFirstEvent(ctx, q, comment.ID)
 	}
-	if err != nil {
-		return nil, 0, err
-	}
-	return &id, seq, nil
+	return origin, err
 }
 
 func loadMessageFirstEvent(ctx context.Context, q queryer, messageID string) (*int64, int64, error) {

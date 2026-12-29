@@ -7,9 +7,9 @@ body: |-
   What an agent on an older plugin gets, until its program starts again on a plugin that reads
   comments: a direct post is a card and not the agent's own turn, and the card names no way to
   answer. The agent can answer with `dispatch message --in-reply-to <id> --body <text>`, with the
-  post's id from the card. It still answers a side question. On Oh My Pi and Codex a command that a
-  person types, such as `/model`, `/compact` or `/effort`, does not run: it arrives as a card, and
-  the person gets no outcome. Claude Code still runs `/compact` and `/effort`. Of a post over about
+  post's id from the card. It still answers a side question. A command that a person types to it
+  arrives as a card and does not run, and the person gets no outcome; before release 1, Oh My Pi
+  runs `/model` and `/compact`, and Claude Code runs `/effort` and `/compact`. Of a post over about
   32,000 characters the agent gets only the start. A still older plugin can miss the post. Dispatch
   tells the person nothing of this. Plugins read comments from pi-envoy 33.6.0, claude-envoy 18.6.0
   and codex-envoy 18.6.0 on.
@@ -34,6 +34,11 @@ body: |-
   thread whose first post was a message or came to a recipient through a message route, with its
   replies, and the second one the agent's direct posts too. Every other comment is in the comment
   lists alone, also a post that a message route wrote to nobody.
+
+  A newer plugin beside a Dispatch from before release 1, as while the plugins are updated first:
+  `dispatch comment --session` fails with 404 after a few tries, and `dispatch read`,
+  `edit-comment` and `delete-comment` with `--comment <id>` fail for a post that is a message
+  there. `dispatch message` and `dispatch read --message` keep working.
 time: 2026-12-29T03:17:00Z
 custom:
   Issue: INFRA-9373

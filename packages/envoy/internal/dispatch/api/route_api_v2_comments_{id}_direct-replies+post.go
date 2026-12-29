@@ -19,7 +19,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"(direct_session_id), appending comment.answered; 200 the first reply, marked duplicate, to a repeat; and " +
 			"200 the attempt, marked failed, to an error. Once the attempt is answered, ?follow_up=true posts other " +
 			"text as the session's follow-up under its first reply. command_outcome is taken from the session that " +
-			"took an accepted command post. The route checks no project: a direct conversation holds " +
+			"took an accepted command post. The answer goes to the conversation alone: one that names mentions is 400 " +
+			"MENTION_INPUT and stores nothing. The route checks no project: a direct conversation holds " +
 			"none. 403 REPLY_FORBIDDEN to a session the attempt is not for, and to a caller with no agent credential; " +
 			"404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the post does not have; 400 " +
 			"COMMENT_NOT_DIRECT for a comment an issue or a document owns, which its message names the comment reply " +
