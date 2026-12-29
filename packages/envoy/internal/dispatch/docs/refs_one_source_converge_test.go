@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // refs_one_source_converge_test.go holds the convergence test of the one source rule (INFRA-7366
 // R2) that builds and runs on both sides of its release. It reads and writes only what the release
 // before has too: the edge tables, the forms queues that release drains, the texts' own tables,

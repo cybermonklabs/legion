@@ -405,9 +405,8 @@ const persistedHorizonSQL = `
 
 // StallHolderSQL names the oldest event writer of this database, a backend's or a prepared
 // transaction's, by the transaction id it holds: the transactions oldestEventWriterSQL reads, so
-// the oldest is the one whose end a pending observation waits for. warnStall reads it, and a
-// test's wait on the horizon reads it too (internal/dispatch/horizontest), when the warning is
-// late.
+// the oldest is the one whose end a pending observation waits for. warnStall reads it, and so does
+// the account a test's wait on the horizon prints when it gives up (internal/dispatch/horizontest).
 var StallHolderSQL = "with" + eventWritersFrom("pg_locks", "pg_snapshot_xmax(pg_current_snapshot())") + `
 	select kind, pid, started, state, application_name, database, query from (
 		select 'backend' as kind, a.pid, a.xact_start as started, coalesce(a.state, '') as state,
@@ -637,6 +636,15 @@ func (h *Horizon) SetStallWarning(stallAfter, warnEvery time.Duration) {
 	}
 }
 
+// SetClock replaces the clock the Horizon reads each observation's moment on, waits between
+// observations on and measures Lag against; a nil c keeps clock.Real. Call it before the Horizon
+// is shared.
+func (h *Horizon) SetClock(c clock.Clock) {
+	if c != nil {
+		h.clock = c
+	}
+}
+
 // Persisted answers the H some process persisted (PersistProven), when it is a value of the event
 // log as it stands now, and 0 when none is. Every event at or below it is final: finality is
 // permanent, whichever process proved it. It runs one statement and waits on no transaction.
@@ -844,6 +852,19 @@ func (h *Horizon) ProvenEvent() (int64, time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.safe, h.safeAt
+}
+
+// Lag is how long the oldest observation H has not yet passed has waited, read on the Horizon's
+// clock, running no observation: 0 when none is pending. Only a later observation proves a pending
+// one, so a caller that reads Lag where no reader observes keeps observing on a cadence of its own
+// (Safe), or a writer that has ended would read as holding for ever.
+func (h *Horizon) Lag() time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.pending) == 0 {
+		return 0
+	}
+	return h.clock.Now().Sub(h.pending[0].at)
 }
 
 // Newest returns the highest event id this generation's observations have seen committed, 0 before

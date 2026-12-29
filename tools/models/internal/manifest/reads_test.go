@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -63,6 +65,106 @@ func TestValidationInputsByModelGivesAGoComparisonsPathsTheirRoles(t *testing.T)
 	}}}
 	if !reflect.DeepEqual(byModel, want) {
 		t.Fatalf("inputs by model: %v, want %v", byModel, want)
+	}
+}
+
+func TestRootModuleGoTestKeepsWorkingDirectoryAndTracksOwner(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "packages/example", "./check"
+	addComparison(f.model, "goAgrees", "replay")
+	f.write("go.mod", "module example.com/root\ngo 1.23\n")
+	f.write("packages/example/check/check_test.go", "package check\nimport \"testing\"\nfunc TestReplay(t *testing.T) {}\n")
+	f.save()
+	var checked []string
+	catalog, err := load(t.Context(), f.root, func(path string) { checked = append(checked, path) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := catalog.Models()[0].GoTests[0]
+	if got.Module != "packages/example" || got.Package != "./check" {
+		t.Fatalf("Go test working directory changed: %+v", got)
+	}
+	if !slices.Contains(checked, "go.mod") {
+		t.Fatalf("validation did not read the owning root module: %v", checked)
+	}
+	byModel, err := ValidationInputsByModel(t.Context(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byModel) != 1 || !slices.Contains(byModel[0].Paths, ReadPath{"go.mod", "Go module file"}) ||
+		!slices.Contains(byModel[0].Paths, ReadPath{"packages/example/check", "Go package directory"}) {
+		t.Fatalf("validation inputs omit the module owner or declared package: %v", byModel)
+	}
+	test["package"] = "./missing"
+	f.refused("go_tests[0].package", "directory does not exist")
+}
+
+func TestGoTestModuleFileLinkedOutsideTheRepositoryIsRefused(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "go.mod"), []byte("module example.com/example\ngo 1.23\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, target string
+		refused      bool
+	}{
+		{"outside", filepath.Join(outside, "go.mod"), true},
+		{"control: inside", "../shared.mod", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			test := f.addGo(f.model, "replay")
+			test["module"], test["package"] = "packages/example", "./check"
+			addComparison(f.model, "goAgrees", "replay")
+			f.write("packages/example/check/check_test.go", "package check\n")
+			f.write("packages/shared.mod", "module example.com/example\ngo 1.23\n")
+			if err := os.Symlink(tc.target, filepath.Join(f.root, "packages/example/go.mod")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refused {
+				f.refused("go_tests[0].module", "outside the repository")
+			} else {
+				f.valid(1)
+			}
+		})
+	}
+}
+
+func TestRootReplacementOfANestedModuleReadsTheRootPinsNotTheRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name, replace, alias string
+	}{
+		{"parent path", "../..", ""},
+		{"link to the root", "../../alias", "alias"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			test := f.addGo(f.model, "replay")
+			test["module"], test["package"] = "packages/nested", "./check"
+			addComparison(f.model, "goAgrees", "replay")
+			f.write("go.mod", "module example.com/root\ngo 1.23\n")
+			if tc.alias != "" {
+				if err := os.Symlink(".", filepath.Join(f.root, tc.alias)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.write("packages/nested/go.mod", "module example.com/nested\ngo 1.23\nrequire example.com/root v0.0.0\nreplace example.com/root => "+tc.replace+"\n")
+			f.write("packages/nested/check/check_test.go", "package check\n")
+			f.save()
+			byModel, err := ValidationInputsByModel(t.Context(), f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []ModelInputs{{Model: "fixture", Paths: []ReadPath{
+				{fixtureDir, "model directory"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"},
+				{"packages/nested/go.mod", "Go module file"}, {"packages/nested/check", "Go package directory"},
+				{"go.mod", "Go module file"}, {"go.sum", "Go module file"},
+			}}}
+			if !reflect.DeepEqual(byModel, want) {
+				t.Fatalf("inputs by model: %v, want %v", byModel, want)
+			}
+		})
 	}
 }
 
