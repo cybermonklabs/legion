@@ -54,7 +54,7 @@ func (p process) problems(r run, got record) []string {
 	}
 	judgeWrites(got, add)
 	judgeConnections(got, add)
-	if r.hub != hubMissing || !slices.Contains(startStores, r.lacks) {
+	if !r.mayWait() {
 		judgeServing(got, add)
 	}
 	if r.hub != hubMissing || slices.ContainsFunc(got.Starts, start.wentOn) {
@@ -500,6 +500,7 @@ func TestARunIsAccepted(t *testing.T) {
 		{"a stop before the serving point", without("ENVOY_CI_EVENTS", 1, 0, 1).but(ended), nil},
 		{"a stop after the serving point", without("ENVOY_NOTIFICATIONS", 1, 0, 1).but(func(got *record) { last(got).Exited, got.Events = true, nil }), nil},
 		{"a wait for a store that may hold up a start", without("KV_envoy_sessions", 1, 0, 2).but(waited), nil},
+		{"a wait in a merge's run", without("ENVOY_CI_EVENTS", 1, 0, 1).but(waited).watchedFor(mergeWindow), nil},
 		{"failed readiness reads without such a store", without("KV_envoy_ci_state", 1, 1, 2).but(func(got *record) { last(got).Unready = []string{"503"} }), nil},
 		{"the variable unset", withoutVariable, nil},
 	} {

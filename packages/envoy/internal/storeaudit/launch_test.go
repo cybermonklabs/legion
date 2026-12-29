@@ -47,6 +47,18 @@ type run struct {
 	window time.Duration
 }
 
+func (r run) mayWait() bool { return r.hub == hubMissing && slices.Contains(startStores, r.lacks) }
+
+func (r run) watched(now, began, active, named time.Time) bool {
+	switch {
+	case !active.IsZero():
+		return now.Sub(active) >= r.window && now.Sub(named) >= r.window
+	case r.mayWait() && !named.IsZero():
+		return now.Sub(named) >= r.window
+	}
+	return now.Sub(began) >= servingWait
+}
+
 type launch struct {
 	process  process
 	binary   string
@@ -336,10 +348,8 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 		case bounded && (!now.Before(giveUp) || served.IsZero() && !now.Before(giveUp.Add(-stopSpare))):
 			faults = append(faults, fmt.Sprintf("the test's time ended before the window of start %d", i+1))
 			return true
-		case served.IsZero():
-			return now.Sub(s.began) >= servingWait
 		}
-		return now.Sub(active) >= r.window && now.Sub(named) >= r.window
+		return r.watched(now, s.began, active, named)
 	}
 	ticks := time.NewTicker(tick)
 	defer ticks.Stop()
@@ -397,4 +407,40 @@ func namesMissing(output, store string) bool {
 		}
 	}
 	return false
+}
+
+func TestAWatchEndsOneWindowAfterWhatItWaitsFor(t *testing.T) {
+	t.Parallel()
+	const never = -1
+	full, start := run{hub: hubFull, window: mergeWindow}, run{hub: hubStart, window: mergeWindow}
+	without := func(store string) run { return run{hub: hubMissing, lacks: store, window: mergeWindow} }
+	for _, row := range []struct {
+		name                string
+		run                 run
+		active, named, ends time.Duration
+	}{
+		{"a process that serves", full, 5 * time.Second, never, 15 * time.Second},
+		{"one that serves and names its missing store later", without("KV_a"), 5 * time.Second, 9 * time.Second, 19 * time.Second},
+		{"one that names a store that may hold up a start, and then serves", without("ENVOY_CI_EVENTS"), 5 * time.Second, time.Second, 15 * time.Second},
+		{"one that names such a store and never serves", without("ENVOY_CI_EVENTS"), never, time.Second, 11 * time.Second},
+		{"one that names no such store and never serves", without("ENVOY_CI_EVENTS"), never, never, servingWait},
+		{"one that names another store and never serves", without("KV_a"), never, time.Second, servingWait},
+		{"one that never serves on the full hub", full, never, never, servingWait},
+		{"one that never serves on the start hub", start, never, never, servingWait},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			began := time.Now()
+			at := func(after time.Duration) time.Time {
+				if after == never {
+					return time.Time{}
+				}
+				return began.Add(after)
+			}
+			for _, now := range []time.Duration{row.ends - time.Millisecond, row.ends} {
+				if watched := row.run.watched(at(now), began, at(row.active), at(row.named)); watched != (now == row.ends) {
+					t.Errorf("%s after the start, the watch is over: %t; want its end at %s", now, watched, row.ends)
+				}
+			}
+		})
+	}
 }
