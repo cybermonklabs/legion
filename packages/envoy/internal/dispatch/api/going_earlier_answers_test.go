@@ -192,6 +192,16 @@ func TestAFollowUpThroughATokenIsGivenOnlyWhatTheTokenReads(t *testing.T) {
 
 func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 	t.Parallel()
+	// Every read whose answer is the same for each caller of the deployment, so that an answer
+	// from it is made from nothing a reader can lose. A route that keeps its rows to its caller,
+	// whatever its sight, is made from those rows and belongs in none of this list.
+	deploymentWide := map[string]bool{
+		"/api/v1/whoami":   true,
+		"/api/v2/me":       true,
+		"/api/v1/limits":   true,
+		"/api/v1/people":   true,
+		"/api/v2/projects": true,
+	}
 	bound := 0
 	for _, route := range (&server{}).routes() {
 		if route.Method != http.MethodGet || !goingAgentReadRoute(route.Pattern) {
@@ -203,10 +213,17 @@ func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 		switch {
 		case !listed:
 			t.Errorf("the command bar reads %s, and goingReadSources does not say what an answer from it is made from", route.Pattern)
-		case rows.nothing && route.Sight != sightDeployment && route.Sight != sightOwn && !open:
-			t.Errorf("%s answers only rows its reader sees (%s), so an answer from it is made from something", route.Pattern, route.Sight)
+		case rows.nothing && !deploymentWide[route.Pattern]:
+			t.Errorf("%s answers rows of its own caller, so an answer from it is made from them and not from nothing", route.Pattern)
+		case !rows.nothing && deploymentWide[route.Pattern]:
+			t.Errorf("%s answers the same rows to every caller, so goingReadSources should say an answer from it is made from nothing", route.Pattern)
 		case !rows.nothing && rows.unheld != open:
 			t.Errorf("%s is %s and goingReadSources says unheld = %t", route.Pattern, route.Sight, rows.unheld)
+		}
+	}
+	for pattern := range deploymentWide {
+		if _, listed := goingReadSources[pattern]; !listed {
+			t.Errorf("%s is named as a deployment-wide read, and the command bar reads no such route", pattern)
 		}
 	}
 	if bound != len(goingReadSources) {

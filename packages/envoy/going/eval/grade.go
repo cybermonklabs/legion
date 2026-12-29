@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -126,7 +127,7 @@ func ReadStore(ctx context.Context, q Querier) (*Store, error) {
 func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `
 		select a.id::text, coalesce(a.issue_key, ''), coalesce(a.project_key, ''), a.slug, a.name, a.is_primary,
-		  coalesce(v.number, 0), coalesce(v.version_text, convert_from(v.content, 'UTF8'), ''), coalesce(v.schema_version, 0)
+		  coalesce(v.number, 0), v.version_text, v.content, coalesce(v.schema_version, 0)
 		from artifacts a
 		left join lateral (
 		  select av.number, `+versions.TextOf("av")+` as version_text, `+versions.SchemaVersionOf("av")+` as schema_version, av.content
@@ -138,7 +139,10 @@ func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 	}
 	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (StoredDocument, error) {
 		var d StoredDocument
-		err := row.Scan(&d.ID, &d.Issue, &d.Project, &d.Slug, &d.Name, &d.Primary, &d.Version, &d.Text, &d.SchemaVersion)
+		var text *string
+		var content []byte
+		err := row.Scan(&d.ID, &d.Issue, &d.Project, &d.Slug, &d.Name, &d.Primary, &d.Version, &text, &content, &d.SchemaVersion)
+		d.Text = storedText(text, content)
 		return d, err
 	})
 	if err != nil {
@@ -175,6 +179,19 @@ func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 		d.Blocks[b.id] = b.block
 	}
 	return nil
+}
+
+// storedText is a document version's text: the text of a document, else the bytes of an uploaded
+// file when they are text. The bytes of a picture or of any other file are no text, so they are
+// left out instead of being read as UTF-8.
+func storedText(text *string, content []byte) string {
+	switch {
+	case text != nil:
+		return *text
+	case utf8.Valid(content) && !bytes.ContainsRune(content, 0):
+		return string(content)
+	}
+	return ""
 }
 
 func (s *Store) readIssues(ctx context.Context, q Querier) error {

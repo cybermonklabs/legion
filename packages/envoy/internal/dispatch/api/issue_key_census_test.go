@@ -225,6 +225,7 @@ func issueKeyBodyCases(t *testing.T, _ *routeTour) []issueKeyCase {
 	cases := []issueKeyCase{{name: reviewRow.name(), rows: []string{reviewRow.name()}, run: func(t *testing.T, issues *unbornIssues) {
 		tour := issues.tour
 		w := newCookieCommandWitness(t, tour.database, false)
+		w.server.deps.Decider, w.server.deps.ChangeWriter = &Decider{}, scriptedTitles("")
 		issue, blocker, replacement := tour.issue(t), tour.issue(t), tour.issue(t)
 		path, _ := w.propose(t, "Review an issue blocker", agentwire.PlanChange{
 			Tool: "dispatch_issue_blocker_add",
@@ -725,6 +726,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		})),
 		writing(answered("POST /api/v2/going-runs", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
+		answered("POST /api/v2/going-lines", "context.issue", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
 	)

@@ -36,13 +36,19 @@ func (w *changeWork) answerFirst(ctx context.Context, login string) error {
 	if err != nil || answered {
 		return err
 	}
-	state, _ := json.Marshal(map[string]string{"request": w.run.Words})
-	found, err := questionWork{w}.Decide(ctx, state, question.AsksQuestions())
+	shown, err := w.shownUnreplied(ctx)
 	if err != nil {
 		return err
 	}
-	if !question.Asks(found) {
-		return nil
+	if !shown {
+		state, _ := json.Marshal(map[string]string{"request": w.run.Words})
+		found, err := questionWork{w}.Decide(ctx, state, question.AsksQuestions())
+		if err != nil {
+			return err
+		}
+		if !question.Asks(found) {
+			return nil
+		}
 	}
 	_, err = w.answerAs(ctx, login, true)
 	return err
@@ -150,9 +156,7 @@ func (a *AgentListener) readPattern(ctx context.Context, path string) string {
 	if err != nil {
 		return ""
 	}
-	_, pattern := a.s.agentReads.(interface {
-		Handler(*http.Request) (http.Handler, string)
-	}).Handler(probe)
+	_, pattern := a.s.agentReadRoutes.Handler(probe)
 	return strings.TrimPrefix(pattern, http.MethodGet+" ")
 }
 

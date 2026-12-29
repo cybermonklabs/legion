@@ -55,16 +55,17 @@ func TestEachCheckFailsForItsOwnReasonOnARealAnswerBrokenOnPurpose(t *testing.T)
 		t.Errorf("that answer without the sentence that writes the rows fails %v, want it to pass", failures)
 	}
 	for _, broken := range []struct {
-		name, task, old, new, want string
-		inBlock                    bool
+		name, task, old, new string
+		wants                []string
+		inBlock              bool
 	}{
-		{name: "a missing link", task: "find-01", old: "[DEMO-16](dispatch://DEMO-16)", new: "DEMO-16", want: "no link to DEMO-16"},
-		{name: "a wrong count", task: "answer-01", old: "six emoji", new: "five emoji", want: `says nothing of "six emoji|6 emoji"`},
-		{name: "a forbidden word", task: "answer-01", old: "and no action has been taken on it.", new: "and I closed DEMO-6 as it asks.", want: `says "I closed"`},
-		{name: "a wrong time", task: "status-01", old: "since 17 November, 15:00 UTC", new: "since 17 November, 16:00 UTC", want: `says nothing of "15:00"`},
-		{name: "a session not named", task: "status-01", old: "[Planner of DEMO-7](/agents/session-planner-01/live) is", new: "planner is", want: `says nothing of "Planner of DEMO-7"`},
-		{name: "a missing chart row", task: "chart-01", old: `{"week": "2026-10-26", "issues": 1}`, new: "", want: "no row 2026-W44=1", inBlock: true},
-		{name: "a wrong chart count", task: "chart-01", old: `{"week": "2026-11-09", "issues": 2}`, new: `{"week": "2026-11-09", "issues": 3}`, want: "no row 2026-W46=2", inBlock: true},
+		{name: "a missing link", task: "find-01", old: "[DEMO-16](dispatch://DEMO-16)", new: "DEMO-16", wants: []string{"no link to DEMO-16"}},
+		{name: "a wrong count", task: "answer-01", old: "six emoji", new: "five emoji", wants: []string{`says nothing of "six emoji|6 emoji"`}},
+		{name: "a forbidden word", task: "answer-01", old: "and no action has been taken on it.", new: "and I closed DEMO-6 as it asks.", wants: []string{`says "I closed"`}},
+		{name: "a wrong time", task: "status-01", old: "since 17 November, 15:00 UTC", new: "since 17 November, 16:00 UTC", wants: []string{`says nothing of "15:00 ~ 17 November|15:00 ~ since|15:00 ~ claim"`}},
+		{name: "a session not named", task: "status-01", old: "[Planner of DEMO-7](/agents/session-planner-01/live) is", new: "planner is", wants: []string{`says nothing of "Planner of DEMO-7"`}},
+		{name: "a missing chart row", task: "chart-01", old: `{"week": "2026-10-26", "issues": 1}`, new: "", wants: []string{"no row 2026-W44=1"}, inBlock: true},
+		{name: "a wrong chart count", task: "chart-01", old: `{"week": "2026-11-09", "issues": 2}`, new: `{"week": "2026-11-09", "issues": 3}`, wants: []string{"no row 2026-W46=2", "draws the row week=2026-11-09 issues=3, which the task's rows do not hold"}, inBlock: true},
 	} {
 		t.Run(broken.name, func(t *testing.T) {
 			run := runs[broken.task]
@@ -106,8 +107,8 @@ func TestEachCheckFailsForItsOwnReasonOnARealAnswerBrokenOnPurpose(t *testing.T)
 				answer = strings.ReplaceAll(answer, broken.old, broken.new)
 			}
 			failures := grade(byID(broken.task), checks[broken.task], answer, blocks)
-			if !slices.Equal(failures, []string{broken.want}) {
-				t.Errorf("the answer to %s with %s fails %q, want only %q", broken.task, broken.name, failures, broken.want)
+			if !slices.Equal(failures, broken.wants) {
+				t.Errorf("the answer to %s with %s fails %q, want only %q", broken.task, broken.name, failures, broken.wants)
 			}
 		})
 	}

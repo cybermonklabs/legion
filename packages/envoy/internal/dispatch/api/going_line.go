@@ -62,7 +62,7 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 	}
 	decider := s.deps.Decider
 	if decider == nil {
-		return goingLine{Line: question.LineAsk}
+		return goingLine{Line: question.LineSearch, Decided: true}
 	}
 	ctx, cancel := context.WithTimeout(ctx, goingLineTime)
 	defer cancel()
@@ -84,27 +84,6 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 }
 
 func (s *server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
-	writes, asks := make(chan *question.Writes, 1), make(chan *bool, 1)
-	go func() {
-		defer s.surviveChange("read what a first line changes", "", func() { writes <- nil })
-		wants, err := changeplan.ReadWants(ctx, decide, request)
-		if err != nil {
-			writes <- nil
-			return
-		}
-		writes <- &question.Writes{Create: wants.Create, Change: wants.Change}
-	}()
-	go func() {
-		defer s.surviveChange("read whether a first line asks", "", func() { asks <- nil })
-		state, _ := json.Marshal(map[string]string{"request": request.Words})
-		found, err := decide(ctx, state, question.AsksQuestions())
-		if err != nil {
-			asks <- nil
-			return
-		}
-		asked := question.Asks(found)
-		asks <- &asked
-	}()
-	line, decided := question.FirstLine(question.Reading{Writes: <-writes, Asks: <-asks})
+	line, decided := question.FirstLine(s.readLine(ctx, decide, request))
 	return goingLine{Line: line, Decided: decided}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -159,10 +160,13 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		}
 	}
 	reply, err := goingrun.Replies(ctx, pool, id)
-	if err == nil && reply != "" {
+	if err == nil && (reply != "" || plan != nil) {
 		var hidden bool
 		if hidden, err = s.hidesRunWords(ctx, caller, id); hidden {
-			reply = goingWordsHidden
+			if reply != "" {
+				reply = goingWordsHidden
+			}
+			plan = planWithoutWords(plan)
 		}
 	}
 	if err != nil {
@@ -170,4 +174,56 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		return goingRunWithPlan{}, false
 	}
 	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable}, true
+}
+
+func planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {
+	if plan == nil {
+		return nil
+	}
+	without := *plan
+	without.Titles = nil
+	without.Rows = slices.Clone(plan.Rows)
+	for at := range without.Rows {
+		row := &without.Rows[at]
+		row.Arguments, row.Before, row.After = withoutWords(row.Arguments), withoutWords(row.Before), withoutWords(row.After)
+		if row.Reason != "" {
+			row.Reason = goingWordsHidden
+		}
+	}
+	return &without
+}
+
+var goingPlanNames = []string{
+	"issue", "project", "parent", "blocked_by", "advances", "ask", "artifact", "comment", "message", "id",
+	"status", "assignee", "kind", "route", "rank", "priority_from",
+}
+
+func withoutWords(written json.RawMessage) json.RawMessage {
+	var held any
+	if len(written) == 0 || json.Unmarshal(written, &held) != nil {
+		return nil
+	}
+	kept, err := json.Marshal(valueWithoutWords("", held))
+	if err != nil {
+		return nil
+	}
+	return kept
+}
+
+func valueWithoutWords(name string, value any) any {
+	switch value := value.(type) {
+	case string:
+		if !slices.Contains(goingPlanNames, name) {
+			return goingWordsHidden
+		}
+	case []any:
+		for at, each := range value {
+			value[at] = valueWithoutWords(name, each)
+		}
+	case map[string]any:
+		for field, each := range value {
+			value[field] = valueWithoutWords(field, each)
+		}
+	}
+	return value
 }

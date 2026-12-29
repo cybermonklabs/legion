@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -111,7 +112,21 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
+	hidden, err := s.hidesRunWords(r.Context(), reader.writer.actor, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if hidden && !slices.EqualFunc(plan.Rows, planWithoutWords(&plan).Rows, sameRowWords) {
+		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
+	}
 	return true
+}
+
+func sameRowWords(a, b goingplan.Row) bool {
+	return a.Reason == b.Reason && goingplan.SameValue(a.Arguments, b.Arguments) &&
+		goingplan.SameValue(a.Before, b.Before) && goingplan.SameValue(a.After, b.After)
 }
 
 func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -129,8 +144,13 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
+	hidden, err := s.hidesRunWords(r.Context(), person, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var plan *goingplan.Plan
-	err := s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
+	err = s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
 		plan, err = s.keepGoingReview(ctx, goingCallTime, id, person, signIn, input)
 		return err
 	})
@@ -144,6 +164,9 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 	default:
 		s.goingRunEvents.NotifyRunChanged(id)
+		if hidden {
+			plan = planWithoutWords(plan)
+		}
 		WriteJSON(w, http.StatusOK, plan)
 	}
 }

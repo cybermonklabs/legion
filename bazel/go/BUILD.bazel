@@ -55,8 +55,6 @@ _GO_NAME_LISTS_PARTS = [
     "coverage",
     "wrappers",
     "names",
-    "duplicate-runs",
-    "builds-and-resources",
 ]
 
 # keep
