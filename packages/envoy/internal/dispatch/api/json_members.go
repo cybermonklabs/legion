@@ -28,6 +28,11 @@ func membersDeclaredBy(t reflect.Type) map[string]struct{} {
 	return cached.(map[string]struct{})
 }
 
+// A field exported by the API package split can remain private to the wire.
+func publicWireField(field reflect.StructField) bool {
+	return field.IsExported() && field.Tag.Get("dispatch") != "private"
+}
+
 func collectDeclaredMembers(t reflect.Type, visit func(name string, field reflect.Type)) {
 	for i := range t.NumField() {
 		field := t.Field(i)
@@ -46,7 +51,7 @@ func collectDeclaredMembers(t reflect.Type, visit func(name string, field reflec
 				continue
 			}
 		}
-		if !field.IsExported() {
+		if !publicWireField(field) {
 			continue
 		}
 		if name == "" {
