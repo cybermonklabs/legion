@@ -59,6 +59,12 @@ const (
 	CallerReportSession
 	CallerReportDaemon
 	CallerNamedSession
+	CallerIssuePlan
+	CallerTaskExecutionDaemon
+	CallerTaskRelease
+	CallerWorkflowWaitSession
+	CallerIssueCloser
+	CallerResultSupersession
 )
 
 type callerKindFacts struct {
@@ -225,6 +231,12 @@ func (kind callerKind) facts() callerKindFacts {
 				_, session, err := s.callerSession(r)
 				return err != nil || !session || !actor.Proven
 			}}
+	case callerWorkflowWaitSession:
+		return callerKindFacts{name: "callerWorkflowWaitSession", auth: "any", code: apicode.RoleHolderForbidden,
+			message: "write a workflow wait using your own proven session credential",
+			lateRefuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
+				return workflowPeopleSession(actor) == ""
+			}}
 	case callerPrivacyStore:
 		return callerKindFacts{name: "callerPrivacyStore", auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
 			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
@@ -240,8 +252,75 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerNamedSession:
 		return callerKindFacts{name: "callerNamedSession", auth: "bearer", code: apicode.SessionScope, browserLate: true, path: "session_id",
 			message: "only the session itself reads its unsubscribe requests and reports them", lateGate: (*server).gateNamedSession}
+	case callerIssuePlan:
+		return callerKindFacts{name: "callerIssuePlan", auth: "any", code: apicode.StepWriter, path: "key", record: true,
+			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateIssuePlan}
+	case callerTaskExecutionDaemon:
+		return callerKindFacts{name: "callerTaskExecutionDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true,
+			message:  "only the proven daemon of the team that took the task records its launch execution",
+			lateGate: (*server).gateTaskCustodyWriter}
+	case callerTaskRelease:
+		return callerKindFacts{name: "callerTaskRelease", auth: "any", code: apicode.RunReportForbidden, path: "key",
+			message:  "only a signed-in person, the issue's own proven daemon or the proven daemon of a team that executes the task's attempt can release task custody",
+			lateGate: (*server).gateTaskCustodyWriter}
+	case callerIssueCloser:
+		return callerKindFacts{name: "callerIssueCloser", auth: "any", code: apicode.CloseCallerForbidden, path: "key",
+			message:  "only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis",
+			lateGate: (*server).gateIssueCloser}
+	case CallerResultSupersession:
+		return callerKindFacts{name: "callerResultSupersession", auth: "any", code: apicode.ResultSupersessionForbidden,
+			message: "a signed-in person or a credential that proves its session must record the explanation",
+			path:    "id", lateGate: (*server).gateResultSupersession}
 	}
 	return callerKindFacts{}
+}
+
+func (s *server) gateTaskCustodyWriter(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule := route.Caller
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		if rule.Kind == callerTaskRelease && human && caller.Kind == "user" {
+			next(w, r)
+			return
+		}
+		if !credentialProvesSession(caller) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		writer, err := s.requestWriter(r, nil)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		project := writer.callerProject
+		if rule.Kind == callerTaskRelease {
+			project = legionProjectOf(r.PathValue(rule.Kind.facts().path))
+		}
+		if project == "" || !writer.provesReportSession() {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		if !writer.provesProjectDaemon(project) {
+			executes := false
+			if rule.Kind == callerTaskRelease {
+				// The proven daemon of another project that executes the issue's task work releases
+				// the custody its team holds; closeTask and openTask decide which (heldTaskRelease).
+				executes, err = s.executesOutsideTask(r, route, writer)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
+			if !executes {
+				s.refuseCaller(w, r, rule)
+				return
+			}
+		}
+		next(w, r)
+	}
 }
 
 func (facts callerKindFacts) lacks() string {
