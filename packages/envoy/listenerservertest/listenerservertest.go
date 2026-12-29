@@ -290,16 +290,19 @@ func (s *Server) ReleaseRole(role string) error {
 	return claims.Delete(role)
 }
 
-// EndSession removes sessionID's registration from the session bucket, as its plugin does when
-// the agent stops: nothing is left for the listener to read.
-func (s *Server) EndSession(t testing.TB, sessionID string) {
+// EndSession stops stand as its plugin does when the agent stops: its relay subscription goes with
+// its connection, and its registration leaves the session bucket, so nothing answers the listener's
+// probe of its relay subject and the listener reads the session stopped.
+func (s *Server) EndSession(t testing.TB, stand *Session) {
 	t.Helper()
+	stand.closed.Store(true)
+	stand.conn.Close()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
-	if err := sessions.Delete(sessionID); err != nil {
-		t.Fatalf("end %s: %v", sessionID, err)
+	if err := sessions.Delete(stand.ID); err != nil {
+		t.Fatalf("end %s: %v", stand.ID, err)
 	}
 }
 

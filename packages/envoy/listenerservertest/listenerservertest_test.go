@@ -106,3 +106,42 @@ func TestAServerWhoseKeysFailAnswersDispatchsToken503(t *testing.T) {
 		t.Fatalf("the target's agent subject holds %d copies of a send the listener could not check, want none", stored)
 	}
 }
+
+// A session that EndSession stopped leaves nothing to answer the listener's probe of its relay subject:
+// once the listener no longer reads it live, its lookup that includes stopped sessions answers it stopped
+// from its known-session record, not unresponsive.
+func TestASessionThatEndSessionStoppedReadsStopped(t *testing.T) {
+	t.Parallel()
+	server := listenerservertest.Start(t)
+	ended := server.Register(t, "ses_server_ended", "Ended", "steer")
+	server.EndSession(t, ended)
+	lookup := func(query string) (int, string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/registry/"+ended.ID+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+listenerservertest.SharedToken)
+		response, err := (&http.Client{Transport: &http.Transport{}}).Do(request)
+		if err != nil {
+			t.Fatalf("GET /v1/registry/%s%s: %v", ended.ID, query, err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read the answer to GET /v1/registry/%s%s: %v", ended.ID, query, err)
+		}
+		return response.StatusCode, string(answer)
+	}
+	testwait.Eventually(t, "the listener to read "+ended.ID+" as no live session", func() bool {
+		status, _ := lookup("")
+		return status == http.StatusNotFound
+	})
+	status, answer := lookup("?include=unresponsive,stopped")
+	var info struct {
+		State string `json:"state"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(answer), &info) != nil || info.State != "stopped" {
+		t.Fatalf("GET /v1/registry/%s?include=unresponsive,stopped answered %d %s, want 200 with state stopped", ended.ID, status, answer)
+	}
+}
