@@ -418,6 +418,47 @@ func TestLostMismatchDeleteResponseCannotRecreateAnAttempt(t *testing.T) {
 	}
 }
 
+func TestMismatchedListJobRetriesTheSameRevision(t *testing.T) {
+	f := setup(t)
+	f.add(true)
+	f.tick()
+	if len(f.ports.created) != 1 || f.ports.created[0].Kind != KindList {
+		t.Fatalf("expected one list Job, got %v", f.ports.created)
+	}
+	first := f.ports.created[0]
+	if first.List.Revision != 1 || len(first.List.Sources) != 1 {
+		t.Fatalf("expected a revisioned source feed, got %+v", first.List)
+	}
+	mismatch := &JobSpecMismatch{UID: f.ports.jobs[first.Name].UID, ExpectedHash: engineA, ObservedHash: engineB}
+	f.ports.adoptHook = func(request JobRequest) error {
+		if request.Name == first.Name {
+			return mismatch
+		}
+		return nil
+	}
+	f.ports.deleteMismatch = func(_ context.Context, request JobRequest) error {
+		if request.Name != first.Name || request.JobMismatch == nil || request.JobMismatch.UID != mismatch.UID {
+			t.Fatalf("list deletion lacked the original Job identity: %+v", request)
+		}
+		delete(f.ports.jobs, request.Name)
+		return nil
+	}
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, mismatch) {
+		t.Fatalf("did not observe the mismatched list Job: %v", err)
+	}
+	f.now = f.now.Add(time.Minute)
+	f.tick()
+	if len(f.ports.created) != 2 {
+		t.Fatalf("mismatched list Job did not retry: %d creations", len(f.ports.created))
+	}
+	retry := f.ports.created[1]
+	if retry.Kind != KindList || retry.Name == first.Name || retry.RunID != first.RunID ||
+		retry.Attempt != first.Attempt+1 || retry.List.Revision != first.List.Revision ||
+		!slices.Equal(retry.List.Sources, first.List.Sources) {
+		t.Fatalf("list retry = %+v; want a fresh attempt for the same run and source feed as %+v", retry, first)
+	}
+}
+
 func (f *fakePorts) RunResult(_ context.Context, job JobRequest) (*Result, error) {
 	if f.blockingResult && f.results[job.Name] == nil {
 		return nil, errors.New("bucket result read did not finish")
