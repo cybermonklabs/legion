@@ -16,15 +16,21 @@ body: |-
   No route moves an item between projects, and no searchable kind holds
   a block reserved for its author, so those writes are every write that hides a copy. The owner
   repair queue stays for a re-embed, an undelete and a cleared mark, which hide nothing.
-  Repairs copy one vector at a time in short transactions, releasing the owner's key between
-  batches, and leave unfinished or failed owners queued behind the others.
-  Their wait for older transactions of the Dispatch login leaves out maintenance backends,
-  VACUUM, CREATE INDEX CONCURRENTLY and REINDEX CONCURRENTLY, including their parallel workers. A
+  The repair copies a whole owner in one statement of at most five seconds.
+  An owner with some hundreds of windows to copy beside a large built graph can exceed that; it
+  then stays first in the queue, and no repair behind it runs.
+  A source with a malformed id can cost another owner's copy.
+  The repair waits for the older transactions of the Dispatch login, except VACUUM, concurrent
+  index builds with their parallel workers, and sessions with a maintenance name
+  (store.MaintenanceApplicationPrefix) while they hold no transaction id. A
   background sweep (store.SweepStaleMeaningVectorCopies, progress in meaning_vectors_stale_sweep,
   migration 20261222230009) deletes the copies an earlier release left unreadable, in batches of
   whole owners that together hold at least 2,000 copies while owners are left, 10 batches a
   maintenance pass, each batch a transaction of its own; one statement over the table took 15.3 s
-  on 350,809 copies with nothing to delete, about 290 s at production's 6.6M.
+  on 350,809 copies with nothing to delete, about 290 s at production's 6.6M. The sweep passes each
+  owner once and is then done, so a copy that a server of an earlier release leaves behind its
+  cursor is not swept; no search finds or counts it, because each arm tests the copy's owner and
+  its source.
 
   Each arm reaches each project per kind. A project whose partition holds at most 10,000 copies of
   the kind is read exactly, every copy by its full vector's distance (10,000 copies took 42.9 ms at
