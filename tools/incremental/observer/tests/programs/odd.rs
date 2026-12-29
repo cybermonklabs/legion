@@ -292,17 +292,23 @@ unsafe fn hears(from: &str) {
                 }
             }
             // The signals come already when it sets the handler, and other threads of it look all the time. Then it starts
-            // itself again, as a new program, 20 times.
+            // itself again, as a new program, 20 times. Another process sends them: the kernel sets a timer again only once
+            // its signal was taken, and nobody takes one that is ignored.
             "early" => {
-                let (round, before): (u32, u32) = std::env::var("EARLY")
-                    .ok()
-                    .and_then(|text| {
-                        let (round, before) = text.split_once(' ')?;
-                        Some((round.parse().ok()?, before.parse().ok()?))
-                    })
-                    .unwrap_or_default();
+                let before = std::env::var("EARLY").unwrap_or_default();
+                let mut before = before.split(' ').map_while(|number| number.parse::<i32>().ok());
+                let (round, ended) = (before.next().unwrap_or(0), before.next().unwrap_or(0));
                 signal(SIGALRM, SIG_IGN);
-                setitimer_real(200);
+                let sender = before.next().unwrap_or_else(|| {
+                    let sender = fork();
+                    while sender == 0 {
+                        if getppid() != me || kill(me, SIGALRM) != 0 {
+                            _exit(0);
+                        }
+                        usleep(50);
+                    }
+                    sender
+                });
                 for _ in 0..3 {
                     std::thread::spawn(|| {
                         loop {
@@ -313,15 +319,15 @@ unsafe fn hears(from: &str) {
                 usleep(500);
                 handle(SIGALRM, false);
                 is_ended(300);
-                let ended = before + count().load(std::sync::atomic::Ordering::SeqCst);
+                signal(SIGALRM, SIG_IGN);
+                let ended = ended + count().load(std::sync::atomic::Ordering::SeqCst).cast_signed();
                 if round < 20 {
-                    signal(SIGALRM, SIG_IGN);
-                    let again = Command::new("/proc/self/exe")
-                        .args(["hears", "early"])
-                        .env("EARLY", format!("{} {ended}", round + 1))
-                        .exec();
+                    let state = format!("{} {ended} {sender}", round + 1);
+                    let again = Command::new("/proc/self/exe").args(["hears", "early"]).env("EARLY", state).exec();
                     panic!("{again}");
                 }
+                kill(sender, SIGKILL);
+                waitpid(sender, std::ptr::null_mut(), 0);
                 println!("{ended}");
                 return;
             }
