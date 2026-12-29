@@ -5,14 +5,15 @@ type StatusRowKind string
 const (
 	OrdinaryStatusRow       StatusRowKind = "ordinary"
 	PersonHandoverStatusRow StatusRowKind = "person-handover"
-	ReassertStatusRow       StatusRowKind = "reassert"
 	HandOverStatusRow       StatusRowKind = "hand-over"
 	CloseStatusRow          StatusRowKind = "close"
-	NextChangeStatusRow     StatusRowKind = "next-change-todo"
 )
 
-var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ReassertStatusRow, HandOverStatusRow, CloseStatusRow, NextChangeStatusRow}
+var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, HandOverStatusRow, CloseStatusRow}
 
+// StatusWrite is the payload of a status row. ApprovalSeq is the sequence of the person's approval
+// that a person's handover of a stopped root names, which the writer checks before it attributes
+// the todo.
 type StatusWrite struct {
 	Kind            StatusRowKind `json:"kind"`
 	Status          string        `json:"status"`
@@ -21,10 +22,15 @@ type StatusWrite struct {
 	HandOverTree    string        `json:"handOverTree,omitempty"`
 	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
 	CloseGeneration uint64        `json:"closeGeneration,omitempty"`
-	ObservedSeq     int64         `json:"observedSeq,omitempty"`
+	ApprovalSeq     int64         `json:"approvalSeq,omitempty"`
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }
+
+// ArchitectDisplayStatus reports whether only the issue architect can request the status.
+func ArchitectDisplayStatus(status string) bool {
+	return status == "testing" || status == "needs_review"
+}
 
 func OrdinaryStatusWrite(status, observed, reason string) StatusWrite {
 	return StatusWrite{Kind: OrdinaryStatusRow, Status: status, ObservedStatus: observed, Reason: reason}
@@ -34,20 +40,15 @@ func PersonHandoverStatusWrite(status, observed string) StatusWrite {
 	return StatusWrite{Kind: PersonHandoverStatusRow, Status: status, ObservedStatus: observed}
 }
 
-func ReassertStatusWrite(status, observed string, observedSeq int64) StatusWrite {
-	return StatusWrite{Kind: ReassertStatusRow, Status: status, ObservedStatus: observed, ObservedSeq: observedSeq}
-}
-
 func HandOverStatusWrite(status, observed, tree string, linger uint64) StatusWrite {
 	return StatusWrite{Kind: HandOverStatusRow, Status: status, ObservedStatus: observed,
 		HandOverTree: tree, HandOverLinger: linger}
 }
 
-func CloseStatusWrite(status, observed, reason string, generation uint64) StatusWrite {
-	return StatusWrite{Kind: CloseStatusRow, Status: status, ObservedStatus: observed, Reason: reason,
+// CloseRequest asks Dispatch's verified close for the issue: Dispatch decides from its own basis
+// and commits done, and the daemon takes the close from the issue's event. The reason is posted
+// on the issue once Dispatch accepts.
+func CloseRequest(observed, reason string, generation uint64) StatusWrite {
+	return StatusWrite{Kind: CloseStatusRow, Status: DoneStatus, ObservedStatus: observed, Reason: reason,
 		CloseGeneration: generation}
-}
-
-func NextChangeStatusWrite(status, observed string) StatusWrite {
-	return StatusWrite{Kind: NextChangeStatusRow, Status: status, ObservedStatus: observed}
 }

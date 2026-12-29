@@ -73,6 +73,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/junit",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/listenerwire",
