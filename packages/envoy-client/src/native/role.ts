@@ -52,6 +52,7 @@ import {
   newLease,
   nextCall,
   notAllowed,
+  putOff,
   readAnswered,
   released,
   rightsChanged,
@@ -144,7 +145,6 @@ export interface Role {
   readonly leaseWait: Wait | undefined;
   readonly leaseRest: number;
   readonly releaseRest: number;
-  readonly releaseTries: { readonly epoch: bigint; readonly unanswered: number } | undefined;
   readonly readWait: Wait | undefined;
   readonly lastRead: { readonly call: number; readonly epoch: bigint } | undefined;
   readonly after: bigint;
@@ -176,7 +176,6 @@ export function newRole(inputs: RoleInputs): Role {
     leaseWait: undefined,
     leaseRest: 0,
     releaseRest: 0,
-    releaseTries: undefined,
     readWait: undefined,
     lastRead: undefined,
     after: 0n,
@@ -318,8 +317,8 @@ class Step {
   }
 
   #comesBack(): void {
-    const { barred, leaseWait } = this.#role;
-    if (!barred) return;
+    const { barred, leaseWait, silent } = this.#role;
+    if (!barred || silent !== undefined) return;
     this.#set({ leaseWait: leaseWait && startAgain(leaseWait, this.#now) });
     this.#startWaitsAgain();
   }
@@ -376,7 +375,7 @@ class Step {
     }
     if (lastRead?.call !== call || lastRead.epoch !== lease.epoch) return;
     if (answer.result === "not_allowed") this.#changeLease(notAllowed(lease));
-    if (answer.result === "superseded" && !lease.stale) this.#epochEnded("superseded");
+    if (answer.result === "superseded" && lease.standing === "held") this.#epochEnded("superseded");
   }
 
   #leaseAnswered(wait: Wait, answer: RoleAnswer): void {
@@ -385,10 +384,9 @@ class Step {
     if (answer.result === "unavailable") {
       const leaseWait = pause(answer.retry_after_ms, now, inputs.random, wait);
       const rest = leaseWait.until;
-      if (lease.open?.verb === "release") {
-        this.#set({ leaseWait, releaseRest: rest });
-        this.#countRelease(lease.open.epoch, -1);
-      } else this.#set({ leaseWait, leaseRest: rest });
+      const isRelease = lease.open?.verb === "release";
+      this.#set({ leaseWait, lease: putOff(lease) });
+      this.#set(isRelease ? { releaseRest: rest } : { leaseRest: rest });
       return;
     }
     this.#set({ leaseWait: undefined });
@@ -501,20 +499,15 @@ class Step {
     return wait;
   }
 
-  #countRelease(epoch: bigint, by: 1 | -1): void {
-    const { releaseTries } = this.#role;
-    const unanswered = releaseTries?.epoch === epoch ? releaseTries.unanswered : 0;
-    this.#set({ releaseTries: { epoch, unanswered: unanswered + by } });
-  }
-
   #keepUnreleased(): void {
-    const { lease, leaseWait, releaseTries } = this.#role;
-    if (!mayClaim(lease)) return;
-    const epoch = lease.stray ?? (lease.leaving === undefined ? undefined : lease.epoch);
-    if (epoch === undefined) return;
-    if (releaseTries?.epoch === epoch && releaseTries.unanswered > 0) return;
-    if (leaseWait?.call === undefined) this.#set({ leaseWait: undefined });
-    this.#changeLease(kept(lease, epoch, this.#now));
+    const { up, lease, leaseWait } = this.#role;
+    const change = kept(lease, this.#now);
+    if (change === undefined) return;
+    if (leaseWait !== undefined && leaseWait.call === undefined) {
+      const { since } = leaseWait;
+      this.#set({ leaseWait: up ? undefined : { since, tries: 0, until: this.#now } });
+    }
+    this.#changeLease(change);
   }
 
   #callLease(): void {
@@ -522,7 +515,7 @@ class Step {
       this.#role;
     const readDue = this.#role.lease.readDue || questions.some(({ asked }) => !asked);
     const lease: Lease = { ...this.#role.lease, readDue };
-    const settled = lease.voided || isSettled(this.#role) || this.#now >= letGoBy;
+    const settled = lease.standing === "lost" || isSettled(this.#role) || this.#now >= letGoBy;
     if (lease.leaving !== undefined && !settled) this.#due.push(letGoBy);
     const { open } = lease;
     const next = nextCall(lease, this.#now, settled);
@@ -539,13 +532,14 @@ class Step {
       this.#set({ leaseWait: isCutOff ? blocked : undefined });
       return;
     }
-    const forReceipts = lease.stale && mail.endings.length > 0;
+    const forReceipts = lease.standing !== "held" && mail.endings.length > 0;
     if (ending && call.verb !== "release" && !forReceipts) return;
     if (!up) {
       this.#set({ leaseWait: blocked });
       return;
     }
-    const endsFirst = lease.leaving !== undefined && !lease.voided && mail.endings.length > 0;
+    const endsFirst =
+      lease.leaving !== undefined && lease.standing !== "lost" && mail.endings.length > 0;
     const releaseAt = endsFirst ? Math.max(releaseRest, endsBy) : releaseRest;
     const rest = call.verb === "release" ? releaseAt : leaseRest;
     if (this.#now < rest) {
@@ -553,7 +547,6 @@ class Step {
       this.#due.push(rest);
       return;
     }
-    if (call.verb === "release") this.#countRelease(call.epoch, 1);
     this.#set({ lease: sent(lease, call, this.#now) });
     if (call.verb === "read") {
       this.#set({ questions: questions.map((question) => ({ ...question, asked: true })) });
@@ -597,12 +590,12 @@ class Step {
 
   #epoch(): bigint | undefined {
     const { up, lease } = this.#role;
-    return up && !lease.stale ? lease.epoch : undefined;
+    return up && lease.standing === "held" ? lease.epoch : undefined;
   }
 
   #goesOn(): boolean {
     const { ending, lease } = this.#role;
-    return !ending && !lease.stale && lease.leaving === undefined;
+    return !ending && lease.standing === "held" && lease.leaving === undefined;
   }
 
   #callRead(): void {
@@ -658,8 +651,8 @@ class Step {
   }
 
   #watch(): void {
-    const { silent, stuckHost } = this.#role;
-    const nowSilent = this.#standstill(this.#serviceWait(), silent);
+    const { barred, silent, stuckHost } = this.#role;
+    const nowSilent = barred ? silent : this.#standstill(this.#serviceWait(), silent);
     if (nowSilent !== silent) {
       if (nowSilent === undefined) this.#tell({ kind: "answers" });
       else this.#tell({ kind: "silent", since: nowSilent.since });
@@ -700,8 +693,7 @@ class Step {
   }
 
   #serviceWait(): Standstill | undefined {
-    const { barred, leaseWait, readWait, endWaits, mail } = this.#role;
-    if (barred) return undefined;
+    const { leaseWait, readWait, endWaits, mail } = this.#role;
     let oldest: Wait | undefined;
     const ends = mail.endings.map(({ copy }) => endWaits.get(copy));
     for (const wait of [leaseWait, mail.held ? readWait : undefined, ...ends]) {

@@ -396,6 +396,43 @@
     {
       "name": "rule 8: the wish of a claim that gives way to the read is asked again",
       "events": ["want", "request arrives", "answer arrives", "other takes", "want", "page"]
+    },
+    {
+      "name": "E3, fifth run: a release, a wish and a release before the first one has gone out",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "release",
+        "want",
+        "release"
+      ]
+    },
+    {
+      "name": "E3: a claim by force without an epoch before the release has gone out",
+      "events": ["want", "request arrives", "answer arrives", "connection", "release", "take blind"]
+    },
+    {
+      "name": "E3: a release while the claim that follows no_lease is open",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "heartbeat",
+        "request arrives",
+        "answer arrives",
+        "release"
+      ]
+    },
+    {
+      "name": "A1: a wish before the release of a refused epoch has gone out",
+      "events": ["want", "request arrives", "answer arrives", "rights go", "page", "want"]
+    },
+    {
+      "name": "the rights come back before the release of a refused epoch has gone out",
+      "events": ["want", "request arrives", "answer arrives", "rights go", "page", "rights come"]
     }
   ]
 }

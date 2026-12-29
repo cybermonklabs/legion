@@ -56,7 +56,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 An actor carries out what `step` (`role.ts`) says, and `step` joins three parts: the lease (who holds the role), the hand-over (what the host has of its mail) and the wait (one open call or pause).
 Each part knows only the ones after it.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
-A lint rule in `biome.json` holds that.
+A lint rule in `biome.json` refuses them the usual globals and imports that would; its list is not complete.
 `RoleWire` is the one way out to the services, and `RoleLinks` is what stands behind it: one `RoleLink` at a time, which is a connection with the rights that go with it.
 
 - What is still to be asked about a role stays in its lease until a definite answer ends it.
@@ -73,8 +73,9 @@ A lint rule in `biome.json` holds that.
 - The host's calls outlive a hold of the role, since a host can take minutes for one.
   They count among the 16 of the next hold, and a receipt for one names the epoch that is held when it goes.
 
-- After a lost connection, a change of rights or a new hold, nothing is given from memory: another session can have handled it meanwhile, so only a new read says what is unread.
+- After a lost connection, a change of rights or a new hold, no message is given from memory: another session can have handled it meanwhile, so only a new read says what is unread.
   A copy that the host had put off leaves its place in the row, so that nothing stored after it is given before the read has reached it.
+  A gap stays, since it speaks of the mailbox and names no message.
 
 - Only the step for the time gives the host an item, one at most, and the actor asks for that step once it has taken in every event that has come.
   Else an item could start behind one that the host has just put off, also where it answers several from inside one call.
@@ -88,6 +89,7 @@ A lint rule in `biome.json` holds that.
   After a change of rights it claims again at each heartbeat for those 12 minutes, since a late claim of the old rights would send the pushes to a name on which nobody listens.
 
 - Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
+  It waits 10 seconds for them at most, and not at all where the rights refuse the role.
   Else the service gives the message to the next holder again.
   A release waits for nothing else: neither a `read` without an answer nor a pause that was named for another call holds it back.
 

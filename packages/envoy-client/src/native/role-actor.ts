@@ -19,7 +19,7 @@ export interface RoleActorOptions extends RoleInputs {
   readonly host: RoleHost;
   readonly send: (request: RoleRequest, answer: (answer: RoleAnswer) => void) => () => void;
   readonly holder: (ask: number, answer: Extract<RoleAct, { kind: "holder" }>["answer"]) => void;
-  readonly moved: (role: Role) => void;
+  readonly moved: () => void;
   readonly line: (line: RoleLine, role: Role) => void;
   readonly failed: (what: string, error: unknown) => void;
 }
@@ -81,7 +81,7 @@ export class RoleActor {
       this.#open.delete(call);
       drop();
     }
-    this.#options.moved(role);
+    this.#options.moved();
   }
 
   #setTimer(): void {

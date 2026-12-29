@@ -70,9 +70,12 @@ class Rig {
         },
         close: () => {},
         beat: (end, answer) => {
-          this.beats.push({ end, answer });
+          let isDropped = false;
+          this.beats.push({ end, answer: (said) => !isDropped && answer(said) });
           this.seen.push(end ? "end" : "beat");
-          return () => {};
+          return () => {
+            isDropped = true;
+          };
         },
       },
     });
@@ -347,6 +350,22 @@ describe("a release", () => {
     rig.answer("release", DONE);
     expect(rig.since()).toEqual(["release reviewer", "claim reviewer"]);
     expect(await taken).toBe("taken");
+  });
+
+  test("after a claim that was told to wait is taken with its own answer", async () => {
+    const rig = new Rig().holds();
+    rig.mail.down();
+    rig.mail.up();
+    rig.answer("claim", { result: "unavailable", retry_after_ms: 60_000 });
+    const taken = rig.mail.release(REVIEWER, "release");
+    rig.answer("release", DONE);
+    expect(await taken).toBe("taken");
+  });
+
+  test("after the end of the program goes nowhere, and is not taken", async () => {
+    const rig = new Rig().holds();
+    rig.mail.crash();
+    expect(await rig.mail.release(REVIEWER, "release")).toBe("going-on");
   });
 
   test("of a claim without an answer is not taken while a read can still say that it won", async () => {
