@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
@@ -62,6 +62,39 @@ const LIST = "[data-issue-threads-list]";
 function focusFell(): boolean {
   const active = document.activeElement;
   return active === null || active === document.body || !active.isConnected;
+}
+
+function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): void {
+  const focused = useRef<string | undefined>(undefined);
+  const drawn = useRef(ids);
+  useEffect(() => {
+    if (box === null) return;
+    const note = (event: FocusEvent) => {
+      const row =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>("[data-inbox-row]")
+          : null;
+      focused.current = row?.dataset.inboxRow;
+    };
+    box.addEventListener("focusin", note);
+    return () => box.removeEventListener("focusin", note);
+  }, [box]);
+  useLayoutEffect(() => {
+    const was = drawn.current;
+    drawn.current = ids;
+    const id = focused.current;
+    if (box === null || id === undefined || ids.includes(id) || !focusFell()) return;
+    focused.current = undefined;
+    const place = was.indexOf(id);
+    const next = [...was.slice(place + 1), ...was.slice(0, Math.max(place, 0)).reverse()].find(
+      (each) => ids.includes(each)
+    );
+    const row =
+      next === undefined
+        ? null
+        : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(next)}"]`);
+    (row ?? box.querySelector<HTMLElement>(LIST))?.focus({ preventScroll: true });
+  });
 }
 
 function useSingleView(
@@ -208,6 +241,12 @@ export default function ThreadsTab({
   const threadOf = new Map(list.rows.map((entry) => [rowId(entry.row), entry.thread]));
   const atOf = (row: InboxListRow) =>
     threadOf.get(rowId(row))?.reply.created_at ?? rowLastActivityAt(row);
+  const factOf = new Map(
+    list.rows.flatMap((entry) =>
+      entry.facts === undefined ? [] : [[rowId(entry.row), entry.facts] as const]
+    )
+  );
+  const factsOf = (row: InboxListRow) => factOf.get(rowId(row)) ?? row;
   const closedOf = (row: InboxListRow) =>
     row.kind === "ask"
       ? row.ask.state !== "open"
@@ -217,7 +256,12 @@ export default function ThreadsTab({
     view,
     viewer ?? "",
     closedOf,
-    atOf
+    atOf,
+    factsOf
+  );
+  useFocusKeptInList(
+    box,
+    shown.map((row) => rowId(row))
   );
   const shownThreadIds = shown.flatMap((row) => {
     const thread = threadOf.get(rowId(row));
@@ -345,19 +389,21 @@ export default function ThreadsTab({
     <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
   ) : list.error ? (
     <QueryError message="Couldn't load this issue's threads." onRetry={list.retry} />
-  ) : list.detailFailed ? (
-    <div className="flex flex-col gap-3">
-      <QueryError message="Couldn't load the state of some threads." onRetry={list.retry} />
-      {listRows}
-    </div>
   ) : (
-    listRows
+    <>
+      {list.detailFailed ? (
+        <div className="mb-3">
+          <QueryError message="Couldn't load the state of some threads." onRetry={list.retry} />
+        </div>
+      ) : null}
+      {listRows}
+    </>
   );
   const controls = (
     <ThreadsControls
       closedOf={closedOf}
       onView={changeView}
-      rows={list.rows.map((entry) => entry.row)}
+      rows={list.rows.map((entry) => entry.facts ?? entry.row)}
       tight={phone}
       view={view}
       viewer={viewer ?? ""}

@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -174,9 +174,12 @@ test("Waiting on me draws an unread reply's ask and comment from their own recor
   });
 
   expect(list.pending).toBe(false);
-  expect(list.rows.map((entry) => entry.row.kind)).toEqual(["ask", "thread"]);
-  const [askRow] = list.rows;
-  expect(askRow?.row.kind === "ask" ? [askRow.row.ask.state, askRow.row.ask.urgency] : []).toEqual([
+  expect(list.rows.map((entry) => [entry.row.kind, entry.facts?.kind])).toEqual([
+    ["thread", "ask"],
+    ["thread", undefined],
+  ]);
+  const facts = list.rows[0]?.facts;
+  expect(facts?.kind === "ask" ? [facts.ask.state, facts.ask.urgency] : []).toEqual([
     "answered",
     "high",
   ]);
@@ -258,5 +261,104 @@ test("a thread whose own record fails to load keeps every row of Waiting on me a
     expect(document.querySelector('[data-inbox-row="reply:healthy-message"]')).not.toBeNull();
   } finally {
     failed.mockRestore();
+  }
+});
+
+function drawWaiting(client: QueryClient, search = ""): void {
+  render(
+    <MemoryRouter
+      initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting${search}`]}
+    >
+      <QueryClientProvider client={client}>
+        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+function focusedTitle(id: string): HTMLAnchorElement {
+  const link = document.querySelector<HTMLAnchorElement>(`[data-inbox-row="reply:${id}"] a`);
+  if (link === null) throw new Error(`the row of ${id} has no title link`);
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  return link;
+}
+
+function answered(id: string): AskRead {
+  const read = askBody as unknown as AskRead;
+  return { ...read, ask: { ...read.ask, id, issue_key: ISSUE.key, state: "answered" } };
+}
+
+test("a Waiting row keeps its element and the focus when its ask's own record arrives", async () => {
+  const gate = Promise.withResolvers<AskRead>();
+  const held = spyOn(api, "getAsk").mockImplementation(() => gate.promise);
+  try {
+    const client = seededClient({ replies: UNREAD });
+    drawWaiting(client);
+    const link = focusedTitle("detail-ask");
+
+    await act(async () => gate.resolve(answered("detail-ask")));
+    await waitFor(() =>
+      expect(client.getQueryState(askQuery("detail-ask").queryKey)?.status).toBe("success")
+    );
+
+    expect(link.isConnected).toBe(true);
+    expect(document.activeElement).toBe(link);
+  } finally {
+    held.mockRestore();
+  }
+});
+
+test("a failed record read keeps every Waiting row's element and the focus", async () => {
+  const gate = Promise.withResolvers<AskRead>();
+  const failed = spyOn(api, "getAsk").mockImplementation(() => gate.promise);
+  try {
+    const client = seededClient({ replies: UNREAD });
+    drawWaiting(client);
+    const link = focusedTitle("healthy-message");
+
+    await act(async () => gate.reject(new Error("server unavailable")));
+    expect(await screen.findByText("Couldn't load the state of some threads.")).toBeTruthy();
+
+    expect(link.isConnected).toBe(true);
+    expect(document.activeElement).toBe(link);
+  } finally {
+    failed.mockRestore();
+  }
+});
+
+test("a focused Waiting row that its record takes out of State: Open hands the focus to the row left", async () => {
+  const rootRead = commentBody as unknown as CommentRead;
+  const resolved = {
+    ...rootRead.comment,
+    id: "late-comment",
+    issue_key: ISSUE.key,
+    resolved: true,
+  };
+  const gate = Promise.withResolvers<CommentRead>();
+  const held = spyOn(api, "getComment").mockImplementation(() => gate.promise);
+  try {
+    const lateReply = {
+      ...issueThreadRow(ISSUE, {
+        kind: "comment",
+        row: { comment: resolved, last_activity_at: "2026-11-26T12:30:00Z", replies: null },
+      }),
+      unread: true,
+      unread_count: 1,
+    };
+    const client = seededClient({ replies: [unread("message", "healthy-message"), lateReply] });
+    drawWaiting(client, "&state=open");
+    focusedTitle("late-comment");
+
+    await act(async () => gate.resolve({ ...rootRead, comment: resolved }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-inbox-row="reply:late-comment"]')).toBeNull()
+    );
+
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-inbox-row="reply:healthy-message"]')
+    );
+  } finally {
+    held.mockRestore();
   }
 });

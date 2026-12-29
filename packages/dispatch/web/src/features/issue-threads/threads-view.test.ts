@@ -135,3 +135,25 @@ test("Urgency sort puts the thread written in last first among asks of one urgen
 
   expect(sorted).toEqual([rowId(rows[1]), rowId(rows[0])]);
 });
+
+test("a row whose own record is known is filtered, counted as closed and sorted by that record", () => {
+  const known = ask(1, "blocking", "Ship the retry budget today?");
+  const row = {
+    kind: "thread" as const,
+    thread: thread(known.ask.id, "Ship the retry budget today?"),
+  };
+  const facts = new Map([[rowId(row), { ...known, ask: { ...known.ask, state: "answered" } }]]);
+  const shown = (view: ThreadsView) =>
+    shownThreads(
+      [ROWS[0], row],
+      view,
+      "alice",
+      (one) => one.kind === "ask" && one.ask.state !== "open",
+      rowLastActivityAt,
+      (one) => facts.get(rowId(one)) ?? one
+    ).map(rowId);
+
+  expect(shown({ ...VIEW, filters: { urgency: ["blocking"] } })).toEqual([rowId(row)]);
+  expect(shown({ ...VIEW, filters: { state: ["closed"] } })).toEqual([rowId(row)]);
+  expect(shown({ ...VIEW, sort: "urgency" })).toEqual([rowId(row), rowId(ROWS[0])]);
+});

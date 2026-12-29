@@ -92,6 +92,7 @@ export const issueAskThreadsQuery = (key: string, author?: string) =>
   });
 
 export interface IssueThreadEntry {
+  readonly facts?: InboxListRow;
   readonly row: InboxListRow;
   readonly thread: MyReplyRow;
 }
@@ -144,7 +145,8 @@ export function waitingEntries(
       .map((thread): IssueThreadEntry => {
         const ask = askRoots.get(thread.thread_id);
         return {
-          row: ask === undefined ? { kind: "thread", thread } : { ask, kind: "ask" },
+          ...(ask === undefined ? {} : { facts: { ask, kind: "ask" } }),
+          row: { kind: "thread", thread },
           thread,
         };
       }),

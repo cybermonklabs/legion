@@ -51,6 +51,8 @@ export type ClosedOf = (row: InboxListRow) => boolean;
 
 export type AtOf = (row: InboxListRow) => string;
 
+export type FactsOf = (row: InboxListRow) => InboxListRow;
+
 export type ThreadsFilters = Partial<Record<ThreadsFilterField, readonly string[]>>;
 
 export interface ThreadsView {
@@ -126,12 +128,14 @@ function sortThreads(
   rows: readonly InboxListRow[],
   sort: Exclude<ThreadsSort, "newest">,
   viewer: string,
-  atOf: AtOf
+  atOf: AtOf,
+  factsOf: FactsOf
 ): InboxListRow[] {
-  const valueAt = (row: InboxListRow) => dimensionValue(row, sort, viewer);
+  const valueAt = (row: InboxListRow) => dimensionValue(factsOf(row), sort, viewer);
   const order = new Map<string, number>();
-  for (const row of sortRows(rows, sort, viewer)) {
-    if (!order.has(valueAt(row))) order.set(valueAt(row), order.size);
+  for (const facts of sortRows(rows.map(factsOf), sort, viewer)) {
+    const value = dimensionValue(facts, sort, viewer);
+    if (!order.has(value)) order.set(value, order.size);
   }
   const rank = (row: InboxListRow) => order.get(valueAt(row)) ?? 0;
   return [...rows].sort(
@@ -147,11 +151,17 @@ export function shownThreads(
   view: ThreadsView,
   viewer: string,
   closedOf: ClosedOf,
-  atOf: AtOf
+  atOf: AtOf,
+  factsOf: FactsOf = (row) => row
 ): readonly InboxListRow[] {
   const words = searchWords(view.q);
-  const narrowed = rows.filter(
-    (row) => matchesInboxSearch(row, words) && inThreadsFilters(row, view.filters, viewer, closedOf)
-  );
-  return view.sort === "newest" ? narrowed : sortThreads(narrowed, view.sort, viewer, atOf);
+  const narrowed = rows.filter((row) => {
+    const facts = factsOf(row);
+    return (
+      matchesInboxSearch(facts, words) && inThreadsFilters(facts, view.filters, viewer, closedOf)
+    );
+  });
+  return view.sort === "newest"
+    ? narrowed
+    : sortThreads(narrowed, view.sort, viewer, atOf, factsOf);
 }
