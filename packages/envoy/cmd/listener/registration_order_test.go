@@ -2,13 +2,18 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -336,4 +341,79 @@ func TestTheFencesOneAssumptionIsThatANewPodsClockLagsTheOldPodsByLessThanTheGap
 		t.Fatalf("this row records the fence's one assumption, not wanted behaviour: a new pod whose clock is behind the old pod's by more than the gap between the old process's last send and the new process's first lets the stopped process's late request through. The late registration at order 1500 was answered %d, body %s, and the row holds %v; the row expects it applied (200, %s in the row), which shows the bound exists",
 			landed.Code, landed.Body.String(), stored.Topics, late)
 	}
+}
+
+func TestARegistrationRefusedAsSupersededRecordsNoRenewalFailureWhileAnotherRefusalBeforeTheRenewalDoes(t *testing.T) {
+	t.Parallel()
+	entries := &bucketWriteProbe{}
+	began := time.Now()
+	c := newHeartbeatCase(t, causeRigConfig{
+		storeOptions:   []store.OpenOption{store.WithClock(func() time.Time { return began })},
+		sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(entries.wrap)},
+	})
+	window := roleClaimLiveWindow(c.a.deps)
+	holding := func(t *testing.T, name, role string) guardSession {
+		t.Helper()
+		s := guardSession{newCauseSession(t, name, "notifications.team.order-guard"), role}
+		s.body = s.body.with("client_instance_id", holdingProcess).with("interest_order", 10)
+		c.register(t, s.causeSession, "the first registration, at order 10", wantFullPath)
+		awaitPulled(t, c.a.consumers, []string{s.id})
+		claimFor(t, c, s)
+		c.fullThenUnchanged(t, s.causeSession, "the claim of "+role+", at order 10")
+		if failure, failed := c.a.harness.registry.RenewalFailedWithin(store.RoleClaimKeyOf(role), s.id, window); failed {
+			t.Fatalf("UNKNOWN: %s's renewal of %s failed before the refused registration (%v), so the row tests nothing", s.id, role, failure.Err)
+		}
+		return s
+	}
+
+	t.Run("A a registration refused as superseded records no renewal failure and a second process takes the role", func(t *testing.T) {
+		s := holding(t, "guard_superseded", "order-guard-superseded-role")
+		key := store.RoleClaimKeyOf(s.role)
+		c.registerBody(t, s.causeSession, s.body.with("interest_order", 9), "the registration at order 9, below the 10 the row stores",
+			causeWant{path: causeFull, status: http.StatusConflict, reason: orderSupersededReason})
+		if failure, failed := c.a.harness.registry.RenewalFailedWithin(key, s.id, window); failed {
+			t.Errorf("the registration refused as superseded recorded a renewal failure of %s for %s at %s: %v; want none: the newer call the row applied answers for the claim's renewal",
+				s.role, s.id, failure.At.Format(time.RFC3339Nano), failure.Err)
+		}
+		ageRoleClaimBy(t, c.a.harness.client, s.role, 2*window)
+		recorder := claimThrough(t, c.a.mux, s.id, s.role, secondProcess)
+		arm := fmt.Sprintf("%s: role %s's renewal for %s failed on this listener", grantGuardPrefix, key, s.id)
+		if strings.Contains(recorder.Body.String(), arm) {
+			t.Fatalf("the second process's claim of %s after the superseded registration was refused by the grant guard's renewal-failure arm: %d %s; want that arm absent, since the superseded registration renewed nothing it should have",
+				s.role, recorder.Code, recorder.Body.String())
+		}
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("the second process's claim of %s, whose claim is older than the %s live window, was answered %d %s; want 200", s.role, window, recorder.Code, recorder.Body.String())
+		}
+		if held := storedRoleClaim(t, c.a.harness.registry, key); held.ClientInstanceID != secondProcess {
+			t.Fatalf("after the second process's granted claim the stored claim of %s names the process %q, want %q", s.role, held.ClientInstanceID, secondProcess)
+		}
+	})
+
+	t.Run("B a registration whose entry write failed before its renewal records the failure and the grant guard refuses a second process", func(t *testing.T) {
+		s := holding(t, "guard_entry_failed", "order-guard-entry-failed-role")
+		key := store.RoleClaimKeyOf(s.role)
+		var failed atomic.Bool
+		entries.beforeSend = func(kind, entryKey string) error {
+			if kind == "Update" && entryKey == s.id && failed.CompareAndSwap(false, true) {
+				return errEntryWritePlanted
+			}
+			return nil
+		}
+		c.registerBody(t, s.causeSession, s.body.with("interest_order", 11), "the registration at order 11, above the 10 the row stores, whose entry write failed",
+			causeWant{path: causeFull, status: http.StatusServiceUnavailable})
+		entries.beforeSend = nil
+		if !failed.Load() {
+			t.Fatalf("the plant did not take: the registration of %s at order 11 sent no entry write", s.id)
+		}
+		if failure, recorded := c.a.harness.registry.RenewalFailedWithin(key, s.id, window); !recorded || !strings.Contains(failure.Err.Error(), errEntryWritePlanted.Error()) {
+			t.Errorf("after the failed entry write of %s the record of %s's renewal is %+v (recorded %t), want the entry write's failure", s.id, s.role, failure, recorded)
+		}
+		ageRoleClaimBy(t, c.a.harness.client, s.role, 2*window)
+		recorder := claimThrough(t, c.a.mux, s.id, s.role, secondProcess)
+		requireGuardRefusal(t, recorder, key, s.id, fmt.Sprintf("role %s's renewal for %s failed on this listener", key, s.id))
+		if held := storedRoleClaim(t, c.a.harness.registry, key); held.ClientInstanceID != holdingProcess {
+			t.Fatalf("the stored claim of %s names the process %q after the refused claim, want %q: a claim refused writes nothing", s.role, held.ClientInstanceID, holdingProcess)
+		}
+	})
 }
