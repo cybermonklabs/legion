@@ -59,9 +59,8 @@ Hold this work until its owner stops it.
 		t.Fatalf("the earlier plugin could not select the native plan: %s", registered)
 	}
 	approveTypedPlan(r)
-	base := r.repo.Head(t, "main")
-	control := takeAttestationTask(r, client, "control", claim.RoleImplementer, base, 0)
-	work := takeAttestationTask(r, client, "build", claim.RoleImplementer, base, 0)
+	control := takeAttestationTask(r, client, "control", claim.RoleImplementer, "", 0)
+	work := takeAttestationTask(r, client, "build", claim.RoleImplementer, "", 0)
 	if control.saved.Session == work.saved.Session {
 		t.Fatal("the control and the task to stop must have different workers")
 	}
