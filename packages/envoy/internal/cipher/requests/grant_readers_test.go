@@ -37,9 +37,10 @@ const mainEnrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.ex
 // mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with e.issuer
 // among its columns, and p.name and p.slot after g.id in its order by, as the statement orders
 // them: with g.id alone the rows of one grant tie, and two plans can answer them in two orders.
+// The seeded grants carry no GitHub role step, so their session-bound flag is false.
 const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, false
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
