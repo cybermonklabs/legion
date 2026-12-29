@@ -571,10 +571,9 @@ test("a result drawn again after its row left the replay's window keeps its plac
           )
         : [],
     )
-    expect(described.at(0)).toEqual(["background", undefined])
-    expect(described.filter(([, kind]) => kind === "execute").length).toBeGreaterThanOrEqual(
-      CODEX_CALLS_KEPT,
-    )
+    expect(described.at(0)).toEqual(["background", "execute"])
+    expect(described.every(([, kind]) => kind === "execute")).toBe(true)
+    expect(described.length).toBeLessThan(CODEX_CALLS_KEPT)
     expect(described.at(-1)).toEqual(["ok_309", "execute"])
     expect(host.warnings).toEqual([])
   } finally {

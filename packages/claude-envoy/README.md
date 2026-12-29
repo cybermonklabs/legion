@@ -592,12 +592,17 @@ and does not register.
   history cursor, and the subagent's pages hold the rows that the session's page would draw from
   that rollout, less the records with an `ordinal` below the `subagent_history_start_ordinal` of
   its first line, which Codex copied from the parent (`src/codex/codex-subagent-rollouts.ts`).
-- Each tool call's frame carries its kind and a view from its arguments, and its result carries
-  the end time, a command's exit code and a patch's hunks from the `item_completed` record Codex
-  writes for that call (`src/codex/codex-tool-kinds.ts`). A rollout in legacy history writes no
-  such record, so its results carry none of them. Codex writes the start time only when the call
-  ends, so it shows in replays and pages, not in the live frame of the call. A subagent's pages
-  read these records from that subagent's own rollout.
+- Each tool call's frame carries its kind and a view from its own arguments, and its result
+  carries an end time and, from the `item_completed` record Codex writes for that call
+  (`src/codex/codex-tool-kinds.ts`), a command's exit code and a patch's hunks. The end time is the
+  record's, else the time of the result's own row, as for a rollout in legacy history, which writes
+  no such record. A result that the live view drew before Codex wrote the call's record keeps its
+  row's end time and no exit code, live, in replays and on pages, except that a failed command's
+  result is drawn again with the record's end time and exit code.
+  Codex writes the start time only when the call ends, so it shows in replays and pages, not in the
+  live frame of the call. The live view keeps these facts for the newest 16,384 calls, and the
+  hunks and plan changes for the newest 256 patches and plan updates. A subagent's pages read
+  these records from that subagent's own rollout only.
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the

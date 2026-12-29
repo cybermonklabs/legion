@@ -9,7 +9,7 @@ import type { AgentStreamToolDescriber } from "@legion/pi-shared/agent-stream-to
 import { type CodexHistoryEntry, CodexRollout } from "./codex-history"
 import { NO_DELIVERIES } from "./codex-inbox"
 import { codexRowDrawing } from "./codex-rows"
-import { type CodexCallFacts, CodexToolFacts, codexToolDescriber } from "./codex-tool-kinds"
+import { CodexToolFacts, codexToolDescriber } from "./codex-tool-kinds"
 import { followTranscript, type TranscriptFollower, transcriptReader } from "./codex-transcript"
 
 const KEPT_RECORDS = 4
@@ -103,9 +103,8 @@ function followSubagent(path: string, warn: (text: string) => void): SubagentRec
 
 export class CodexSubagentRollouts {
   readonly #records = new Map<string, SubagentRecord>()
-  readonly describeTools: AgentStreamToolDescriber = codexToolDescriber((callId) =>
-    this.#facts(callId),
-  )
+  readonly describeTools = (path: string): AgentStreamToolDescriber =>
+    codexToolDescriber((callId) => this.#records.get(path)?.tools.get(callId))
   readonly #warn: (text: string) => void
   readonly #sources: (path: string) => TranscriptSources
 
@@ -159,17 +158,6 @@ export class CodexSubagentRollouts {
 
   kept(): number {
     return this.#records.size
-  }
-
-  #facts(callId: string): CodexCallFacts | undefined {
-    let found: CodexCallFacts | undefined
-    for (const record of this.#records.values()) {
-      const facts = record.tools.get(callId)
-      if (facts === undefined) continue
-      if (found !== undefined) return undefined
-      found = facts
-    }
-    return found
   }
 
   clear(): void {

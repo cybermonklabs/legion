@@ -762,33 +762,93 @@ describe("what a Codex subagent's page draws from its rollout", () => {
     expect(live?.startedAt).toBeUndefined()
   })
 
-  test("a call that two followed subagent rollouts both hold is described in neither, and a call only one holds is", async () => {
+  test("a subagent's page is described from its own rollout only, also when another followed subagent holds the same call ids and later calls fill its page", async () => {
     const directory = directories()
     const first = join(directory, "first.jsonl")
     const second = join(directory, "second.jsonl")
-    const child = lines(`${NESTED}/${CHILD}.jsonl`)
-    await writeFile(first, body(child))
-    await writeFile(
-      second,
-      body(child.map((line) => line.replaceAll("call_spawn_agent_5", "call_spawn_agent_9"))),
+    const line = (type: string, payload: object, at: number): string =>
+      JSON.stringify({ payload, timestamp: new Date(at).toISOString(), type })
+    const run = (id: string, at: number, exitCode: number): string[] => [
+      line(
+        "response_item",
+        {
+          arguments: JSON.stringify({ cmd: `echo ${id}` }),
+          call_id: id,
+          id: `fc-${id}`,
+          name: "exec_command",
+          type: "function_call",
+        },
+        at,
+      ),
+      line(
+        "event_msg",
+        {
+          completed_at_ms: at + 2,
+          item: {
+            exit_code: exitCode,
+            id,
+            status: exitCode === 0 ? "completed" : "failed",
+            type: "CommandExecution",
+          },
+          started_at_ms: at + 1,
+          type: "item_completed",
+        },
+        at + 3,
+      ),
+      line(
+        "response_item",
+        { call_id: id, output: "opaque", type: "function_call_output" },
+        at + 4,
+      ),
+    ]
+    const plan = (at: number): string[] => [
+      line(
+        "response_item",
+        {
+          arguments: JSON.stringify({ plan: [{ status: "pending", step: `PLAN AT ${at}` }] }),
+          call_id: "plan_shared",
+          id: "fc-plan",
+          name: "update_plan",
+          type: "function_call",
+        },
+        at,
+      ),
+      line(
+        "response_item",
+        { call_id: "plan_shared", output: "Plan updated", type: "function_call_output" },
+        at + 4,
+      ),
+    ]
+    const later = Array.from({ length: 201 }, (_, index) =>
+      run(`later-${index}`, 200 + index * 10, 0),
     )
+    await writeFile(first, body([...plan(90), ...run("shared", 100, 0), ...later.flat()]))
+    await writeFile(second, body([...plan(5000), ...run("shared", 5000, 9)]))
     const rollouts = new CodexSubagentRollouts(
       () => undefined,
       () => SOURCES,
     )
     const children = new AgentStreamChildren({ describeTools: rollouts.describeTools })
-    const cursor = children.cursor(first, rollouts.source(first))
-    const described = async (): Promise<Map<string, ToolCallPart>> => {
-      const page = await children.history(SESSION, cursor)
-      return toolCalls(rows(page?.frames ?? []))
-    }
     try {
-      expect((await described()).get("call_exec_command_4")?.kind).toBe("execute")
       await rollouts.source(second).read()
-      const both = await described()
-      expect(both.get("call_exec_command_4")?.kind).toBeUndefined()
-      expect(both.get("call_exec_command_4")?.view).toBeUndefined()
-      expect(both.get("call_spawn_agent_5")?.kind).toBe("subagent")
+      const frames: RowFrame[] = []
+      let cursor: string | undefined = children.cursor(first, rollouts.source(first))
+      for (let pages = 0; cursor !== undefined && pages < MAX_PAGES; pages += 1) {
+        const page: AgentStreamHistoryPage | undefined = await children.history(SESSION, cursor)
+        frames.push(...rows(page?.frames ?? []))
+        cursor = page?.earlier
+      }
+      expect(toolCalls(frames).get("shared")).toMatchObject({ kind: "execute", startedAt: 101 })
+      const result = frames.find((frame) => keyOf(frame) === "t:shared")
+      expect(result?.kind === "tool-result" && result.result).toMatchObject({
+        endedAt: 102,
+        status: "completed",
+        view: { exitCode: 0, kind: "execute" },
+      })
+      expect(toolCalls(frames).get("plan_shared")?.view).toEqual({
+        kind: "plan",
+        plan: { entries: [{ content: "PLAN AT 90", status: "pending" }] },
+      })
     } finally {
       children.clear()
       rollouts.clear()

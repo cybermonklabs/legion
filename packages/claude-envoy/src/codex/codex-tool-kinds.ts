@@ -1,5 +1,4 @@
 import {
-  AGENT_STREAM_LIMITS,
   type AgentStreamDiff,
   type AgentStreamDiffFile,
   type AgentStreamDiffHunk,
@@ -21,7 +20,8 @@ import { rememberBoundedEntry } from "../bounded-set"
 import type { CodexFileChange, CodexTranscriptEvent } from "./codex-transcript"
 import { planOf } from "./codex-work"
 
-export const CODEX_CALLS_KEPT = AGENT_STREAM_LIMITS.historyMessages
+export const CODEX_CALLS_KEPT = 16_384
+export const CODEX_DETAILS_KEPT = 256
 
 const DEFAULT_NAMESPACES: ReadonlySet<string | undefined> = new Set([undefined, "", "functions"])
 
@@ -114,8 +114,11 @@ function changeDiff(changes: readonly CodexFileChange[]): AgentStreamDiff | unde
   )
 }
 
+type CodexCallDetails = Pick<CodexCallFacts, "plan" | "diff">
+
 export class CodexToolFacts {
-  readonly #calls = new Map<string, CodexCallFacts>()
+  readonly #calls = new Map<string, Omit<CodexCallFacts, keyof CodexCallDetails>>()
+  readonly #details = new Map<string, CodexCallDetails>()
   #plan: readonly AgentStreamPlanEntry[] = []
 
   event(event: CodexTranscriptEvent): void {
@@ -124,12 +127,22 @@ export class CodexToolFacts {
   }
 
   get(callId: string): CodexCallFacts | undefined {
-    return this.#calls.get(callId)
+    const known = this.#calls.get(callId)
+    if (known === undefined) return undefined
+    const details = this.#details.get(callId)
+    return details === undefined ? known : { ...known, ...details }
   }
 
   clear(): void {
     this.#calls.clear()
+    this.#details.clear()
     this.#plan = []
+  }
+
+  #detail(callId: string, details: CodexCallDetails): void {
+    const known = this.#details.get(callId)
+    this.#details.delete(callId)
+    rememberBoundedEntry(this.#details, callId, { ...known, ...details }, CODEX_DETAILS_KEPT)
   }
 
   #called(event: Extract<CodexTranscriptEvent, { kind: "tool-call" }>): void {
@@ -140,12 +153,14 @@ export class CodexToolFacts {
     const plan = after === undefined ? undefined : { after, before: this.#plan }
     if (after !== undefined) this.#plan = after
     this.#calls.delete(event.callId)
+    this.#details.delete(event.callId)
     rememberBoundedEntry(
       this.#calls,
       event.callId,
-      { name: event.name, namespace: event.namespace, ...(plan === undefined ? {} : { plan }) },
+      { name: event.name, namespace: event.namespace },
       CODEX_CALLS_KEPT,
     )
+    if (plan !== undefined) this.#detail(event.callId, { plan })
   }
 
   #ran(event: Extract<CodexTranscriptEvent, { kind: "tool-item" }>): void {
@@ -157,17 +172,20 @@ export class CodexToolFacts {
       ...(event.startedAt === undefined ? {} : { startedAt: event.startedAt }),
       ...(event.endedAt === undefined ? {} : { endedAt: event.endedAt }),
       ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
-      ...(diff === undefined ? {} : { diff }),
     })
+    if (diff !== undefined) this.#detail(event.callId, { diff })
   }
 }
 
 const PATCH_HEADER = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/m
 
+const SHELLS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash"])
+
 function commandLine(argv: unknown): string | undefined {
   if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === "string")) return undefined
-  const [, flag, script] = argv
-  if (argv.length === 3 && (flag === "-c" || flag === "-lc")) return text(script)
+  const [program = "", flag, script] = argv
+  const shell = SHELLS.has(program.slice(program.lastIndexOf("/") + 1))
+  if (shell && argv.length === 3 && (flag === "-c" || flag === "-lc")) return text(script)
   return text(argv.join(" "))
 }
 
@@ -185,7 +203,6 @@ function callView(
   kind: AgentStreamToolKind,
   name: string,
   args: unknown,
-  facts: CodexCallFacts,
 ): AgentStreamToolCallView | undefined {
   const given = fields(args)
   switch (kind) {
@@ -200,10 +217,12 @@ function callView(
       const path = text(patch === undefined ? undefined : PATCH_HEADER.exec(patch)?.[1]?.trim())
       return path === undefined ? undefined : { kind: "edit", path: capAgentStreamToolText(path) }
     }
-    case "plan":
-      return facts.plan === undefined
+    case "plan": {
+      const entries = planOf(typeof args === "string" ? args : JSON.stringify(args ?? null))
+      return entries === undefined
         ? { kind: "plan" }
-        : { kind: "plan", plan: agentStreamPlan(facts.plan.after) }
+        : { kind: "plan", plan: agentStreamPlan(entries) }
+    }
     case "subagent": {
       if (name !== "spawn_agent") return undefined
       const task = firstLine(given?.["task_name"]) ?? firstLine(given?.["message"])
@@ -279,7 +298,7 @@ export function codexToolDescriber(
       const found = facts(id, name)
       if (found === undefined) return {}
       const kind = codexToolKind(found.name, found.namespace)
-      const view = callView(kind, name, args, found)
+      const view = callView(kind, name, args)
       return { kind, ...(view === undefined ? {} : { view }) }
     },
     result: ({ isError, toolCallId, toolName }) => {

@@ -11,6 +11,12 @@ import {
 } from "@legion/contracts"
 import { until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
+import {
+  CODEX_CALLS_KEPT,
+  CODEX_DETAILS_KEPT,
+  CodexToolFacts,
+  codexToolDescriber,
+} from "../src/codex/codex-tool-kinds"
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { replayRequest, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
@@ -288,6 +294,35 @@ describe("the kind of a Codex tool call", () => {
     expect(results(live).get("exec_1")?.endedAt).toBe(results(live).get("exec_1")?.at ?? 0)
     expect(results(live).get("exec_1")?.view).toBeUndefined()
   })
+
+  test("a local shell call loses its wrapper only when a known shell runs the command, and any other program keeps its whole command", async () => {
+    const shell = (callId: string, command: readonly string[]): string =>
+      callLine({
+        action: { command, type: "exec", working_directory: "/work" },
+        call_id: callId,
+        id: `lsc_${callId}`,
+        type: "local_shell_call",
+      })
+    const { live } = await shown([
+      shell("sh", ["/bin/sh", "-c", "echo 1"]),
+      shell("bash", ["bash", "-lc", "echo 2"]),
+      shell("zsh", ["/usr/bin/zsh", "-c", "echo 3"]),
+      shell("dash", ["dash", "-c", "echo 4"]),
+      shell("python", ["python3", "-c", "print(5)"]),
+      shell("node", ["/usr/bin/node", "-c", "x.js"]),
+    ])
+    const commands = [...calls(live).values()].map((call) =>
+      call.view?.kind === "execute" ? call.view.command : undefined,
+    )
+    expect(commands).toEqual([
+      "echo 1",
+      "echo 2",
+      "echo 3",
+      "echo 4",
+      "python3 -c print(5)",
+      "/usr/bin/node -c x.js",
+    ])
+  })
 })
 
 describe("the state of a Codex tool call", () => {
@@ -364,5 +399,119 @@ describe("the state of a Codex tool call", () => {
     const { live, replay } = await shown(mixed)
     expect(results(live).get("one")?.view).toBeUndefined()
     expect(calls(replay).get("one")?.startedAt).toBeUndefined()
+  })
+
+  test("a command whose successful record comes after its result keeps its own row's end and no exit code, live and in a replay", async () => {
+    const { live, replay } = await shown([
+      callLine({
+        arguments: '{"cmd":"exit 0"}',
+        call_id: "late_ok",
+        id: "fc_late_ok",
+        name: "exec_command",
+        type: "function_call",
+      }),
+      outputLine("late_ok", "done", "2026-12-28T22:23:02.300Z"),
+      itemLine(
+        { exit_code: 0, id: "late_ok", status: "completed", type: "CommandExecution" },
+        { completed_at_ms: 1_798_496_582_220, started_at_ms: 1_798_496_582_110 },
+        "2026-12-28T22:23:02.400Z",
+      ),
+    ])
+    for (const frames of [live, replay]) {
+      const result = results(frames).get("late_ok")
+      expect(result?.endedAt).toBe(result?.at ?? 0)
+      expect(result?.view).toBeUndefined()
+    }
+  })
+})
+
+function describedRun(facts: CodexToolFacts, callId: string, name: string, args: unknown): void {
+  facts.event({
+    arguments: typeof args === "string" ? args : JSON.stringify(args),
+    at: 1,
+    callId,
+    id: `fc_${callId}`,
+    kind: "tool-call",
+    name,
+  })
+  facts.event({
+    at: 4,
+    callId,
+    ...(name === "apply_patch"
+      ? {
+          changes: [
+            { change: "update" as const, path: "notes.txt", text: "@@ -1 +1 @@\n-a\n+b\n" },
+          ],
+        }
+      : { exitCode: 5 }),
+    endedAt: 3,
+    kind: "tool-item",
+    startedAt: 2,
+  })
+}
+
+function outcome(callId: string, toolName: string) {
+  return {
+    content: [],
+    details: undefined,
+    isError: false,
+    timestamp: 9,
+    toolCallId: callId,
+    toolName,
+  }
+}
+
+describe("what a Codex session keeps to describe its calls", () => {
+  const plan = (step: string) => ({ plan: [{ status: "pending", step }] })
+
+  test(`the kind, start, end and exit code of the newest ${CODEX_CALLS_KEPT} calls, and the changed lines and plan changes of the newest ${CODEX_DETAILS_KEPT} edits and plan updates`, () => {
+    const facts = new CodexToolFacts()
+    const describer = codexToolDescriber((id) => facts.get(id))
+    describedRun(facts, "plan_0", "update_plan", plan("first"))
+    describedRun(facts, "patch_0", "apply_patch", PATCH)
+    describedRun(facts, "run_0", "exec_command", { cmd: "exit 5" })
+    for (let index = 0; index < CODEX_DETAILS_KEPT - 2; index += 1) {
+      describedRun(facts, `edit_${index}`, "apply_patch", PATCH)
+    }
+    expect(describer.result(outcome("patch_0", "apply_patch")).view?.kind).toBe("edit")
+    describedRun(facts, "edit_last", "apply_patch", PATCH)
+    describedRun(facts, "plan_last", "update_plan", plan("last"))
+    expect(describer.result(outcome("patch_0", "apply_patch"))).toEqual({ endedAt: 3 })
+    expect(describer.result(outcome("plan_0", "update_plan"))).toEqual({ endedAt: 3 })
+    expect(
+      describer.call({ arguments: plan("first"), id: "plan_0", name: "update_plan" }).view,
+    ).toEqual({ kind: "plan", plan: { entries: [{ content: "first", status: "pending" }] } })
+    for (let index = CODEX_DETAILS_KEPT + 2; index < CODEX_CALLS_KEPT - 1; index += 1) {
+      describedRun(facts, `run_${index}`, "exec_command", { cmd: "true" })
+    }
+    expect(
+      describer.call({ arguments: plan("first"), id: "plan_0", name: "update_plan" }).kind,
+    ).toBe("plan")
+    expect(describer.started?.("run_0")).toBe(2)
+    expect(describer.result(outcome("run_0", "exec_command"))).toEqual({
+      endedAt: 3,
+      view: { exitCode: 5, kind: "execute" },
+    })
+    describedRun(facts, "run_newest", "exec_command", { cmd: "true" })
+    expect(describer.call({ arguments: plan("first"), id: "plan_0", name: "update_plan" })).toEqual(
+      {},
+    )
+    expect(describer.call({ arguments: PATCH, id: "patch_0", name: "apply_patch" }).kind).toBe(
+      "edit",
+    )
+  })
+
+  test("a plan's call shows the plan its own arguments give", () => {
+    const facts = new CodexToolFacts()
+    describedRun(facts, "plan_1", "update_plan", plan("recorded"))
+    const view = codexToolDescriber((id) => facts.get(id)).call({
+      arguments: plan("given"),
+      id: "plan_1",
+      name: "update_plan",
+    }).view
+    expect(view).toEqual({
+      kind: "plan",
+      plan: { entries: [{ content: "given", status: "pending" }] },
+    })
   })
 })
