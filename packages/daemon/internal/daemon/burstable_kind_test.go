@@ -96,7 +96,7 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	}
 	opts, err := rigSandboxOptions(cfg, k, project, lookup(nil), log)
 	if err != nil {
-		return nil, fmt.Errorf("sandboxOptions: %w", err)
+		return nil, sandbox.Options{}, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	opts.Tokens = publicCloneTokens{}
 	opts.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
