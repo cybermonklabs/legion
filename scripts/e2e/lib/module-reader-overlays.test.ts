@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import {
   copy,
   functionDefinitions,
   type Layout,
+  moduleReaderGoEnv,
   moduleReaderHarness,
   oldDaemon,
   repository,
@@ -20,20 +21,19 @@ const { scratch, parserScratch, run, shell, git, commit, daemonTree, goTest } =
   moduleReaderHarness("module-reader-overlays");
 
 if (!process.env.LEGION_GO_STDLIB) {
-  const env = {
-    ...process.env,
-    GOENV: "off",
-    GOFLAGS: "",
-    GOWORK: "off",
-    GOTOOLCHAIN: "local",
-    GOPROXY: "off",
-  };
-  const options = { cwd: repository, timeout: 15_000, env };
-  execFileSync("go", ["build", "-trimpath", "fmt", "go/parser"], {
-    ...options,
-    env: { ...env, CGO_ENABLED: "0" },
-  });
-  execFileSync("go", ["build", "encoding/json", "testing", "testing/internal/testdeps"], options);
+  function prepare(args: string[], extra: Record<string, string> = {}) {
+    const command = ["go", "build", ...args];
+    const part = command.join(" ");
+    const result = spawnWithin({ part, boundMs: 15_000 }, command, {
+      cwd: repository,
+      env: { ...moduleReaderGoEnv(), ...extra },
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(`${part} failed: ${result.stderr}${result.stdout}`);
+    }
+  }
+  prepare(["-trimpath", "fmt", "go/parser"], { CGO_ENABLED: "0" });
+  prepare(["encoding/json", "testing", "testing/internal/testdeps"]);
 }
 
 const contractID = "20261201000000";
