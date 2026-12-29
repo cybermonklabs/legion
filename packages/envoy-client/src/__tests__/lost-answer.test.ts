@@ -12,6 +12,8 @@ import { lostAnswerNotice, lostAnswers } from "../lost-answer";
 const POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 const SEND = `dispatch comment --body ... --reply-to ${POST}`;
 const READ = `dispatch read --comment ${POST}`;
+const MESSAGE_SEND = `dispatch message --body ... --in-reply-to ${POST}`;
+const MESSAGE_READ = `dispatch read --message ${POST}`;
 const QUESTION = "What blocks the release?";
 const ANSWER = "The migration guard.\nIt waits for the second replica.";
 
@@ -33,6 +35,14 @@ function post(fields: Partial<DispatchDelivery> = {}): DispatchDelivery {
     ...fields,
   };
 }
+
+const { direct: _direct, ...mention } = post();
+const message = (fields: Partial<DispatchDelivery> = {}): DispatchDelivery => ({
+  ...mention,
+  resource: "message",
+  replyFields: {},
+  ...fields,
+});
 
 const command = (body = "/model opus") => post({ mode: "steer", body });
 
@@ -107,6 +117,39 @@ describe("lostAnswerNotice", () => {
     });
   }
 
+  for (const [name, fields, error, ends] of [
+    [
+      "a person's message",
+      {},
+      new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "no such message"),
+      ["not", [`To send it again: ${MESSAGE_SEND}`]],
+    ],
+    [
+      "a broadcast's copy",
+      { broadcastId: "b1" },
+      UNSETTLED,
+      [
+        "may",
+        [`Read the conversation first: ${MESSAGE_READ}`, `If it is not there, send it again: ${MESSAGE_SEND}`],
+      ],
+    ],
+  ] as const) {
+    // If this test fails because it is brittle, delete it.
+    test(`${name} is named as a message, with a message's commands`, () => {
+      const [stored, commands] = ends;
+      expect(lostAnswerNotice(message(fields), { body: ANSWER }, error)).toBe(
+        [
+          `Dispatch ${stored === "not" ? "did not store" : "may have stored"} your answer to this side question (message ${POST}): ${QUESTION}`,
+          "Your answer was:",
+          "```",
+          ANSWER,
+          "```",
+          ...commands,
+        ].join("\n")
+      );
+    });
+  }
+
   test("the question is cut at 200 characters and the answer is not", () => {
     const long = "a".repeat(300);
     const notice = lostAnswerNotice(post({ body: long }), { body: long }, new Error("refused"));
@@ -136,10 +179,9 @@ describe("lostAnswerNotice", () => {
     expect(notice).toEndWith(`\nTo send it again: ${SEND}`);
   });
 
-  const { direct: _direct, ...mention } = post();
   const silent: readonly (readonly [string, DispatchDelivery, DeliveryReplyArgs, unknown])[] = [
     ["a mention on an issue", { ...mention, issueKey: "CORE-1" }, { body: ANSWER }, LANDED],
-    ["a message", { ...mention, resource: "message" }, { body: ANSWER }, LANDED],
+    ["a message on an issue", message({ issueKey: "CORE-1" }), { body: ANSWER }, LANDED],
     ["a post that is no command", command("ship it"), { body: "not run" }, new Error("refused")],
     ["a refused post", command(), { error: "not sent" }, new Error("refused")],
     ["a reason that landed", post(), { error: "no model" }, LANDED],
