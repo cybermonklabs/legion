@@ -785,7 +785,7 @@ and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stor
 ## Stored records and reports
 
 `merge_bot_groups` records changed proposals and their omissions.
-`merge_bot_marks` fences each repository's accepted judgement and stores separate outcome, staging and tree claim rows.
+`merge_bot_marks` fences each repository's accepted judgement and stores separate outcome and staging claim rows.
 `merge_bot_outcomes` describes heads that left the queue.
 `merge_bot_run_causes` records failed run attempts independently of member outcomes.
 Its `base_runs` records the base run and attempt numbers used in the comparison.

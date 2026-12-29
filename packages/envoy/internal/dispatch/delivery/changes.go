@@ -160,7 +160,7 @@ const pruneChangeBatch = `
 	with aged as materialized (
 		select ctid as place, at from delivery_changes
 		where at >= $1 and at < now() - $2::interval
-		order by at limit $3 for update nowait
+		order by at, seq limit $3 for update nowait
 	), pruned as (
 		delete from delivery_changes using aged where delivery_changes.ctid = aged.place returning aged.at
 	)
@@ -168,7 +168,8 @@ const pruneChangeBatch = `
 
 // PruneChanges deletes the changes older than ChangeRetention, the oldest first, in batches that each commit. It begins no
 // batch after changePruneFor, and it ends at a batch with a change that another transaction holds. The next call goes on
-// there: a prune that went past the held change would leave a gap in the log behind it.
+// there: a prune that went past the held change would leave a gap in the log behind it. Changes of one time go in the
+// order of their seq for the same reason, since a batch can end among them.
 //
 // A batch deletes by ctid, since a join on seq reads the whole table, and it starts where the batch before it ended: the
 // index keeps the deleted changes until a vacuum, so a batch that started at the oldest would read them all again.

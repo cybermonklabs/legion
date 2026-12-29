@@ -533,6 +533,20 @@ func TestAPruneLeavesNoGapBehindAHeldChange(t *testing.T) {
 	requireIssueFacts(t, ctx, pool, "with the change let go", 23)
 }
 
+func TestAPruneThatEndsAmongChangesOfOneTimeTakesTheEarlierOnes(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	logIssueFacts(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `insert into delivery_changes (seq, at, kind, repo, ref)
+		select 900000 + place, now() - interval '25 hours', 'issue_facts', 'PRUNE', place::text from generate_series(3, 1, -1) place`); err != nil {
+		t.Fatalf("log three changes of one time, the last one first: %v", err)
+	}
+	if pruned, err := pruneChangesUntil(ctx, pool, 2, time.Now()); err != nil || pruned != 2 {
+		t.Fatalf("one batch took %d changes, %v; want 2", pruned, err)
+	}
+	requireIssueFacts(t, ctx, pool, "after a batch that ends among them", 3)
+}
+
 func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -330,7 +330,9 @@ func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 		return readHeads(ctx, q, refs)
 	}
 	var heads []Head
-	err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
+	// A keyed request marks its key at the commit of each transaction. That is a write, which this one refuses, and the key is
+	// for the request's own write to mark.
+	err := pgx.BeginTxFunc(store.WithoutBeforeCommit(ctx), db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
 		heads, err = readHeads(ctx, tx, refs)
 		return err
 	})

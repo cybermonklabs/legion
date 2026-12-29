@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -131,21 +132,21 @@ func TestAReadOfManyHeadsAnswersEachAsAReadOfItAlone(t *testing.T) {
 	}
 }
 
-// storesDuringARead runs store once, before the statement that reads the suites.
-type storesDuringARead struct {
-	store  func()
-	stored bool
-}
-
-func (s *storesDuringARead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !s.stored && strings.Contains(data.SQL, headSuites) {
-		s.stored = true
-		s.store()
+func TestAReadUnderAKeyedRequestTakesNoStepBeforeItsCommit(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	run := newTestRun(7301)
+	insertRun(t, pool, run, 10)
+	steps := 0
+	keyed := store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		steps++
+		_, err := tx.Exec(ctx, `update request_keys set committed_at = committed_at`)
+		return err
+	})
+	if head, err := Read(keyed, pool, run.repo, run.sha); err != nil || !head.Known || steps != 0 {
+		t.Fatalf("the read answers a known head: %t, %v, and took the request's step %d times; want the head and no step", head.Known, err, steps)
 	}
-	return ctx
 }
-
-func (*storesDuringARead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // Each of two heads has a completed suite of two jobs. The failed one is stored after a read has the runs and before it has the
 // suites.
@@ -171,7 +172,8 @@ func TestAFailedJobStoredDuringAReadLeavesNoHeadWholeWithoutIt(t *testing.T) {
 		}
 		return heads
 	}
-	between := &storesDuringARead{store: func() {
+	between := storetest.NewCommitBetweenReads(headRows)
+	between.Arm(func() {
 		for i, ref := range refs {
 			suite := int64(8101 + i)
 			failed := testRun{id: suite*10 + 1, suite: suite, sha: ref.SHA, repo: testRepo}
@@ -180,13 +182,13 @@ func TestAFailedJobStoredDuringAReadLeavesNoHeadWholeWithoutIt(t *testing.T) {
 				checkRun["started_at"], checkRun["completed_at"] = githubTime(stamp(20)), githubTime(stamp(35))
 			}), seq.take()))
 		}
-	}}
+	})
 
 	before := read(StoreReader{Queryer: pool})
 	during := read(StoreReader{Queryer: storetest.TracedStore(t, database, between).Pool})
 	after := read(StoreReader{Queryer: pool})
-	if !between.stored {
-		t.Fatal("the read sent no statement for the suites, so nothing was stored during it")
+	if !between.Fired() {
+		t.Fatal("no statement read the runs, so nothing was stored during the read")
 	}
 	for i := range refs {
 		if before[i].Whole() || len(before[i].Runs) != 1 || !after[i].Whole() || len(after[i].Runs) != 2 {
