@@ -1,6 +1,7 @@
 import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
 
 import type {
+  AskRead,
   AskThread,
   CommentWithTrees,
   InboxRow,
@@ -34,6 +35,7 @@ export type IssueThreadSource =
 
 export interface IssueThreadStream {
   readonly more: boolean;
+  readonly reach?: string | undefined;
   readonly sources: readonly IssueThreadSource[];
 }
 
@@ -161,6 +163,17 @@ export function issueAskRow(issue: IssueOfThreads, ask: AskThreadRow): InboxRow 
   };
 }
 
+export function askReadRow(issue: IssueOfThreads, read: AskRead, at: string): InboxRow {
+  const { ask, ...thread } = read;
+  const last = newest(thread.replies ?? []);
+  return issueAskRow(issue, {
+    ...ask,
+    last_activity_at: at,
+    last_reply: last === undefined ? null : { author: last.author, created_at: last.created_at },
+    thread,
+  });
+}
+
 export function inboxAskThread(issue: IssueOfThreads, ask: InboxRow, at: string): MyReplyThreadRow {
   return askRow(issue, {
     approval: ask.approval ?? undefined,
@@ -198,8 +211,9 @@ export function mergeIssueThreads(
   marks: ReadonlyMap<string, MyReplyRow>
 ): IssueThreads {
   const limits = streams.flatMap((stream, index) => {
-    const oldest = stream.sources.at(-1);
-    return stream.more && oldest !== undefined ? [{ at: sourceAt(oldest), index }] : [];
+    const last = stream.sources.at(-1);
+    const oldest = stream.reach ?? (last === undefined ? undefined : sourceAt(last));
+    return stream.more && oldest !== undefined ? [{ at: oldest, index }] : [];
   });
   const boundary = limits.reduce<string | undefined>(
     (latest, { at }) => (latest === undefined || compareTimestamps(at, latest) > 0 ? at : latest),

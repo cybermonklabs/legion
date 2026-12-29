@@ -1,8 +1,15 @@
 import { capSearchQuery } from "../../lib/page-address";
+import { compareTimestamps } from "../../lib/timestamps";
 import { searchWords } from "../agents/agent-search";
-import { DIMENSION_LABELS, dimensionValueLabel, inFieldFilter, sortRows } from "../inbox/grouping";
+import {
+  DIMENSION_LABELS,
+  dimensionValue,
+  dimensionValueLabel,
+  inFieldFilter,
+  sortRows,
+} from "../inbox/grouping";
 import { matchesInboxSearch } from "../inbox/inbox-search";
-import type { InboxListRow } from "../inbox/list-row";
+import { type InboxListRow, rowId } from "../inbox/list-row";
 import { INBOX_FILTER_VOCABULARY, type InboxSort } from "../refs/routes";
 
 export const THREADS_SECTIONS = ["all", "mine", "waiting", "agents"] as const;
@@ -41,6 +48,8 @@ export function threadsValueLabel(field: ThreadsFilterField, value: string): str
 }
 
 export type ClosedOf = (row: InboxListRow) => boolean;
+
+export type AtOf = (row: InboxListRow) => string;
 
 export type ThreadsFilters = Partial<Record<ThreadsFilterField, readonly string[]>>;
 
@@ -113,15 +122,36 @@ export function inThreadsFilters(
   );
 }
 
+function sortThreads(
+  rows: readonly InboxListRow[],
+  sort: Exclude<ThreadsSort, "newest">,
+  viewer: string,
+  atOf: AtOf
+): InboxListRow[] {
+  const valueAt = (row: InboxListRow) => dimensionValue(row, sort, viewer);
+  const order = new Map<string, number>();
+  for (const row of sortRows(rows, sort, viewer)) {
+    if (!order.has(valueAt(row))) order.set(valueAt(row), order.size);
+  }
+  const rank = (row: InboxListRow) => order.get(valueAt(row)) ?? 0;
+  return [...rows].sort(
+    (left, right) =>
+      rank(left) - rank(right) ||
+      compareTimestamps(atOf(right), atOf(left)) ||
+      rowId(left).localeCompare(rowId(right))
+  );
+}
+
 export function shownThreads(
   rows: readonly InboxListRow[],
   view: ThreadsView,
   viewer: string,
-  closedOf: ClosedOf
+  closedOf: ClosedOf,
+  atOf: AtOf
 ): readonly InboxListRow[] {
   const words = searchWords(view.q);
   const narrowed = rows.filter(
     (row) => matchesInboxSearch(row, words) && inThreadsFilters(row, view.filters, viewer, closedOf)
   );
-  return view.sort === "newest" ? narrowed : sortRows(narrowed, view.sort, viewer);
+  return view.sort === "newest" ? narrowed : sortThreads(narrowed, view.sort, viewer, atOf);
 }

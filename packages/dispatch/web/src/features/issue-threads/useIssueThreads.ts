@@ -18,6 +18,7 @@ import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
 import {
+  askReadRow,
   type IssueOfThreads,
   type IssueThreadSource,
   type IssueThreadStream,
@@ -112,16 +113,25 @@ export function waitingRows(rows: readonly MyReplyRow[] | null, key: string): My
   return (rows ?? []).filter((row) => row.unread && !isDaemon(row.root_author, project));
 }
 
+export function waitingAsks(
+  issue: IssueOfThreads,
+  asks: readonly InboxRow[],
+  viewer: string | undefined
+): InboxRow[] {
+  return waitingOnYou(
+    asks.filter((ask) => ask.issue_key === issue.key),
+    viewer
+  );
+}
+
 export function waitingEntries(
   issue: IssueOfThreads,
   replies: readonly MyReplyRow[] | null,
   asks: readonly InboxRow[],
-  viewer: string | undefined
+  viewer: string | undefined,
+  askRoots: ReadonlyMap<string, InboxRow> = new Map()
 ): IssueThreadEntry[] {
-  const ours = waitingOnYou(
-    asks.filter((ask) => ask.issue_key === issue.key),
-    viewer
-  );
+  const ours = waitingAsks(issue, asks, viewer);
   const askIds = new Set(ours.map((ask) => ask.id));
   const entries: IssueThreadEntry[] = [
     ...ours.map((ask): IssueThreadEntry => {
@@ -130,11 +140,19 @@ export function waitingEntries(
     }),
     ...waitingRows(replies, issue.key)
       .filter((thread) => !askIds.has(thread.thread_id))
-      .map((thread): IssueThreadEntry => ({ row: { kind: "thread", thread }, thread })),
+      .map((thread): IssueThreadEntry => {
+        const ask = askRoots.get(thread.thread_id);
+        return {
+          row: ask === undefined ? { kind: "thread", thread } : { ask, kind: "ask" },
+          thread,
+        };
+      }),
   ];
-  return entries.sort((a, b) =>
-    compareTimestamps(rowLastActivityAt(b.row), rowLastActivityAt(a.row))
-  );
+  return entries.sort((a, b) => compareTimestamps(entryAt(b), entryAt(a)));
+}
+
+export function entryAt(entry: IssueThreadEntry): string {
+  return entry.thread.reply.created_at;
 }
 
 function closedComments(sources: readonly IssueThreadSource[]): ReadonlySet<string> {
@@ -156,10 +174,7 @@ export function useIssueThreads(
   const project = issueProject(key);
   const mine = section === "mine" ? viewer : undefined;
   const posts = section === "all" || mine !== undefined;
-  const comments = useInfiniteQuery({
-    ...issueCommentThreadsQuery(key, mine),
-    enabled: posts || section === "waiting",
-  });
+  const comments = useInfiniteQuery({ ...issueCommentThreadsQuery(key, mine), enabled: posts });
   const messages = useInfiniteQuery({
     ...issueMessageThreadsQuery(
       key,
@@ -171,6 +186,43 @@ export function useIssueThreads(
   const marks = useQuery({ ...myRepliesOwnerQuery({ issue: key }), ...EVENT_FRESH });
   const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
   const inbox = useQuery(inboxQuery());
+  const replyRows = replies.data?.rows;
+  const inboxRows = inbox.data;
+  const rootThreads = useMemo(() => {
+    if (section !== "waiting" || inboxRows === undefined) return [];
+    const ours = new Set(waitingAsks(issue, inboxRows, viewer).map((ask) => ask.id));
+    return waitingRows(replyRows ?? null, key).filter((thread) => !ours.has(thread.thread_id));
+  }, [inboxRows, issue, key, replyRows, section, viewer]);
+  const askRootReads = useQueries({
+    queries: rootThreads
+      .filter((thread) => thread.kind === "ask")
+      .map((thread) => ({ ...askQuery(thread.thread_id), ...EVENT_FRESH })),
+  });
+  const commentRootReads = useQueries({
+    queries: rootThreads
+      .filter((thread) => thread.kind === "comment")
+      .map((thread) => ({ ...commentQuery(thread.thread_id), ...EVENT_FRESH })),
+  });
+  const rootReads = [...askRootReads, ...commentRootReads];
+  const rootsPending = rootReads.some((read) => read.data === undefined && !read.isError);
+  const askRoots = useMemo(() => {
+    const at = new Map(rootThreads.map((thread) => [thread.thread_id, thread.reply.created_at]));
+    return new Map(
+      askRootReads.flatMap((read) =>
+        read.data === undefined
+          ? []
+          : [
+              [
+                read.data.ask.id,
+                askReadRow(issue, read.data, at.get(read.data.ask.id) ?? read.data.ask.created_at),
+              ] as const,
+            ]
+      )
+    );
+  }, [askRootReads, issue, rootThreads]);
+  const closedRoots = commentRootReads.flatMap((read) =>
+    read.data !== undefined && isClosedComment(read.data.comment) ? [read.data.comment.id] : []
+  );
   type PostRead = typeof comments | typeof messages | typeof asks;
   const reads: readonly PostRead[] =
     section === "waiting" ? [] : section === "agents" ? [messages] : [comments, messages, asks];
@@ -199,7 +251,11 @@ export function useIssueThreads(
       return undefined;
     }
     return [
-      { more: comments.hasNextPage, sources: commentSources },
+      {
+        more: comments.hasNextPage,
+        reach: comments.data?.pages.flatMap((page) => page.threads ?? []).at(-1)?.last_activity_at,
+        sources: commentSources,
+      },
       messageStream,
       {
         more: asks.hasNextPage,
@@ -212,6 +268,7 @@ export function useIssueThreads(
     asks.data,
     asks.hasNextPage,
     commentSources,
+    comments.data,
     comments.hasNextPage,
     messages.data,
     messages.hasNextPage,
@@ -230,20 +287,19 @@ export function useIssueThreads(
       ),
     [asks.data, issue, section]
   );
-  const replyRows = replies.data?.rows;
-  const inboxRows = inbox.data;
   const waiting = useMemo(
     () =>
       replyRows === undefined || inboxRows === undefined
         ? undefined
-        : waitingEntries(issue, replyRows, inboxRows, viewer),
-    [inboxRows, issue, replyRows, viewer]
+        : waitingEntries(issue, replyRows, inboxRows, viewer, askRoots),
+    [askRoots, inboxRows, issue, replyRows, viewer]
   );
   const merged = useMemo(():
     | { readonly next: readonly number[]; readonly rows: readonly IssueThreadEntry[] }
     | undefined => {
-    if (section === "waiting")
-      return waiting === undefined ? undefined : { next: [], rows: waiting };
+    if (section === "waiting") {
+      return waiting === undefined || rootsPending ? undefined : { next: [], rows: waiting };
+    }
     if (streams === undefined) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
     const threads = mergeIssueThreads(issue, streams, unread);
@@ -257,15 +313,24 @@ export function useIssueThreads(
         };
       }),
     };
-  }, [askRows, issue, markRows, section, streams, waiting]);
-  const closed = useMemo(() => closedComments(commentSources ?? []), [commentSources]);
+  }, [askRows, issue, markRows, rootsPending, section, streams, waiting]);
+  const closedRootKey = closedRoots.join(" ");
+  const closed = useMemo(
+    () =>
+      new Set([
+        ...closedComments(commentSources ?? []),
+        ...closedRootKey.split(" ").filter(Boolean),
+      ]),
+    [closedRootKey, commentSources]
+  );
   const next = merged?.next ?? [];
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
   const failed =
     section === "waiting"
       ? (replies.isError && replies.data === undefined) ||
-        (inbox.isError && inbox.data === undefined)
+        (inbox.isError && inbox.data === undefined) ||
+        rootReads.some((read) => read.isError && read.data === undefined)
       : reads.some((read) => read.isError && read.data === undefined);
   return {
     closed,
@@ -283,6 +348,7 @@ export function useIssueThreads(
       if (section === "waiting") {
         if (replies.isError) void replies.refetch();
         if (inbox.isError) void inbox.refetch();
+        for (const read of rootReads) if (read.isError) void read.refetch();
       }
       for (const read of reads) if (read.isError) void read.refetch();
     },

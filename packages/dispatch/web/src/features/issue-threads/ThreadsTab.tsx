@@ -206,6 +206,8 @@ export default function ThreadsTab({
   const columns = width !== undefined && width >= SPLIT_WIDTH;
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   const threadOf = new Map(list.rows.map((entry) => [rowId(entry.row), entry.thread]));
+  const atOf = (row: InboxListRow) =>
+    threadOf.get(rowId(row))?.reply.created_at ?? rowLastActivityAt(row);
   const closedOf = (row: InboxListRow) =>
     row.kind === "ask"
       ? row.ask.state !== "open"
@@ -214,7 +216,8 @@ export default function ThreadsTab({
     list.rows.map((entry) => entry.row),
     view,
     viewer ?? "",
-    closedOf
+    closedOf,
+    atOf
   );
   const shownThreadIds = shown.flatMap((row) => {
     const thread = threadOf.get(rowId(row));
@@ -293,7 +296,7 @@ export default function ThreadsTab({
           return (
             <InAskRowContext key={id} value>
               <AskShortRow
-                age={compactInboxRowAge(rowLastActivityAt(row), clock)}
+                age={compactInboxRowAge(atOf(row), clock)}
                 ask={row.ask}
                 group="threads"
                 onSelect={onSelect}

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { AskThreadPage } from "@legion/contracts";
 
 import type { MyReplyThreadRow } from "../../api/types";
-import { rowId } from "../inbox/list-row";
+import { rowId, rowLastActivityAt } from "../inbox/list-row";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
 import { issueAskRow } from "./issue-thread-rows";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
@@ -51,7 +51,9 @@ const ROWS = [
 const CLOSED = new Set([rowId(ROWS[1]), rowId(ROWS[3])]);
 
 function ids(view: ThreadsView): string[] {
-  return shownThreads(ROWS, view, "alice", (row) => CLOSED.has(rowId(row))).map(rowId);
+  return shownThreads(ROWS, view, "alice", (row) => CLOSED.has(rowId(row)), rowLastActivityAt).map(
+    rowId
+  );
 }
 
 test("the address holds the search, the section, the order and each filter, and the defaults leave it", () => {
@@ -110,4 +112,26 @@ test("the State filter keeps the open rows or the closed ones, as the rows say t
     rowId(ROWS[4]),
   ]);
   expect(ids({ ...VIEW, filters: { state: ["open", "closed"] } })).toEqual(ROWS.map(rowId));
+});
+
+test("Urgency sort puts the thread written in last first among asks of one urgency", () => {
+  const quiet = ask(0, "high", "Keep the old budget for a week?");
+  const active = ask(1, "high", "Ship the retry budget today?");
+  const rows = [
+    { ...quiet, ask: { ...quiet.ask, created_at: "2026-11-20T00:00:00Z", last_reply: null } },
+    { ...active, ask: { ...active.ask, created_at: "2026-11-01T00:00:00Z", last_reply: null } },
+  ];
+  const at = new Map([
+    [rowId(rows[0]), "2026-11-21T12:00:00Z"],
+    [rowId(rows[1]), "2026-11-26T12:00:00Z"],
+  ]);
+  const sorted = shownThreads(
+    rows,
+    { ...VIEW, sort: "urgency" },
+    "alice",
+    () => false,
+    (row) => at.get(rowId(row)) ?? ""
+  ).map(rowId);
+
+  expect(sorted).toEqual([rowId(rows[1]), rowId(rows[0])]);
 });
