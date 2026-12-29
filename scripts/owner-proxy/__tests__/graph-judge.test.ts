@@ -3,19 +3,21 @@ import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
-  answerOf,
   checkJudge,
-  isolationFault,
   JUDGE_PROFILE,
   JUDGE_SETTINGS,
   JudgeBinaryError,
   judgeCommand,
   judgeIsolation,
   prepareJudgeHome,
-  readJudgeStream,
   resolveJudgeOmp,
   runJudge,
-} from "../graph/judge.ts";
+} from "../../../skills/owner-proxy/scripts/lib/graph-judge.ts";
+import {
+  answerOf,
+  isolationFault,
+  readJudgeStream,
+} from "../../../skills/owner-proxy/scripts/lib/graph-judge-output.ts";
 
 const dir = temporaryDirectory("graph-judge");
 const NO_TOOLS = readFileSync(join(import.meta.dir, "fixtures", "omp-json-no-tools.jsonl"), "utf8");

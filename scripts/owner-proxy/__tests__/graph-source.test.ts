@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import type { GraphConfig } from "../graph/config.ts";
+import type { DispatchGet } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import type { GraphConfig } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import type { GraphEntry } from "../graph/entry.ts";
-import { type DispatchGet, readGraphAsks, readGraphItems } from "../graph/source.ts";
+import { readGraphAsks, readGraphItems } from "../graph/source.ts";
 
 const PERSON = "Ada Lovelace";
 

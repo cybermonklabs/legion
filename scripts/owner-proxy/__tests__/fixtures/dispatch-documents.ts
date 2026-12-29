@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CommandText, DocumentInsert } from "../../graph/record-doc.ts";
+import type { CommandText, DocumentInsert } from "../../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 
 interface Doc {
   id: string;

@@ -1,4 +1,6 @@
 import { shadowAskAct } from "../../../skills/owner-proxy/scripts/lib/ask-marker.ts";
+import { answerOf } from "../../../skills/owner-proxy/scripts/lib/graph-judge-output.ts";
+import { asObject, field, isStrings, stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import {
   type GraphAct,
   type GraphEntry,
@@ -8,8 +10,6 @@ import {
   parseJudgedAct,
   renderGraphEntry,
 } from "./entry.ts";
-import { asObject, field, isStrings, stringField } from "./json.ts";
-import { answerOf } from "./judge.ts";
 
 const MAX_SEARCHES = 3;
 const MAX_NEEDED_ISSUES = 5;

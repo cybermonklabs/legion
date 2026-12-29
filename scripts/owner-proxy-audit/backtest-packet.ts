@@ -8,7 +8,8 @@ import {
   RecordTextError,
   recordFacts,
 } from "../owner-proxy/graph/frontmatter.ts";
-import { field, listField, stringField } from "../owner-proxy/graph/json.ts";
+import type { DispatchGet } from "../../skills/owner-proxy/scripts/lib/commands.ts";
+import { field, listField, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import {
   type OutcomeEvent,
   type RecordVersion,
@@ -16,7 +17,7 @@ import {
 } from "../owner-proxy/graph/outcome.ts";
 import { knownIssueKeys } from "../owner-proxy/graph/packet.ts";
 import { rolesOf } from "../owner-proxy/graph/roles.ts";
-import { type DispatchGet, envelopeData } from "../owner-proxy/graph/source.ts";
+import { envelopeData } from "../owner-proxy/graph/source.ts";
 
 export type DispatchReadAt = (
   key: string,

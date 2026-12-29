@@ -1,6 +1,6 @@
-import type { CommandResult } from "./commands.ts";
+import { type CommandResult, Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import { asObject, field, listField, stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { DAY_MS } from "./day.ts";
-import { asObject, field, listField, stringField } from "./json.ts";
 import type {
   OutcomeEvent,
   RecordHistory,
@@ -8,7 +8,6 @@ import type {
   RecordVersion,
   UndatedOutcome,
 } from "./outcome.ts";
-import { Unreadable } from "./source.ts";
 
 export interface MetricPoint {
   start: string;

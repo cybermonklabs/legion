@@ -75,14 +75,16 @@ export async function requestGrants(
         receipt = undefined;
       }
     }
-    const recorded = receipt && typeof receipt.request_id === "string" && typeof receipt.state === "string";
+    const state = receipt?.state;
+    const requestId = receipt?.request_id;
+    const recorded = typeof state === "string" && typeof requestId === "string";
     for (const permission of permissions) {
       const grant: GrantRequest = {
         secret,
         permission,
-        state: recorded ? receipt.state as string : "unavailable",
+        state: recorded ? state : "unavailable",
       };
-      if (recorded) grant.request_id = receipt.request_id as string;
+      if (recorded) grant.request_id = requestId;
       if (typeof receipt?.grant_id === "string") grant.grant_id = receipt.grant_id;
       if (typeof receipt?.detail === "string") grant.detail = receipt.detail;
       if (!recorded) grant.detail = result.timedOut ? "Broker request timed out" : `Broker returned no request receipt (exit ${result.code})`;
