@@ -1257,7 +1257,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Del("Content-Length")
 			headers.Set("Content-Type", apirefusal.ProblemContentType)
 		}
-		if problem || *held.status/100 != 2 {
+		if problem || !held.atSuccessStatus() {
 			apirefusal.NoteBodyCode(w, body)
 		}
 		recipients := held.recipients
