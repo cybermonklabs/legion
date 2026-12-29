@@ -425,6 +425,7 @@ documents_conditions.go DefinedDocumentMissing
 search_conditions.go ReaderUnnamed
 search_conditions.go ReaderWordsOfAnotherPerson
 posts_conditions.go RecoveryOfALaterBuild
+posts_conditions.go PostOfALaterBuild
 projects_conditions.go AccessInputInvalid
 projects_conditions.go AccessNotOwned
 projects_conditions.go AccessOwnerNotAllowed

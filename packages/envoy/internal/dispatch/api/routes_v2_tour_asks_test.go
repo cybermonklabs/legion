@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-type questionRow struct{ block, ask, ref string }
-
 func TestAV2AskWhoseAnswerCannotBeReadOpensNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
