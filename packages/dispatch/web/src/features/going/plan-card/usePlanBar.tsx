@@ -56,7 +56,7 @@ export interface StepRow extends OfferRow {
   readonly words: string;
 }
 
-const SAY_WHAT_TO_CHANGE = "Say what to change…";
+const SAY_WHAT_TO_CHANGE = "Follow up, or say what to change…";
 
 const ANSWER_OR_SAY = "Answer, or say what to change…";
 
@@ -78,6 +78,7 @@ export interface PlanBarInput {
 }
 
 export interface PlanBar {
+  readonly head: { readonly issue: string | undefined; readonly title: string } | undefined;
   readonly box:
     | {
         readonly label: string;
@@ -573,6 +574,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     return {
       box: undefined,
       foot: undefined,
+      head: undefined,
       kept:
         mine.length === 0
           ? undefined
@@ -698,6 +700,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     <EarlierTurn id={one} key={one} login={input.login} onUndo={live.holdRead} toBox={toBox} />
   ));
   return {
+    head: { issue: shown.context.issue === "" ? undefined : shown.context.issue, title: asked },
     box: {
       label: shownPhase === "question" ? "Answer, or say what to change" : "Say what to change",
       onChange: setDraft,

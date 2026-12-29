@@ -69,7 +69,10 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(runView().textContent).toContain(ASKED);
     expect(runView().textContent).toContain("Working…");
-    expect(box().placeholder).toBe("Say what to change…");
+    expect(box().placeholder).toBe("Follow up, or say what to change…");
+    expect(screen.getByTestId("plan-run").compareDocumentPosition(box())).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
     expect(document.activeElement).toBe(box());
 
     await give(bar, "run-1", "call", { label: "Read DEMO-15" });
@@ -238,6 +241,77 @@ test("a question never gets a Do row: with answers it gets Ask on top, without t
     } finally {
       bar.restore();
     }
+  }
+});
+
+test("the card has a head with the request and its issue, a You bubble, open steps and a Close", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "call", { label: "Read DEMO-15" });
+    await showPlan(bar, changePlan(threeRows));
+    await tick(700, 100);
+    const head = document.querySelector("[data-plan-head]");
+    if (head === null) throw new Error("the card has no head");
+    expect(head.querySelector("h2")?.textContent).toBe(ASKED);
+    const turn = runView().querySelector<HTMLElement>("[data-plan-turn]");
+    expect(turn?.textContent).toContain(`You${ASKED}`);
+    const steps = runView().querySelector<HTMLElement>("[data-plan-steps]");
+    expect(steps?.querySelector("ul")).not.toBeNull();
+    expect(steps?.textContent).toContain("Read DEMO-15");
+    expect(steps?.querySelector("details")).toBeNull();
+    await bar.user.click(within(head as HTMLElement).getByRole("button", { name: "Close" }));
+    await flush();
+    expect(bar.onClose).toHaveBeenCalled();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the old value is struck through with a line that carries on a dark card", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    const struck = planRowElement(0).querySelector(".line-through");
+    if (struck === null) throw new Error("no old value is struck through");
+    expect(struck.className).toContain("decoration-2");
+    expect(struck.className).toContain("bg-badge-danger-raised");
+    expect(struck.className).toContain("text-diff-removed-ink");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the done card says what Undo reverses at the left, with Undo at the right", async () => {
+  const bar = openBar();
+  const approved = threeRows.map((row) => ({ ...row, state: "approved" as const }));
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
+    changePlan(approved, { state: "approved" })
+  );
+  try {
+    await planSeen(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(approved.map((row) => ({ ...row, state: "done" as const })) as PlanRow[], {
+        state: "done",
+      }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    const foot = planFoot();
+    expect(foot.textContent).toBe(
+      "Made 3 changesUndo reverses the 3 changes that were made, newest first.Undo"
+    );
+    const undo = within(foot).getByRole("button", { name: "Undo" });
+    const words = foot.firstElementChild;
+    if (words === null) throw new Error("the foot says nothing");
+    expect(words.compareDocumentPosition(undo)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(words.className).toContain("flex-1");
+  } finally {
+    bar.restore();
   }
 });
 
@@ -719,7 +793,7 @@ test("the request is the run's heading in its own words, and a moving mark shows
     expect(working()?.textContent).toBe("Working…");
     await showPlan(bar, changePlan(threeRows));
     expect(working()).toBeNull();
-    expect(runView().querySelector("details summary")?.textContent).toBe("1 step");
+    expect(runView().querySelector("[data-plan-steps] p")?.textContent).toBe("Steps1 step");
     expect(within(runView()).getByRole("heading").textContent).toBe(ASKED);
   } finally {
     bar.restore();

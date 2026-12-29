@@ -221,7 +221,7 @@ function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
       <span className={textMutedOnSurfaceMuted}>{change.label}</span>
       {change.before.length === 0 ? null : (
         <span
-          className={`box-decoration-clone rounded-xs px-1 line-through ${diffRemovedBg} ${diffRemovedText}`}
+          className={`box-decoration-clone rounded-xs px-1 line-through decoration-2 ${diffRemovedBg} ${diffRemovedText}`}
         >
           <Parts parts={change.before} tone={diffRemovedText} />
         </span>
@@ -723,6 +723,11 @@ export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: Un
   }
 }
 
+function undoSentence(rows: readonly PlanRow[]): string {
+  const made = rows.filter((row) => row.state === "done").length;
+  return `Undo reverses the ${made} ${made === 1 ? "change that was" : "changes that were"} made, newest first.`;
+}
+
 function PlanFoot({
   model,
   plan,
@@ -785,20 +790,23 @@ function PlanFoot({
           <span className={textPrimaryOnSurface}>{undoneWords(rows, plan, model.undo)}</span>
         ) : (
           <>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className={textPrimaryOnSurface}>
+                {plan.state === "rejected"
+                  ? `${resultWords(plan)}. You rejected the rest.`
+                  : resultWords(plan)}
+              </span>
+              {model.undoable ? (
+                <span className={`text-xs ${textMutedOnSurface}`}>
+                  {undoSentence(rows)}
+                  {sent ? " Undo leaves a sent message sent." : ""}
+                </span>
+              ) : null}
+            </span>
             {model.undoable ? (
               <Button onClick={model.undoRun} pending={model.busy === "undo"} variant="secondary">
                 Undo
               </Button>
-            ) : null}
-            <span className={textPrimaryOnSurface}>
-              {plan.state === "rejected"
-                ? `${resultWords(plan)}. You rejected the rest.`
-                : resultWords(plan)}
-            </span>
-            {sent && model.undoable ? (
-              <span className={`text-xs ${textMutedOnSurface}`}>
-                Undo leaves a sent message sent.
-              </span>
             ) : null}
           </>
         );
@@ -904,7 +912,13 @@ function StepItem({ step }: { readonly step: string }): ReactNode {
 function Steps({ model }: { readonly model: RunModel }): ReactNode {
   if (model.phase === "working") {
     return (
-      <div className={`flex min-w-0 flex-col gap-1 text-sm ${textSecondaryOnSurface}`}>
+      <div
+        className={`flex min-w-0 flex-col gap-1 text-sm ${textSecondaryOnSurface}`}
+        data-plan-steps=""
+      >
+        {model.steps.length === 0 ? null : (
+          <p className={`text-xs font-semibold ${textSecondaryOnSurface}`}>Steps</p>
+        )}
         {model.steps.length === 0 ? null : (
           <ul className="flex flex-col gap-1">
             {model.steps.map((step, at) => (
@@ -938,16 +952,17 @@ function Steps({ model }: { readonly model: RunModel }): ReactNode {
           <p className={`text-xs ${textMutedOnSurface}`}>{summary.join(" · ")}</p>
         )
       ) : (
-        <details className={`min-w-0 text-sm ${textSecondaryOnSurface}`}>
-          <summary className={`cursor-pointer text-xs ${textMutedOnSurface}`}>
-            {summary.join(" · ")}
-          </summary>
+        <div className={`min-w-0 text-sm ${textSecondaryOnSurface}`} data-plan-steps="">
+          <p className={`flex flex-wrap items-baseline gap-x-2 text-xs ${textMutedOnSurface}`}>
+            <span className={`font-semibold ${textSecondaryOnSurface}`}>Steps</span>
+            {summary.length === 0 ? null : <span>{summary.join(" · ")}</span>}
+          </p>
           <ul className="mt-1 flex flex-col gap-1">
             {done.map((step, at) => (
               <StepItem key={at} step={step} />
             ))}
           </ul>
-        </details>
+        </div>
       )}
       {left.length === 0 ? null : (
         <ul className={`flex flex-col gap-1 text-sm ${textSecondaryOnSurface}`}>
@@ -983,7 +998,11 @@ function RequestHeading({
     return () => watch.disconnect();
   }, [words]);
   return (
-    <div className="flex shrink-0 flex-col gap-1" data-plan-turn={now ? "" : undefined}>
+    <div
+      className={`flex shrink-0 flex-col gap-1 rounded-md px-3 py-2 ${surfaceMutedBg}`}
+      data-plan-turn={now ? "" : undefined}
+    >
+      <p className={`text-xs font-semibold ${textSecondaryOnSurface}`}>You</p>
       <div className="relative">
         <h2
           className={`whitespace-pre-line break-words text-sm ${whole ? "" : "line-clamp-4"} ${textPrimaryOnSurface}`}
@@ -1039,6 +1058,33 @@ export function TurnView({
       <p aria-live="polite" className="sr-only" role="status">
         {model.spoken ?? ""}
       </p>
+    </div>
+  );
+}
+
+export function RunHead({
+  issue,
+  onClose,
+  title,
+}: {
+  readonly issue: string | undefined;
+  readonly onClose: () => void;
+  readonly title: string;
+}): ReactNode {
+  return (
+    <div
+      className={`flex min-w-0 shrink-0 items-center gap-3 border-b px-3 py-2 ${borderDefault}`}
+      data-plan-head=""
+    >
+      <h2 className={`min-w-0 flex-1 truncate text-sm font-semibold ${textPrimaryOnSurface}`}>
+        {title}
+        {issue === undefined ? null : (
+          <span className={`ml-2 font-normal ${textMutedOnSurface}`}>on the issue {issue}</span>
+        )}
+      </h2>
+      <Button onClick={onClose} variant="secondary-compact">
+        Close
+      </Button>
     </div>
   );
 }

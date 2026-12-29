@@ -54,7 +54,7 @@ import {
 import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
 import { StepWords } from "../going/plan-card/DoRow";
-import { KeptRunLine } from "../going/plan-card/PlanCard";
+import { KeptRunLine, RunHead } from "../going/plan-card/PlanCard";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
@@ -1099,6 +1099,49 @@ function PaletteDialog({
   const hitsHead = hitGroups.every((group) => group.head.status !== undefined)
     ? "Issues"
     : "Issues and documents";
+  const boxBlock = (
+    <div className={`shrink-0 p-3 ${runOpen ? `border-t ${borderDefault}` : ""}`}>
+      <BarBox
+        chips={
+          runOpen
+            ? []
+            : narrowings.map(({ label, name }) => ({
+                key: name,
+                label,
+                remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
+              }))
+        }
+        combobox={{
+          activeId: listed ? activeRow?.id : undefined,
+          controls: leadActive ? NEXT_STEP_ID : RESULTS_ID,
+          expanded: listed && rows.length > 0,
+        }}
+        filter={runOpen ? undefined : { ...narrowing, count: narrowings.length }}
+        inputRef={inputRef}
+        label={changeBar.box?.label ?? "Search"}
+        onChange={
+          changeBar.box?.onChange ??
+          ((value) => {
+            setQuery(value);
+            setAllHits(false);
+            setActive({ hits: "", id: null, picked: false });
+          })
+        }
+        onKeyDown={handleKeyDown}
+        onStop={changeBar.stop}
+        placeholder={
+          changeBar.box?.placeholder ?? boxPlaceholder(asks, capability?.can_change === true)
+        }
+        scope={scope.chip}
+        value={changeBar.box?.value ?? query}
+      />
+      {runOpen ? (
+        <p className={`mt-1 text-right text-xs ${textMutedOnSurface}`}>
+          <Kbd>Enter</Kbd> to send
+        </p>
+      ) : null}
+    </div>
+  );
   return (
     <>
       <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
@@ -1111,43 +1154,12 @@ function PaletteDialog({
           ref={dialog.containerRef}
           role="dialog"
         >
-          <div className="shrink-0 p-3">
-            <BarBox
-              chips={
-                runOpen
-                  ? []
-                  : narrowings.map(({ label, name }) => ({
-                      key: name,
-                      label,
-                      remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-                    }))
-              }
-              combobox={{
-                activeId: listed ? activeRow?.id : undefined,
-                controls: leadActive ? NEXT_STEP_ID : RESULTS_ID,
-                expanded: listed && rows.length > 0,
-              }}
-              filter={runOpen ? undefined : { ...narrowing, count: narrowings.length }}
-              inputRef={inputRef}
-              label={changeBar.box?.label ?? "Search"}
-              onChange={
-                changeBar.box?.onChange ??
-                ((value) => {
-                  setQuery(value);
-                  setAllHits(false);
-                  setActive({ hits: "", id: null, picked: false });
-                })
-              }
-              onKeyDown={handleKeyDown}
-              onStop={changeBar.stop}
-              placeholder={
-                changeBar.box?.placeholder ?? boxPlaceholder(asks, capability?.can_change === true)
-              }
-              scope={scope.chip}
-              value={changeBar.box?.value ?? query}
-            />
-          </div>
+          {changeBar.head === undefined ? null : (
+            <RunHead issue={changeBar.head.issue} onClose={onClose} title={changeBar.head.title} />
+          )}
+          {runOpen ? null : boxBlock}
           {changeBar.view}
+          {runOpen ? boxBlock : null}
           {changeBar.kept === undefined ? null : <KeptRunLine {...changeBar.kept} />}
           {showOperators ? (
             <div className="shrink-0">
