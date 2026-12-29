@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -164,10 +163,6 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 	from := cursor
 	if read.position != nil && (from == nil || read.position.after(*from)) {
 		from = read.position
-	}
-	if from == nil && read.hidden && read.readEnd != nil {
-		// Above the end itself: no id follows the largest.
-		from = &catchUpKey{at: *read.readEnd, id: math.MaxInt64}
 	}
 	// The where clause is events_person_words_published's predicate, spelled here since store may
 	// not import model (model.PersonWordsSQL): only that predicate lets the index serve the read.
