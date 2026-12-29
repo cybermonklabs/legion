@@ -445,7 +445,8 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *qu
 }
 
 func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaningConn, func(), error) {
-	settings := append(searchScanSettings(searchMeaningScan, q.timeLeft()), meaningArmsLockTimeout)
+	left := q.timeLeft()
+	settings := append(searchScanSettings(searchMeaningScan, left), meaningArmsLockTimeout, store.AllowIdleSetting(left))
 	wait := cmp.Or(q.s.meaningArmsAcquire, meaningArmsAcquireWait)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		tx, err := asof.BeginImport(ctx, q.s.deps.Store.Pool, wait, snapshot, settings...)

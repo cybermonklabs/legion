@@ -1012,7 +1012,7 @@ func (s *server) beginKeywordRead(ctx context.Context, parameters searchParamete
 }
 
 func (s *server) beginMeaningRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, parameters.readScan(searchMeaningScan), bound)
+	return s.beginSearchScan(ctx, append(slices.Clip(parameters.readScan(searchMeaningScan)), store.AllowIdleSetting(bound)), bound)
 }
 
 func (p searchParameters) readScan(scan []string) []string {

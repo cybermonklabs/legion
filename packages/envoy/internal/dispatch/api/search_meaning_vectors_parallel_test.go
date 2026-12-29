@@ -12,9 +12,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type armsWorld struct {
@@ -610,5 +614,59 @@ func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted(t *test
 				t.Errorf("once the search returned, %d of the pool's connections are still held, want none", held)
 			}
 		})
+	}
+}
+
+type idleEnds struct{ sessions atomic.Int64 }
+
+func (e *idleEnds) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (e *idleEnds) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if store.ReadSQLState(data.Err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
+		e.sessions.Add(1)
+	}
+}
+
+// Neither the session that a search reads on nor its helper's is ended while it waits for the
+// other for longer than Postgres lets a session sit idle in a transaction, here shortIdleBound. The
+// helper holds its first item until both have sat idle for three times that, or until one of them
+// is gone.
+func TestASearchAndItsHelperOutliveTheirWaitForEachOther(t *testing.T) {
+	t.Parallel()
+	w := newArmsWorld(t, "PIDL", testServerOptions{})
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PIDL"}})
+	reference := w.inline(t, target)
+	ended := &idleEnds{}
+	w.served.deps.Store = withShortIdleBound(t, w.database, ended)
+	var held atomic.Bool
+	w.served.beforeMeaningItem = func(_ context.Context, seen meaningItemSeen) []string {
+		if seen.conn == 0 || held.Swap(true) {
+			return nil
+		}
+		both := false
+		testwait.Until(t, "the search's session and its helper's to sit idle past the bound", func() (int, bool) {
+			var idle, past int
+			if err := w.database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where clock_timestamp() - state_change > $1)
+				from pg_stat_activity where datname = current_database() and state = 'idle in transaction'`, 3*shortIdleBound).Scan(&idle, &past); err != nil {
+				t.Errorf("read the idle sessions: %v", err)
+				return 0, true
+			}
+			gone := both && idle < 2
+			both = both || idle >= 2
+			return past, past >= 2 || gone
+		})
+		return nil
+	}
+	answer := w.beside(t, target)
+	if !held.Load() {
+		t.Fatal("no helper ran an item, so neither session waited")
+	}
+	if n := ended.sessions.Load(); n != 0 {
+		t.Errorf("Postgres ended %d of the search's sessions for sitting idle, want none", n)
+	}
+	if answer != reference {
+		t.Errorf("after the wait the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
 	}
 }
