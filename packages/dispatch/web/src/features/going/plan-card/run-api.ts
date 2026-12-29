@@ -29,6 +29,7 @@ export interface RunContext {
 export interface NewRun {
   readonly context: RunContext;
   readonly continues?: string;
+  readonly line: "ask" | "do";
   readonly words: string;
 }
 
@@ -46,7 +47,7 @@ export function runEnded(state: string | undefined): boolean {
 }
 
 export function startChangeRun(
-  { context, continues, words }: NewRun,
+  { context, continues, line, words }: NewRun,
   login: string | undefined
 ): Promise<{ readonly id: string }> {
   return api.send(
@@ -54,7 +55,7 @@ export function startChangeRun(
       "post",
       "/api/v2/going-runs",
       {},
-      { context, line: "do", words, ...(continues === undefined ? {} : { continues }) }
+      { context, line, words, ...(continues === undefined ? {} : { continues }) }
     ),
     goingBounds(login)
   );

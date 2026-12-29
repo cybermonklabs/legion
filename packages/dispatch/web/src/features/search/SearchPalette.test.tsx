@@ -52,6 +52,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
@@ -2860,4 +2861,150 @@ test("with the answer card preview off, links in a hit's snippet and in its ask'
 
 test("with the answer card preview on, links in a hit's snippet and in its ask's answer read as text", async () => {
   expect(await linkLooks(true)).toEqual({ answer: "text", snippet: "text" });
+});
+
+test("the box says what it takes, and Shift+Enter writes a new line where Enter would open a row", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const box = await searchFor(user, "astrolabe");
+    expect(box).toHaveAttribute("placeholder", "Search, ask, or say what to change");
+    await user.keyboard("{Shift>}{Enter}{/Shift}diagram");
+    expect(box.value).toBe("astrolabe\ndiagram");
+    expect(screen.getByTestId("current-route").textContent).toBe("/");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("Backspace inside the words deletes a letter, and at their start widens the scope", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    ...issueFixture,
+    key: "LEGION-2",
+    number: 2,
+    project: "LEGION",
+    title: "Navigation instruments",
+  });
+  const view = renderPalette({ entries: ["/issues/LEGION-2/spec"] });
+  const chip = () => screen.getByTestId("search-scope").textContent;
+
+  try {
+    const box = await searchFor(user, "astrolabe");
+    await user.keyboard("{Backspace}");
+    expect(box.value).toBe("astrolab");
+    expect(chip()).toContain("Acting on LEGION-2");
+    await user.keyboard("{ArrowLeft>8/}{Backspace}");
+    expect(box.value).toBe("astrolab");
+    expect(chip()).toContain("Acting on the project LEGION");
+  } finally {
+    search.mockRestore();
+    getIssue.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("plain words offer no search forms, and a quote offers them", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+  const forms = () => screen.queryByRole("list", { name: "What the words can do" });
+
+  try {
+    await searchFor(user, "brass astrolabe");
+    expect(forms()).toBeNull();
+    await searchFor(user, '"brass astrolabe');
+    expect(forms()).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a hit's second line shows only when its words add to the title above it", async () => {
+  const user = userOnFakeClock();
+  const repeats: SearchResult = {
+    href: "/issues/LEGION-3",
+    id: "LEGION-3",
+    kind: "issue",
+    owner: { key: "LEGION-3", kind: "issue", status: "todo", title: "Instrument research" },
+    rank: 2,
+    snippet: "<mark>Instrument</mark> research",
+  };
+  const adds: SearchResult = {
+    href: "/issues/LEGION-4",
+    id: "LEGION-4",
+    kind: "issue",
+    owner: { key: "LEGION-4", kind: "issue", status: "todo", title: "Instrument history" },
+    rank: 1,
+    snippet: "The <mark>instrument</mark> maker's log from the first voyage",
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([repeats, adds]));
+  const view = renderPalette();
+  const hiddenLine = (name: RegExp) =>
+    screen.getByRole("option", { name }).querySelector(".sr-only")?.textContent ?? null;
+
+  try {
+    await searchFor(user, "instrument");
+    expect(hiddenLine(/^issue Instrument research/)).toContain("Instrument research");
+    expect(hiddenLine(/^issue The instrument maker's log/)).toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("on a phone an issue shows its first hit alone, so its title and at most one second line", async () => {
+  const user = userOnFakeClock();
+  const owner = {
+    key: "LEGION-4",
+    kind: "issue" as const,
+    status: "todo",
+    title: "Instrument history",
+  };
+  const first: SearchResult = {
+    href: "/issues/LEGION-4",
+    id: "LEGION-4",
+    kind: "issue",
+    owner,
+    rank: 1,
+    snippet: "The <mark>instrument</mark> maker's log from the first voyage",
+  };
+  const second: SearchResult = {
+    href: "/issues/LEGION-4#comment-1",
+    id: "comment-1",
+    kind: "comment",
+    owner,
+    rank: 2,
+    snippet: "A second <mark>instrument</mark> was lost at sea",
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([first, second]));
+  const matchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => undefined,
+      matches: query === PHONE_VIEWPORT_QUERY,
+      media: query,
+      removeEventListener: () => undefined,
+    }) as unknown as MediaQueryList) as typeof window.matchMedia;
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "instrument");
+    expect(screen.getByRole("option", { name: /maker's log/ })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /lost at sea/ })).toBeNull();
+  } finally {
+    window.matchMedia = matchMedia;
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
 });

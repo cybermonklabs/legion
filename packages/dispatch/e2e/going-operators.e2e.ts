@@ -66,8 +66,10 @@ test("the operator forms are offered as the words are typed, and each narrows th
     const inUse = (name: string) => forms.locator(`[data-operator="${name}"][data-in-use="true"]`);
 
     await search.fill("brass");
+    await expect.soft(forms, "plain words offer no forms").toHaveCount(0);
+    await search.fill('"brass');
     await expect
-      .soft(forms.getByRole("listitem"), "the three forms are offered")
+      .soft(forms.getByRole("listitem"), "a quote offers the three forms")
       .toContainText(['"two words"', "this OR that", "-word"]);
     await expect.soft(inUse("phrase")).toHaveCount(0);
 

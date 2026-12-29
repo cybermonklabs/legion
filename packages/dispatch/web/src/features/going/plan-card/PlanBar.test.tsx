@@ -88,9 +88,11 @@ function wordsOf(body: unknown): string {
 }
 
 function openBar({
+  asks = false,
   canChange = true,
   hits = [],
 }: {
+  readonly asks?: boolean;
   readonly canChange?: boolean;
   readonly hits?: readonly SearchResult[];
 } = {}): Bar {
@@ -129,7 +131,7 @@ function openBar({
   const spies = [
     spyOn(api, "search").mockResolvedValue(searchAnswer([...hits])),
     spyOn(api, "getGoingCapability").mockResolvedValue({
-      answer: { configured: false, model: "" },
+      answer: { configured: asks, model: asks ? "answer-model" : "" },
       can_change: canChange,
       model_configured: false,
     }),
@@ -194,9 +196,9 @@ async function flush(): Promise<void> {
   await tick(200, 10);
 }
 
-function box(): HTMLInputElement {
+function box(): HTMLTextAreaElement {
   const found = screen.getByRole("combobox", { name: "Search" });
-  if (!(found instanceof HTMLInputElement)) throw new Error("the search box is not an input");
+  if (!(found instanceof HTMLTextAreaElement)) throw new Error("the search box is not a textarea");
   return found;
 }
 
@@ -740,6 +742,67 @@ test("a held Enter does not approve, in the box or on a tick", async () => {
     await pressRepeatedEnter(ticks()[0] as HTMLElement);
     expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([]);
     expect(screen.getByRole("region", { name: "Plan" })).toBeTruthy();
+  } finally {
+    bar.restore();
+  }
+});
+
+function runsStarted(bar: Bar): readonly unknown[] {
+  return bar.sent
+    .filter((sent) => sent.method === "POST" && sent.path === "/api/v2/going-runs")
+    .map((sent) =>
+      typeof sent.body === "object" && sent.body !== null ? Reflect.get(sent.body, "line") : ""
+    );
+}
+
+test("a question marks the Ask line on top, and Enter asks it as a question run", async () => {
+  const bar = openBar({ asks: true, hits: [astrolabe] });
+  try {
+    await bar.user.click(box());
+    await bar.user.paste("what is left of the astrolabe history");
+    await flush();
+    expect(box()).toHaveAttribute("aria-activedescendant", "search-option-ask");
+    expect(screen.getByTestId("search-keyboard-hints").textContent).toContain("to ask");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(runsStarted(bar)).toEqual(["ask"]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("searched words keep Ask on top unmarked: Enter opens the first hit, and one arrow up marks Ask", async () => {
+  const bar = openBar({ asks: true, hits: [astrolabe] });
+  try {
+    await bar.user.click(box());
+    await bar.user.paste("astrolabe");
+    await flush();
+    expect(screen.getAllByRole("option")[0]?.id).toBe("search-option-ask");
+    expect(box()).toHaveAttribute("aria-activedescendant", "search-option-issue-DEMO-3");
+    await bar.user.keyboard("{ArrowUp}");
+    expect(box()).toHaveAttribute("aria-activedescendant", "search-option-ask");
+    await bar.user.keyboard("{ArrowDown}{Enter}");
+    await flush();
+    expect(bar.onClose).toHaveBeenCalled();
+    expect(runsStarted(bar)).toEqual([]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("with Ask marked, the bar says nothing about search forms the person did not use", async () => {
+  const bar = openBar({ asks: true, hits: [astrolabe] });
+  const forms = () => screen.queryByRole("list", { name: "What the words can do" });
+  try {
+    await bar.user.click(box());
+    await bar.user.paste('what does "astrolabe history" cover');
+    await flush();
+    expect(box()).toHaveAttribute("aria-activedescendant", "search-option-ask");
+    expect(forms()).toBeNull();
+    await bar.user.clear(box());
+    await bar.user.paste('"astrolabe history"');
+    await flush();
+    expect(forms()).not.toBeNull();
   } finally {
     bar.restore();
   }

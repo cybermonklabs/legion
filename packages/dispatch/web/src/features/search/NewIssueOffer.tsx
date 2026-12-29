@@ -84,8 +84,9 @@ export function useNewIssueOffer({
         ? {
             id: NEW_ISSUE_OPTION_ID,
             kind: "offer",
-            label: `Make a new issue from “${words}”`,
+            label: `File as a new issue in ${project}: ${words}`,
             select: accept,
+            step: { verb: `File as a new issue in ${project}`, words },
           }
         : openRow,
     said: <NewIssueSaid state={here} />,
@@ -114,7 +115,7 @@ function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): Re
     return (
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
         {stoppedWriteNote("the new issue", "made", {
-          anew: "Pressing Make a new issue again sends it as a new create.",
+          anew: "Pressing File as a new issue again sends it as a new create.",
         })}
       </p>
     );

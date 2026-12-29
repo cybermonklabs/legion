@@ -119,7 +119,7 @@ test("slash and g p open the same bar as Ctrl+K (Cmd+K on a Mac) @phone", async 
         page.getByRole("combobox", { name: "Search" }),
         `${opened} opens one box for everything, not a list of its own`
       )
-      .toHaveAttribute("placeholder", "Search Dispatch");
+      .toHaveAttribute("placeholder", "Search, ask, or say what to change");
   }
 
   try {
