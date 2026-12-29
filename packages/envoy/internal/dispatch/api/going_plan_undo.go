@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -353,7 +354,9 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			}
 		} else {
 			answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
-			if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
+			if answer.Status < 400 || answer.Status >= 500 {
+				refused = fmt.Errorf("reverse row %d: the write route answered HTTP %d %s", l.Row, answer.Status, goingAnswerCode(answer))
+			} else if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
 				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			}
 		}

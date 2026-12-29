@@ -149,11 +149,22 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, 0, err
 	}
+	var stamp DocumentStamp
+	err := store.Within(ctx, p.log(), coldReadTimeout, "a stored document's load", func(ctx context.Context) (err error) {
+		stamp, err = p.loadStoredWithin(ctx, room, use)
+		return err
+	})
+	return stamp, loadTimedOut(err)
+}
+
+const beginStoredRead = "begin isolation level repeatable read read only; "
+
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return DocumentStamp{}, 0, err
 	}
-	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(coldReadTimeout)})
 	if err != nil {
 		return DocumentStamp{}, 0, fmt.Errorf("begin document load: %w", err)
 	}
