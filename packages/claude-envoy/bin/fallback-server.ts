@@ -1,3 +1,11 @@
+import {
+  closeSync,
+  constants as fsConstants,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -37,10 +45,51 @@ if (socketPath === undefined || socketPath === "") {
   process.exit(1)
 }
 
+const warn = (text: string) => process.stderr.write(`fallback-server: ${text}\n`)
+
+// Exclusive reader lock: only one fallback-server per launcher socket.
+const lockPath = `${socketPath}.fallback-lock`
+function acquireReaderLock(): void {
+  try {
+    const fd = openSync(lockPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL)
+    writeSync(fd, `${process.pid}\n`)
+    closeSync(fd)
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+    // Lock file exists — check if the owner is still alive
+    let ownerPid: number | undefined
+    try {
+      ownerPid = Number.parseInt(readFileSync(lockPath, "utf8").trim(), 10)
+    } catch {}
+    if (ownerPid !== undefined && !Number.isNaN(ownerPid)) {
+      try {
+        process.kill(ownerPid, 0)
+        // Owner is alive — refuse
+        process.stderr.write(
+          `fallback-server: another reader (pid ${ownerPid}) holds ${lockPath}\n`,
+        )
+        process.exit(5)
+      } catch {
+        // Owner is dead — replace the stale lock
+        warn(`replacing stale lock from pid ${ownerPid}`)
+      }
+    }
+    // Replace stale lock
+    unlinkSync(lockPath)
+    const fd = openSync(lockPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL)
+    writeSync(fd, `${process.pid}\n`)
+    closeSync(fd)
+  }
+}
+function releaseReaderLock(): void {
+  try {
+    unlinkSync(lockPath)
+  } catch {}
+}
+acquireReaderLock()
+
 const envoyUrl = process.env[ENVOY_URL_VARIABLE]
 const sessionId = process.env[ENVOY_SESSION_VARIABLE]
-
-const warn = (text: string) => process.stderr.write(`fallback-server: ${text}\n`)
 
 let credential: RequestCredential | undefined
 let relay: ListenerRelay | undefined
@@ -124,6 +173,7 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
 })
 
 const stop = (): void => {
+  releaseReaderLock()
   server.shutdown()
   relay?.close().catch(() => {})
   void mcpServer.close()
