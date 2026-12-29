@@ -33,7 +33,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory, and one `main-cache` job builds and tests each part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
-  The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.
+  The GitHub `ci` job runs on its runner, restoring no Bazel repository cache and reading the shared Bazel disk cache that `disk-cache.yaml` writes on each push to `main`: its log says which cache entry it restored, or that it restored none and built every action itself.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md).

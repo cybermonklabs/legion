@@ -203,6 +203,9 @@ jobs:
           host-go: 'true'
           export-go-env: 'true'
           restore-repository-cache: 'false'
+          # This job hashes the graph and divides it; it runs none of the actions the shared
+          # cache holds. Each part's job restores the cache for itself.
+          restore-disk-cache: 'false'
 
       - name: Use the pull request build toolchain
         if: github.event_name == 'pull_request'

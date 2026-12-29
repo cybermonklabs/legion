@@ -41,6 +41,8 @@ runs:
         CI_TOOLS_MANIFEST: ${{ github.workspace }}/.github/ci-tools.yaml
       with:
         restore-repository-cache: 'false'
+        # This collects notice sources; it builds none of the graph the shared cache holds.
+        restore-disk-cache: 'false'
     - name: Restore the worker notice repository cache
       if: steps.recipe.outputs.mode == 'staged'
       id: notice-cache

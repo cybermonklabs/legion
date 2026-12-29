@@ -102,6 +102,9 @@ jobs:
           host-go: 'true'
           export-go-env: 'true'
           restore-repository-cache: 'false'
+          # This workflow's evidence says where each result came from, and docs/deployment.md
+          # records that its trust artifact reports no shared cache. It keeps that property.
+          restore-disk-cache: 'false'
 
       - name: Start isolated test Docker
         id: test-docker

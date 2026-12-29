@@ -22,6 +22,8 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           restore-repository-cache: 'false'
+          # Two docs targets: restoring 25 GB would cost this job more than it builds.
+          restore-disk-cache: 'false'
       - id: docs-outputs
         name: Find the docs test output directory
         run: |
