@@ -2218,14 +2218,18 @@ impl<'a> Engine<'a> {
         Writes { at: BTreeMap::new(), ways: RefCell::new(Ways::new(&self.world)), found: RefCell::default() }
     }
 
-    /// Whether a question that a record of a unit asks, or on which an answer of the plug-in rests, can ask about one of these
-    /// places. Where none can, [`Engine::reads_from`] finds nothing for any unit, and nothing is compared unit by unit.
+    /// Whether a question that a record of a unit asks, one that a unit sees in part, or one on which an answer of the plug-in
+    /// rests, can ask about one of these places. Where none can, [`Engine::reads_from`] finds nothing for any unit, and nothing
+    /// is compared unit by unit.
     pub fn may_read_at(&self, writes: &Writes) -> bool {
         let Some(asked) = self.reads.asked(&self.world) else { return true };
         let facts = &self.store.facts;
         let falls = |no: QuestionNo| !writes.of(no, facts.questions.get(no)).is_empty();
         let mut asked = asked.map(|(no, at)| at.map_or_else(|| falls(no), |at| at.is_some_and(|at| writes.falls(at))));
-        asked.any(|falls| falls) || self.today.rested(facts).any(falls)
+        // What a unit sees in part is in no question of its records ([`Engine::find_asked`]).
+        let mut in_part =
+            self.held.values().flat_map(|held| &held.sight.loose).map(|note| facts.notes.get(*note).question);
+        asked.any(|falls| falls) || in_part.any(falls) || self.today.rested(facts).any(falls)
     }
 
     /// The unit, of those that write at these places (`writes`), at whose output the record of this unit asks about a path,
