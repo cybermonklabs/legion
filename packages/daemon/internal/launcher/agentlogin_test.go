@@ -8,11 +8,12 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -60,13 +61,14 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-type execRoleCommands struct {
+type recordedRoleCommands struct {
+	m      *manager
 	mu     sync.Mutex
 	argv   [][]string
 	beside int
 }
 
-func (c *execRoleCommands) ran(call int) []string {
+func (c *recordedRoleCommands) ran(call int) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if call >= len(c.argv) {
@@ -75,33 +77,31 @@ func (c *execRoleCommands) ran(call int) []string {
 	return c.argv[call]
 }
 
-func (c *execRoleCommands) runs() int {
+func (c *recordedRoleCommands) runs() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.argv)
 }
 
-func (c *execRoleCommands) besides() int {
+func (c *recordedRoleCommands) besides() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.beside
 }
 
-func (c *execRoleCommands) Run(ctx context.Context, command roleCommand) error {
+func (c *recordedRoleCommands) Run(ctx context.Context, command roleCommand) error {
 	c.mu.Lock()
 	c.argv = append(c.argv, command.Argv)
 	c.mu.Unlock()
-	cmd := exec.CommandContext(ctx, command.Argv[0], command.Argv[1:]...)
-	cmd.Env, cmd.Stdout, cmd.Stderr = command.Env, command.Stdout, command.Stderr
-	cmd.WaitDelay = time.Second
-	return cmd.Run()
+	return c.m.Run(ctx, command)
 }
 
-func (c *execRoleCommands) Beside(ctx context.Context, command roleCommand) error {
+func (c *recordedRoleCommands) Beside(ctx context.Context, command roleCommand) error {
 	c.mu.Lock()
+	c.argv = append(c.argv, command.Argv)
 	c.beside++
 	c.mu.Unlock()
-	return c.Run(ctx, command)
+	return c.m.Beside(ctx, command)
 }
 
 type loginRig struct {
@@ -109,8 +109,9 @@ type loginRig struct {
 	keyDir    string
 	tokenFile string
 	binary    string
-	commands  *execRoleCommands
+	commands  *recordedRoleCommands
 	said      *syncBuffer
+	guard     *pidGuard
 	delays    chan time.Time
 	env       []string
 }
@@ -138,10 +139,10 @@ func newLoginRig(t *testing.T, env ...string) *loginRig {
 	}
 	said := &syncBuffer{}
 	m := &manager{cfg: Config{roleFixedRoot: fixed, Stderr: said}, role: "tester", private: t.TempDir(),
-		stderr: said, requests: map[string]request{}}
-	rig := &loginRig{keyDir: keyDir, tokenFile: tokenFile, binary: binary, commands: &execRoleCommands{}, said: said,
+		stderr: said, requests: map[string]request{}, log: &roleLog{stdout: said, stderr: said}, guard: &pidGuard{}}
+	rig := &loginRig{guard: m.guard, keyDir: keyDir, tokenFile: tokenFile, binary: binary, commands: &recordedRoleCommands{m: m}, said: said,
 		delays: make(chan time.Time),
-		env:    append([]string{"PATH=" + tools, "AGENT_SECRETS_KEY_DIR=" + keyDir, "AGENT_SECRETS_URL=http://broker.test"}, env...)}
+		env:    append([]string{"PATH=" + tools + ":/usr/bin:/bin", "AGENT_SECRETS_KEY_DIR=" + keyDir, "AGENT_SECRETS_URL=http://broker.test"}, env...)}
 	rig.login = NewAgentLogin(m, shimwire.LauncherStart{ID: "start-9", Generation: 9, Argv: []string{"/bin/sh"}, Env: rig.env,
 		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: "tester", Directory: "/workspace"}})
 	if rig.login == nil {
@@ -292,12 +293,52 @@ func TestTheRenewerStartsAgainUntilItIsRefusedForGood(t *testing.T) {
 	}
 }
 
+func (r *loginRig) renewerPID(t *testing.T) int {
+	t.Helper()
+	pid := 0
+	waitFor(t, "the renewer wrote its process id", func() bool {
+		body, err := os.ReadFile(filepath.Join(r.keyDir, "renew.log"))
+		if err != nil {
+			return false
+		}
+		line, _, _ := strings.Cut(string(body), "\n")
+		if _, after, ok := strings.Cut(line, "renew "); ok {
+			pid, _ = strconv.Atoi(strings.TrimSpace(after))
+		}
+		return pid > 0
+	})
+	return pid
+}
+
+func TestTheMemoryGuardCountsTheRenewerWithTheLaunchersOwnTrees(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	r.open(t)
+	r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+	renewer := r.renewerPID(t)
+	held := func() []int {
+		r.guard.mu.Lock()
+		defer r.guard.mu.Unlock()
+		return r.guard.trees()
+	}
+	waitFor(t, "the pid guard holds the renewer", func() bool { return slices.Contains(held(), renewer) })
+	if err := syscall.Kill(renewer, 0); err != nil {
+		t.Fatalf("the renewer %d the guard holds is no running process: %v", renewer, err)
+	}
+	r.login.Close()
+	waitFor(t, "the guard lets the renewer go once the run ended", func() bool { return !slices.Contains(held(), renewer) })
+}
+
 func TestTheRenewerEndsWithTheRunAlsoWhenAChildOfItHoldsOn(t *testing.T) {
 	t.Parallel()
 	r := newLoginRig(t, "LOGIN_TEST_RENEW_HOLDS=1")
 	r.open(t)
 	r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
 	waitFor(t, "the renewer runs", func() bool { return r.commands.besides() == 1 })
+	renewer := r.renewerPID(t)
+	if err := syscall.Kill(renewer, 0); err != nil {
+		t.Fatalf("the renewer %d is no running process before the run ends: %v", renewer, err)
+	}
 	closed := make(chan struct{})
 	go func() {
 		r.login.Close()
@@ -308,6 +349,7 @@ func TestTheRenewerEndsWithTheRunAlsoWhenAChildOfItHoldsOn(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("Close did not return while a child of the renewer held on")
 	}
+	waitFor(t, "the renewer is gone once the run ended", func() bool { return syscall.Kill(renewer, 0) != nil })
 }
 
 func TestARequestOfAnotherGenerationChangesNothing(t *testing.T) {
