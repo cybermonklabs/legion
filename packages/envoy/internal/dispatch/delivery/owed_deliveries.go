@@ -62,9 +62,9 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 
 const headRowHandBackLine = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
 
-func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) deliverEnd {
+func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) bool {
 	if ctx.Err() != nil {
-		return deliverHandBack
+		return true
 	}
 	handBack := "dispatch delivery: the timeline row was not stored; handing the envelope back"
 	refused := false
@@ -80,8 +80,8 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 	_, limited := githubapp.AsRateLimit(cause)
 	if !limited && !refused && in.notStoredHandBack(msg, cause,
 		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
-		handBack) == deliverHandBack {
-		return deliverHandBack
+		handBack) {
+		return true
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
 	defer cancel()
@@ -93,17 +93,17 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 		if state.DataException() || state.IntegrityConstraintViolation() || delivered >= 2*in.tuning.headWriteMaxDeliveries {
 			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost",
 				"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err, "cause", shown)
-			return deliverGiveUp
+			return false
 		}
 		in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; handing it back",
 			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err)
-		return deliverHandBack
+		return true
 	}
 	if saved {
 		in.tuning.log.Info("dispatch delivery: saved an envelope for reconcile",
 			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "error", shown)
 	}
-	return deliverAcknowledge
+	return false
 }
 
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {

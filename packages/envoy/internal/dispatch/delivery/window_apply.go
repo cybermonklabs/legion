@@ -331,8 +331,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	}
 	source, err := windowSourceOf(in.windowRepos, envelope, payload, fields)
 	if errors.Is(err, errWindowMalformed) {
-		_, err = in.parkWindowSource(ctx, source, windowRepairMalformed, err)
-		return err
+		return in.parkWindowSource(ctx, source, windowRepairMalformed, err)
 	}
 	if source.repo == "" {
 		return nil
@@ -343,8 +342,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
 	err = applyWindowSource(ctx, in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
 	if errors.Is(err, errWindowMalformed) {
-		_, err = in.parkWindowSource(ctx, source, windowRepairMalformed, err)
-		return err
+		return in.parkWindowSource(ctx, source, windowRepairMalformed, err)
 	}
 	return err
 }
@@ -537,23 +535,23 @@ func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
 	return err
 }
 
-func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, reason string, cause error) (alreadyRecorded bool, err error) {
+func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, reason string, cause error) error {
 	if source.repo == "" {
 		in.windowLog().Error("dispatch delivery: a merge window event names no repository of the window; acknowledged with nothing recorded", "error", cause)
-		return false, nil
+		return nil
 	}
 	baseRef := ""
 	var owed *windowBaseMoveOwed
 	if errors.As(cause, &owed) {
 		baseRef = owed.ref
 	}
-	alreadyRecorded, err = parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, cause, baseRef)
+	err := parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, cause, baseRef)
 	if err != nil {
-		return false, fmt.Errorf("%w: park the event: %w", errWindowNotRecorded, errors.Join(cause, err))
+		return fmt.Errorf("%w: park the event: %w", errWindowNotRecorded, errors.Join(cause, err))
 	}
 	in.windowLog().Error("dispatch delivery: parked a merge window event; the repair pass reads what it names",
 		"repo", source.repo, "number", source.number, "base_ref", baseRef, "reason", reason, "error", cause)
-	return alreadyRecorded, nil
+	return nil
 }
 
 func (in *Intake) windowLog() *slog.Logger {
@@ -563,14 +561,14 @@ func (in *Intake) windowLog() *slog.Logger {
 	return in.tuning.log
 }
 
-func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
+func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) error {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if claimed, err := claimEffect(ctx, tx, effectMergeWindow); err != nil || !claimed {
-		return err == nil, err
+		return err
 	}
 	if number > 0 && reason != windowRepairMalformed {
 		err = oweWindowRepair(ctx, tx, repo, number, reason)
@@ -578,19 +576,19 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 		err = recordWindowGap(ctx, tx, repo, fmt.Sprintf("a %s event of %s#%d was parked: %v", reason, repo, number, cause))
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if baseRef != "" {
 		if _, err := tx.Exec(ctx, `
 			insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
 			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if err := recordWindowPosition(ctx, tx, repo); err != nil {
-		return false, err
+		return err
 	}
-	return false, tx.Commit(ctx)
+	return tx.Commit(ctx)
 }
 
 func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) error {
@@ -600,29 +598,25 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 
 const windowParkWait = 5 * time.Second
 
-func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err error) deliverEnd {
+func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err error) bool {
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if !spent {
 		in.tuning.log.Warn("dispatch delivery: the merge window's write of an event did not commit; handing the envelope back",
 			"subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries, "error", err)
-		return deliverHandBack
+		return true
 	}
-	if in.parkPastCap(ctx, msg.Subject, err) {
-		return deliverAcknowledge
-	}
-	return deliverGiveUp
+	in.parkPastCap(ctx, msg.Subject, err)
+	return false
 }
 
-func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) (alreadyRecorded bool) {
+func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) {
 	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowParkWait)
 	defer cancel()
 	repo, number, _ := windowSubjectOf(in.windowRepos, subject)
-	alreadyRecorded, parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause)
-	if parkErr != nil && !errors.Is(parkErr, duty.ErrFenced) {
+	if parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause); parkErr != nil && !errors.Is(parkErr, duty.ErrFenced) {
 		in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
 			"subject", subject, "error", parkErr)
 	}
-	return alreadyRecorded
 }
 
 func (in *Intake) windowUndecodable(ctx context.Context, subject string, cause error) bool {

@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -397,11 +396,8 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
-		if hook := c.tuning.afterFetch.Load(); hook != nil {
-			(*hook)(delivering, len(messages), err)
-		}
 		if delivering.Err() != nil {
-			c.handBack(messages)
+			handBack(messages)
 			return
 		}
 		failed := err != nil
@@ -419,13 +415,13 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				if delivering.Err() == nil {
 					c.tuning.log.Error("dispatch ci intake: check the durable and the stream", "error", err)
 				}
-				c.handBack(messages)
+				handBack(messages)
 				c.pause(delivering)
 				return
 			}
 			stale = false
 			if c.epoch.Load() != epoch {
-				c.handBack(messages)
+				handBack(messages)
 				messages = nil
 				lastConsumerSeq = 0
 			}
@@ -457,49 +453,10 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	}
 }
 
-func (c *CIIntake) handBack(messages []bus.CIMessage) {
+func handBack(messages []bus.CIMessage) {
 	for _, msg := range messages {
-		_ = c.nak(msg)
+		_ = msg.Nak()
 	}
-}
-
-func (c *CIIntake) handBackOpen(messages []bus.CIMessage) {
-	for _, msg := range messages {
-		_ = c.nak(msg)
-		c.open.settled(msg.StreamSeq, settledHandedBack)
-	}
-}
-
-func (c *CIIntake) ack(msg bus.CIMessage, outcome eventline.AckOutcome) error {
-	if err := msg.Ack(); err != nil {
-		return err
-	}
-	c.writeAnswer(msg, outcome)
-	return nil
-}
-
-func (c *CIIntake) nak(msg bus.CIMessage) error {
-	if err := msg.Nak(); err != nil {
-		return err
-	}
-	c.writeAnswer(msg, eventline.AckNak)
-	return nil
-}
-
-func (c *CIIntake) nakWithDelay(msg bus.CIMessage, delay time.Duration) error {
-	if err := msg.NakWithDelay(delay); err != nil {
-		return err
-	}
-	c.writeAnswer(msg, eventline.AckNak)
-	return nil
-}
-
-func (c *CIIntake) writeAnswer(msg bus.CIMessage, outcome eventline.AckOutcome) {
-	metadata := &nats.MsgMetadata{
-		Sequence:     nats.SequencePair{Consumer: msg.ConsumerSeq, Stream: msg.StreamSeq},
-		NumDelivered: msg.NumDelivered,
-	}
-	eventline.NewDurableAck(c.durable, msg.Subject, metadata, outcome).Write()
 }
 
 func (c *CIIntake) pause(ctx context.Context) {
@@ -589,10 +546,16 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 		inFlight[msg.StreamSeq] = msg.Published
 	}
 	c.open.fetched(inFlight)
-	if err := c.recordFetch(ctx, epoch, newestSeq, newest, oldest); err != nil {
+	if err := recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest); err != nil {
 		c.tuning.log.Error("dispatch ci intake: record the fetch", "error", err)
-		c.handBackOpen(batch)
-		c.handBackOpen(alone)
+		for _, msg := range batch {
+			_ = msg.Nak()
+			c.open.settled(msg.StreamSeq, settledHandedBack)
+		}
+		for _, msg := range alone {
+			_ = msg.Nak()
+			c.open.settled(msg.StreamSeq, settledHandedBack)
+		}
 		c.pause(ctx)
 		return
 	}
@@ -602,15 +565,6 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 	for _, msg := range alone {
 		c.apply(ctx, epoch, []bus.CIMessage{msg}, true)
 	}
-}
-
-func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	if hook := c.tuning.beforeFetchRecord.Load(); hook != nil {
-		if err := (*hook)(); err != nil {
-			return err
-		}
-	}
-	return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
 }
 
 func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMessage, alone bool) {
@@ -640,7 +594,10 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 		if ctx.Err() == nil {
 			c.tuning.log.Error("dispatch ci intake: a batch failed; it is handed back", "messages", len(messages), "error", err)
 		}
-		c.handBackOpen(messages)
+		for _, msg := range messages {
+			_ = msg.Nak()
+			c.open.settled(msg.StreamSeq, settledHandedBack)
+		}
 		c.pause(ctx)
 		return
 	}
@@ -730,22 +687,13 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 		c.startHold(msg, result.Kind)
 	case cievents.HandBackLater:
 		c.forgetPending(msg.StreamSeq)
-		_ = c.nakWithDelay(msg, c.tuning.retryLaterDelay)
+		_ = msg.NakWithDelay(c.tuning.retryLaterDelay)
 		c.open.settled(msg.StreamSeq, settledHandedBack)
 	default:
 		c.forgetPending(msg.StreamSeq)
-		_ = c.ack(msg, ciAckOutcome(result))
+		_ = msg.Ack()
 		c.open.settled(msg.StreamSeq, settledAcknowledged)
 	}
-}
-
-func ciAckOutcome(result cievents.Result) eventline.AckOutcome {
-	switch {
-	case result.Parked == cievents.ParkedPoison, result.Parked == cievents.ParkedUndecodable,
-		result.Refused == cievents.RefusedSubject, result.Refused == cievents.RefusedReceipt:
-		return eventline.AckGiveUp
-	}
-	return eventline.AckAck
 }
 
 func (c *CIIntake) canHold() bool {
@@ -779,7 +727,7 @@ func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 		Ack: func() error {
 			defer end()
 			c.open.released(msg.StreamSeq, false)
-			err := c.ack(msg, eventline.AckAck)
+			err := msg.Ack()
 			if err == nil {
 				counted.Do(func() { c.metrics.applied.Inc([2]string{"kind", kind}) })
 			}
@@ -788,7 +736,7 @@ func (c *CIIntake) startHold(msg bus.CIMessage, kind string) {
 		NakWithDelay: func(delay time.Duration) error {
 			defer end()
 			c.open.released(msg.StreamSeq, true)
-			return c.nakWithDelay(msg, delay)
+			return msg.NakWithDelay(delay)
 		},
 		InProgress: msg.InProgress,
 		StreamSeq:  msg.StreamSeq,

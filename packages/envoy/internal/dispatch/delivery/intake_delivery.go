@@ -15,7 +15,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -53,7 +52,6 @@ type intakeDelivery struct {
 	missed                func(missed, after, at uint64)
 	lastStream            uint64
 	lastPending           uint64
-	durable               string
 }
 
 type intakeMessage struct {
@@ -67,7 +65,6 @@ func (d *heldDurable) subscribeWith(handling context.Context, abandon context.Ca
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
 		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
-		durable: d.name,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
 		if message.work != nil {
@@ -297,12 +294,7 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 			}
 			d.mu.Unlock()
 		}()
-		if err := msg.NakWithDelay(after); err != nil {
-			return struct{}{}, err
-		}
-		metadata, _ := msg.Metadata()
-		eventline.NewDurableAck(d.durable, msg.Subject, metadata, eventline.AckNak).Write()
-		return struct{}{}, nil
+		return struct{}{}, msg.NakWithDelay(after)
 	}, "subject", msg.Subject, "delay", after)
 	return true
 }
@@ -379,14 +371,10 @@ func (d *intakeDelivery) natsConnected() bool {
 	return bus.ConnectionUp(d.nats.Connection())
 }
 
-func (d *intakeDelivery) acknowledge(msg *natsgo.Msg, outcome eventline.AckOutcome) {
+func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
 	failed, answered := callNATS(d.tuning, "acknowledge message", func() (bool, error) {
-		if err := msg.Ack(); err != nil {
-			return true, err
-		}
-		metadata, _ := msg.Metadata()
-		eventline.NewDurableAck(d.durable, msg.Subject, metadata, outcome).Write()
-		return false, nil
+		err := msg.Ack()
+		return err != nil, err
 	}, "subject", msg.Subject)
 	if answered && failed {
 		d.handBack(msg)
@@ -401,7 +389,7 @@ func (d *intakeDelivery) receive(msg *natsgo.Msg) {
 	}
 	key, envelope, wanted := d.key(msg)
 	if !wanted {
-		d.acknowledge(msg, eventline.AckAck)
+		d.acknowledge(msg)
 		return
 	}
 	if !d.keys.run(key, intakeMessage{msg: msg, envelope: envelope, key: key}) {
