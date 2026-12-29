@@ -94,7 +94,11 @@ func (l *stepRecordsLive) writerRefused() {
 	if status != http.StatusForbidden || refusalCode(answer) != steprecord.CodeWriter {
 		t.Fatalf("PUT %s as %s = %d %s, want 403 %s", path, agent, status, answer, steprecord.CodeWriter)
 	}
-	if !strings.Contains(string(answer), daemon) || !strings.Contains(string(answer), "proves that session") {
+	message := string(answer)
+	// Accept both proof messages until #11599 lands and leaves one wording.
+	explainsProof := strings.Contains(message, "proves that session") ||
+		strings.Contains(message, "the credential must prove the daemon session")
+	if !strings.Contains(message, daemon) || !explainsProof {
 		t.Fatalf("the step writer refusal %s must name %s and explain the daemon proof", answer, daemon)
 	}
 	if read, err := l.readSteps(); err != nil || l.holdsID(read, id) {
