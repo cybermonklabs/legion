@@ -12,7 +12,7 @@ var routePostIssuesKeyAsks = declareRow(func(s *server) routeRow {
 			"naming its session in actor: kind question (the default) and no other, at most 8 options with unique " +
 			"labels, urgency low, med (the default), high or blocking. asked_of names a signed-in person's " +
 			"email; otherwise the issue assignee or project default receives the ask. " +
-			"under names the node of the issue's conversation tree the ask is written under: the issue itself, dispatch://KEY, or the dispatch:// address of an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included; the ask then stands under it by one part_of, and the answer and the ask.opened event repeat its canonical address in under. " +
+			"under names the node of the issue's conversation tree the ask is written under: the issue itself, dispatch://KEY, or the dispatch:// address of an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included; the ask then stands under it by one part_of, and the answer and the ask.opened event repeat its canonical address in under. after, sent with under, names the node right above the ask's place among the nodes that stand right under under, or under itself for the first place; the ask keeps that place whatever is written later, and without after it stands after every node under under made before it. An after that names no such node the caller can read is 400 UNDER_INPUT. " +
 			limitedAssigneeDescription + limitedLinkMentionDescription +
 			"Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a " +
 			"related-item check searches the project for the question and waits at most 5 seconds; the advice's " +
@@ -30,7 +30,7 @@ var routePostIssuesKeyAsks = declareRow(func(s *server) routeRow {
 			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal, underRefusal),
+		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal, underRefusal, afterRefusal),
 
 		DecisionBlockExempt: askExemption,
 	}

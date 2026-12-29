@@ -14,11 +14,14 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Description: "Write the issue's requirement and check nodes, the spec its conversation produces: {actor?, ops}, " +
 			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +
-			"create {kind: requirement|check, text, under, serves, fields}, text {node, text}, set {node, fields and/or serves}, " +
-			"move {node, under}, settle, unsettle, delete or restore {node}. under is the node's source on this issue: an ask a " +
+			"create {kind: requirement|check, text, under, after, serves, fields}, text {node, text}, set {node, fields and/or serves}, " +
+			"move {node, under, after}, settle, unsettle, delete or restore {node}. under is the node's source on this issue: an ask a " +
 			"person answered, a person's comment or message, on a document's text or not, an agent's comment or message a person " +
 			"replied to, a constraint every reader of the issue sees, or for a check a requirement it serves; a check with no " +
-			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. fields are a " +
+			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. after names the node right " +
+			"above the node's place among the nodes that stand right under under, or under itself for the first place; the node keeps " +
+			"that place whatever is written later. A create without after stands after every node under under made before it, and a " +
+			"move without after after every node under under. An after that names no such node is 400 UNDER_INPUT. fields are a " +
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
 			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). A credential that " +
 			"holds approve, which a signed-in browser's does, writes a node settled and settles, unsettles, deletes and " +
@@ -53,6 +56,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
 			{Condition: apicode.NodeSourceIneligible, Code: apicode.NodeNeedsSource},
+			afterRefusal,
 			{Condition: apicode.NodeRevisionMoved, Code: apicode.NodeChanged},
 			{Condition: apicode.NodeMissing, Code: apicode.NotFound},
 			{Condition: apicode.NodeHeldGone, Code: apicode.NodeGone},
