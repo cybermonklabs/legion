@@ -525,7 +525,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
-		if strings.HasPrefix(contracts.AgentSendDedupeKey(targetSession, ""), takenFrameKeyPrefix) {
+		if strings.HasPrefix(contracts.AgentSendDedupeKey(targetSession, ""), bus.TakenFrameKeyPrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "target_session is reserved for the listener's takeover copies", "target_session")
 			return
 		}
@@ -1155,8 +1155,8 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 		return
 	}
-	if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
-		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
+	if strings.HasPrefix(request.DedupeKey, bus.TakenFrameKeyPrefix) {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+bus.TakenFrameKeyPrefix, "dedupe_key")
 		return
 	}
 	if contracts.IsLegionDaemonKey(request.DedupeKey) {

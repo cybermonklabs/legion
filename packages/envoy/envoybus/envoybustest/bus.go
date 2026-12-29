@@ -222,10 +222,6 @@ func KeptAttemptMsgID(dedupeKey string, role string, attempt int) string {
 	return bus.KeptAttemptMsgID(dedupeKey, role, attempt)
 }
 
-func KeptCopyAttempt(msgID string, dedupeKey string, role string) int {
-	return bus.KeptCopyAttempt(msgID, dedupeKey, role)
-}
-
 func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.JetStream) KeyValue {
 	return bus.NewKeyValue(kv, watch, streams)
 }

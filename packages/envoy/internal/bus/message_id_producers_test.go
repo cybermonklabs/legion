@@ -1,0 +1,270 @@
+package bus
+
+import (
+	"context"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestMessageIDConfigurationFailsBeforeAnyConstructorDials(t *testing.T) {
+	t.Parallel()
+	for _, background := range []bool{false, true} {
+		for _, construct := range []func([]string, ...ConnectOption) (*Client, error){Connect, ConnectOwningStream} {
+			for _, path := range []string{messageIDKeyTestFile(t, "malformed"), t.TempDir() + "/missing"} {
+				uri, dials := dialsCounted(t)
+				options := []ConnectOption{WithEnvironment(messageIDKeyTestLookup(path))}
+				if background {
+					options = append(options, WithConnectInBackground())
+				}
+				client, err := construct([]string{uri}, options...)
+				if client != nil {
+					client.Close()
+				}
+				if err == nil || !strings.Contains(err.Error(), MessageIDKeyFileEnvVar) || dials.Load() != 0 {
+					t.Fatalf("configuration was not refused before dialing: %v, %d dials", err, dials.Load())
+				}
+			}
+		}
+	}
+}
+
+func TestMessageIDClientsReadTheKeyOnceAndKeepTheirLoadedIdentity(t *testing.T) {
+	t.Parallel()
+	for _, background := range []bool{false, true} {
+		name := "foreground"
+		if background {
+			name = "background"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			path := messageIDKeyTestFile(t, messageIDKeyTestHex)
+			var reads atomic.Int32
+			lookup := func(name string) (string, bool) {
+				if name == MessageIDKeyFileEnvVar {
+					reads.Add(1)
+					return path, true
+				}
+				return "", false
+			}
+			logs := captureLogs()
+			options := []ConnectOption{WithEnvironment(lookup), WithLogger(logs.logger)}
+			if background {
+				options = append(options, WithConnectInBackground())
+			}
+			client, err := ConnectOwningStream([]string{uri}, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "same input"}, "notifications.dispatch.key-once", "dispatch-key-once")
+			ctx := testwait.Context(t)
+			if background {
+				testwait.Until(t, "the background client's notification stream", func() (bool, bool) {
+					js := client.JS()
+					if js == nil || !client.Connected() {
+						return false, false
+					}
+					_, err := js.StreamInfo(Stream, nats.Context(ctx))
+					return err == nil, err == nil
+				})
+			}
+			first, err := client.PublishAckWithin(ctx, item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("invalid after startup"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			again, err := client.PublishAckWithin(ctx, item)
+			if err != nil || !again.Duplicate || again.Sequence != first.Sequence || reads.Load() != 1 {
+				t.Fatalf("loaded identity changed: %+v, %v; %d configuration reads", again, err, reads.Load())
+			}
+			client.Close()
+			if !strings.Contains(logs.String(), `"available":true`) || !strings.Contains(logs.String(), `"fingerprint":"6c86c6aac5fb"`) || strings.Contains(logs.String(), messageIDKeyTestHex) {
+				t.Fatalf("startup key report: %s", logs.String())
+			}
+			if replacement, err := Connect([]string{uri}, WithEnvironment(lookup)); err == nil {
+				replacement.Close()
+				t.Fatal("a new process accepted the malformed replacement file")
+			}
+		})
+	}
+}
+
+func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) {
+	t.Parallel()
+	urls := []string{testnats.URL(t)}
+	lookup := messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))
+	listener, err := ConnectOwningStream(urls, WithEnvironment(lookup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(listener.Close)
+	dispatch, err := Connect(urls, WithEnvironment(lookup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dispatch.Close)
+	ctx := testwait.Context(t)
+	const role, holder = "matching-producers", "ses_matching_producers"
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "matching"}, contracts.RoleTopicPrefix+role, "dispatch-42")
+	kept := KeptRoleSubject(role)
+	first, err := listener.PublishStoredAck(ctx, kept, item, KeptMsgID(item.DedupeKey, role))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-dispatch.WindowUntil(nil).PublishStoredAsync(kept, item, KeptAttemptMsgID(item.DedupeKey, role, 1)); err != nil {
+		t.Fatal(err)
+	}
+	forward := item
+	forward.DedupeKey = "envoy.role.forward.dispatch-42"
+	subject := contracts.LegacyAgentSubject(holder)
+	logical := "envoy.role.forward.dispatch-42:" + subject
+	second, err := listener.PublishStoredAck(ctx, subject, forward, logical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-dispatch.WindowUntil(nil).Request(subject, forward, RequestOptions{MsgID: logical, Timeout: time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	queued := contracts.AgentSendEnvelope(holder, "queued", contracts.Message{Source: "dispatch", Text: "direct"})
+	third, err := listener.PublishAckWithin(ctx, queued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-dispatch.WindowUntil(nil).PublishAsync(queued); err != nil {
+		t.Fatal(err)
+	}
+	dispatch.Close()
+	dispatch, err = Connect(urls, WithEnvironment(lookup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dispatch.Close)
+	for _, row := range []struct {
+		subject string
+		item    contracts.Envelope
+		logical string
+		seq     uint64
+	}{
+		{kept, item, KeptMsgID(item.DedupeKey, role), first.Sequence},
+		{subject, forward, logical, second.Sequence},
+		{queued.Topic, queued, StoredMsgID(queued), third.Sequence},
+	} {
+		ack, err := dispatch.PublishStoredAck(ctx, row.subject, row.item, row.logical)
+		if err != nil || !ack.Duplicate || ack.Sequence != row.seq {
+			t.Fatalf("restarted producer disagrees: %+v, %v; want %d", ack, err, row.seq)
+		}
+	}
+	info, err := listener.JS().StreamInfo(Stream, nats.Context(ctx))
+	if err != nil || info.State.Msgs != 3 {
+		t.Fatalf("matching producers stored more than one copy each: %+v, %v", info, err)
+	}
+}
+
+func TestKeyedWritersKeepPhysicalExceptionsAndExplicitIndependentIDs(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "body"}, "notifications.dispatch.independent", "dispatch-independent")
+	independent := storageIDPrefix + strings.Repeat("a", 64)
+	ack, err := client.PublishIndependentAck(ctx, item.Topic, item, independent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := client.NextStoredMessage(ctx, item.Topic, ack.Sequence)
+	if err != nil || stored.MsgID != independent {
+		t.Fatalf("independent ID changed: %q, %v", stored.MsgID, err)
+	}
+	logical, err := client.PublishStoredAck(ctx, item.Topic, item, independent)
+	if err != nil || logical.Duplicate {
+		t.Fatalf("caller-controlled canonical-looking input was mistaken for physical identity: %+v, %v", logical, err)
+	}
+	item.Topic = ExceptionTopicPrefix + contracts.RoleTopicPrefix + "independent"
+	info, err := client.JS().StreamInfo(Stream, nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info.Config.Subjects = append(info.Config.Subjects, item.Topic)
+	if _, err := client.JS().UpdateStream(&info.Config, nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	one, err := client.PublishAckOn(ctx, item, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := client.PublishAckOn(ctx, item, true)
+	if err != nil || two.Duplicate || one.Sequence == two.Sequence {
+		t.Fatalf("empty exception identity gained deduplication: %+v, %+v, %v", one, two, err)
+	}
+	stored, err = client.NextStoredMessage(context.Background(), item.Topic, one.Sequence)
+	if err != nil || stored.MsgID != "" {
+		t.Fatalf("exception gained a storage ID: %q, %v", stored.MsgID, err)
+	}
+}
+
+func TestIndependentOwnIDWritersRemainPhysicalWithAKey(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "body"}, "notifications.dispatch.independent-own", "dispatch-independent-own")
+	item.SourceEventID = "independent-random-ci-event"
+	ack, err := client.publishOnOwnID(ctx, item, Stream, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := client.NextStoredMessage(ctx, item.Topic, ack.Sequence)
+	if err != nil || stored.MsgID != item.SourceEventID {
+		t.Fatalf("independent own-ID writer was re-encoded: %q, %v", stored.MsgID, err)
+	}
+}
+
+func TestKeyedDefaultAndTimedKeepsRetainTheirSharedSequence(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	const role = "matching-keep-lanes"
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "one logical keep"}, contracts.RoleTopicPrefix+role, "dispatch-keep-lanes")
+	logical := KeptMsgID(item.DedupeKey, role)
+	first, err := client.PublishStoredAck(ctx, KeptRoleSubject(role), item, logical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timed, err := client.PublishStoredAckKeptFor(ctx, KeptRoleForSubject(time.Hour, role), item, logical, KeepFor(time.Hour, item.DedupeKey))
+	if err != nil || !timed.Duplicate || timed.Sequence != first.Sequence {
+		t.Fatalf("timed lane split the legacy keep's identity: %+v, %v; first %+v", timed, err, first)
+	}
+	other := item
+	other.EventID, other.DedupeKey = "timed-first-event", "dispatch-timed-first"
+	logical = KeptMsgID(other.DedupeKey, role)
+	first, err = client.PublishStoredAckKeptFor(ctx, KeptRoleForSubject(time.Hour, role), other, logical, KeepFor(time.Hour, other.DedupeKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := client.PublishStoredAck(ctx, KeptRoleSubject(role), other, logical)
+	if err != nil || !plain.Duplicate || plain.Sequence != first.Sequence {
+		t.Fatalf("default lane split the timed keep's identity: %+v, %v; first %+v", plain, err, first)
+	}
+}

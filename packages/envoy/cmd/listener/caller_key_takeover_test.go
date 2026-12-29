@@ -30,22 +30,26 @@ func TestCallerKeyTakeoverReadersTakeBothForms(t *testing.T) {
 		role, key := callerKeyName(), "publish."+uuid.NewString()
 		const seq = uint64(41)
 		msgID := key + ":" + bus.KeptRoleSubject(role) + ":frame:41"
+		stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), MsgID: msgID}
 		for _, prefix := range []string{"publish.", "publish.takeover."} {
 			t.Run(prefix, func(t *testing.T) {
 				copy := listenerTestEnvelope(contracts.RoleTopicPrefix+role, spelledTakeoverKey(prefix, key, seq))
 				copy.Source = "dispatch"
-				if original := takenFrameOriginal(copy, msgID, role); original.DedupeKey != key || original.EventID != copy.EventID {
+				if original := takenFrameOriginal(copy, stored, role); original.DedupeKey != key || original.EventID != copy.EventID {
 					t.Errorf("reader of %q returned %+v, want original key %q and event %q", copy.DedupeKey, original, key, copy.EventID)
 				}
-				if !isWithdrawnFrame("withdrawn."+copy.DedupeKey, msgID, role) {
+				mark := copy
+				mark.DedupeKey = "withdrawn." + copy.DedupeKey
+				if !isWithdrawnFrame(mark, stored, role) {
 					t.Errorf("reader did not recognize withdrawal of %q", copy.DedupeKey)
 				}
 				other := copy
 				other.DedupeKey = spelledTakeoverKey(prefix, key, seq+1)
-				if got := takenFrameOriginal(other, msgID, role); got.DedupeKey != other.DedupeKey {
+				if got := takenFrameOriginal(other, stored, role); got.DedupeKey != other.DedupeKey {
 					t.Errorf("reader treated another sequence's copy %q as %q", other.DedupeKey, got.DedupeKey)
 				}
-				if isWithdrawnFrame("withdrawn."+other.DedupeKey, msgID, role) {
+				mark.DedupeKey = "withdrawn." + other.DedupeKey
+				if isWithdrawnFrame(mark, stored, role) {
 					t.Error("reader treated another sequence's mark as withdrawn")
 				}
 			})
@@ -58,7 +62,8 @@ func TestCallerKeyTakeoverReadersTakeBothForms(t *testing.T) {
 		frame.Source = "dispatch"
 		mark := withdrawnFrame(frame, key, 73)
 		want := "withdrawn." + spelledTakeoverKey("publish.", key, 73)
-		if mark.DedupeKey != want || !isWithdrawnFrame(mark.DedupeKey, key+":"+bus.KeptRoleSubject(role)+":frame:73", role) {
+		stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), MsgID: key + ":" + bus.KeptRoleSubject(role) + ":frame:73"}
+		if mark.DedupeKey != want || !isWithdrawnFrame(mark, stored, role) {
 			t.Fatalf("withdrawal key %q, want older listeners' form %q", mark.DedupeKey, want)
 		}
 	})
@@ -244,7 +249,7 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 				contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+sendersKey)
 			frozen := item
 			frozen.DedupeKey = spelledTakeoverKey(prefix, item.DedupeKey, seq)
-			stored := bus.StoredMessage{Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
+			stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
 				MsgID: takenFrameMsgID(item.DedupeKey, role, seq)}
 			at := stored.Time.Add(time.Minute)
 			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, rolenotice.Drop{Reason: rolenotice.Expired})

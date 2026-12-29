@@ -82,3 +82,30 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 		})
 	}
 }
+
+func TestKeptIdentityOverflowDoesNotHideAnOversizedBody(t *testing.T) {
+	t.Parallel()
+	const limit = int64(4096)
+	header := nats.Header{nats.MsgIdHdr: {"stored-copy"}, keptIdentityHeader: {`{"key":"original","role":"fit","attempt":1}`}}
+	without := nats.Header{nats.MsgIdHdr: {"stored-copy"}}
+	for _, row := range []struct {
+		name     string
+		data     int64
+		metadata bool
+	}{
+		{"identity alone exceeds the limit", limit - int64(MessageBytes(&nats.Msg{Header: header})) + 1, true},
+		{"body exceeds the limit without identity", limit - int64(MessageBytes(&nats.Msg{Header: without})) + 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fitted, dropped, err := fitHeader(row.data, header, contracts.Envelope{}, limit)
+			var metadata *KeptMetadataTooLargeError
+			if !errors.Is(err, ErrTooLarge) || errors.As(err, &metadata) != row.metadata || dropped {
+				t.Fatalf("copy refusal = %v, dropped %t; want metadata-only %t", err, dropped, row.metadata)
+			}
+			if fitted.Get(keptIdentityHeader) != header.Get(keptIdentityHeader) {
+				t.Fatal("required kept identity was removed")
+			}
+		})
+	}
+}

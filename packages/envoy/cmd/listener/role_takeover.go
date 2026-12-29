@@ -3,13 +3,10 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,46 +109,17 @@ func warnTakeoverUnrecorded(logger *logging.Logger, now time.Time, role, claiman
 		slog.String("error", err.Error()))
 }
 
-const keptFrameMark = ":frame:"
-
 func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
-	return bus.KeptMsgID(dedupeKey, role) + keptFrameMark + strconv.FormatUint(seq, 10)
-}
-
-func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
-	suffix := ":" + bus.KeptRoleSubject(role) + keptFrameMark
-	at := strings.LastIndex(msgID, suffix)
-	if at <= 0 {
-		return "", 0, false
-	}
-	seq, err := strconv.ParseUint(msgID[at+len(suffix):], 10, 64)
-	if err != nil {
-		return "", 0, false
-	}
-	return msgID[:at], seq, true
+	return bus.TakenFrameMsgID(dedupeKey, role, seq)
 }
 
 func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
-	sum := sha256.Sum256([]byte(dedupeKey + keptFrameMark + strconv.FormatUint(seq, 10)))
-	prefix := takenFrameKeyPrefix
-	if strings.HasPrefix(dedupeKey, bus.PublishDedupePrefix) {
-		prefix = bus.PublishDedupePrefix
-		if source == "dispatch" {
-			prefix += "takeover."
-		}
-	}
-	return prefix + hex.EncodeToString(sum[:16])
+	return bus.TakenFrameDedupeKey(dedupeKey, source, seq)
 }
 
-const takenFrameKeyPrefix = "agent.takeover."
-
-func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
-	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)
-}
-
-func takenFrameOriginal(item contracts.Envelope, msgID, role string) contracts.Envelope {
-	key, seq, ok := takenFrameOf(msgID, role)
-	if !ok || !takenFrameKeyIs(item.DedupeKey, key, seq) {
+func takenFrameOriginal(item contracts.Envelope, stored bus.StoredMessage, role string) contracts.Envelope {
+	key, _, ok := bus.KeptFrameOriginal(stored, item, role)
+	if !ok {
 		return item
 	}
 	original := item
@@ -767,12 +735,8 @@ func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contra
 	return mark
 }
 
-func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
-	if !strings.HasPrefix(dedupeKey, withdrawnFrameKeyPrefix) {
-		return false
-	}
-	key, seq, ok := takenFrameOf(msgID, role)
-	return ok && takenFrameKeyIs(strings.TrimPrefix(dedupeKey, withdrawnFrameKeyPrefix), key, seq)
+func isWithdrawnFrame(item contracts.Envelope, stored bus.StoredMessage, role string) bool {
+	return bus.WithdrawnKeptFrame(stored, item, role)
 }
 
 func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64, keep bus.Keep) (bool, error) {
@@ -854,14 +818,11 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 	if err != nil {
 		return true, nil
 	}
-	var rawKey []byte
-	_ = roleframe.EachTopLevelField(frame.Data, func(key, value []byte) {
-		if roleframe.KeyNames(key, "dedupe_key") {
-			rawKey = value
-		}
-	})
-	dedupeKey, err := roleframe.FieldText("dedupe_key", rawKey)
-	return err == nil && isWithdrawnFrame(dedupeKey, stored.MsgID, role), nil
+	item := frame.Envelope()
+	if bus.InvalidKeptIdentity(stored, item, role) {
+		return false, fmt.Errorf("role %s's kept copy at %d has invalid identity metadata", role, seq)
+	}
+	return isWithdrawnFrame(item, stored, role), nil
 }
 
 type roleFrameResult struct {

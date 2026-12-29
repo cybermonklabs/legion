@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -275,6 +277,8 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 }
 
 func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *settingProblems) {
+	_, keyErr := bus.LoadMessageIDKey(env.lookup)
+	problems.invalid(bus.MessageIDKeyFileEnvVar, keyErr)
 	proxy, proxySet := env.lookup(natscred.SOCKS5ProxyEnvVar)
 	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
 	if proxySet {

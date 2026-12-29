@@ -630,10 +630,11 @@ named by its id and its `dispatch://` reference, where its event carries them, b
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
 inside its hour because the live holder does not take the message's delivery mode, and when its
-copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and a reader
-needs that header to tell who may see the message. `envoy_role_dead_letters_total` counts each of these. A
-message that a listener ends for that last reason before it keeps it, or while it takes over or hands
-over its session's messages, also sends one, which quotes nothing of the message;
+copy exceeds the server's payload limit with required origin or kept-copy identity headers.
+The origin header may be required to tell who may see the message; kept-copy identity is required
+to distinguish a message from its withdrawal mark. `envoy_role_dead_letters_total` counts each of these.
+A message that a listener ends for either size reason before it keeps it, or while it takes over or
+hands over its session's messages, also sends one, which quotes nothing of the message;
 `envoy_origin_copies_too_large_total` counts those. Where the session that held the role, or a replaced
 session, may have received the message, the letter names it, and says to look there before you send
 the message again. A kept message is dropped one hour after it was first
@@ -1271,8 +1272,9 @@ The listener stores each wake of a known project a second time, on that project'
 subject, `notifications.legion.<project>.wake`, so that a daemon can read its own project's wakes
 there. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
-The shared copy's stream message id is the report's key, and the project copy's is that key, a
-colon and the project's subject.
+The shared copy's logical publication id is the report's key, and the project copy's is that key, a
+colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
+opaque storage id from its own logical id and destination.
 A report counts as stored only when both copies are stored.
 A role wake's project is the token in its role's name, `legion-<project>-…`.
 An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`
@@ -1418,6 +1420,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_INSTANCE_ID` | Names this process among the listeners that run for one machine id. Every JSON line the listener writes carries it as `instance`, beside `machine_id`, and the listener's main NATS client is named `envoy-listener <instance>`. Unset or empty, the listener takes the host name, which in Kubernetes is the pod's name, and refuses to start when the host name is empty or cannot be read. |
 | `NATS_URLS` | Required. Comma-separated NATS addresses, such as `nats://<nats-host>:4222`. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. |
 | `NATS_NKEY_SEED_FILE` | The NATS user to connect as, as a file holding its seed. |
+| `ENVOY_MESSAGE_ID_KEY_FILE` | The path of a file with the deployment's shared message id key: exactly 64 lower-case hexadecimal characters (32 random bytes) and nothing after them, not even a newline. With it, the listener makes the `Nats-Msg-Id` of each message it derives one for with that key, so no session can work out the id and store a message under it first. Give every listener and Dispatch of a deployment the same key, and no program that runs beside sessions. An empty path, a file that cannot be read or any other content refuses startup before anything is sent. At its start each NATS client logs `envoy message ID key` with whether it has a key and the first 12 hexadecimal digits of the file's SHA-256, never the key or its path. Unset, the ids stay as they were. Mount it only once every listener and Dispatch of the deployment runs a release that knows the setting, and run no older release after that, since an older one cannot read what a keyed one stored. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Set to `1` when NATS runs on another machine; otherwise the listener refuses it. |
 | `ENVOY_NATS_SOCKS5_PROXY` | A SOCKS5 proxy, as `host:port` (for example `127.0.0.1:1055`), that every NATS connection goes through, each server's host name handed to the proxy unresolved. Needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy decides which server a connection reaches. |
 | `ENVOY_LISTEN_HOST`, `PORT` | Where to listen. Defaults: `127.0.0.1` and `9020`. |

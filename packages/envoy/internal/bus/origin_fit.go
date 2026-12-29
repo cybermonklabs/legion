@@ -26,16 +26,42 @@ func (e *OriginTooLargeError) Error() string {
 
 func (e *OriginTooLargeError) Unwrap() error { return &e.MessageTooLargeError }
 
+// KeptMetadataTooLargeError refuses a copy that cannot retain its required logical identity.
+type KeptMetadataTooLargeError struct {
+	MessageTooLargeError
+}
+
+func (e *KeptMetadataTooLargeError) Error() string {
+	return e.MessageTooLargeError.Error() + "; the kept copy's identity metadata is required"
+}
+
+func (e *KeptMetadataTooLargeError) Unwrap() error { return &e.MessageTooLargeError }
+
+func copyPayloadTooLarge(size int64, header nats.Header, maxPayload int64) error {
+	if err := payloadTooLarge(size, maxPayload); err != nil {
+		if header.Get(keptIdentityHeader) != "" {
+			without := maps.Clone(header)
+			without.Del(keptIdentityHeader)
+			identityBytes := MessageBytes(&nats.Msg{Header: header}) - MessageBytes(&nats.Msg{Header: without})
+			if payloadTooLarge(size-int64(identityBytes), maxPayload) == nil {
+				return &KeptMetadataTooLargeError{MessageTooLargeError{Size: size, MaxPayload: maxPayload}}
+			}
+		}
+		return err
+	}
+	return nil
+}
+
 func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64) (fitted nats.Header, originDropped bool, err error) {
 	size := func(header nats.Header) int64 { return data + int64(MessageBytes(&nats.Msg{Header: header})) }
-	tooLarge := payloadTooLarge(size(header), maxPayload)
+	tooLarge := copyPayloadTooLarge(size(header), header, maxPayload)
 	origin := header.Get(native.HeaderOriginSubject)
 	if tooLarge == nil || origin == "" {
 		return header, false, tooLarge
 	}
 	without := maps.Clone(header)
 	without.Del(native.HeaderOriginSubject)
-	if tooLarge := payloadTooLarge(size(without), maxPayload); tooLarge != nil {
+	if tooLarge := copyPayloadTooLarge(size(without), without, maxPayload); tooLarge != nil {
 		return header, false, tooLarge
 	}
 	if OriginNamesMore(origin, item) {
@@ -45,11 +71,15 @@ func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPaylo
 }
 
 func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDropped func(contracts.Envelope)) error {
-	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit())
+	maxPayload := c.payloadLimit()
+	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, maxPayload)
 	if err != nil {
 		return err
 	}
 	msg.Header = header
+	if err := c.roleCopyTooLarge(msg.Subject, item, KeepOf(msg.Subject, header), maxPayload); err != nil {
+		return err
+	}
 	if dropped && originDropped != nil {
 		originDropped(item)
 	}

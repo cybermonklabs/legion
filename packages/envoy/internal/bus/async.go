@@ -175,8 +175,12 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err != nil {
 		return nil, err
 	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
+	header := keptEnvelopeHeader(subject, item, msgID, windowHeader(w.client.storageID("envelope", subject, msgID)))
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
 	if err := w.client.checkSend(msg); err != nil {
+		return nil, err
+	}
+	if err := w.client.roleCopyTooLarge(subject, item, Keep{}, w.client.payloadLimit()); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
@@ -371,8 +375,12 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err != nil {
 		return nil, err
 	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(opts.MsgID)}
+	header := keptEnvelopeHeader(subject, item, opts.MsgID, windowHeader(w.client.storageID("envelope", subject, opts.MsgID)))
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
 	if err := w.client.checkSend(msg); err != nil {
+		return nil, err
+	}
+	if err := w.client.roleCopyTooLarge(subject, item, Keep{}, w.client.payloadLimit()); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {

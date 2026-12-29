@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -58,7 +61,11 @@ func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
 	if c.publishPathOf(item.Topic) != overJetStream {
 		return payloadTooLarge(size, maxPayload)
 	}
-	return ownTopicTooLarge(size, msgIDHeader(msgID), item.Topic, maxPayload)
+	header := keptEnvelopeHeader(item.Topic, item, msgID, msgIDHeader(c.storageID("envelope", item.Topic, msgID)))
+	if err := ownTopicTooLarge(size, header, item.Topic, maxPayload); err != nil {
+		return err
+	}
+	return c.roleCopyTooLarge(item.Topic, item, Keep{}, maxPayload)
 }
 
 func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
@@ -66,7 +73,7 @@ func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
 	if !measured {
 		return nil
 	}
-	header := msgIDHeader(msgID)
+	header := keptEnvelopeHeader(item.Topic, item, msgID, msgIDHeader(c.storageID("envelope", item.Topic, msgID)))
 	return payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
 }
 
@@ -75,10 +82,52 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	if !measured {
 		return nil
 	}
-	if _, _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload); err != nil {
+	header := keptEnvelopeHeader(subject, item, msgID, forwardHeader(c.storageID("envelope", subject, msgID), keep))
+	fitted, _, err := fitHeader(size, header, item, maxPayload)
+	if err != nil {
+		return err
+	}
+	if err := c.roleCopyTooLarge(subject, item, KeepOf(subject, fitted), maxPayload); err != nil {
 		return err
 	}
 	return relayFrameTooLarge(size, subject, maxPayload)
+}
+
+func (c *Client) roleCopyTooLarge(subject string, item contracts.Envelope, keep Keep, maxPayload int64) error {
+	if maxPayload <= 0 || !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+		return nil
+	}
+	role := item.Role
+	if named, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
+		role = named
+	}
+	claim, err := contracts.RoleClaimOf(role)
+	if role == "" || err != nil {
+		return nil
+	}
+	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+	copy := item
+	copy.DedupeKey = TakenFrameDedupeKey(key, item.Source, math.MaxUint64)
+	copy.HolderEpoch = nil
+	size, ok := encodedBytes(copy)
+	if !ok {
+		return nil
+	}
+	if keep.Since.IsZero() && item.KeptAt == nil {
+		keep.Since = time.UnixMilli(math.MaxInt64)
+	}
+	keep.Receipt = KeptReceipt{}
+	if keep.Origin == "" {
+		keep.Origin = subject
+	}
+	keptSubject := KeptRoleSubject(claim.Key)
+	if keep.For > 0 {
+		keptSubject = KeptRoleForSubject(keep.For, claim.Key)
+	}
+	logical := TakenFrameMsgID(key, claim.Key, math.MaxUint64)
+	header := keptEnvelopeHeader(keptSubject, copy, logical, forwardHeader(c.storageID("envelope", keptSubject, logical), keep))
+	_, _, err = fitHeader(size, header, copy, maxPayload)
+	return err
 }
 
 func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok bool) {

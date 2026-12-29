@@ -157,6 +157,7 @@ var configCheckCases = map[string]configCheckCase{
 	"NATS_SERVICE_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
 	"ENVOY_NATS_SOCKS5_PROXY":                    {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
+	"ENVOY_MESSAGE_ID_KEY_FILE":                  {"invalid-secret", nil},
 	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
 	"ENVOY_STREAMS_OPERATOR_MADE":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
@@ -341,6 +342,35 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 			out, errOut := requireConfigCheck(t, env, 1, name+":")
 			if tc.value != "" && strings.Contains(out+errOut, tc.value) {
 				t.Error("config check printed a setting value")
+			}
+		})
+	}
+}
+
+func TestConfigCheckValidatesMessageIDKeyWithoutNATSCredentials(t *testing.T) {
+	t.Parallel()
+	valid := strings.Repeat("a", 64)
+	for _, row := range []struct {
+		name  string
+		value string
+		code  int
+	}{
+		{"valid", writeFile(t, "public-message-id-key", valid), 0},
+		{"empty path", "", 1},
+		{"missing", filepath.Join(t.TempDir(), "never-print-this-key-path"), 1},
+		{"malformed", writeFile(t, "invalid-message-id-key", strings.Repeat("!", 64)), 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			want := "OK"
+			if row.code != 0 {
+				want = "ENVOY_MESSAGE_ID_KEY_FILE: invalid"
+			}
+			out, errOut := requireConfigCheck(t, map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": row.value}, row.code, want)
+			for _, forbidden := range []string{row.value, valid, strings.Repeat("!", 64)} {
+				if forbidden != "" && strings.Contains(out+errOut, forbidden) {
+					t.Error("config check printed the key path or contents")
+				}
 			}
 		})
 	}
@@ -1304,7 +1334,8 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 		"DISPATCH_FOO": "secretvalue", "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "maybe",
 		"DISPATCH_MAX_LIVE_ROOMS": "fiftysecretrooms", "DISPATCH_AZURE_EMBED_KEY_FILE": path,
 		"NATS_NKEY_SEED_FILE": path, "NATS_URLS": "not-a-nats-url://hidden",
-		"DISPATCH_SERVER_URL": "https://example.com/secret-path", "DATABASE_URL": "",
+		"ENVOY_MESSAGE_ID_KEY_FILE": path,
+		"DISPATCH_SERVER_URL":       "https://example.com/secret-path", "DATABASE_URL": "",
 		"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "hidden-embed-url",
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "hidden-embed-quota",
 		"ENVOY_SESSION_LIVE_WINDOW":              "hidden-warning-duration", "DISPATCH_REVIEWER_APP_ID": "hidden-warning-id",
@@ -1312,7 +1343,7 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 		"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "hidden-cancel-id", "DISPATCH_CANCEL_APP_PEM_B64": "hidden-cancel-key",
 	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "DISPATCH_MAX_LIVE_ROOMS: invalid",
 		"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_URLS:", "DISPATCH_SERVER_URL:", "DATABASE_URL: required",
-		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid",
+		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "ENVOY_MESSAGE_ID_KEY_FILE: invalid",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid", "DISPATCH_MERGE_GROUP_CANCELS: invalid", "DISPATCH_CANCEL_APP_ID: invalid")
 	for _, forbidden := range []string{"secretvalue", "maybe", "fiftysecretrooms", "never-print-this-path", path, "hidden", "secret-path"} {
 		if strings.Contains(out, forbidden) || strings.Contains(errOut, forbidden) {

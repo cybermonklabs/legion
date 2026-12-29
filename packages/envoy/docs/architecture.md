@@ -137,14 +137,15 @@ At a stop it takes no new one and answers each that runs.
   A header that names a project or a repository that the copy's own role and topic do not name is never left out, since a reader could then show a private project's message to a session without that project (`bus.OriginNamesMore`).
   Neither is one on the merge-state form, whatever repository it names: the edge rule reads that copy's repository from the payload, and only for the form.
   The role and the topic name only what each reader reads in them: a role names the project of its claim, so a mark with a dot too many, such as `PRIV.x.y`, names none, and an agent topic names none, since the private-project rule reads none there.
-  Where the stored copy is past the limit only with such a header, no copy is made (`bus.OriginTooLargeError`), the end is counted on `envoy_origin_copies_too_large_total{path}`, and no message behind it is held back.
+  Where a required origin header or kept-copy identity makes the stored copy exceed the limit, no copy is made (`bus.OriginTooLargeError`, `bus.KeptMetadataTooLargeError`), and the end is counted on `envoy_origin_copies_too_large_total{path}`.
+  A failed terminal report leaves the takeover cursor or relay acknowledgment pending; after reporting succeeds, the following message can proceed.
   The kept walk ends it at once with the step that ends an expired copy, so a session sender gets a dead letter whose reason is `too_large`, Dispatch gets its expiry notice, and a copy with neither counts on `envoy_role_kept_expired_unaccounted_total`; where a holder may already have an earlier forward, the letter says so.
   The role lane, the relay's role copy, and the takeover and hand-over passes send the session the message names as its `source_session` one dead letter, unless the message is under a publisher's source (`endedOriginCopy`, `cmd/listener/origin_copy.go`).
   On the takeover and hand-over passes and on the relay the letter names the session that held the role, or the replaced session, says that it may have received the message, and says to look there before sending it again.
   The relay's letter says so at a first delivery too: the delivery count starts at 1 again with each new consumer of the session, and at a restart that keeps the consumer and finds messages waiting for an acknowledgement, so it cannot show that the session received nothing.
   Its id is made of the message's event id and where the message was sent, so two listeners that end one message send one letter, and it quotes nothing of the message, since `source_session` is the publisher's own claim.
   The end is then a WARN line that names the letter, and an ERROR line where there is none, a letter that the bus refuses among them, such as one for a `source_session` too long for a subject.
-  A copy that is too large without the header too keeps the behavior of its own path: a route answers `413`, the kept walk and the passes stop at it and try it again, and the relay gives it back.
+  A copy that is too large without either required header keeps the behavior of its own path: a route answers `413`, the kept walk and the passes stop at it and try it again, and the relay gives it back.
 
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
@@ -913,7 +914,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
-| `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy fits the max payload only without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
+| `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy exceeds the max payload with required origin or kept-copy identity headers, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's sends stands, 0 otherwise, on every listener; the log says why | maximum |
@@ -1908,12 +1909,13 @@ The forward carries the proved project in `Envoy-Receipt-Project`.
 An onward takeover of the anonymous frame drops that obligation, so a later forward owes no receipt.
 
 Every forward that owes a receipt carries `Envoy-Receipt-Id`, `Envoy-Receipt-Key` and
-`Envoy-Receipt-Role`. Its receipt id is `envoy.receipt.<role>.<the forward's Nats-Msg-Id>`.
+`Envoy-Receipt-Role`. Its receipt id is `envoy.receipt.<role>.<the forward's logical id>`: the id in
+clear, whether or not the stream stored the forward under a keyed `Nats-Msg-Id`.
 When the holder's session answers `done`, the relay stores the receipt before acknowledging the
 frame (`settleOwedReceipt`). The receipt is an envelope from source `envoy`
 on the daemon's report subject, `notifications.legion.<project>.reports`
-(`bus.LegionReportSubject`), under that id as its dedupe key and message id, so the stream holds
-one receipt for each message and holder however many relays send it, with `source_event_id`
+(`bus.LegionReportSubject`), under that logical id as its dedupe key and the corresponding storage id in `Nats-Msg-Id`, so the stream holds
+one receipt for each message and holder within either storage form, with `source_event_id`
 naming the message and `source_dedupe_key` the sender's key. Its text says when Envoy kept the
 message, for a frame from a kept lane, or when the stream stored it for that session, for a frame
 the publish route forwarded at once, and names the session that took it and when.
@@ -2035,10 +2037,10 @@ message (`rolenotice.Notice.Key`). Either letter is from source `envoy` and name
 role, when Envoy kept and dropped the message, and why (`rolenotice.Drop`). Its trace id is
 `id.Keyed` of its event id, so one notice builds the same bytes every time.
 
-The listener's letter has the message id
+The listener's letter has the logical message id
 `envoy.dead-letter.<role>.<sequence>` of the whole role, an event id of the first 32 hexadecimal
 characters of that key's SHA-256 (`id.Keyed`), and the same key as its dedupe key,
-with the role rendered at its cap, so listeners of two versions store one letter for one copy. A
+with the role rendered at its cap, so listeners within either storage form store one letter for one copy. A
 letter about a message a Legion daemon published under its own session with receipts asked (the
 listener's `daemonReports`) goes to that daemon's report subject in place of the sender's agent
 subject, with the sender's key in `source_dedupe_key`; the builder takes a report subject only where
@@ -2102,8 +2104,8 @@ time, and keeps each copy with none, a session's, an outbox copy and a `dispatch
 its hour, walk, cursor, claims and stale rule. The stream carries the keep-time lanes too
 (`notifications.envoy.kept.>`), no consumer filter takes them, and a listener of an earlier build
 walks and ends only the default lanes. One send has one copy across all of a role's lanes: a copy
-on a keep-time lane takes the message id the same send's copy on the default lane would take
-(`bus.KeptMsgID`), the stream's duplicate window holds across subjects, and the read at the
+on a keep-time lane takes the logical message id the same send's copy on the default lane would take
+(`bus.KeptMsgID`), and keyed storage uses that role's default lane in its derivation too. The stream's duplicate window holds across subjects, and the read at the
 sequence a duplicate names (`readKeptRoleAt`, under the kept prefix) takes the message on
 whichever of the role's lanes holds it: a repeat whose copy is still kept names that copy's
 `kept_until` whatever keep time it asks, and a repeat whose copy ended stores a new copy under the
@@ -2220,7 +2222,7 @@ send. The envelope does not change, so a released plugin reads the frame as it r
 copy of such a frame (`keepTakenRoleFrame`) keeps both headers and goes on that keep time's lane,
 from each of its callers: the takeover pass, the session relay and the settlement of a late
 forward. A copy of a copy keeps both too, so after any number of takeovers the expiry notice names
-the send's own key, where the copy's message id names only the key of the frame one takeover
+the send's own key. The copy's logical id and validated kept-copy metadata name the key of the frame one takeover
 copied. A second forward of a late frame, by `forwardPastLateFrame` or by the publish route's
 retry past a withdrawal, keeps the stored frame's headers. The takeover pass reads back 3 hours
 before the larger of its record's claim time and holder-seen time, copies a frame with a keep time
@@ -2835,7 +2837,15 @@ A subject holds no space, and the listener ends a message on a program's topic w
 Every other base is `envoy.caller.` followed by the forward's dedupe key.
 The base and agent subject make the forward id.
 An envelope whose key names no event and is no daemon outbox key instead uses its `event_id` and the agent subject, since distinct envelopes can share a caller-chosen key.
-So the stream stores one copy of a message per recipient however often it is forwarded, and
+The readable names above are logical publication ids, not necessarily the stored `Nats-Msg-Id`.
+At the physical header boundary, each bus client with `ENVOY_MESSAGE_ID_KEY_FILE` uses the deployment's shared key and Go's HMAC-SHA256 implementation over one JSON array containing the operation kind and logical inputs.
+The stored id has a fixed version prefix and lowercase digest, with no clear suffix.
+Without the setting, the client writes the existing clear form.
+Retries on one connection and after reconnect keep the already constructed header bytes; a later publication derives its own storage id from its own logical inputs.
+Envelope ids and keys, receipt coordinates and the role service's `publication_id` remain clear protocol values.
+A kept copy's original key, role, keep attempt and forward sequence travel as validated metadata on the listener-owned role kept lanes, so a keyless compatible reader never needs to reconstruct a keyed id to recognize a withdrawal.
+Independently keyed CI copies and nonce-backed publication ids retain their own forms.
+Within either storage form, the stream stores one copy of a message per recipient however often it is forwarded, and
 two messages under one key as two. Upgrade every Legion daemon before the listener: a daemon that
 composes a retried notice again sends other bytes under the same key where the text's source
 changed between tries, which this listener names as another message and can deliver again, where a

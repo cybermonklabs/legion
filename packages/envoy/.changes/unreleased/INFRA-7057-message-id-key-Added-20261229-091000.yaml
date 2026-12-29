@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The listener and Dispatch read `ENVOY_MESSAGE_ID_KEY_FILE`, a file with 64 lower-case hexadecimal characters that they share. With it, each `Nats-Msg-Id` they derive is made with that key, so no session can work out an id and store a message under it first. A file that cannot be read or holds anything else refuses startup. Unset, the ids stay as they were.
+  The listener and Dispatch of this release read both forms, with or without the key. Mount the file only once each listener and Dispatch of a deployment runs this release or a later one, and run no older release after that.
+time: 2026-12-29T09:10:00Z
+custom:
+    Issue: INFRA-7057

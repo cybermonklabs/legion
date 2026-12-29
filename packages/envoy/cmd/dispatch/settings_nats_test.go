@@ -55,6 +55,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
 		}
 	},
+	"ENVOY_MESSAGE_ID_KEY_FILE": func(t *testing.T) {
+		path := writeFile(t, "public-message-id-key", strings.Repeat("a", 64))
+		key, err := bus.LoadMessageIDKey(envGetter(map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": path}).lookup)
+		if err != nil || key == nil {
+			t.Fatalf("configured key: key present = %t, err = %v", key != nil, err)
+		}
+		if got := key.Fingerprint(); got != "ffe054fe7ae0" {
+			t.Errorf("configured key fingerprint = %q, want the public fixture's fingerprint", got)
+		}
+		key, err = bus.LoadMessageIDKey(envGetter(nil).lookup)
+		if err != nil || key != nil {
+			t.Errorf("unset: key present = %t, err = %v; want no key and no error", key != nil, err)
+		}
+		if _, err := bus.LoadMessageIDKey(envGetter(map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": ""}).lookup); err == nil || !strings.Contains(err.Error(), "ENVOY_MESSAGE_ID_KEY_FILE") {
+			t.Errorf("empty path: err = %v, want a refusal naming the setting", err)
+		}
+	},
 	"ENVOY_NATS_REPLICAS": func(t *testing.T) {
 		if boot := resolveWith(t, nil); boot.NATSReplicas != 1 {
 			t.Errorf("unset: NATSReplicas = %d, want 1", boot.NATSReplicas)
