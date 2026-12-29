@@ -557,7 +557,8 @@
 //     (api/issue_queries.go, readIssueParts).
 //   - 140 s, versionEventStatementTimeout: the version's event read (docs/block_index.go,
 //     versionEventID).
-//   - 140 s, ownersStatementTimeout: the whole-text owners read (docs/block_index.go, ownersRead).
+//   - 140 s, ownersStatementTimeout: the whole-text owners read (docs/whole_text_retirement.go,
+//     ownersRead).
 //   - 140 s, scanStatementTimeout: the embedding queue's scan (embedqueue/queue.go, scanPending).
 //   - 120 s, edgesStatementTimeout: the references' edge read (refs/graph.go, readEdgeRows).
 //   - 110 s, commitStatementTimeout: the embedding queue's commit (embedqueue/queue.go,

@@ -507,7 +507,7 @@ func documentOf(blocks ...[3]string) (string, []model.ArtifactBlock) {
 // refs.WriteDocumentWindows, the one writer of them (writeWindows). A write of a package that
 // imports this one is the statement it sends: the version removal of api/artifact_removal.go, the
 // re-import of architecture/importer.go, the vector writes of cmd/dispatch-seed and the whole-text
-// delete of docs/block_index.go.
+// delete of docs/whole_text_retirement.go.
 func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -651,7 +651,7 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		enqueueWindow(t, tx, "comment_block", "comment_block/oracle", "current", " \t ", "b1")
 		return 0
 	})
-	requireWriteKept(t, database, "the delete of a whole-text row (docs/block_index.go)", func(tx pgx.Tx) int64 {
+	requireWriteKept(t, database, "the delete of a whole-text row (docs/whole_text_retirement.go)", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from embeddings where kind = 'comment' and id = 'every-write-comment'`)
 		return 0
 	})

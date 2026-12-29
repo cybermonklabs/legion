@@ -15,6 +15,7 @@ go_library(
         "ask_block_nodes.go",
         "ask_blocks.go",
         "backlink_counts.go",
+        "backlink_mention_arms.go",
         "block_containers.go",
         "block_nodes.go",
         "block_stand.go",

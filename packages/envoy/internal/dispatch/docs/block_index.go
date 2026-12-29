@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,12 +52,6 @@ const (
 // inside such a window would read whole documents of its own, and the peak measured there would
 // be that pass's memory and not the request's.
 const BlockIndexLease = "block-index"
-
-// MovedPostsLease names the lease the moved posts' tick runs under (ReconcileMovedPosts). Only
-// this build runs that tick: under BlockIndexLease, a worker of the release before that served each
-// period first, with a tick that never marks a copied post, could hold the marks back for a whole
-// rollout. It is exported for the two-build rows, which hold it to hold the marks back.
-const MovedPostsLease = "moved-posts"
 
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
 // (BlockIndexTick.Cursor): the owed documents, and, for each owner kind the window arm walks
@@ -229,25 +222,6 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		return blockIndexStep, tick.Cursor
 	}
 	return BlockIndexReconcileInterval, tick.Cursor
-}
-
-func (s *Service) movedPostsTick(ctx context.Context) time.Duration {
-	owed, err := s.ReconcileMovedPosts(ctx)
-	switch {
-	case ctx.Err() != nil:
-	case err != nil:
-		s.log().Error("dispatch: moved posts could not mark copied posts owed their windows", "error", err)
-	case owed > 0:
-		s.log().Info("dispatch: moved posts", "windows_owed", owed)
-	}
-	return BlockIndexReconcileInterval
-}
-
-// ReconcileMovedPosts runs one moved posts' tick: it marks one group of the copied posts owed their
-// embedding windows, while no embedding waits, and answers how many it marked (oweMovedWindows). It
-// never hurries the next tick: a group it marked is windowed and embedded before it marks another.
-func (s *Service) ReconcileMovedPosts(ctx context.Context) (int, error) {
-	return s.oweMovedWindows(ctx)
 }
 
 type owedDocument struct {
@@ -625,113 +599,6 @@ func (s *Service) settleRetiredUnindexedWindows(ctx context.Context, artifactID 
 		return false, err
 	}
 	return true, tx.Commit(ctx)
-}
-
-type wholeTextOwner struct{ kind, windowKind, ownerPrefix string }
-
-var wholeTextOwners = func() []wholeTextOwner {
-	owners := []wholeTextOwner{{kind: "document", windowKind: refs.DocumentWindowKind}}
-	for _, kind := range windowItemKinds {
-		owners = append(owners, wholeTextOwner{
-			kind:        string(kind),
-			windowKind:  kind.WindowKind(),
-			ownerPrefix: kind.WindowOwnerKey(""),
-		})
-	}
-	return owners
-}()
-
-func (owner wholeTextOwner) owners() string {
-	return fmt.Sprintf(`
-		select distinct split_part(w.id, '#', 1) from embeddings w
-		where w.kind = '%[1]s' and split_part(w.id, '#', 1) > $1
-		order by 1
-		limit $2`, owner.windowKind)
-}
-
-func (owner wholeTextOwner) retire() string {
-	return fmt.Sprintf(`
-		with picked as (
-			select e.kind, e.id from embeddings e
-			where e.kind = '%[1]s' and e.id = any($1::text[])
-			  and exists (
-				select 1 from embeddings w
-				where w.kind = '%[2]s' and split_part(w.id, '#', 1) = '%[3]s' || e.id
-				  and w.embedding is not null
-				  and w.embedded_hash is not null and w.embedded_hash = w.content_hash
-			  )
-			for update skip locked
-		)
-		delete from embeddings using picked
-		where embeddings.kind = picked.kind and embeddings.id = picked.id`,
-		owner.kind, owner.windowKind, owner.ownerPrefix)
-}
-
-func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after string, limit int) (retired int, next string, err error) {
-	keys, err := owner.listOwners(ctx, pool, after, limit)
-	if err != nil {
-		return 0, "", fmt.Errorf("list the owners of the %s windows: %w", owner.windowKind, err)
-	}
-	if len(keys) == limit {
-		next = keys[len(keys)-1]
-	}
-	ids := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if id, ok := strings.CutPrefix(key, owner.ownerPrefix); ok {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return 0, next, nil
-	}
-	tag, err := pool.Exec(ctx, owner.retire(), ids)
-	if err != nil {
-		return 0, next, fmt.Errorf("retire the whole-text embeddings of the %ss behind their windows: %w", owner.kind, err)
-	}
-	return int(tag.RowsAffected()), next, nil
-}
-
-func (owner wholeTextOwner) listOwners(ctx context.Context, pool *store.Pool, after string, limit int) ([]string, error) {
-	var keys []string
-	if err := pool.SendBatch(ctx, owner.ownersRead(after, limit, &keys)).Close(); err != nil {
-		return nil, err
-	}
-	return keys, nil
-}
-
-const ownersStatementTimeout = 140 * time.Second
-
-func (owner wholeTextOwner) ownersRead(after string, limit int, keys *[]string) *pgx.Batch {
-	batch := &pgx.Batch{}
-	store.QueueBoundedRead(batch, ownersStatementTimeout)
-	batch.Queue(owner.owners(), after, limit).Query(func(rows pgx.Rows) error {
-		var err error
-		*keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	})
-	return batch
-}
-
-func (s *Service) retireWholeText(ctx context.Context, cursors map[string]string, tick *BlockIndexTick) error {
-	next := make(map[string]string, len(wholeTextOwners))
-	for _, owner := range wholeTextOwners {
-		next[owner.kind] = cursors[owner.kind]
-	}
-	tick.Cursor.Retire = next
-	budget := blockIndexRetireBatch
-	for _, owner := range wholeTextOwners {
-		if budget <= 0 {
-			break
-		}
-		retired, after, err := owner.pass(ctx, s.store.Pool, cursors[owner.kind], budget)
-		if err != nil {
-			return err
-		}
-		tick.Retired += retired
-		budget -= retired
-		next[owner.kind] = after
-	}
-	return nil
 }
 
 func (s *Service) stillLiveAhead(liveAhead liveAheadDocuments, document owedDocument) bool {

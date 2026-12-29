@@ -133,6 +133,7 @@ go_library(
         "upload_rebuild.go",
         "version_task_identities.go",
         "websocket.go",
+        "whole_text_retirement.go",
         "write_pauses.go",
         "write_queue.go",
         "yjs_state_testhook.go",

@@ -67,3 +67,28 @@ func oweMovedWindowsOf(ctx context.Context, tx pgx.Tx) (int, error) {
 	}
 	return len(posts), nil
 }
+
+// MovedPostsLease names the lease the moved posts' tick runs under (ReconcileMovedPosts). Only
+// this build runs that tick: under BlockIndexLease, a worker of the release before that served each
+// period first, with a tick that never marks a copied post, could hold the marks back for a whole
+// rollout. It is exported for the two-build rows, which hold it to hold the marks back.
+const MovedPostsLease = "moved-posts"
+
+func (s *Service) movedPostsTick(ctx context.Context) time.Duration {
+	owed, err := s.ReconcileMovedPosts(ctx)
+	switch {
+	case ctx.Err() != nil:
+	case err != nil:
+		s.log().Error("dispatch: moved posts could not mark copied posts owed their windows", "error", err)
+	case owed > 0:
+		s.log().Info("dispatch: moved posts", "windows_owed", owed)
+	}
+	return BlockIndexReconcileInterval
+}
+
+// ReconcileMovedPosts runs one moved posts' tick: it marks one group of the copied posts owed their
+// embedding windows, while no embedding waits, and answers how many it marked (oweMovedWindows). It
+// never hurries the next tick: a group it marked is windowed and embedded before it marks another.
+func (s *Service) ReconcileMovedPosts(ctx context.Context) (int, error) {
+	return s.oweMovedWindows(ctx)
+}
