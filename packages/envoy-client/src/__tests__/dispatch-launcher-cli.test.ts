@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createUnixServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -5506,5 +5515,131 @@ describe("pre-save commit push check", () => {
 
     expect(stderr.join("")).not.toContain("push first");
     expect(code).not.toBe(1);
+  });
+});
+
+describe("ghQueryPull via offline gh stubs", () => {
+  function git(cwd: string, ...args: string[]): string {
+    return execFileSync("git", args, {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_AUTHOR_NAME: "test",
+        GIT_AUTHOR_EMAIL: "test@test",
+        GIT_COMMITTER_NAME: "test",
+        GIT_COMMITTER_EMAIL: "test@test",
+      },
+      encoding: "utf8",
+    }).trim();
+  }
+
+  function makeBareOrigin(): string {
+    const bare = join(tempDir(), "origin.git");
+    git(tmpdir(), "init", "--bare", bare);
+    return bare;
+  }
+
+  function pushCommitToBranch(bare: string, branch: string): string {
+    const work = join(tempDir(), "work");
+    mkdirSync(work, { recursive: true });
+    git(work, "init");
+    git(work, "checkout", "-b", branch);
+    git(work, "commit", "--allow-empty", "-m", "test commit");
+    const sha = git(work, "rev-parse", "HEAD");
+    git(work, "remote", "add", "origin", bare);
+    git(work, "push", "origin", branch);
+    return sha;
+  }
+
+  /**
+   * Create a stub `gh` executable that writes `stdoutText` to stdout,
+   * `stderrText` to stderr, and exits with `exitCode`.
+   * Returns the directory to prepend to PATH.
+   */
+  function makeGhStub(exitCode: number, stdoutText: string, stderrText: string): string {
+    const binDir = join(tempDir(), "bin");
+    mkdirSync(binDir, { recursive: true });
+    const script = join(binDir, "gh");
+    writeFileSync(
+      script,
+      `#!/bin/sh\nprintf '%s' '${stdoutText.replace(/'/g, "'\\''")}'\nprintf '%s' '${stderrText.replace(/'/g, "'\\''")}' >&2\nexit ${exitCode}\n`
+    );
+    chmodSync(script, 0o755);
+    return binDir;
+  }
+
+  /**
+   * Call checkCommitPushed WITHOUT an injected queryPull, so it uses the real
+   * ghQueryPull code path. The stub gh on PATH controls the response.
+   * We must also set PATH in the current process so execFile("gh", ...) finds
+   * our stub. ghQueryPull reads process.env.PATH internally, so we save/restore.
+   */
+  async function callWithGhStub(
+    bare: string,
+    repository: string,
+    pullNumber: number,
+    commit: string,
+    binDir: string
+  ): Promise<"pushed" | "merged_head" | "unreachable" | "not_found"> {
+    const origPath = process.env.PATH;
+    try {
+      process.env.PATH = `${binDir}:${origPath}`;
+      return await checkCommitPushed(bare, repository, pullNumber, commit);
+    } finally {
+      process.env.PATH = origPath;
+    }
+  }
+
+  test("gh stub 404: returns not_found for HTTP 404 on stderr", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const commit = "a".repeat(40);
+    const binDir = makeGhStub(1, "", "gh: Not Found (HTTP 404)\n");
+    expect(await callWithGhStub(bare, "test/repo", 99, commit, binDir)).toBe("not_found");
+  });
+
+  test("gh stub 5xx: returns unreachable for HTTP 502", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const commit = "b".repeat(40);
+    const binDir = makeGhStub(1, "", "gh: Bad Gateway (HTTP 502)\n");
+    expect(await callWithGhStub(bare, "test/repo", 1, commit, binDir)).toBe("unreachable");
+  });
+
+  test("gh stub bad JSON: returns unreachable", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const commit = "c".repeat(40);
+    const binDir = makeGhStub(0, "not valid json{{{", "");
+    expect(await callWithGhStub(bare, "test/repo", 1, commit, binDir)).toBe("unreachable");
+  });
+
+  test("gh stub open PR: not merged returns not_found", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const commit = "d".repeat(40);
+    const json = JSON.stringify({ merged: false, head_sha: commit });
+    const binDir = makeGhStub(0, json, "");
+    expect(await callWithGhStub(bare, "test/repo", 5, commit, binDir)).toBe("not_found");
+  });
+
+  test("gh stub merged match: merged PR head equals commit returns merged_head", async () => {
+    const bare = makeBareOrigin();
+    const sha = pushCommitToBranch(bare, "feature");
+    git(bare, "update-ref", "-d", "refs/heads/feature");
+    const json = JSON.stringify({ merged: true, head_sha: sha });
+    const binDir = makeGhStub(0, json, "");
+    expect(await callWithGhStub(bare, "test/repo", 7, sha, binDir)).toBe("merged_head");
+  });
+
+  test("gh stub merged wrong head: different head_sha returns not_found", async () => {
+    const bare = makeBareOrigin();
+    pushCommitToBranch(bare, "main");
+    const commit = "e".repeat(40);
+    const json = JSON.stringify({ merged: true, head_sha: "f".repeat(40) });
+    const binDir = makeGhStub(0, json, "");
+    expect(await callWithGhStub(bare, "test/repo", 9, commit, binDir)).toBe("not_found");
   });
 });

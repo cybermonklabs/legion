@@ -421,10 +421,10 @@ function isPullRequestBody(value: unknown): value is { repository: string; numbe
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const obj = value as Record<string, unknown>;
   return (
-    typeof obj.repository === "string" &&
-    typeof obj.number === "number" &&
-    Number.isInteger(obj.number) &&
-    obj.number >= 1
+    typeof obj["repository"] === "string" &&
+    typeof obj["number"] === "number" &&
+    Number.isInteger(obj["number"]) &&
+    (obj["number"] as number) >= 1
   );
 }
 
@@ -476,12 +476,12 @@ function ghQueryPull(
           PATH: process.env.PATH,
           HOME: process.env.HOME,
           GH_NO_UPDATE_NOTIFIER: "1",
+          GH_PROMPT_DISABLED: "1",
         },
       },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
         if (error) {
-          const msg = (error as { stderr?: string }).stderr ?? "";
-          if (msg.includes("404") || msg.includes("Not Found")) {
+          if (/\bHTTP 404\b/.test(stderr)) {
             resolve("not_found");
           } else {
             resolve("error");
@@ -490,19 +490,17 @@ function ghQueryPull(
         }
         try {
           const parsed: unknown = JSON.parse(stdout);
-          if (
-            typeof parsed === "object" &&
-            parsed !== null &&
-            typeof (parsed as Record<string, unknown>).merged === "boolean" &&
-            typeof (parsed as Record<string, unknown>).head_sha === "string"
-          ) {
-            resolve({
-              merged: (parsed as Record<string, unknown>).merged as boolean,
-              head_sha: (parsed as Record<string, unknown>).head_sha as string,
-            });
-          } else {
-            resolve("error");
+          if (typeof parsed === "object" && parsed !== null) {
+            const obj = parsed as Record<string, unknown>;
+            if (typeof obj["merged"] === "boolean" && typeof obj["head_sha"] === "string") {
+              resolve({
+                merged: obj["merged"],
+                head_sha: obj["head_sha"],
+              });
+              return;
+            }
           }
+          resolve("error");
         } catch {
           resolve("error");
         }
