@@ -19,6 +19,9 @@ body: |-
   stored form is damaged (`versions_damaged`). A short pass reads the documents with a recently
   written version or text every six hours. A pass over the whole table runs every seven days. Each
   pass goes on at its place after a restart.
+
+  `card-questions.sh load` writes each block's text to `document_block_text_store` where the
+  database has that name, and to `document_block_texts` where it has not.
 time: 2026-12-29T09:01:00Z
 custom:
     Issue: INFRA-7288
