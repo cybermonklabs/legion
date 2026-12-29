@@ -270,13 +270,13 @@ FAULTS = {
         "counts_beside_an_import or started_python",
     ),
     "a rename leaves its old name there": (
-        "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
-        "(void)old, (void)flags;",
+        "note_at(swapped ? 'w' : 'g', 0, od, old, from);",
+        "(void)old;",
         "new_name_is_noted or syscall_with",
     ),
     "two names that were swapped take each other away": (
-        "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
-        "(void)flags, note_at('g', 0, od, old, from);",
+        "note_at(swapped ? 'w' : 'g', 0, od, old, from);",
+        "note_at('g', 0, od, old, from);",
         "swapped",
     ),
     "a removal that Python announced is noted again": (
@@ -438,6 +438,11 @@ FAULTS = {
         "if (answer == 0) note_at('r', 0, od, old, from), note_at('w', 0, nd, new, from);",
         "if (answer == 0) note_at('w', 0, nd, new, from);",
         "hard_link_reads",
+    ),
+    "a rename reads nothing of its old name": (
+        "        note_at('r', 0, od, old, from);\n        if (swapped)",
+        "        if (swapped)",
+        "rename_reads_the_old_name",
     ),
 }
 

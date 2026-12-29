@@ -711,14 +711,17 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
     return answer;
 }
 
-// After a rename that worked: the new name w, and the old one g, or w where the two were swapped (RENAME_EXCHANGE). Where
-// it failed, what that depended on, of both names.
+// After a rename that worked: an r for the old name, whose file the new name now has, the new name w, and the old one g;
+// where the two were swapped (RENAME_EXCHANGE), each is read and written. Where it failed, what that depended on, of both
+// names.
 static long moved(long answer, int od, const char *old, int nd, const char *new, unsigned flags, const void *from) {
-    int error = errno;
+    int error = errno, swapped = !!(flags & RENAME_EXCHANGE);
     if (left_out(RENAMES, nd, from)) return answer;
     if (answer == 0) {
+        note_at('r', 0, od, old, from);
+        if (swapped) note_at('r', 0, nd, new, from);
         note_at('w', 0, nd, new, from);
-        note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);
+        note_at(swapped ? 'w' : 'g', 0, od, old, from);
     } else failed_at(error, 0, 0, od, old, from), failed_at(error, 1, 0, nd, new, from);
     return answer;
 }
