@@ -1,3 +1,10 @@
+import type {
+  AgentStreamToolCallView,
+  AgentStreamToolEnd,
+  AgentStreamToolKind,
+  AgentStreamToolResultView,
+  AgentStreamToolStatus,
+} from "./agent-stream-tools";
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
 
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
@@ -78,6 +85,10 @@ export type AgentStreamPart =
   | { readonly type: "reasoning"; readonly text: string }
   | {
       readonly type: "tool-call";
+      readonly kind?: AgentStreamToolKind;
+      readonly status?: AgentStreamToolStatus;
+      readonly startedAt?: number;
+      readonly view?: AgentStreamToolCallView;
       readonly toolCallId: string;
       readonly toolName: string;
       readonly argsText: string;
@@ -207,6 +218,9 @@ export interface AgentStreamImage {
 
 export interface AgentStreamToolResult {
   readonly toolCallId: string;
+  readonly status?: AgentStreamToolEnd;
+  readonly endedAt?: number;
+  readonly view?: AgentStreamToolResultView;
   readonly toolName: string;
   readonly at: number;
   readonly output: string;
