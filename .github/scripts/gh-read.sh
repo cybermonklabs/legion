@@ -783,7 +783,7 @@ _gh_read_class() {
       path=/${path#*/}
       path=${path%%\?*}
       [ "$path" = /graphql ] || [ "$path" = /api/graphql ] || return 0
-      if _gh_read_names_limit "$2"; then refusal=yes; fi
+      if grep -qE "$_GH_READ_RATE_LIMITED" "$2/out" "$2/err" 2> /dev/null; then refusal=yes; fi
       ;;
     *) return 0 ;;
   esac
