@@ -48,7 +48,7 @@ func requireRoleNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	roleNamespaces.once.Do(func() { roleNamespaces.refusal = probeRoleNamespaces(t, self, dir) })
+	roleNamespaces.once.Do(func() { roleNamespaces.refusal = probeRoleNamespaces(context.Background(), t, self, dir) })
 	if roleNamespaces.refusal != "" {
 		skipOutsideCI(t, "%s", roleNamespaces.refusal)
 	}
@@ -59,11 +59,12 @@ var roleNamespaces struct {
 	refusal string
 }
 
-func probeRoleNamespaces(t *testing.T, self, dir string) string {
+func probeRoleNamespaces(ctx context.Context, t *testing.T, self, dir string) string {
 	attr, err := roleNamespaceAttr(false)
 	var output []byte
 	if err == nil {
-		probe := exec.Command(self, reentry(t, "TestRoleNamespaceProbeHelper")...)
+		probe := exec.CommandContext(ctx, self, reentry(t, "TestRoleNamespaceProbeHelper")...)
+		probe.WaitDelay = time.Second
 		probe.Env = append(os.Environ(), roleProbeEnv+"="+dir)
 		probe.SysProcAttr = attr
 		output, err = probe.CombinedOutput()

@@ -160,6 +160,16 @@ serving() {
 	[ "$(PGCONNECT_TIMEOUT=5 psql_retry -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
 }
 
+# Prints what the server log gained from byte $1 to byte $2, less a first line that began before $1:
+# it reads from the byte before $1 and drops through the first newline.
+log_window() {
+	if [ "$1" -eq 0 ]; then
+		head -c "$2" -- "$log" 2> /dev/null
+	else
+		tail -c "+$1" -- "$log" 2> /dev/null | head -c "$(($2 - $1 + 1))" | sed 1d
+	fi
+}
+
 probe() {
 	probe_attempt=1
 	while :; do
@@ -171,7 +181,9 @@ probe() {
 		# The probe sends no statement, so a concurrent log write can only add or miss a probe.
 		[ "$after" -ge "$before" ] || before=0
 		[ "$after" -gt "$before" ] || return "$probe_status"
-		tail -c "+$((before + 1))" -- "$log" 2> /dev/null |
+		# Only whole lines count: a line still being written when the size was read is not one yet.
+		complete=$(log_window "$before" "$after" | wc -l)
+		log_window "$before" "$after" | head -n "$complete" |
 			grep -Eq '^.* \[[0-9]*\] FATAL:  setsid\(\) failed: Operation not permitted$' ||
 			return "$probe_status"
 		probe_attempt=$((probe_attempt + 1))

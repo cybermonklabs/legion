@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -49,6 +50,8 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 		{"a group start under ptrace", with(func(attr *syscall.SysProcAttr) { attr.Ptrace = true }), refused, 1, 1, 0, true},
 		{"a group start that takes a controlling terminal", with(func(attr *syscall.SysProcAttr) { attr.Setctty = true }), refused, 1, 1, 0, true},
 		{"a group start in the terminal's foreground", with(func(attr *syscall.SysProcAttr) { attr.Foreground = true }), refused, 1, 1, 0, true},
+		{"a group start that detaches the controlling terminal", with(func(attr *syscall.SysProcAttr) { attr.Noctty = true }), refused, 1, 1, 0, true},
+		{"a group start with a parent death signal", with(func(attr *syscall.SysProcAttr) { attr.Pdeathsig = syscall.SIGKILL }), refused, 1, 1, 0, true},
 		{"a group start with ambient capabilities", with(func(attr *syscall.SysProcAttr) { attr.AmbientCaps = []uintptr{0} }), refused, 1, 1, 0, true},
 		{"a group start with an empty but non-nil list of ambient capabilities, which Go skips", with(func(attr *syscall.SysProcAttr) { attr.AmbientCaps = []uintptr{} }), refused, 1, 2, 1, false},
 		{"a group start that maps user IDs", with(func(attr *syscall.SysProcAttr) { attr.UidMappings = []syscall.SysProcIDMap{{Size: 1}} }), refused, 1, 1, 0, true},
@@ -81,9 +84,9 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 			if len(started) != tc.starts || len(built) != tc.starts {
 				t.Fatalf("StartFresh built %d commands and started %d, want %d of each", len(built), len(started), tc.starts)
 			}
-			for i := 1; i < len(started); i++ {
-				if started[i] == started[i-1] {
-					t.Errorf("attempt %d started the command attempt %d did, want a fresh one", i+1, i)
+			for i := range started {
+				if started[i] != built[i] || slices.Contains(started[:i], started[i]) {
+					t.Errorf("attempt %d started a command other than the one built for it, or one an earlier attempt started; want a fresh one", i+1)
 				}
 			}
 			if cmd != started[len(started)-1] {
@@ -93,10 +96,9 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 				t.Fatalf("StartFresh reported %d retries %q, want %d", len(retries), retries, tc.retries)
 			}
 			for i, line := range retries {
-				want := fmt.Sprintf("%s on attempt %d of %d; starting a fresh child", GroupRefusal, i+1, FreshTries)
-				if !strings.Contains(line, want) || !strings.Contains(line, "operation not permitted") ||
-					!strings.Contains(line, "made a process group with the child's number in a session led from the child's PID namespace") {
-					t.Errorf("retry %d said %q, want the start's error and %q", i+1, line, want)
+				want := fmt.Sprintf("attempt %d of 3; starting a fresh child", i+1)
+				if !strings.Contains(line, want) || !strings.Contains(line, "operation not permitted") || !strings.Contains(line, "gVisor") {
+					t.Errorf("retry %d said %q, want the start's error, gVisor named and %q", i+1, line, want)
 				}
 			}
 			if !tc.fails {
@@ -108,9 +110,9 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 			if !errors.Is(err, tc.err.(*os.PathError).Err) {
 				t.Errorf("StartFresh = %v, want the start's own error", err)
 			}
-			gaveUp := strings.Contains(fmt.Sprint(err), fmt.Sprintf("%s on attempt %d of %d, each from a fresh child", GroupRefusal, FreshTries, FreshTries))
-			if gaveUp != (tc.starts == FreshTries) {
-				t.Errorf("StartFresh = %v; it names the bound it spent: %v, want %v", err, gaveUp, tc.starts == FreshTries)
+			gaveUp := strings.Contains(fmt.Sprint(err), "attempt 3 of 3, each from a fresh child")
+			if gaveUp != (tc.starts == 3) {
+				t.Errorf("StartFresh = %v; it names the bound it spent: %v, want %v", err, gaveUp, tc.starts == 3)
 			}
 		})
 	}
@@ -132,7 +134,7 @@ func TestStartFreshStopsAtTheFirstErrorThatIsNoRefusal(t *testing.T) {
 		started++
 		return errs[min(started, len(errs))-1]
 	}, func(err error) { retries = append(retries, err.Error()) })
-	if started != 2 || len(retries) != 1 || !errors.Is(err, syscall.ENOENT) || strings.Contains(fmt.Sprint(err), GroupRefusal) {
+	if started != 2 || len(retries) != 1 || !errors.Is(err, syscall.ENOENT) || strings.Contains(fmt.Sprint(err), "gVisor") {
 		t.Errorf("a group start refused with EPERM and then failing with ENOENT made %d starts and the retries %q and returned %v, want 2 starts, 1 retry and the second start's own error", started, retries, err)
 	}
 }

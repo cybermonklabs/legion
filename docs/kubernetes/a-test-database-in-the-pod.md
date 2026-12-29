@@ -97,17 +97,19 @@ Then:
   `select gid, database from pg_prepared_xacts` lists it, and `rollback prepared '<gid>'`, run as the DSN's login connected to that database, removes it.
 
 - `ensure` is idempotent and cheap when the server is up:
-  it returns after one connection through the DSN itself (`psql … select 1`, with a connect timeout), and otherwise initialises and starts under `flock -o`.
+  it returns after one successful connection through the DSN itself (`psql … select 1`, with a connect timeout, and up to three attempts when the server closes the initial connection, below), and otherwise initialises and starts under `flock -o`.
   The `-o` closes the lock's descriptor in the child, without which the server inherits it and every later `ensure` waits on a lock the server holds for the pod's life.
   That connection is a connection: a suite that has taken every slot the server allows (the script's `max_connections`) makes each tick's `ensure` fail and log, and spend a slot trying, until the suite gives them back.
 
 - On gVisor, a process can be refused a new session or process group when its process ID matches a group in another process ID namespace.
-  The launcher tries a new reset process when creating its process group fails with `EPERM`.
-  The script tries `pg_ctl start` again if `pg_ctl` reports a `setsid()` refusal, and repeats an unanswered `pg_isready` probe if a new refusal appears in the server log during that probe.
-  It starts its own `psql` step again only if `psql` reports that the server closed the initial connection before any statement ran.
-  Each retry allows at most three attempts in all.
-  The script gives up on a statement that fails after connecting.
-  A role's own connections can still encounter the refusal until the gVisor fix reaches Google Kubernetes Engine (GKE).
+  The steps below then start a fresh process, at most three attempts in all, and write each retry line where that step's standard error already goes.
+  The launcher starts a fresh reset process when the start returns `EPERM` and the new process group is the only step before exec that can return it.
+  Go reports a refused `execve` the same way; that refusal recurs on every fresh process, so the launcher stops after three attempts and returns the `EPERM`.
+  The script runs `pg_ctl start` again only when it fails with the whole line `pg_ctl: could not start server due to setsid() failure: Operation not permitted`.
+  It runs `pg_isready` again only when the probe exits 2 and a whole line `… [PID] FATAL:  setsid() failed: Operation not permitted` reached the server log while the probe ran.
+  It runs its own `psql` step again only when `psql` exits 2 and the first line of its standard error says the server closed the initial connection unexpectedly.
+  It gives up on a statement that fails after connecting.
+  A role's own connections can still meet the refusal until the gVisor fix reaches Google Kubernetes Engine (GKE).
 
 - Each `ensure` is bounded at 60 s, and a reset of a disk of its own at 5 minutes (below).
   The first `ensure` runs before the launcher serves any role, and the daemon gives a pod 120 s to boot by default, so an `ensure` that hangs costs that pod a log line and not its boot.

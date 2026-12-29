@@ -330,15 +330,28 @@ esac
 	r.fake(t, "pg_isready", `
 count ready
 if [ "$attempt" -le "$PROBE_FAILURES" ]; then
-  if [ -n "$PROBE_DIAGNOSTIC" ]; then printf '%s\n' "$PROBE_DIAGNOSTIC" >> "$LEGION_TESTPG_LOG"; fi
+  if [ -n "$PROBE_DIAGNOSTIC" ] && { [ -z "$PROBE_DIAGNOSTIC_AT" ] || [ "$attempt" -eq "$PROBE_DIAGNOSTIC_AT" ]; }; then
+    printf "%s$PROBE_END" "$PROBE_DIAGNOSTIC" >> "$LEGION_TESTPG_LOG"
+  fi
   exit 2
 fi
+`)
+	r.fake(t, "stat", `
+size=$("$REAL_STAT" "$@") || exit
+count stat
+if [ "$attempt" -eq 1 ] && [ -n "$STAT_FIRST_LESS" ]; then size=$((size - STAT_FIRST_LESS)); fi
+printf '%s\n' "$size"
+if [ "$attempt" -eq 2 ] && [ -n "$STAT_SECOND_APPENDS" ]; then printf '%s\n' "$STAT_SECOND_APPENDS" >> "$LEGION_TESTPG_LOG"; fi
 `)
 	r.fake(t, "pg_ctl", `
 for operation do :; done
 [ "$operation" = start ] || exit 0
 count start
-if [ "$attempt" -le "$START_FAILURES" ]; then printf '%s\n' "$START_DIAGNOSTIC" >&2; exit 1; fi
+printf '%s\n' "$$" >> "$LEGION_TESTPG_DIR/start.pids"
+if [ "$attempt" -le "$START_FAILURES" ]; then
+  if [ "$START_STREAM" = stdout ]; then printf '%s\n' "$START_DIAGNOSTIC"; else printf '%s\n' "$START_DIAGNOSTIC" >&2; fi
+  exit "$START_STATUS"
+fi
 `)
 	return r
 }
@@ -367,10 +380,15 @@ func (r scriptPGFixture) run(t *testing.T, directGrant bool, command string, env
 		cmd = exec.CommandContext(ctx, "sh", "-c", `script=$1; set -- stop; . "$script"; need_dsn; super -d template1 -c "grant usage on schema pg_toast to legion_test"`, "sh", r.script)
 	}
 	cmd.WaitDelay = time.Second
+	realStat, err := exec.LookPath("stat")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd.Env = mergeEnv(os.Environ(), append([]string{
 		"PATH=" + r.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"PGBIN=" + r.bin, TestPGVariable + "=" + TestPGDSN, testPGDirVariable + "=" + r.dir, testPGLogVariable + "=" + r.log,
-		"TEST_UNDECLARED_OUTPUTS_DIR=", "TARGET=", "FAILURES=0", "PROBE_FAILURES=0", "PROBE_DIAGNOSTIC=", "START_FAILURES=0",
+		"TEST_UNDECLARED_OUTPUTS_DIR=", "TARGET=", "FAILURES=0", "PROBE_FAILURES=0", "PROBE_DIAGNOSTIC=", "PROBE_DIAGNOSTIC_AT=", "PROBE_END=\\n", "START_FAILURES=0", "START_STATUS=1", "START_STREAM=stderr",
+		"REAL_STAT=" + realStat, "STAT_FIRST_LESS=", "STAT_SECOND_APPENDS=",
 	}, env...))
 	out, err := cmd.CombinedOutput()
 	if err == nil {
@@ -481,20 +499,31 @@ func TestTheTestDatabaseScriptChecksServingAgainBeforeStarting(t *testing.T) {
 
 func TestTheTestDatabaseScriptRetriesAProbeOnlyForANewRefusal(t *testing.T) {
 	t.Parallel()
+	fragment := strings.TrimPrefix(scriptPGFATAL, "2026-01-01 00:00:00 ") + "\n"
 	for _, tc := range []struct {
 		name, added, earlier   string
 		tries, starts, retries int
+		env                    []string
 	}{
-		{"new_refusal", scriptPGFATAL, "", 2, 0, 1},
-		{"no_refusal", "", "", 1, 1, 0},
-		{"old_refusal", "", scriptPGFATAL + "\n", 1, 1, 0},
+		{"new_refusal", scriptPGFATAL, "", 2, 0, 1, nil},
+		{"new_refusal_after_earlier_lines", scriptPGFATAL, "an earlier line\n", 2, 0, 1, nil},
+		{"no_refusal", "", "", 1, 1, 0, nil},
+		{"refusal_on_every_attempt", scriptPGFATAL, "", 3, 1, 2, []string{"PROBE_FAILURES=10"}},
+		{"another_new_line", "2026-01-01 00:00:00 [77] LOG:  connection received: host=[local]", "", 1, 1, 0, nil},
+		{"another_new_fatal", "2026-01-01 00:00:00 [77] FATAL:  the database system is starting up", "", 1, 1, 0, nil},
+		{"refusal_without_its_newline", scriptPGFATAL, "", 1, 1, 0, []string{"PROBE_END="}},
+		{"old_refusal", "", scriptPGFATAL + "\n", 1, 1, 0, nil},
+		{"old_refusal_and_a_new_line", "an unrelated line", scriptPGFATAL + "\n", 1, 1, 0, nil},
+		{"refusal_with_more_after_it", scriptPGFATAL + " and more", "", 1, 1, 0, nil},
+		{"refusal_written_after_the_probe", "an unrelated line", "", 1, 1, 0, []string{"STAT_SECOND_APPENDS=" + scriptPGFATAL}},
+		{"tail_of_a_line_begun_before_the_probe", "an unrelated line", scriptPGFATAL + "\n", 1, 1, 0, []string{fmt.Sprintf("STAT_FIRST_LESS=%d", len(fragment))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newScriptPGFixture(t)
 			if err := os.WriteFile(r.log, []byte(tc.earlier), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			out, code := r.run(t, false, "start-locked", "PROBE_FAILURES=1", "PROBE_DIAGNOSTIC="+tc.added)
+			out, code := r.run(t, false, "start-locked", append([]string{"PROBE_FAILURES=1", "PROBE_DIAGNOSTIC=" + tc.added}, tc.env...)...)
 			if code != 0 {
 				t.Errorf("start-locked exit %d:\n%s", code, out)
 			}
@@ -505,21 +534,64 @@ func TestTheTestDatabaseScriptRetriesAProbeOnlyForANewRefusal(t *testing.T) {
 	}
 }
 
+// A server whose postmaster.pid is still there is asked once more through answering, the probe's
+// other caller, after listening's own probe: a new refusal there runs pg_isready again, at most
+// three attempts in all, and an answer keeps the file.
+func TestTheTestDatabaseScriptAsksAServerThatLeftItsPIDFileAgainAfterANewRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		env            []string
+		ready, retries int
+		lastRetries    int
+		keeps          bool
+	}{
+		{"refused_once_then_answered", []string{"PROBE_FAILURES=2", "PROBE_DIAGNOSTIC_AT=2"}, 3, 1, 0, true},
+		{"refused_every_time", []string{"PROBE_FAILURES=10"}, 6, 4, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newScriptPGFixture(t)
+			pidFile := filepath.Join(r.dir, "data", "postmaster.pid")
+			if err := os.WriteFile(pidFile, []byte("1\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, code := r.run(t, false, "start-locked", append([]string{"PROBE_DIAGNOSTIC=" + scriptPGFATAL}, tc.env...)...)
+			if code != 0 {
+				t.Errorf("start-locked exit %d:\n%s", code, out)
+			}
+			r.attempts(t, "ready", tc.ready)
+			r.attempts(t, "start", 1)
+			if got := strings.Count(out, "trying pg_isready again"); got != tc.retries {
+				t.Errorf("%d retry lines, want %d:\n%s", got, tc.retries, out)
+			}
+			if got := strings.Count(out, "trying pg_isready again, 3 of 3"); got != tc.lastRetries {
+				t.Errorf("%d retry lines name the third attempt, want %d:\n%s", got, tc.lastRetries, out)
+			}
+			if _, err := os.Stat(pidFile); (err == nil) != tc.keeps {
+				t.Errorf("after the probes %s is there: %v, want %v\n%s", pidFile, err == nil, tc.keeps, out)
+			}
+		})
+	}
+}
+
 func TestTheTestDatabaseScriptStartsTheServerAgainOnlyWhenPgCtlSaysSetsidRefusedItsServerProcess(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, diagnostic               string
 		failures, tries, retries, exit int
+		env                            []string
 	}{
-		{"refused_once", scriptPGCtl, 1, 2, 1, 0},
-		{"refused_every_time", scriptPGCtl, 4, 3, 2, 1},
-		{"other_failure", "pg_ctl: could not start server", 1, 1, 0, 1},
-		{"quoted_refusal", "detail: \"" + scriptPGCtl + "\"", 1, 1, 0, 1},
+		{"refused_once", scriptPGCtl, 1, 2, 1, 0, nil},
+		{"refused_every_time", scriptPGCtl, 4, 3, 2, 1, nil},
+		{"other_failure", "pg_ctl: could not start server", 1, 1, 0, 1, nil},
+		{"quoted_refusal", "detail: \"" + scriptPGCtl + "\"", 1, 1, 0, 1, nil},
+		{"refusal_line_from_a_start_that_succeeded", scriptPGCtl, 1, 1, 0, 0, []string{"START_STATUS=0"}},
+		{"refusal_line_on_standard_output", scriptPGCtl, 1, 1, 0, 1, []string{"START_STREAM=stdout"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newScriptPGFixture(t)
-			out, code := r.run(t, false, "start-locked", "PROBE_FAILURES=1",
-				fmt.Sprintf("START_FAILURES=%d", tc.failures), "START_DIAGNOSTIC="+tc.diagnostic)
+			out, code := r.run(t, false, "start-locked", append([]string{"PROBE_FAILURES=1",
+				fmt.Sprintf("START_FAILURES=%d", tc.failures), "START_DIAGNOSTIC=" + tc.diagnostic}, tc.env...)...)
 			if code != tc.exit || strings.Contains(out, "pg_ctl start failed; "+r.log+" holds its output") != (tc.exit != 0) {
 				t.Errorf("start-locked exit %d, want %d:\n%s", code, tc.exit, out)
 			}
@@ -562,6 +634,10 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 			b, err := os.ReadFile(timing)
 			if err != nil || !strings.Contains(string(b), `"part":"process-start"`) || !strings.Contains(string(b), `"part":"process-ready"`) {
 				t.Errorf("pg_ctl timing records: %v:\n%s", err, b)
+			}
+			pids, err := os.ReadFile(filepath.Join(r.dir, "start.pids"))
+			if pid := strings.TrimSpace(string(pids)); err != nil || strings.Count(string(b), `"pid":`+pid+"}") != 2 {
+				t.Errorf("pg_ctl ran as PID %q (%v), want both timing records to name it:\n%s", pid, err, b)
 			}
 		})
 	}

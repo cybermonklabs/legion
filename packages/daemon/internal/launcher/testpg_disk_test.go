@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,6 +45,7 @@ type pgDiskRig struct {
 	bin       string
 	link      string
 	log       *lockedBuffer
+	psqlPath  string
 }
 
 func newPGDiskRig(t *testing.T) *pgDiskRig {
@@ -158,6 +160,11 @@ exec mv -- "$TESTPG_INITDB_CLUSTER" "$2"
 
 func requirePGDisk(t *testing.T, script string) []string {
 	t.Helper()
+	return requirePGDiskBy(t.Context(), t, script)
+}
+
+func requirePGDiskBy(ctx context.Context, t *testing.T, script string) []string {
+	t.Helper()
 	env := []string{}
 	if os.Getenv("TEST_SRCDIR") != "" {
 		bin := os.Getenv("PGBIN")
@@ -180,9 +187,13 @@ func requirePGDisk(t *testing.T, script string) []string {
 	if len(missing) > 0 {
 		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
-	check := exec.Command(script, "check")
+	check := exec.CommandContext(ctx, script, "check")
+	check.WaitDelay = time.Second
 	check.Env = mergeEnv(os.Environ(), env)
 	if out, err := check.CombinedOutput(); err != nil {
+		if ctx.Err() != nil {
+			t.Fatalf("%s check did not finish within the case's deadline: %v: %s", testPGProgram, err, out)
+		}
 		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
 			testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
 	}
@@ -269,30 +280,31 @@ func (r *pgDiskRig) script(t *testing.T, command string) {
 
 func (r *pgDiskRig) psql(sql string, connection ...string) (string, error) {
 	args := append([]string{"-X", "-w", "-tAq"}, connection...)
-	var out strings.Builder
-	stderr, err := runPGDiskPSQL(context.Background(), "psql", &out, r.log, append(args, "-c", sql)...)
+	var out, stderr strings.Builder
+	err := runPGDiskPSQL(context.Background(), cmp.Or(r.psqlPath, "psql"), &out, io.MultiWriter(r.log, &stderr), append(args, "-c", sql)...)
 	if err != nil {
-		return "", fmt.Errorf("psql %s -c %q: %w: %s%s", strings.Join(connection, " "), sql, err, out.String(), strings.TrimSpace(stderr))
+		return "", fmt.Errorf("psql %s -c %q: %w: %s%s", strings.Join(connection, " "), sql, err, out.String(), strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
 }
 
 var pgDiskClosedConnection = regexp.MustCompile(`^psql: error: connection to server .* failed: server closed the connection unexpectedly$`)
 
-func runPGDiskPSQL(ctx context.Context, program string, stdout, log io.Writer, args ...string) (string, error) {
+func runPGDiskPSQL(ctx context.Context, program string, stdout, stderr io.Writer, args ...string) error {
 	const attempts = 3
 	for attempt := 1; ; attempt++ {
-		var stderr strings.Builder
+		var said strings.Builder
 		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Env = append(os.Environ(), "PGCONNECT_TIMEOUT=10")
-		cmd.Stdout, cmd.Stderr = stdout, &stderr
+		cmd.Stdout, cmd.Stderr = stdout, &said
 		err := cmd.Run()
-		first, _, _ := strings.Cut(stderr.String(), "\n")
+		_, _ = io.WriteString(stderr, said.String())
+		first, _, _ := strings.Cut(said.String(), "\n")
 		var exit *exec.ExitError
 		if attempt == attempts || !errors.As(err, &exit) || exit.ExitCode() != 2 || !pgDiskClosedConnection.MatchString(first) {
-			return stderr.String(), err
+			return err
 		}
-		_, _ = fmt.Fprintf(log, "test database rig: %s, trying a fresh connection, %d of %d\n", first, attempt+1, attempts)
+		_, _ = fmt.Fprintf(stderr, "test database rig: %s, trying a fresh connection, %d of %d\n", first, attempt+1, attempts)
 	}
 }
 
@@ -303,6 +315,7 @@ func TestPGDiskPSQLRetriesOnlyAClosedInitialConnection(t *testing.T) {
 		failures, exit, tries int
 	}{
 		{"closed_once", scriptPGClosed, 1, 2, 2},
+		{"closed_with_more_lines_once", scriptPGClosed + "\n\tThis probably means the server terminated abnormally\n\tbefore or while processing the request.", 1, 2, 2},
 		{"closed_every_time", scriptPGClosed, 4, 2, 3},
 		{"other_first_line", "another failure\n" + scriptPGClosed, 1, 2, 1},
 		{"exit_one", scriptPGClosed, 1, 1, 1},
@@ -324,28 +337,64 @@ printf 'notice\n' >&2
 			if err := testexec.WriteFile(program, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			var stdout strings.Builder
-			retries := &lockedBuffer{}
-			stderr, err := runPGDiskPSQL(t.Context(), program, &stdout, retries,
+			var stdout, stderr strings.Builder
+			err := runPGDiskPSQL(t.Context(), program, &stdout, &stderr,
 				calls, strconv.Itoa(tc.failures), tc.stderr, strconv.Itoa(tc.exit))
 			written, readErr := os.ReadFile(calls)
 			if count := strings.Count(string(written), "\n"); readErr != nil || count != tc.tries {
 				t.Errorf("psql calls = %d, %v, want %d", count, readErr, tc.tries)
 			}
-			if count := strings.Count(retries.String(), "trying a fresh connection"); count != tc.tries-1 {
-				t.Errorf("retry count = %d, want %d: %s", count, tc.tries-1, retries)
+			first, _, _ := strings.Cut(tc.stderr, "\n")
+			var want strings.Builder
+			for attempt := 1; attempt <= min(tc.failures, tc.tries); attempt++ {
+				want.WriteString(tc.stderr + "\n")
+				if attempt < tc.tries {
+					_, _ = fmt.Fprintf(&want, "test database rig: %s, trying a fresh connection, %d of 3\n", first, attempt+1)
+				}
 			}
 			if tc.tries > tc.failures {
-				if err != nil || stdout.String() != "answer\n" || stderr != "notice\n" {
-					t.Errorf("psql returned stdout %q, stderr %q, error %v", stdout.String(), stderr, err)
+				want.WriteString("notice\n")
+			}
+			if stderr.String() != want.String() {
+				t.Errorf("psql's standard error went out as %q, want each attempt's whole standard error in order, with one retry line after each attempt that runs again: %q", stderr.String(), want.String())
+			}
+			if tc.tries > tc.failures {
+				if err != nil || stdout.String() != "answer\n" {
+					t.Errorf("psql returned stdout %q and error %v, want the answer alone and no error", stdout.String(), err)
 				}
 				return
 			}
 			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != tc.exit || stdout.Len() != 0 || stderr != tc.stderr+"\n" {
-				t.Errorf("psql returned stdout %q, stderr %q, error %v, want exit %d and stderr %q", stdout.String(), stderr, err, tc.exit, tc.stderr)
+			if !errors.As(err, &exit) || exit.ExitCode() != tc.exit || stdout.Len() != 0 {
+				t.Errorf("psql returned stdout %q and error %v, want no output and exit %d", stdout.String(), err, tc.exit)
 			}
 		})
+	}
+}
+
+func TestPGDiskRigPSQLRunsAClosedInitialConnectionAgainAndLogsEachAttempt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	calls, said, program := filepath.Join(dir, "calls"), filepath.Join(dir, "said"), filepath.Join(dir, "psql")
+	diagnostic := scriptPGClosed + "\n\tThis probably means the server terminated abnormally\n"
+	if err := os.WriteFile(said, []byte(diagnostic), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+printf 'called\n' >> %q
+if [ "$(wc -l < %q)" -eq 1 ]; then cat %q >&2; exit 2; fi
+printf ' answer \n'
+printf 'NOTICE:  a notice\n' >&2
+`, calls, calls, said)
+	if err := testexec.WriteFile(program, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &pgDiskRig{log: &lockedBuffer{}, psqlPath: program}
+	out, err := r.psql("select 1")
+	want := diagnostic + "test database rig: " + scriptPGClosed + ", trying a fresh connection, 2 of 3\n" + "NOTICE:  a notice\n"
+	if err != nil || out != "answer" || r.log.String() != want {
+		t.Errorf("the rig's psql returned %q, %v and logged %q, want the answer alone and the log %q", out, err, r.log.String(), want)
 	}
 }
 
@@ -497,11 +546,11 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 	holderCtx, cancel := context.WithCancel(t.Context())
 	holderOut := &lockedBuffer{}
 	done := make(chan struct{})
-	var holderStderr string
+	var holderStderr strings.Builder
 	var holderErr error
 	go func() {
 		defer close(done)
-		holderStderr, holderErr = runPGDiskPSQL(holderCtx, "psql", holderOut, r.log, args...)
+		holderErr = runPGDiskPSQL(holderCtx, "psql", holderOut, io.MultiWriter(r.log, &holderStderr), args...)
 	}()
 	defer func() {
 		cancel()
@@ -519,7 +568,7 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 	}
 	select {
 	case <-done:
-		t.Fatalf("the superuser's psql ended before it could hold pg_proc: %v: %s\n%s", holderErr, holderStderr, holderOut)
+		t.Fatalf("the superuser's psql ended before it could hold pg_proc: %v: %s\n%s", holderErr, holderStderr.String(), holderOut)
 	default:
 	}
 	r.check(pgDiskUnder)
