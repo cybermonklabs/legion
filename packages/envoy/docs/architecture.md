@@ -3040,9 +3040,9 @@ hold no stream read, and the publish route refuses it. A legacy host's sessions 
 the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at most every 30
 seconds: a stream created again numbers its notices below a cursor of the one before it, so the
 outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
-notices from the first. It passes over a notice whose role is no valid role name, that was stored
-on another role's expiry subject, whose event was never routed to that role, or that does not
-name that event's copy: the notice's sequence is not below its own; the role's kept lane holds a
+notices from the first. It passes over a notice whose role is no valid role name or is longer than
+2,600 bytes, that was stored on another role's expiry subject, whose event was never routed to that
+role, or that does not name that event's copy: the notice's sequence is not below its own; the role's kept lane holds a
 message there that no read can decode, or another copy than Dispatch's copy of that event under
 the notice's dedupe key; or the lane holds nothing there, and the sequence is at or past the
 first message the stream still holds, so the stream's retention did not remove a copy there: the
@@ -3066,7 +3066,8 @@ mention of the role itself was taken meanwhile, nothing is kept and the row is s
 While a send is still coming for a mention of the comment, nothing is kept, no attempt is counted, and
 the row is looked at again after `mentionPendingDelay`: without that mention's key, its session would
 see the comment twice if it claimed the role later. A first copy that is kept for a role nobody holds
-waits in the same way.
+waits in the same way. Neither waits for an attempt that is sent only after this copy, nor for one that
+a later release sends (`decideRoleIntentCopy`).
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
 goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
@@ -3100,13 +3101,18 @@ check the hold themselves.
 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
 that ends its attempt. Three ends count: the relay's limit with no final answer
-(`model.IntentMaxRetryAge`), an expiry notice of the copy that was kept for it, and a refusal of the
-role service. A refusal of the listener stays on the delivery line alone. The comment gives the time
-of the post's first try (`delivery_intents.first_tried_at`), or says that it was never tried or that
-the time is not known. Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`),
-the comment says that Dispatch does not know, whatever the last answer was. No comment is written
-where the post, its mention or its document is gone, or where another attempt of it for the role is
-on its way or arrived. One function of the API writes the comment for the relay and for the outbox
+(`model.DeliveryIntent.RetryDeadline`), an expiry notice of the copy that was kept for it, and a
+refusal of the role service. A refusal of the listener stays on the delivery line alone. The comment
+gives the time of the post's first try (`delivery_intents.first_tried_at`), or says that it was never
+tried or that the time is not known. Where one of its tries may have arrived
+(`rolesend.PossiblyDeliveredCauses`), the comment says that Dispatch does not know, whatever the last
+answer was. So the intent of a post that Envoy keeps holds the cause of a lost answer until the copy
+ends, and a first try with no recorded outcome, which a stopped process leaves, counts as one that may
+have arrived. No comment is written where the post, its mention or its document is gone, or where
+another attempt of it for the role is on its way or arrived, nor about an event's copy while a later
+release still sends the role the comment or the message that the event tells of. An attempt that nobody
+sends any more (`model.MentionAbandonedSQL`) is not on its way. One function of the API writes the
+comment for the relay and for the outbox
 (`queueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
@@ -3118,9 +3124,10 @@ comment has the role, the event's id and the reason.
 Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), each comment,
 message and event's copy for a role goes to Envoy's role service, and never back to the listener's
 publish route or to the outbox's own forwards and keeps. `internal/dispatch/rolesend` holds the
-rules that both sides follow. No production start sets a role sender. Every try has the same key, so
-the stream drops a repeat: `publish.<dedupe id>` for a post, and the event's own dedupe key for an
-event's copy. A copy that is kept again has a publication id of its own (`bus.KeptAttemptMsgID`).
+rules that both sides follow. Each try of one attempt has the
+same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's
+intent holds, and the event's own dedupe key for an event's copy. A copy that is kept again has a
+publication id of its own (`bus.KeptAttemptMsgID`).
 The answer decides:
 
 | Answer | What Dispatch does |
@@ -3129,6 +3136,11 @@ The answer decides:
 | `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
 | `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
 | `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
+
+An event stores only how many of its tries failed (`events.attempt_count`, and that of each keep), so
+the comment on an event with a failed try says that Dispatch does not know whether it arrived. An
+event that is released at once counts a try all the same where the role service's answer was lost, as
+when Dispatch stops while the copy is on its way.
 
 Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
 back. A copy that is too large goes once more with its payload left out, under the same id, and only a

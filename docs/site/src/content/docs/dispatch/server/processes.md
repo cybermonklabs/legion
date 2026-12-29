@@ -48,7 +48,9 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   An owner's topic send must precede its later session sends, other than the controller feed's, because a session following both subjects receives them in stream order.
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
-  Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
+  Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
+  An intent that a process first tried within `model.IntentMaxRetryAge` of its commit ends then; one that nobody tried by then, unless it is a message meant only for a running session, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`), because a send of a later build can wait that long beside this build or after a rollback to it.
+  Neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
@@ -92,7 +94,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
   Until then only what needs it answers `503`.
-  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
+  `/healthz` reports `nats`, `missing_streams`, `role_service_replies`, `signin` and `service_tokens`, and none of these fields fails the probe.
   `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
 
 Document rooms use Postgres, not NATS, so a bus outage alone does not stop room sync.
@@ -283,6 +285,14 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Remove a member or kind only after no running build needs it.
   New envelope `source`, `urgency` and `expects_reply` values are reader-first, because an older listener can refuse the whole envelope rather than ignore the value.
 
+- **Deliveries of a later build's posts.**
+  A later build writes a post to one session as a comment with no issue and no document, and copies each message into a comment under the message's id.
+  This build's senders leave that build's deliveries to it: after a rollback they wait for a process of that build, which sends each only within the stream's duplicate window.
+  A Retry of a message and the addressee's own answer still act on such a delivery.
+  A Retry of a comment's mention opens an attempt of its own, which waits for that build where only that build sends the mention.
+  No copy of a comment waits for such a delivery, because it can still fail: the copy goes out at once, so the session can be shown the comment twice.
+  The prune keeps such a comment's row in `kept_delivery_expiries` past its retention, because that build reads the row to settle the attempts that the copy carried.
+
 - **Settings.**
   Key periodic passes by both lease and period, so builds using different intervals do not make each other's ticks look unserved.
 
@@ -292,6 +302,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
+
+- **An event's static recipients.**
+  This build's outbox sends an event to the recipients that its write recorded, and the build before ignores those rows: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
+  This build looks up the recipients of an event only where the build before wrote it, and [the recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what that build published.
+  Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
+  A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
+  An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.

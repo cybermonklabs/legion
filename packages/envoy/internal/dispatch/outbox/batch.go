@@ -21,10 +21,10 @@ import (
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
 // (`publish route "role:reviewer": …`), since a subject alone does not say which of the event's
-// destinations it was. subject is also what published_destinations records once it is reached. A
-// role route's subject is its role topic and role its role; forward is how the batch reaches the
-// role's holder (resolveRoleHolders), nil for every other destination, which is published to
-// subject itself.
+// destinations it was. subject is also what published_destinations records once it is reached, but
+// for a role's that model.MaxRoleSubjectBytes keeps out of it. A role route's subject is its role
+// topic and role its role; forward is how the batch reaches the role's holder (resolveRoleHolders),
+// nil for every other destination, which is published to subject itself.
 type destination struct {
 	subject  string
 	label    string
@@ -32,8 +32,8 @@ type destination struct {
 	role     string
 	forward  *roleForward
 	envelope *contracts.Envelope
-	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
-	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, its
+	// place taken by no later attempt). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
 	intent       *model.DeliveryIntent
 	intentHolder string
@@ -46,6 +46,8 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// Owner subjects and relay intents carry no reason.
+	reason string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -176,8 +178,8 @@ const (
 	// comment whose mention's own intent delivered it to that session (decidePostIntentCopy, D4).
 	// Nothing was offered to NATS, so the event records the subject in neither
 	// published_destinations nor refused_destinations and owes it nothing (settleEvent,
-	// owedKeys): that record is what says a session was sent the event (sessionanswers,
-	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
+	// owedKeys): that record is what says a session was sent the event (deliveryaudit,
+	// deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
 	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
@@ -186,7 +188,9 @@ const (
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
 	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
 	// no attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
+	// is still owed, and the rest of its chain is held behind it, as a failed send holds it. An
+	// intent's own send settles so too where a later release took its attempt after this batch
+	// read it (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -672,6 +676,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// delivered the comment to that session, or waiting for a mention still being sent
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
+		case errors.Is(err, errIntentLeftToLaterRelease):
+			// The relay sent nothing and nothing failed: the event's next read leaves the intent out,
+			// and a copy behind it is decided then.
+			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
@@ -792,7 +800,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		if ctx.Err() != nil {
 			for len(inflight) > 0 {
-				settle(0, ctx.Err())
+				send := inflight[0].sends[inflight[0].next]
+				settle(0, awaitForward(ctx, send.dest.forward, send.answer))
 			}
 			break
 		}
@@ -874,7 +883,7 @@ const standInPayloadFieldBytes = 256
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
 //   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
-//     outbox sends the answer to each of them (addAnswerParties), and a named Legion
+//     outbox sends the answer to each of them, and a named Legion
 //     controller's plugin reads it to know the answer is addressed to it (packages/pi-envoy's
 //     controllerInbound), which drops an agent's answer that names it nowhere. It grows by one
 //     route with each party the text names, not with the answer's text, and eight session routes
