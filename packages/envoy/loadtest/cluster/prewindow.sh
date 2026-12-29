@@ -480,8 +480,8 @@ replay_prewindow() {
   prewindow_probe_start run "$RUNNER_POD" runner /work/phase-run.sock
   runner_start -C "$JOB_SECRETS" "phase-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name-phase" -out "$step/phase" -events 0 -requests 0 \
-    -mix "$step/$base" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 -session-multiple 1 \
-    "${REPLAY_CREDENTIAL_FLAGS[@]}" \
+    -mix "$step/$base" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 \
+    "${REPLAY_PHASE_SESSION_FLAGS[@]}" "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     -duration "$t" -warmup 0s -grace 20s -rng-seed 1 -phase-copies "$m" -build-commit "$(state .dispatch_commit)" -phase-probe /work/phase-run.sock \
     ${phase_parts[@]+"${phase_parts[@]}"} ${merges[@]+"${merges[@]}"} "${ENDPOINTS[@]}"
   if [ -n "${OPT[webhook-rates]:-}" ]; then

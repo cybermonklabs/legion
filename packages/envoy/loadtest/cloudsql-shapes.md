@@ -5,6 +5,10 @@ Each module is linted independently under the unchanged ShellCheck memory bound.
 
 A shape run replays the ten-times mix ([README](README.md#ten-times-run)) on one candidate Cloud SQL shape, on a scratch clone of a prepared copy at ten times.
 `cluster.sh prepare` makes that copy, `derive` a changed clone of it for the shapes of `--shapes` (derive.json), and `shape` one shape's run with its headroom and prewarm steps, recording its `--wave`, `--run-kind` and replay start in run.json; each one Job of `run-job` whose `--help` gives its steps and flags.
+When replay arguments set `--registered-session-multiple` below `--session-multiple`, Dispatch reads its enlarged roster through the `session-list` proxy.
+Headroom steps increase the session multiple and keep the registered multiple unchanged.
+Each replay creates a new shared roster, while the driver and probes retain the real listener.
+The record states how many sessions Dispatch sees and how many are registered, so the result does not claim bus or listener capacity at the enlarged count.
 prepare.json records each step of the copy with its time, whether each `--before-multiply-sql` blocks writes, the copy's settings (a hash of `SHOW ALL`) and extensions, and the largest meaning graph's build time; shape.json records the same settings and the measured warm-up, at least 30 minutes, which on a shape with the data cache on ends once the cache settled, at most 2 hours on.
 A cache settled once it grows by under 1% in 10 minutes.
 Cloud Monitoring's `cloudsql.googleapis.com/database/data_cache/bytes_used` moves in steps of 15 GiB and is 2 to 3 minutes late, so between two steps it shows no growth on a cache that still grows.

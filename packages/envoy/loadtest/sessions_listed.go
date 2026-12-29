@@ -14,12 +14,14 @@ const (
 )
 
 type listedSessions struct {
-	Path      string     `json:"path"`
-	Reads     int        `json:"reads"`
-	Failed    int        `json:"failed"`
-	Lowest    *int64     `json:"lowest"`
-	LowestAt  *time.Time `json:"lowest_at,omitempty"`
-	LastError string     `json:"last_error,omitempty"`
+	Path              string `json:"path"`
+	Reads             int    `json:"reads"`
+	Failed            int    `json:"failed"`
+	LongestFailureRun int    `json:"longest_failure_run"`
+	failureRun        int
+	Lowest            *int64     `json:"lowest"`
+	LowestAt          *time.Time `json:"lowest_at,omitempty"`
+	LastError         string     `json:"last_error,omitempty"`
 }
 
 func (l *listedSessions) read(ctx context.Context, a *api) {
@@ -32,8 +34,11 @@ func (l *listedSessions) read(ctx context.Context, a *api) {
 	if err != nil {
 		l.Failed++
 		l.LastError = err.Error()
+		l.failureRun++
+		l.LongestFailureRun = max(l.LongestFailureRun, l.failureRun)
 		return
 	}
+	l.failureRun = 0
 	if l.Lowest == nil || n < *l.Lowest {
 		l.Lowest, l.LowestAt = &n, &at
 	}
@@ -80,6 +85,8 @@ func (l *listedSessions) floor() (*int64, string) {
 		return nil, "summary.json holds no reading of the sessions that Dispatch lists"
 	case l.Lowest == nil:
 		return nil, fmt.Sprintf("none of %d reads of Dispatch's GET %s in the window answered: %s", l.Reads, l.Path, l.LastError)
+	case l.LongestFailureRun >= 2 || l.Failed*10 > l.Reads:
+		return nil, fmt.Sprintf("%d of %d reads of Dispatch's GET %s in the window failed, with %d consecutive failures at most; the last failed with %s", l.Failed, l.Reads, l.Path, l.LongestFailureRun, l.LastError)
 	}
 	note := fmt.Sprintf("the fewest sessions that Dispatch's GET %s listed in %d reads of the window, at %s", l.Path, l.Reads, l.LowestAt.Format(time.RFC3339))
 	if l.Failed > 0 {

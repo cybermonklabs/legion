@@ -35,7 +35,7 @@ func TestRosterSessionsReadNewestDistinctActorsFromTheCopy(t *testing.T) {
 		('{"kind":"person","id":"not-session"}', '2026-11-05')`); err != nil {
 		t.Fatal(err)
 	}
-	ids, err := copySessionActors(ctx, conn, 1, 4)
+	ids, err := copySessionActors(ctx, conn, []string{"ses-lg-0000"}, 4)
 	if err != nil || !slices.Equal(ids, []string{"newest", "older"}) {
 		t.Fatalf("copy actors: %v: %v", ids, err)
 	}

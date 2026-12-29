@@ -16,17 +16,28 @@ import (
 const rosterSessionsTimeout = 10 * time.Minute
 
 type rosterSessions struct {
-	Registered         int      `json:"registered"`
-	Added              int      `json:"added"`
-	FromCopy           int      `json:"from_copy"`
-	MadeUp             int      `json:"made_up"`
-	AddedWithoutEvents int      `json:"added_without_events"`
-	IDs                []string `json:"ids,omitempty"`
+	rosterAuthorPlan
+	Registered         int                   `json:"registered"`
+	Added              int                   `json:"added"`
+	FromCopy           int                   `json:"from_copy"`
+	MadeUp             int                   `json:"made_up"`
+	AddedWithoutEvents int                   `json:"added_without_events"`
+	AddedRegistryLive  *bool                 `json:"added_registry_live,omitempty"`
+	Traffic            *sessionTrafficRecord `json:"traffic,omitempty"`
+	IDs                []string              `json:"ids,omitempty"`
 }
 
 func (r rosterSessions) says() string {
-	return fmt.Sprintf("Dispatch sees %d sessions, %d of them registered: the other %d (%d with events in the copy, %d made up) are in the answers it gets and nowhere else, so the run shows neither the bus nor the listener with that many",
+	says := fmt.Sprintf("Dispatch sees %d sessions, %d of them registered: the other %d (%d with events in the copy, %d made up) are in the answers it gets and nowhere else, so the run shows neither the bus nor the listener with that many",
 		r.Registered+r.Added, r.Registered, r.Added, r.FromCopy, r.MadeUp)
+	if r.RequiredAuthorSessions > 0 {
+		says += fmt.Sprintf("; %d of the %d sessions whose items the replay's writes change are registered, and those writes, %.3g of all writes, change the items of these alone",
+			r.RegisteredAuthorSessions, r.RequiredAuthorSessions, r.AuthorWriteShare)
+	}
+	if r.AddedRegistryLive != nil {
+		says += fmt.Sprintf("; an added session read live through a Dispatch pod's GET /v1/registry/<id>: %t", *r.AddedRegistryLive)
+	}
+	return says
 }
 
 func (r rosterSessions) refusal() string {
@@ -36,17 +47,28 @@ func (r rosterSessions) refusal() string {
 	return ""
 }
 
-func newRosterSessions(registered, added int, actors []string) rosterSessions {
-	rec := rosterSessions{Registered: registered, Added: added, FromCopy: min(added, len(actors)), AddedWithoutEvents: max(0, added-len(actors))}
-	rec.MadeUp = added - rec.FromCopy
-	rec.IDs = append(make([]string, 0, added), actors[:rec.FromCopy]...)
-	taken := make(map[string]bool, rec.FromCopy)
-	for _, id := range rec.IDs {
+func newRosterSessions(registered []string, added int, actors []string) rosterSessions {
+	rec := rosterSessions{Registered: len(registered), Added: added, rosterAuthorPlan: rosterAuthorPlan{RegisteredIDs: registered}}
+	taken := make(map[string]bool, len(registered)+added)
+	for _, id := range registered {
 		taken[id] = true
 	}
-	for i := registered; len(rec.IDs) < added; i++ {
+	for _, id := range actors {
+		if len(rec.IDs) == added {
+			break
+		}
+		if id == "" || taken[id] {
+			continue
+		}
+		rec.IDs = append(rec.IDs, id)
+		taken[id] = true
+	}
+	rec.FromCopy = len(rec.IDs)
+	rec.MadeUp, rec.AddedWithoutEvents = added-rec.FromCopy, added-rec.FromCopy
+	for i := len(registered); len(rec.IDs) < added; i++ {
 		if id := sessionID(i); !taken[id] {
 			rec.IDs = append(rec.IDs, id)
+			taken[id] = true
 		}
 	}
 	return rec
@@ -67,9 +89,15 @@ func readRosterSessions(path string) (rosterSessions, error) {
 	if len(rec.IDs) != rec.Added {
 		return rec, fmt.Errorf("%s counts %d added sessions and names %d: write it again with loadgen roster-sessions", path, rec.Added, len(rec.IDs))
 	}
+	if len(rec.RegisteredIDs) != rec.Registered {
+		return rec, fmt.Errorf("%s counts %d registered sessions and names %d: write it again with loadgen roster-sessions", path, rec.Registered, len(rec.RegisteredIDs))
+	}
 	taken := make(map[string]bool, rec.Registered+rec.Added)
-	for i := range rec.Registered {
-		taken[sessionID(i)] = true
+	for _, id := range rec.RegisteredIDs {
+		if !rosterRegistrable.MatchString(id) || taken[id] {
+			return rec, fmt.Errorf("%s registers the invalid or repeated session %q: write it again with loadgen roster-sessions", path, id)
+		}
+		taken[id] = true
 	}
 	for _, id := range rec.IDs {
 		if id == "" || taken[id] {
@@ -91,12 +119,8 @@ const rosterSessionsSQL = `with recursive actors as (
 )
 select id from actors where id ~ '^[-_=.a-zA-Z0-9]+$' and not id = any($1::text[]) order by created_at desc, id limit $2`
 
-func copySessionActors(ctx context.Context, conn *pgx.Conn, registered, added int) ([]string, error) {
-	taken := make([]string, registered)
-	for i := range taken {
-		taken[i] = sessionID(i)
-	}
-	rows, err := conn.Query(ctx, rosterSessionsSQL, taken, added)
+func copySessionActors(ctx context.Context, conn *pgx.Conn, registered []string, added int) ([]string, error) {
+	rows, err := conn.Query(ctx, rosterSessionsSQL, registered, added)
 	if err != nil {
 		return nil, fmt.Errorf("read the sessions with events in the copy: %w", err)
 	}
@@ -123,6 +147,8 @@ func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer)
 	sessions := fs.Float64("session-multiple", 1, "the replay's -session-multiple")
 	registered := fs.Float64("registered-session-multiple", 0, "the replay's -registered-session-multiple; 0 registers all, so no session is added")
 	out := fs.String("out", "", "the file to write (required)")
+	changes := &mixChangeFlags{}
+	fs.Var(changes, "mix-change", "the replay's change of the saved mix, repeatable")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -136,20 +162,18 @@ func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer)
 	case !finite(*registered) || *registered < 0 || *registered > *sessions:
 		return fmt.Errorf("-registered-session-multiple must be from 0 to -session-multiple's %g, not %g", *sessions, *registered)
 	}
-	at, err := parseMixHour(*hour)
+	doc, mixSHA, err := readMixFile(*mix)
 	if err != nil {
 		return err
 	}
-	doc, _, err := readMixFile(*mix)
+	copyRecord, copySHA, err := readCopyRecordPath(*copyPath)
 	if err != nil {
 		return err
 	}
-	copyRecord, _, err := readCopyRecordPath(*copyPath)
+	s, err := planMixSetup(mixReplayOptions{sessions: *sessions, registered: *registered, hour: *hour, rate: 1, rngSeed: 1, changes: []string(*changes)}, doc, mixSHA, copyRecord, copySHA, dryMixPools(4096))
 	if err != nil {
 		return err
 	}
-	s := mixSetup{opt: mixReplayOptions{sessions: *sessions, registered: *registered, hour: *hour}, doc: doc, hour: at}
-	s.planPopulations()
 	dsn, err := os.ReadFile(*pgFile)
 	if err != nil {
 		return err
@@ -161,11 +185,16 @@ func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer)
 		return fmt.Errorf("connect to the copy: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	actors, err := copySessionActors(ctx, conn, s.registered, s.sessions-s.registered)
+	authors, err := loadRosterAuthors(ctx, conn, s)
 	if err != nil {
 		return err
 	}
-	rec := newRosterSessions(s.registered, s.sessions-s.registered, actors)
+	actors, err := copySessionActors(ctx, conn, authors.RegisteredIDs, s.sessions-s.registered)
+	if err != nil {
+		return err
+	}
+	rec := newRosterSessions(authors.RegisteredIDs, s.sessions-s.registered, actors)
+	rec.rosterAuthorPlan = authors
 	if err := writeIndentedJSON(*out, rec); err != nil {
 		return err
 	}
@@ -173,5 +202,6 @@ func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer)
 		return fmt.Errorf("the production copy has only %d session actors for %d added sessions: %d would have no event; use a copy with enough distinct session actors (shortfall recorded in %s)", rec.FromCopy, rec.Added, rec.MadeUp, *out)
 	}
 	rec.IDs = nil
+	rec.RegisteredIDs = nil
 	return json.NewEncoder(stdout).Encode(rec)
 }

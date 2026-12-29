@@ -384,6 +384,20 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 
    - `up --mix` and `replay-mix` refuse wrong-day samples up front; *stand-ins.json* records timings and counts.
 
+   - With `--registered-session-multiple G` below `--session-multiple S`, each replay starts `loadgen roster-front` behind the `session-list` Service.
+     Only Dispatch uses it.
+     The driver, probes and pull-request subscribers keep the real listener.
+     `roster-sessions.json` gives the driver and proxy the same registered and added ids.
+     Registered ids include the copied-item authors with the most planned writes.
+     Author-bound target pools use those registered authors without changing route rates.
+     A plan with an empty eligible author pool is refused before load.
+     Added ids come from distinct session actors in the copy's events, most recent first.
+     A seed can fill a shortfall with generated ids, but a production copy cannot.
+     `stand-ins.json` records both populations, the event shortfall, one added id's registry lookup and the write classes.
+     The run measures neither the bus nor the real listener at the enlarged session count.
+     The pre-window replay uses the same registrations.
+     Headroom steps scale S but leave G unchanged.
+
    - People sign in via `stub-identity` (`loadtest/signin`); `DISPATCH_IDENTITY=header:X-Dispatch-User` stays where no issuer runs (local stack, `vm/vm.sh`).
 
    - Agents use `loadgen mix-credentials` files (`-h` lists them).
@@ -499,7 +513,10 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `load.rate_multiple` | At least the kept mix's multiple at which the busiest hour of the lines the replay offers reaches 3,340 requests a second, rounded up to one decimal (`loadgen replay-plan -source mix` prints it as `tenfold`), gated under `-floors tenfold`. |
 | `load.peak_offered_rps`, `load.day_rps`, `load.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured if either count is missing. |
 | `load.sent_over_offered`, `load.live_sessions_over_scheduled` | At least 0.95 of the schedule sent, and at least 0.95 of the scheduled live sessions held, gated under `-floors tenfold`. |
-| `load.registered_sessions`, `load.registered_sessions_over_scheduled` | Only for a run that registers fewer sessions than it schedules (`--registered-session-multiple`), in place of `load.live_sessions_over_scheduled`: the listener holds at least 2,289 of them, and at least 0.95 of those the run was to register. `load.live_sessions` is then the fewest sessions that Dispatch's own `GET /api/v1/agents` listed in the window, read once a minute. Gated under `-floors tenfold`. |
+| `load.registered_sessions`, `load.registered_sessions_over_scheduled` | A run that registers fewer sessions than it schedules uses these instead of `load.live_sessions_over_scheduled`. The listener holds at least 2,289 mix sessions and at least 0.95 of the scheduled registrations. `load.live_sessions` uses the fewest sessions Dispatch's `GET /api/v1/agents` listed in the window, read once a minute, less pull-request subscribers. The listed count is unmeasured after two consecutive failed reads or more than one failed read in ten. Missing subscriber evidence leaves it unmeasured too. Gated under `-floors tenfold`. |
+| `load.session_senders_planned_but_silent`, `load.session_requests_under_another_id` | At most zero planned session ids that sent nothing and zero requests sent under a different id. The record separates registered and added sessions and reports their planned-over-listed counts. |
+| `load.unregistered_session_writes` | At most zero writes from added or unknown session senders, or to unregistered session addressees. Item authors retain their identities. |
+| `load.added_session_read_plan_share`, `load.daemon_writes` | The added ids' share of distinct ids planned for session-naming reads, and daemon writes, reported without gates. A daemon id is its credential, not a listener session. Modelled read clients are recorded separately from ids named in requests. |
 | `db.cpu.p95_1m`, `db.cpu.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and the highest at most 0.85, from *db-cpu.json* (the Postgres pod's samples) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no CPU file, no sample, or a minute of the window with no sample, except that a sampled minute over the highest-minute limit still fails that line. |
 | `deploy.write.p95`, `deploy.write.p99` | At most 0.5 s and 2 s over `POST /api/v1/deploys` and `POST /api/v2/deploys` together, gated; unmeasured under 100 writes. |
 | `deploy.open_checks.ratio` | The copy's open issues with a live production or graph result over the source's, at least the copy's multiple, gated. |

@@ -141,12 +141,19 @@ func loadMeasures(in judgeInput) []measure {
 			share = new(*held / float64(f.RegisteredScheduled))
 		}
 		var listed *float64
-		if f.SessionsListed != nil {
+		listedReason := f.SessionsListedNote
+		switch {
+		case f.SubscribersReason != "":
+			listedReason = joinReasons(listedReason, f.SubscribersReason)
+		case f.SessionsListed != nil && f.Subscribers != nil:
+			listed = new(float64(*f.SessionsListed - *f.Subscribers))
+			listedReason = joinReasons(listedReason, fmt.Sprintf("Dispatch listed %d sessions, less %d pull-request subscribers: %g mix sessions", *f.SessionsListed, *f.Subscribers, *listed))
+		case f.SessionsListed != nil:
 			listed = new(float64(*f.SessionsListed))
 		}
 		registered := fmt.Sprintf("%s; the run was to register %d of its %d sessions", heldReason, f.RegisteredScheduled, f.SessionsScheduled)
 		return append(out,
-			line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, listed, f.SessionsListedNote),
+			line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, listed, listedReason),
 			line(measureLoadRegistered, unitSessions, compareAtLeast, tenfoldRegisteredSessions, held, registered),
 			line(measureLoadRegisteredShare, unitRatio, compareAtLeast, tenfoldSessionsOverScheduled, share, registered))
 	}
