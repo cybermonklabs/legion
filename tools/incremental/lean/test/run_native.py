@@ -158,8 +158,13 @@ class Builds:
         # the last line of `leanplug` about each unit
         self.said = {}
         toolchain = pathlib.Path(options.toolchain).resolve()
-        self.env = {name: value for name, value in os.environ.items() if name != "LAKE_CACHE_DIR"} | {
-            "PATH": f"{toolchain}/bin:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        # a short list, as `run_edits.py` keeps: what a build needs, and no other variable of the session. A test's
+        # program must never get a credential or any other value that the session holds.
+        keep = ("TMPDIR", "LANG", "USER")
+        self.env = {name: os.environ[name] for name in keep if name in os.environ} | {
+            "HOME": str(self.work),
+            "PATH": f"{toolchain}/bin:/usr/local/bin:/usr/bin:/bin",
+            "LEAN_SYSROOT": str(toolchain),
             "LAKE_ARTIFACT_CACHE": "false",
             "LAKESIDE": str(self.bin / "lakeside"),
         }
