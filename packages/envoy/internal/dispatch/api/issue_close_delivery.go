@@ -19,7 +19,11 @@ func (s *server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	}
 	pool := s.deps.Store.Pool
 	var workflow *workflowstore.TaskWorkflow
-	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	if admittedIssueWriteProject(ctx) != "" {
+		options = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+	}
+	if err := pgx.BeginTxFunc(ctx, pool, options, func(tx pgx.Tx) error {
 		var err error
 		workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		return err

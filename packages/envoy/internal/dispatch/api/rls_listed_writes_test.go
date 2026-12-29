@@ -21,11 +21,13 @@ import (
 
 const (
 	listedWritesOwner = "bob"
-	listedDaemon      = "the project's Legion daemon"
+	listedBySession   = "a session's token"
+	listedByDaemon    = "the project's Legion daemon"
+	listedByOwnCaller = "the drive's own caller"
 )
 
 var listedCallers = map[string]func(*compatibilityWorld, *testing.T, []string, string) tourCaller{
-	"a session's token": func(world *compatibilityWorld, t *testing.T, projects []string, session string) tourCaller {
+	listedBySession: func(world *compatibilityWorld, t *testing.T, projects []string, session string) tourCaller {
 		t.Helper()
 		caller := newBrokerCaller(t)
 		answer := liveNamedToken(caller.jkt)
@@ -34,7 +36,7 @@ var listedCallers = map[string]func(*compatibilityWorld, *testing.T, []string, s
 		world.tour.brokerSays(token, answer)
 		return tourCaller{Token: token, Broker: caller}
 	},
-	listedDaemon: func(world *compatibilityWorld, t *testing.T, projects []string, _ string) tourCaller {
+	listedByDaemon: func(world *compatibilityWorld, t *testing.T, projects []string, _ string) tourCaller {
 		t.Helper()
 		caller := newBrokerCaller(t)
 		token := "a-listed-daemon-" + uuid.NewString()
@@ -68,17 +70,28 @@ const (
 	listedWritePrefix = "TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart"
 )
 
-var listedWritesTaken = []string{
-	"PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}",
-	"POST /api/v1/issues/{key}/asks", "POST /api/v2/issues/{key}/asks",
-	"POST /api/v1/issues/{key}/claim", "PUT /api/v2/issues/{key}/claim",
-	"POST /api/v1/issues/{key}/messages", "POST /api/v2/issues/{key}/messages",
-	"POST /api/v1/issues/{key}/results", "POST /api/v2/issues/{key}/results",
-	"POST /api/v1/issues/{key}/status-writes", "POST /api/v2/issues/{key}/status-writes",
-	"POST /api/v2/issues/{key}/tasks/{task}/take",
-	"PUT /api/v1/issues/{key}/plans/{id}: a first plan of tasks", "PUT /api/v2/issues/{key}/plans/{id}: a first plan of tasks",
-	"PUT /api/v2/issues/{key}/role-holder-session-set: the set it holds, in another order", "PUT /api/v2/issues/{key}/role-holder-set",
-	"PUT /api/v2/issues/{key}/runs/{run}/reports",
+var listedWritesTaken = map[string][]string{
+	listedBySession: {
+		"PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}",
+		"POST /api/v1/issues/{key}/asks", "POST /api/v2/issues/{key}/asks",
+		"POST /api/v1/issues/{key}/claim", "PUT /api/v2/issues/{key}/claim",
+		"POST /api/v1/issues/{key}/messages", "POST /api/v2/issues/{key}/messages",
+		"POST /api/v1/issues/{key}/results", "POST /api/v2/issues/{key}/results",
+		"POST /api/v1/issues/{key}/results/dry-run", "POST /api/v2/issues/{key}/results/dry-run",
+		"POST /api/v1/issues/{key}/status-change",
+		"POST /api/v1/issues/{key}/status-writes", "POST /api/v2/issues/{key}/status-writes",
+	},
+	listedByDaemon: {
+		"PATCH /api/v2/issues/{key}", "PUT /api/v2/issues/{key}/claim", "POST /api/v2/issues/{key}/close",
+		"POST /api/v2/issues/{key}/results", "POST /api/v2/issues/{key}/status-writes",
+		"PUT /api/v2/issues/{key}/role-holder-set", "PUT /api/v2/issues/{key}/role-holder-set: the set it holds, in another order",
+		"PUT /api/v2/issues/{key}/role-holder-session-set", "PUT /api/v2/issues/{key}/role-holder-session-set: the set it holds, in another order",
+	},
+	listedByOwnCaller: {
+		"POST /api/v2/issues/{key}/tasks/{task}/take",
+		"PUT /api/v1/issues/{key}/plans/{id}: a first plan of tasks", "PUT /api/v2/issues/{key}/plans/{id}: a first plan of tasks",
+		"PUT /api/v2/issues/{key}/runs/{run}/reports",
+	},
 }
 
 func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart1(t *testing.T) {
@@ -112,7 +125,7 @@ func requireListedWrites(t *testing.T, part int) {
 	}
 	t.Parallel()
 	worlds := []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
-	answered := map[string]*httptest.ResponseRecorder{}
+	answered := map[string]map[string]*httptest.ResponseRecorder{}
 	for at, drive := range listedDrives(t, worlds[0].tour) {
 		if (at+1)%listedWriteParts != part {
 			continue
@@ -120,35 +133,51 @@ func requireListedWrites(t *testing.T, part int) {
 		for _, kind := range slices.Sorted(maps.Keys(listedCallers)) {
 			t.Run(drive.name+" by "+kind, func(t *testing.T) {
 				answers, own := sendListedWrite(t, worlds, drive, kind)
-				if own && kind != "a session's token" {
+				if own && kind != listedBySession {
 					return
 				}
+				caller := kind
+				if own {
+					caller = listedByOwnCaller
+				}
+				if answered[drive.name] == nil {
+					answered[drive.name] = map[string]*httptest.ResponseRecorder{}
+				}
+				answered[drive.name][caller] = answers[0][0]
 				for attempt, what := range []string{"first", "repeated", "repeated after its key expired"} {
 					t.Run(what, func(t *testing.T) {
 						requireCompatibleAnswer(t, drive.route, answers[0][attempt], answers[1][attempt])
 					})
 				}
-				if best := answered[drive.name]; best == nil || answers[0][0].Code < best.Code {
-					answered[drive.name] = answers[0][0]
-				}
 			})
 		}
 	}
+	taken := map[string]int{}
 	var refused []string
-	for name, answer := range answered {
-		if answer.Code >= http.StatusBadRequest {
-			if slices.Contains(listedWritesTaken, name) {
-				t.Errorf("%s is refused on both pools, so its comparison shows nothing: %d %s", name, answer.Code, answer.Body)
+	for name, callers := range answered {
+		for caller, answer := range callers {
+			if answer.Code < http.StatusBadRequest {
+				taken[caller]++
+				continue
 			}
-			refused = append(refused, fmt.Sprintf("%d %s: %.200s", answer.Code, name, strings.TrimSpace(answer.Body.String())))
+			refused = append(refused, fmt.Sprintf("%d %s by %s: %.200s", answer.Code, name, caller, strings.TrimSpace(answer.Body.String())))
+		}
+		for caller, names := range listedWritesTaken {
+			if !slices.Contains(names, name) {
+				continue
+			}
+			if answer := callers[caller]; answer == nil {
+				t.Errorf("%s was not sent by %s, so its comparison shows nothing", name, caller)
+			} else if answer.Code >= http.StatusBadRequest {
+				t.Errorf("%s by %s is refused on both pools, so its comparison shows nothing: %d %s", name, caller, answer.Code, answer.Body)
+			}
 		}
 	}
 	slices.Sort(refused)
-	taken := len(answered) - len(refused)
-	t.Logf("%d writes taken with a project private to %s that a credential of %s lists, %d refused:\n%s",
-		taken, listedWritesOwner, brokerTestPerson, len(refused), strings.Join(refused, "\n"))
-	if taken == 0 {
-		t.Error(fmt.Sprintf("no write of a %s project was taken, so the comparison shows nothing", model.ProjectPrivate))
+	t.Logf("writes taken with a project private to %s that a credential of %s lists: %v; %d refused:\n%s",
+		listedWritesOwner, brokerTestPerson, taken, len(refused), strings.Join(refused, "\n"))
+	if len(answered) == 0 {
+		t.Error("no write was sent, so the comparison shows nothing")
 	}
 }
 
@@ -167,9 +196,11 @@ func listedDrives(t *testing.T, tour *routeTour) []compatibilityDrive {
 			drives, named[drive.name] = append(drives, drive), named[drive.name]+1
 		}
 	}
-	for _, name := range listedWritesTaken {
-		if named[name] != 1 {
-			t.Errorf("%d writes are named %q, want one that must be taken", named[name], name)
+	for caller, names := range listedWritesTaken {
+		for _, name := range names {
+			if named[name] != 1 {
+				t.Errorf("%d writes are named %q, want one that %s must take", named[name], name, caller)
+			}
 		}
 	}
 	return drives
@@ -199,12 +230,12 @@ func sendListedWrite(t *testing.T, worlds []*compatibilityWorld, drive compatibi
 		}
 		if own = sent.As.Broker != nil; !own {
 			original, acts := sent.As, world.callers["shared-agent"]
-			if kind == listedDaemon {
+			if kind == listedByDaemon {
 				acts = listedCallers[kind](world, t, targets, "")
 			}
 			sent = compatibilitySessionRequest(t, world.tour, drive.route, sent, acts)
 			world.prepareSessionDrive(t, drive, &sent, original, "as-the-drive")
-			if kind == listedDaemon {
+			if kind == listedByDaemon {
 				sent.As = acts
 			} else {
 				sent.As = listedCallers[kind](world, t, targets, writingSession(t, sent))

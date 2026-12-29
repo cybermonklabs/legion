@@ -34,6 +34,7 @@ var (
 	compatibilitySecret      = regexp.MustCompile(`"(token|secret)":"[^"]*"`)
 	compatibilityHexTag      = regexp.MustCompile(`(tour-|session-tour-[a-z]+-|arch-|mapped-|snippet-)[0-9a-f]{8}`)
 	compatibilityEventTag    = regexp.MustCompile(`tour-envelope-[0-9a-f-]+`)
+	compatibilityEventID     = regexp.MustCompile(`"event_id":[0-9]+`)
 	compatibilityTokenPrefix = regexp.MustCompile(`"prefix":"[A-Za-z0-9_-]{8}"`)
 )
 
@@ -42,6 +43,7 @@ func compatibilityAnswer(t *testing.T, route apiRoute, response *httptest.Respon
 	body := compatibilityDigest.ReplaceAll(response.Body.Bytes(), []byte("sha256:<digest>"))
 	body = compatibilitySecret.ReplaceAll(body, []byte(`"$1":"<secret>"`))
 	body = compatibilityEventTag.ReplaceAll(body, []byte("tour-envelope-<id>"))
+	body = compatibilityEventID.ReplaceAll(body, []byte(`"event_id":"<id>"`))
 	body = newReaderNormalizer(t, [][]byte{body}).apply(body)
 	body = compatibilityHexTag.ReplaceAll(body, []byte("${1}<hex>"))
 	if response.Code >= 200 && response.Code < 300 {

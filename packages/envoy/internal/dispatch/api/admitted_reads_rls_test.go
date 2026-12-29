@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,7 +54,8 @@ func TestAnOrdinaryCloseInAPrivateProjectWaitsForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newCloseRig(t, "VPRO")
 	rig.verification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
-	rig.protectedMerge(t, 70)
+	linkPullRequests(t, rig.handler, rig.issue, "https://github.com/acme/gadgets/pull/5")
+	writePullRequestHeads(t, rig.database, pullRequestHead{repo: "acme/gadgets", number: 5, state: "merged", mergedAt: &mergedHeadsAt})
 	worker := rig.worker(t, "session-worker")
 	done := map[string]any{"status": "done"}
 	wantRefusal := func(what string) {
@@ -67,14 +69,14 @@ func TestAnOrdinaryCloseInAPrivateProjectWaitsForItsChecks(t *testing.T) {
 	rig.hideFrom(t, worker)
 	wantRefusal("in the private project")
 	giveProjectBackToTheReader(t, rig.database, rig.served.deps.Events, rig.project)
-	rig.record(t, "k1", "pass", headCommit)
+	rig.record(t, "k1", "pass", fmt.Sprintf("%040d", 5))
 	rig.hideFrom(t, worker)
 	wantStatus(t, "close the private project's issue once its check passes", rig.send(t, http.MethodPatch, "", worker, done), http.StatusOK)
 }
 
 func TestAResultInAPrivateProjectIsHeldToItsIssue(t *testing.T) {
 	t.Parallel()
-	rig := newCloseRig(t, "VPRR")
+	rig := newCloseRigHolding(t, "VPRR", map[string]bool{headCommit: true})
 	rig.verification(t, twoChecks)
 	rig.protectedMerge(t, 70)
 	worker := rig.worker(t, "session-tester")
@@ -89,14 +91,19 @@ func TestAResultInAPrivateProjectIsHeldToItsIssue(t *testing.T) {
 	if !strings.Contains(public.Line, "tester") {
 		t.Fatalf("the public preview %q names no role, so it compares nothing", public.Line)
 	}
-	rig.hideFrom(t, worker)
-	wantStatus(t, "repeat the same role holders in the private project", rig.send(t, http.MethodPut, "/role-holder-session-set", rig.daemon, holders), http.StatusOK)
-	for _, path := range []string{"/results/dry-run", "/results"} {
-		response := rig.send(t, http.MethodPost, path, worker, result(unknown))
-		if code, text := refusalOf(t, response); code != "RESULT_COMMIT_UNKNOWN" || !strings.Contains(text, closeRepo) {
-			t.Errorf("%s of a commit that %s doesn't hold answers %d %s, want RESULT_COMMIT_UNKNOWN", path, closeRepo, response.Code, response.Body)
+	refuseUnknown := func(what string) {
+		t.Helper()
+		for _, path := range []string{"/results/dry-run", "/results"} {
+			response := rig.send(t, http.MethodPost, path, worker, result(unknown))
+			if code, text := refusalOf(t, response); code != "RESULT_COMMIT_UNKNOWN" || !strings.Contains(text, closeRepo) {
+				t.Fatalf("%s %s of a commit that %s doesn't hold answers %d %s, want RESULT_COMMIT_UNKNOWN", what, path, closeRepo, response.Code, response.Body)
+			}
 		}
 	}
+	refuseUnknown("while its project is public")
+	rig.hideFrom(t, worker)
+	refuseUnknown("in the private project")
+	wantStatus(t, "repeat the same role holders in the private project", rig.send(t, http.MethodPut, "/role-holder-session-set", rig.daemon, holders), http.StatusOK)
 	private := decodeBody[checkResultDryRun](t, wantStatus(t, "preview the result in the private project",
 		rig.send(t, http.MethodPost, "/results/dry-run", worker, result(headCommit)), http.StatusOK))
 	if private != public {
