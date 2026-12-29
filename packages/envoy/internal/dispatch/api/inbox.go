@@ -168,6 +168,14 @@ func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *
 }
 
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, trees bool, reader *displayTreeReader) ([]inboxAskRead, error) {
+	reads, err := s.readInboxSnapshot(ctx, caller, credential, project, assigneeMode, assigneeLogin, trees, reader, nil)
+	if routeLookupRefused(err) {
+		return s.readInboxSnapshot(ctx, caller, credential, project, assigneeMode, assigneeLogin, trees, reader, err)
+	}
+	return reads, err
+}
+
+func (s *server) readInboxSnapshot(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, trees bool, reader *displayTreeReader, routesRefused error) ([]inboxAskRead, error) {
 	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin, string(credential), caller.ID}
 	if atCut {
@@ -207,7 +215,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 			issueKeys = append(issueKeys, issue.Key)
 		}
 	}
-	var threads listedAskThreadRows
+	threads := listedAskThreadRows{routesRefused: routesRefused}
 	var gates map[string][]displaymodel.ApprovalGateLine
 	if len(asks) != 0 {
 		ids := distinctAskIDs(askPointers)

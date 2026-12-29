@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -111,6 +112,7 @@ type listedAskThreadRows struct {
 	reaches        map[string]askReach
 	answers        map[string][]model.AskAnswer
 	routes         *askRoutes
+	routesRefused  error
 }
 
 func queueListedAskThreads(ctx context.Context, b *pgx.Batch, ids []string, thread *listedAskThreadRows) {
@@ -146,7 +148,7 @@ func (s *server) completeListedAskThreads(ctx context.Context, tx pgx.Tx, who mo
 			}
 		}
 	}
-	routes, err := s.readAskThreadSides(ctx, tx, who, rows.replies, true, rows.reaches, func(index int) string { return places[index] }, trees)
+	routes, err := s.readAskThreadSides(ctx, tx, who, rows.replies, true, rows.reaches, rows.routesRefused, func(index int) string { return places[index] }, trees)
 	if err != nil {
 		return err
 	}
@@ -210,7 +212,7 @@ func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, i
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		leaveOutRouteReach(ctx, rows.reaches[id].Route, "")
 	}
-	routes, err := s.readAskThreadSides(ctx, nil, who, rows.replies, false, rows.reaches, elementsOf("/replies"), trees)
+	routes, err := s.readAskThreadSides(ctx, nil, who, rows.replies, false, rows.reaches, nil, elementsOf("/replies"), trees)
 	if err != nil {
 		return err
 	}
@@ -239,7 +241,12 @@ func (routes *askRoutes) resolve(ctx context.Context, s *server) {
 	}
 }
 
-func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, page bool, reaches map[string]askReach, at func(int) string, trees bool) (*askRoutes, error) {
+func routeLookupRefused(err error) bool {
+	var unprepared pgx.ErrPreprocessingBatch
+	return errors.As(err, &unprepared) && unprepared.SQL() == routeRosterQuery
+}
+
+func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, page bool, reaches map[string]askReach, routesRefused error, at func(int) string, trees bool) (*askRoutes, error) {
 	_, atCut := asof.CutFrom(ctx)
 	routed := false
 	if !atCut {
@@ -264,18 +271,18 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 	var routes *askRoutes
 	var roster *queuedRouteRoster
 	if routed {
-		roster = s.queueRouteRoster(&sides)
+		if routesRefused == nil {
+			roster = s.queueRouteRoster(&sides)
+		} else {
+			roster = &queuedRouteRoster{err: routesRefused}
+		}
 		routes = &askRoutes{reaches: reaches, roster: roster}
 	}
 	if sides.Len() != 0 {
 		err := s.sendStage(ctx, tx, &sides).Close()
-		var unprepared pgx.ErrPreprocessingBatch
-		if errors.As(err, &unprepared) && unprepared.SQL() == routeRosterQuery {
+		if tx == nil && routeLookupRefused(err) {
 			roster.err = err
-			if tx != nil {
-				_ = tx.Rollback(ctx)
-			}
-			sides.QueuedQueries = sides.QueuedQueries[:sides.Len()-1]
+			sides.QueuedQueries = slices.DeleteFunc(sides.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return queued.SQL == routeRosterQuery })
 			err = s.sendStage(ctx, nil, &sides).Close()
 		}
 		switch {

@@ -276,17 +276,17 @@ func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 
 func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread bool) error {
 	trees := wantsDisplayTrees(r)
-	threads, err := s.readAsksV2Details(ctx, nil, who, rows, thread, trees)
+	threads, err := s.readAsksV2Details(ctx, nil, who, rows, thread, trees, nil)
 	if err != nil {
 		return err
 	}
 	return s.finishAsksV2Read(ctx, rows, threads, trees)
 }
 
-func (s *server) readAsksV2Details(ctx context.Context, tx pgx.Tx, who model.Actor, rows []askV2, thread, trees bool) (*listedAskThreadRows, error) {
+func (s *server) readAsksV2Details(ctx context.Context, tx pgx.Tx, who model.Actor, rows []askV2, thread, trees bool, routesRefused error) (*listedAskThreadRows, error) {
 	var threads *listedAskThreadRows
 	if thread {
-		threads = &listedAskThreadRows{includeAnswers: true}
+		threads = &listedAskThreadRows{includeAnswers: true, routesRefused: routesRefused}
 	}
 	return threads, s.readAskListDetails(ctx, tx, who, askV2Pointers(rows), threads, trees)
 }
@@ -642,7 +642,9 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var threads *listedAskThreadRows
 	var asOf time.Time
 	ctx, trees := r.Context(), wantsDisplayTrees(r)
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	var routesRefused error
+	readSnapshot := func(tx pgx.Tx) error {
+		read := read
 		var b pgx.Batch
 		readSnapshotTime := func(row pgx.Row) error {
 			if err := row.Scan(&asOf); err != nil {
@@ -694,9 +696,15 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var err error
-		threads, err = s.readAsksV2Details(ctx, tx, who, rows, include.thread, trees)
+		threads, err = s.readAsksV2Details(ctx, tx, who, rows, include.thread, trees, routesRefused)
 		return err
-	})
+	}
+	snapshot := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, snapshot, readSnapshot)
+	if routeLookupRefused(err) {
+		routesRefused = err
+		err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, snapshot, readSnapshot)
+	}
 	if err != nil && !threads.routeLookup().failed() {
 		s.writeHandlerError(w, r, err)
 		return
