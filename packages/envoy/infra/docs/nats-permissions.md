@@ -18,7 +18,8 @@ A hub user with `permissions` is the exception: the hub adds none of these denie
 The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
 The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer.
-No grant owns catch-up's durables, `catchup-retirements` and, from level 2 onward, `catchup-topic-1` to `catchup-topic-12` on `ENVOY_NOTIFICATIONS`, `catchup-old-mail` on `ENVOY_MAILBOXES`, and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
+No grant owns catch-up's durables, `catchup-retirements`, `catchup-topic-1` to `catchup-topic-12` on `ENVOY_NOTIFICATIONS`, `catchup-old-mail` on `ENVOY_MAILBOXES`, and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
+`packages/envoy/natslevel/records` shows from which login level a deny holds: the first record that names it.
 The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
 The machine-id list also accepts `json=` followed by a JSON string array to preserve static ids with interior spaces.
@@ -43,15 +44,15 @@ A hub at that level or above takes a sign-in from no auth service that lacks the
 The edge listener takes these denies too where the auth service issues its grant; session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
 Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed to those five.
 
-Level 2 adds the deny of `notifications.legion.*.input.v1.>`, whose only exempt daemon builder is `WithinProjects(Daemon)`; the unscoped `Daemon` is not exempt.
+The one daemon builder exempt from the deny of `notifications.legion.*.input.v1.>` is `WithinProjects(Daemon)`; the unscoped `Daemon` is not.
 The scoped daemon's grant still has no instruction-publish right: the change that opens the crossing adds its exact project's right.
 The four listener grants and `Edge` are exempt from the denies of `notifications.envoy.refused_message_end.*` and of the presence keys; `Dispatch` and the shared `Host` take them.
 No grant gives a listener the right to write presence yet.
 The read service's own key, `$KV.envoy_presence._read_service`, is denied to the listeners too.
 Only the daemons and Dispatch write `notifications.envoy.github_rate.>`.
 The separate mailbox rows reserve `notifications.envoy.mailbox.session.>` and `notifications.envoy.mailbox.fence.>` to fan-out, `notifications.envoy.mailbox.role.>` to role storage and `role-move`, and the barriers `notifications.envoy.mailbox.hold.barrier` and `notifications.envoy.mailbox.role.*.hold.barrier` to the held operator.
-The wider mailbox deny remains, with `role-move` exempt from level 2 onward.
-From level 2 onward, no login but these publishes what a listener writes for the roles and sessions that it serves:
+The wider mailbox deny remains, with `role-move` exempt.
+No login but these publishes what a listener writes for the roles and sessions that it serves:
 
 | Subjects | Writers |
 | --- | --- |
@@ -64,7 +65,7 @@ From level 2 onward, no login but these publishes what a listener writes for the
 
 So the shared `Host` user publishes none of them ([Shared host user](#shared-host-user)).
 
-The store-key families also have level-2 denies, with the held operator exempt beside each named writer:
+The store-key families have denies too, with the held operator exempt beside each named writer:
 
 | Keys | Writers outside a hold |
 | --- | --- |
