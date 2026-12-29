@@ -123,15 +123,24 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
 
+func accountReplies(machineID string) []string {
+	var replies []string
+	for _, word := range natslayout.StoreAccountWords() {
+		replies = append(replies, natsgrant.ListenerAccountReplyPrefix(machineID, word)+".>")
+	}
+	return replies
+}
+
 // With no layout step the render is default-render-main.golden but the barrier deny, Dispatch's two
-// reads of the control store, its reply prefix and the callout's timeout: the render of
-// defaultRenderInput differs from that frozen text only by the entries of its publish denies that
-// name a barrier, by the two reads, which end the publish allow list of the user built on
-// natsgrant.Dispatch and no other user's, by that user's subscribe of its reply prefix, and by the
-// line `timeout: 2` of its authorization block. It declares no account and carries no step tag, and
-// no rendered grant takes a flow-control entry. no-roll: the render with the two reads and that
-// subscribe and the render without them carry the same pod-template annotations, so they roll no
-// pod.
+// reads of the control store, its reply prefix, the listeners' account replies and the callout's
+// timeout: the render of defaultRenderInput differs from that frozen text only by the entries of its
+// publish denies that name a barrier, by the two reads, which end the publish allow list of the user
+// built on natsgrant.Dispatch and no other user's, by that user's subscribe of its reply prefix, by
+// the subscribes of its own replies from each store account that each of the two listeners, the
+// webhook listener and Dispatch's user holds, and by the line `timeout: 2` of its authorization
+// block. It declares no account and carries no step tag, and no rendered grant takes a flow-control
+// entry. no-roll: the render with the two reads and those subscribes and the render without them
+// carry the same pod-template annotations, so they roll no pod.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -150,6 +159,12 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
 	require.Equal(t, 1, strings.Count(withoutBarriers, replies), "the render's subscribes of Dispatch's reply prefix")
+	listeners := []string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch"}
+	for _, listener := range listeners {
+		own := `, "` + strings.Join(accountReplies(listener), `", "`) + `"`
+		require.Equal(t, 1, strings.Count(withoutBarriers, own), "the render's subscribes of %s's account replies", listener)
+		withoutBarriers = strings.Replace(withoutBarriers, own, "", 1)
+	}
 	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
@@ -179,11 +194,20 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return s == natsgrant.DispatchReplyPrefix("example-dispatch")+".>" })
 		require.Len(t, subscribe.Allow, len(without.Users[at].Subscribe.Allow)-1, "Dispatch's user subscribes its reply prefix")
 		without.Users[at].Publish, without.Users[at].Subscribe = &publish, &subscribe
+		for i, u := range without.Users {
+			if !slices.Contains(listeners, u.Name) {
+				continue
+			}
+			own, bare := accountReplies(u.Name), *u.Subscribe
+			bare.Allow = slices.DeleteFunc(slices.Clone(bare.Allow), func(s string) bool { return slices.Contains(own, s) })
+			require.Len(t, bare.Allow, len(u.Subscribe.Allow)-len(own), "%s subscribes its account replies", u.Name)
+			without.Users[i].Subscribe = &bare
+		}
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
 		require.NoError(t, err)
 		bare, err := core.PodTemplateAnnotations(without)
 		require.NoError(t, err)
-		require.Equal(t, bare, with, "the pod-template annotations with the reads and the reply prefix and without them")
+		require.Equal(t, bare, with, "the pod-template annotations with the reads, the reply prefix and the account replies and without them")
 	})
 }
 

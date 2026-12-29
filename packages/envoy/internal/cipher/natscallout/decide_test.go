@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Decision, refusal error) (string, error) {
@@ -583,6 +584,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 			require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
 			require.Contains(t, grant.Subscribe, "notifications.role.> "+queue)
+			require.Contains(t, grant.Subscribe, "_INBOX_envoy.listener.host%2Eexample%2Einternal.legacy.>")
 			_, found := natsgrant.NamesSystemSubject(grant)
 			require.False(t, found)
 		})
@@ -615,7 +617,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
 			}
 			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
-			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
+			require.NotEqual(t, natsgrant.Listener("edge-a", natslayout.StoreAccountWords()), decision.Grant)
 			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, decision.Grant.PublishDeny)
 			require.Nil(t, guard(config.GlobalNATSAccount, decision))
 		})
