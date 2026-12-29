@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 
 
-class RequiredTest(unittest.TestCase):
+class RequiredFixture(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -120,6 +120,8 @@ if [ "$1" = "${GO_FAIL:-}" ]; then exit 23; fi
             self.assertEqual(0, result.returncode, result.stderr)
         return result
 
+
+class RequiredTest(RequiredFixture):
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
         (self.root / 'pkg/nested/removed').unlink()
@@ -305,6 +307,8 @@ service_test rule //packages/envoy/sub:smoke
                           '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
 
+
+class NativeVetTest(RequiredFixture):
     def test_native_vets_run_once_per_module_alongside_aggregate_vets(self):
         modules = {
             'tools': 'go1.27.3',
@@ -485,6 +489,8 @@ service_test rule //packages/envoy/sub:smoke
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
 
+
+class WorkspaceInputsTest(RequiredFixture):
     def test_workspace_inputs_select_only_the_small_guard_outside_changed_packages(self):
         inputs = ('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
                   'packages/daemon/docker/worker.Dockerfile')
@@ -518,6 +524,8 @@ service_test rule //packages/envoy/sub:smoke
                     self.git('-C', str(comparison), 'checkout', '-q', '--detach', head)
                     self.base = head
 
+
+class SelectionGuardTest(RequiredFixture):
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
         result = self.select(self.commit(), '''source file //:BUILD.bazel
