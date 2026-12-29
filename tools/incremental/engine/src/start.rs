@@ -271,7 +271,7 @@ mod watched {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod watched {
     use super::*;
-    use crate::world::Stamp;
+    use crate::world::{Known, Stamp};
     use observer::{Ask, Got, Settings};
     use std::sync::Arc;
 
@@ -327,7 +327,7 @@ mod watched {
                 variables: handed.variables.clone(),
                 accepted: handed.accepted.clone(),
                 mark: handed.mark.clone().map(PathBuf::from),
-                known: Arc::new(stamps.values().map(known).collect()),
+                known: Arc::new(stamps.files.values().filter_map(known).collect()),
                 ..Settings::default()
             };
             let process =
@@ -336,11 +336,12 @@ mod watched {
         }
     }
 
-    /// A digest as the recorder keeps it.
-    fn known((stamp, content): &(Stamp, String)) -> (observer::answer::Stamp, String) {
-        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = *stamp;
+    /// A digest as the recorder keeps it, where the content is known.
+    fn known(known: &Known) -> Option<(observer::answer::Stamp, String)> {
+        let content = known.content.as_ref()?;
+        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = known.stamp;
         let sum = content.strip_suffix(" x").unwrap_or(content).to_owned();
-        (observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum)
+        Some((observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum))
     }
 
     struct Watched {
@@ -376,9 +377,11 @@ mod watched {
             let stamps = self.process.read_now().into_iter().map(|one| {
                 let observer::answer::Stamp { dev, ino, size, mtime, ctime } = one.stamp;
                 let (file, size) = ((dev, ino), size.unsigned_abs());
-                (one.path, (Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime }, one.content))
+                let stamp = Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime };
+                (one.path, Known::content(stamp, one.content))
             });
-            Some(Seen { own, lists, names: seen.names, missing, moved, stamps: stamps.collect() })
+            let stamps = Stamps { files: stamps.collect(), ..Stamps::default() };
+            Some(Seen { own, lists, names: seen.names, missing, moved, stamps })
         }
 
         fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {

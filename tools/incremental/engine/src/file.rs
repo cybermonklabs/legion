@@ -9,7 +9,7 @@ use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::place::{Below, ROOT};
 use crate::store::{Maker, Record};
 use crate::today::{Back, Found, Key, Layer};
-use crate::world::{Stamp, Stamps, digest};
+use crate::world::{Known, Stamp, Stamps, digest};
 use crate::{Error, On, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -17,9 +17,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-const RECORDS: &str = "incremental records 5";
-const LAYERS: &str = "incremental layers 4";
-const STAMPS: &str = "incremental stamps 1";
+const RECORDS: &str = "incremental records 7";
+const LAYERS: &str = "incremental layers 6";
+const STAMPS: &str = "incremental stamps 2";
 
 /// Bytes in the making.
 #[derive(Default)]
@@ -402,7 +402,11 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
         rest.maybe(record.standpoint, |to, note| to.count(table.note(note)));
         rest.number(record.under);
         rest.number(record.took_ms);
-        rest.0.push(u8::from(record.ended != Ended::Done));
+        rest.0.push(u8::from(record.ended != Ended::Done) | u8::from(!record.carried.is_empty()) << 1);
+        if !record.carried.is_empty() {
+            rest.count(record.carried.len());
+            record.carried.iter().for_each(|runs| rest.count(*runs));
+        }
         rest.maybe(
             match &record.complete {
                 Complete::Yes => None,
@@ -455,6 +459,12 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
     to.finish(RECORDS)
 }
 
+/// Whether a file has what was written under this name, by whichever version.
+pub fn is_whole(name: &str, bytes: &[u8]) -> bool {
+    let end = bytes.iter().position(|byte| *byte == b'\n');
+    end.is_some_and(|end| digest(&bytes[end + 1..]) == name)
+}
+
 /// Reads a file of records with this name.
 pub fn read_records(facts: &mut Facts, name: &str, bytes: &[u8]) -> Result<Vec<Record>> {
     let mut from = Reader::open(RECORDS, Some(name), bytes)?;
@@ -473,11 +483,14 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
         let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
         let standpoint = from.maybe(|from| from.one_of(&notes))?;
         let (under, took_ms) = (from.number()?, from.number()?);
-        let ended = match from.byte()? {
-            0 => Ended::Done,
-            1 => Ended::Failed,
+        let (ended, carries) = match from.byte()? {
+            0 => (Ended::Done, false),
+            1 => (Ended::Failed, false),
+            2 => (Ended::Done, true),
+            3 => (Ended::Failed, true),
             _ => return None,
         };
+        let carried = if carries { from.all(|from| usize::try_from(from.number()?).ok())? } else { Vec::new() };
         let complete = from.maybe(Reader::string)?.map_or(Complete::Yes, Complete::No);
         let observed_by = match from.byte()? {
             0 => None,
@@ -492,6 +505,9 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
         })?;
         let outputs = outputs.into_iter().collect();
         let notes = from.all(|from| from.one_of(&lists))?;
+        if carried.len() >= notes.len() {
+            return None;
+        }
         let mut first = notes.first()?.iter().map(|note| facts.question(*note));
         if first.next() != Some(&Question::MayKeep(unit.clone())) || first.next() != Some(&Question::Asks(unit.clone()))
         {
@@ -512,6 +528,7 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
             observed_by,
             outputs,
             notes,
+            carried,
         })
     })
 }
@@ -609,10 +626,11 @@ fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String)
 /// These stamps as a file.
 pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
     let mut to = Writer::default();
-    let mut order: Vec<_> = stamps.iter().collect();
+    let mut order: Vec<_> = stamps.files.iter().collect();
     order.sort_by_key(|(path, _)| *path);
+    to.text(&stamps.whose);
     to.count(order.len());
-    for (path, (stamp, content)) in order {
+    for (path, Known { stamp, content, may }) in order {
         to.bytes(path.as_os_str().as_bytes());
         for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
             to.number(number);
@@ -620,7 +638,8 @@ pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
         for number in [stamp.changed.0, stamp.changed.1, stamp.modified.0, stamp.modified.1] {
             to.number(number.cast_unsigned());
         }
-        to.text(content);
+        to.maybe(content.as_ref(), |to, content| to.text(content));
+        to.0.push(*may);
     }
     to.finish(STAMPS).1
 }
@@ -628,14 +647,17 @@ pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
 /// Reads a file of stamps.
 pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
     let mut from = Reader::open(STAMPS, None, bytes)?;
-    let stamps = from.all(|from| {
+    let whose = from.string();
+    let files = from.all(|from| {
         let path = PathBuf::from(OsString::from_vec(from.bytes()?.to_vec()));
         let file = (from.number()?, from.number()?);
         let (size, mode) = (from.number()?, u32::try_from(from.number()?).ok()?);
         let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
         let (changed, modified) = (time()?, time()?);
-        Some((path, (Stamp { file, size, mode, changed, modified }, from.string()?)))
+        let stamp = Stamp { file, size, mode, changed, modified };
+        Some((path, Known { stamp, content: from.maybe(Reader::string)?, may: from.byte()? }))
     });
-    let stamps = stamps.filter(|_| from.0.is_empty());
-    Ok(stamps.ok_or_else(|| Error::new("it is not written as this version says"))?.into_iter().collect())
+    let stamps = whose.zip(files).filter(|_| from.0.is_empty());
+    let (whose, files) = stamps.ok_or_else(|| Error::new("it is not written as this version says"))?;
+    Ok(Stamps { files: files.into_iter().collect(), whose })
 }

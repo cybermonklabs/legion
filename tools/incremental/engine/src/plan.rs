@@ -22,6 +22,8 @@ struct Planned {
     reads: Vec<No>,
     is_needed: bool,
     is_decided: bool,
+    /// Whether it has its end, and all that it made is added.
+    has_end: bool,
     /// How many units it still waits for, which it needs.
     waits: usize,
     /// How many it still waits for from which it only turned out to read.
@@ -56,6 +58,7 @@ impl Plan {
                 reads: Vec::new(),
                 is_needed: false,
                 is_decided: false,
+                has_end: false,
                 waits: 0,
                 waits_to_read: 0,
                 behind: Vec::new(),
@@ -91,7 +94,7 @@ impl Plan {
             for (other, is_need) in
                 needs.iter().map(|need| (*need, true)).chain(reads.difference(&needs).map(|other| (*other, false)))
             {
-                if self.all[other].open == 0 || !self.all[other].is_needed || self.made(no, other) {
+                if self.is_settled(other) || !self.all[other].is_needed || self.made(no, other) {
                     continue;
                 }
                 self.all[other].behind.push((no, is_need));
@@ -112,6 +115,12 @@ impl Plan {
     /// Whether `no` was made by `maker`, or by what that made. It then has its end already.
     fn made(&self, no: No, maker: No) -> bool {
         std::iter::successors(self.all[no].maker, |no| self.all[*no].maker).any(|one| one == maker)
+    }
+
+    /// Whether nothing waits for this one any more: it has its end, and so has each that it made, where that counts.
+    fn is_settled(&self, no: No) -> bool {
+        let one = &self.all[no];
+        one.open == 0 || (one.has_end && one.unit.needed_alone)
     }
 
     fn count(&mut self, no: No, is_need: bool) -> &mut usize {
@@ -161,14 +170,17 @@ impl Plan {
         if !is_good {
             self.all[no].bad = Some(no);
         }
+        self.all[no].has_end = true;
         loop {
             self.all[no].open -= 1;
+            if self.is_settled(no) {
+                for (behind, is_need) in std::mem::take(&mut self.all[no].behind) {
+                    *self.count(behind, is_need) -= 1;
+                    self.look(behind);
+                }
+            }
             if self.all[no].open > 0 {
                 return Ok(());
-            }
-            for (behind, is_need) in std::mem::take(&mut self.all[no].behind) {
-                *self.count(behind, is_need) -= 1;
-                self.look(behind);
             }
             let Some(maker) = self.all[no].maker else { return Ok(()) };
             self.all[maker].bad = self.all[maker].bad.or(self.all[no].bad);
@@ -176,16 +188,22 @@ impl Plan {
         }
     }
 
-    /// The first unit without a result, of those that this one needs and those that they made.
+    /// The first unit without a result, of those that this one needs and those that they made, where those count.
     pub fn bad(&self, unit: &Unit) -> Option<&str> {
-        let needs = unit.needs.iter().filter_map(|need| self.by_name.get(need));
-        needs.filter_map(|need| self.all[*need].bad).map(|bad| self.all[bad].unit.unit.as_str()).next()
+        let needs = unit.needs.iter().filter_map(|need| self.by_name.get(need).copied());
+        let bad = |need: No| self.all[need].bad.filter(|bad| *bad == need || !self.all[need].unit.needed_alone);
+        needs.filter_map(bad).map(|bad| self.all[bad].unit.unit.as_str()).next()
     }
 
     /// The units from which this one only turned out to read.
     pub fn reads(&self, unit: &str) -> impl Iterator<Item = &str> {
         let reads = self.by_name.get(unit).into_iter().flat_map(|no| &self.all[*no].reads);
         reads.map(|other| self.all[*other].unit.unit.as_str())
+    }
+
+    /// The unit of this name, where it was added.
+    pub fn unit(&self, name: &str) -> Option<&Unit> {
+        self.by_name.get(name).map(|no| &self.all[*no].unit)
     }
 
     /// All units that were added.
@@ -203,7 +221,7 @@ impl Plan {
         let left = self.all.iter().enumerate().filter(|(_, one)| one.is_needed && !one.is_decided);
         left.map(|(no, one)| {
             let needs = one.unit.needs.iter().filter_map(|need| self.by_name.get(need)).chain(&one.reads);
-            let open = needs.copied().find(|other| self.all[*other].open > 0 && !self.made(no, *other));
+            let open = needs.copied().find(|other| !self.is_settled(*other) && !self.made(no, *other));
             (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
         })
     }

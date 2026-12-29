@@ -12,6 +12,8 @@ use forms::{Form, Must};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::Duration;
 
 /// The forms of one table in one project: a unit and a directory for each, and one process that works on them all.
 struct Table<'a> {
@@ -54,7 +56,13 @@ impl<'a> Table<'a> {
         let mut engine = Command::new(words[0]);
         engine.args(&words[1..]).arg("run").arg("--store").arg(self.scratch.store_dir());
         engine.arg("--root").arg(self.scratch.path("")).args(["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin")]);
-        let done = engine.args(units).output().unwrap();
+        let is_over = AtomicBool::new(false);
+        let done = std::thread::scope(|scope| {
+            scope.spawn(|| self.does_meanwhile(&is_over));
+            let done = engine.args(units).output();
+            is_over.store(true, SeqCst);
+            done.unwrap()
+        });
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
         let said = String::from_utf8(done.stdout).unwrap();
         let line = |line: &str| {
@@ -65,6 +73,16 @@ impl<'a> Table<'a> {
         let mut said: BTreeMap<String, String> = said.lines().filter_map(line).collect();
         let of = |number: usize| said.remove(&format!("f{number}")).expect("each unit has an end");
         (0..self.forms.len()).map(of).collect()
+    }
+
+    /// Does what somebody else does while the units run, each once its unit is that far, until the engine has ended.
+    fn does_meanwhile(&self, is_over: &AtomicBool) {
+        let steps = |(number, form): (usize, &&'a Form)| Some((self.place(number), form.meanwhile.as_ref()?));
+        let mut left: Vec<_> = self.forms.iter().enumerate().filter_map(steps).collect();
+        while !left.is_empty() && !is_over.load(SeqCst) {
+            left.retain(|(place, step)| !forms::does_meanwhile(step, place));
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn all(&self, step: impl Fn(&Form) -> &forms::Step) {
@@ -105,6 +123,74 @@ fn holds(all: &[Form], is_root: bool, starter: &'static [&'static str]) {
 fn a_right_that_a_unit_used_counts_in_every_form() {
     forms::rights_bind();
     holds(&forms::rights::forms(), false, &[]);
+}
+
+/// The files stay in their places, so that the engine knows them all by their stamps when only a right changes.
+#[test]
+fn a_right_counts_where_nothing_else_of_the_file_changed() {
+    forms::rights_bind();
+    let all = forms::rights::forms();
+    let table = Table::new(all.iter().filter(|form| form.in_place.is_some()).collect(), &[]);
+    table.all(|form| &form.ready);
+    let later = || std::thread::sleep(Duration::from_millis(100));
+    // A form that the second run keeps leaves its files as they were, so its last run does the same as its first one. One that
+    // makes a name or takes it away finds it done, and needs no right for that any more. The third run knows all by stamps.
+    let runs = [(); 3].map(|()| {
+        later();
+        table.run()
+    });
+    later();
+    table.all(|form| form.in_place.as_ref().expect("only those are in the table"));
+    let changed = table.run();
+    let is_kept = |how: &String| how.starts_with("kept");
+    let judged: Vec<usize> =
+        (0..table.forms.len()).filter(|number| runs[1..].iter().all(|run| is_kept(&run[*number]))).collect();
+    let wrong = judged.iter().filter(|number| is_kept(&changed[**number]));
+    let wrong: Vec<_> =
+        wrong.map(|number| format!("{} {:?}", table.forms[*number].name, table.forms[*number].command)).collect();
+    println!("{} forms, {} of them kept by the second run and the third", table.forms.len(), judged.len());
+    assert!(judged.len() * 3 > table.forms.len() * 2, "UNKNOWN: only {} of {}", judged.len(), table.forms.len());
+    assert!(wrong.is_empty(), "wrong keeps:\n{}", wrong.join("\n"));
+}
+
+/// No time of a file says that its file system may only be read from now on.
+#[test]
+fn a_mount_that_may_only_be_read_counts() {
+    let scratch = Scratch::new();
+    std::fs::create_dir(scratch.path("on")).unwrap();
+    scratch.write("on/a", "1");
+    let unit = format!("u=shell:exec '{}' opens 1 on/a", env!("CARGO_BIN_EXE_forms-program"));
+    let line = r#"run() { sleep 0.1; "$1" run --store "$2" --root . --watch -- "$3" "$4" | sed -n '/ u: /p'; }
+        mount --bind on on || { echo "no mount"; exit; }
+        run "$@"; run "$@"; run "$@"
+        mount -o remount,bind,ro on || { echo "no mount"; exit; }
+        run "$@"
+        mount -o remount,bind,rw on; run "$@""#;
+    let mut shell = Command::new("/usr/bin/unshare");
+    shell.args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c", line, "sh"]);
+    shell.arg(env!("CARGO_BIN_EXE_incremental-engine")).arg(scratch.store_dir());
+    shell.args([env!("CARGO_BIN_EXE_marked-plugin"), &unit]).current_dir(scratch.path(""));
+    let Ok(done) = shell.output() else { return println!("not tried: there is no unshare") };
+    let said = String::from_utf8(done.stdout).unwrap();
+    if !done.status.success() || said.contains("no mount") {
+        return println!("not tried: the kernel gives this user no mount: {}", String::from_utf8_lossy(&done.stderr));
+    }
+    let said: Vec<&str> = said.lines().collect();
+    let words: Vec<&str> = said.iter().filter_map(|line| line.split_whitespace().next()).collect();
+    assert_eq!(words, ["ran", "kept", "kept", "ran", "kept"], "{said:?}");
+    assert!(said[3].contains(r#"["on/a","write"]} was yes"#), "{said:?}");
+    println!("tried with a mount");
+}
+
+#[test]
+fn what_changes_after_a_unit_used_it_and_before_its_end_counts_in_every_form() {
+    forms::rights_bind();
+    holds(&forms::meanwhile::forms(), false, &[]);
+}
+
+#[test]
+fn a_path_by_way_of_what_a_process_has_open_counts_in_every_form() {
+    holds(&forms::open::forms(), false, &[]);
 }
 
 #[test]

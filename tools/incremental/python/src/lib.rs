@@ -421,7 +421,16 @@ fn whole(
     clock: Times,
 ) -> Result<Vec<Told>> {
     let open = Span::new(Class::Open);
-    let mut store = Store::open(&asked.store)?;
+    // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
+    let (mut store, _apart) = if asked.does_run {
+        (Store::open(&asked.store)?, None)
+    } else {
+        Store::open_for_look(&asked.store)?
+    };
+    let key = match asked.key.clone() {
+        None if !asked.does_run => Some(store::key_for_look(&asked.store)?),
+        key => key,
+    };
     for other in &asked.keep_from {
         store.also_from(other)?;
     }
@@ -435,7 +444,7 @@ fn whole(
     let world = World::new(root)
         .accepting(asked.accepted.clone())
         .starting(Some(asked.given.clone()), asked.command.clone())
-        .hiding(asked.key.clone(), asked.plain.clone());
+        .hiding(key, asked.plain.clone());
     // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
     let hears_ends =
