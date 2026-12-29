@@ -91,6 +91,7 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "settings-notice": "Oh My Pi settings notice",
   "thinking-loop-redirect": "Oh My Pi thinking-loop redirect",
   "todo-error-reminder": "Oh My Pi todo error reminder",
+  "tool-command-mount-notice": "Oh My Pi tool command mount notice",
   "ttsr-injection": "Oh My Pi time-traveling stream rules",
   "workflow-notice": "Oh My Pi workflowz keyword",
   "xdev-mount-notice": "Oh My Pi xdev mount notice",
