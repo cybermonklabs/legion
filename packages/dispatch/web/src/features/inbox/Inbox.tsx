@@ -455,6 +455,7 @@ const MARK_SELECTOR = 'input[type="checkbox"]';
 
 function DoneShowMore({ read, start }: NonNullable<InboxThreadRows["showMore"]>): ReactNode {
   const more = useReadButton({
+    pageReads: true,
     reads: [read],
     start,
     words: { busy: "Loading…", idle: "Show more" },

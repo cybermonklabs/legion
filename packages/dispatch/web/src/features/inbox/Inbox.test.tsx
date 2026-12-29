@@ -3228,6 +3228,62 @@ test("Show more in the Dismissed view keeps the focus while the next page is rea
   }
 });
 
+test.each([
+  ["reached with Tab", ""],
+  ["reached with Tab and pressed", "{Enter}"],
+])(
+  "Show more in the Dismissed view, %s while the last page is read, hands the focus to a row once that page lands",
+  async (_how, keys) => {
+    const restoreViewport = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<MyRepliesResponse>();
+    const firstPage = {
+      as_of: "2026-10-12T02:00:00Z",
+      limit: INBOX_DISMISSED_PAGE,
+      offset: 0,
+      rows: [replyRow("c1")],
+      total: 2,
+    };
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const read = spyOn(api, "listMyReplies").mockImplementation((input) =>
+      input?.cursor === "next"
+        ? answer.promise
+        : Promise.resolve({ ...firstPage, next_cursor: "next" })
+    );
+    const stopFixup = emulateChromiumFocusFixup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <MemoryRouter initialEntries={["/?show=dismissed"]}>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <main>
+              <Inbox />
+            </main>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const button = await screen.findByRole("button", { name: "Loading…" });
+      await user.tab({ shift: true });
+      expect(button).toHaveFocus();
+      if (keys !== "") await user.keyboard(keys);
+      expect(button).toHaveFocus();
+      await act(async () => answer.resolve({ ...firstPage, offset: 1, rows: [replyRow("c2")] }));
+      await waitFor(() => expect(button).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(document.activeElement?.closest("[data-inbox-row]")).not.toBeNull();
+    } finally {
+      view.unmount();
+      stopFixup();
+      client.clear();
+      restoreViewport();
+      read.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
 test("Show more in the Dismissed view, pressed from the keyboard, keeps the focus from the press through the read it starts", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
