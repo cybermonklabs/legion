@@ -60,6 +60,19 @@ func TestTheMoveRowsAreTheStoresOwn(t *testing.T) {
 	}
 }
 
+// The rows that read a mirrored stream's consumers are the stream's info, its consumers' names and
+// list, and each consumer's info, for each stream in turn, and no other call.
+func TestTheMoveReaderRowsOnlyReadConsumers(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, []string{
+		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
+		"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
+		"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.CONSUMER.NAMES.ENVOY_CI_EVENTS",
+		"$JS.API.CONSUMER.LIST.ENVOY_CI_EVENTS", "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.*",
+	}, natsgrant.MoveReaderRows([]string{"ENVOY_NOTIFICATIONS", "ENVOY_CI_EVENTS"}))
+	require.Empty(t, natsgrant.MoveReaderRows(nil))
+}
+
 // The global source's move rows are the source rows of the stores it gives up, each once, less
 // every entry Operator(held) already holds: a copied bucket, whose snapshot the held
 // operator already holds, adds none, and neither does an empty list.

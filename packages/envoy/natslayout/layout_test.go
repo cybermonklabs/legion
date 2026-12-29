@@ -61,6 +61,8 @@ var containmentHolders = map[string]string{
 	"ENVOY_CONTROL":               "STORE",
 }
 
+var mirroredStreams = []string{"ENVOY_NOTIFICATIONS", "ENVOY_CI_EVENTS"}
+
 var containmentWords = map[string]string{
 	"JETSTREAM":      "notifications",
 	"MAILBOXES":      "mailboxes",
@@ -815,12 +817,17 @@ func TestDeclaredRefusesAMalformedAliasItIsHanded(t *testing.T) {
 	}
 }
 
-// The containment cut moves every store from the global account into the account that holds it.
+// The containment cut moves every store from the global account into the account that holds it, the
+// two streams of mirroredStreams by a mirror and every other store by backup and restore.
 func TestEachStepDeclaresItsMoves(t *testing.T) {
 	t.Parallel()
 	var moves []Move
 	for stream, account := range containmentHolders {
-		moves = append(moves, Move{Store: stream, From: SourceGlobal, To: account})
+		method := MoveByBackupRestore
+		if slices.Contains(mirroredStreams, stream) {
+			method = MoveByMirror
+		}
+		moves = append(moves, Move{Store: stream, From: SourceGlobal, To: account, Method: method})
 	}
 	require.ElementsMatch(t, moves, declared(t, StepContainment, Inputs{}).Moves)
 }
@@ -866,6 +873,21 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 			require.GreaterOrEqual(t, i, 0)
 			row.mutate(&l.Moves[i])
 			require.ErrorContains(t, validate(l), row.named)
+		})
+	}
+}
+
+// A move that names no way to carry its store, or a way that is neither, is refused naming the store.
+func TestAMoveRefusesAnUnknownMethod(t *testing.T) {
+	t.Parallel()
+	for name, method := range map[string]MoveMethod{"none": "", "unknown": "copy"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := declared(t, StepContainment, Inputs{})
+			i := slices.IndexFunc(l.Moves, func(m Move) bool { return m.Store == "KV_envoy_interests" })
+			require.GreaterOrEqual(t, i, 0)
+			l.Moves[i].Method = method
+			require.ErrorContains(t, validate(l), "KV_envoy_interests")
 		})
 	}
 }
@@ -1381,7 +1403,7 @@ func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 	t.Parallel()
 	const bucket, stream = "envoy_session_marks", "KV_envoy_session_marks"
 	contained := declared(t, StepContainment, Inputs{})
-	require.Contains(t, contained.Moves, Move{Store: stream, From: "$G", To: "STORE"})
+	require.Contains(t, contained.Moves, Move{Store: stream, From: "$G", To: "STORE", Method: MoveByBackupRestore})
 	services, streams := importsReaching(t, contained, "CLIENTS", stream, "$KV."+bucket+".>")
 	require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
 	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)

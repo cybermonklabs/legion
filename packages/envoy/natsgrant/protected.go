@@ -120,6 +120,13 @@ func OperatorOwner(phase OperatorPhase) ConsumerOwner {
 	return ConsumerOwner{kind: ownerOperator, phase: phase}
 }
 
+// ClosedOperatorOwner is the operator's user in a store account of a new hub that is closed until its
+// stores have moved in: the held operator's owner, which also keeps the create, the reset and the
+// delete of every consumer of mirrored, the streams of the account that a mirror copies.
+func ClosedOperatorOwner(mirrored []string) ConsumerOwner {
+	return OperatorOwner(OperatorPhaseHeld)
+}
+
 func ClickHouseOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerClickHouse}
 }

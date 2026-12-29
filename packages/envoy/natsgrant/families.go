@@ -21,6 +21,7 @@ const (
 	writerRoleService   = "kind:role-service"
 	writerHeldOperator  = "Operator(" + string(OperatorPhaseHeld) + ")"
 	writerStoreOperator = "OperatorHeldIn"
+	writerClosedStore   = "OperatorClosedIn"
 )
 
 // ProtectedFamily is a set of subjects that only its Writers publish. Capture is the pattern a store
@@ -52,8 +53,8 @@ func protectedFamilies() []protectedFamily {
 			listenerFamilyBuilders(), after, []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"})}}
 	}
 	return []protectedFamily{
-		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleService, writerFanout, writerHeldOperator, writerStoreOperator),
-		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
+		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleService, writerFanout, writerHeldOperator, writerStoreOperator, writerClosedStore),
+		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator, writerClosedStore),
 		family(native.ContextPrefix + ">"),
 		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
 		captured(native.CopyFencePrefix+">", bus.FanoutTopicPrefix+">", writerFanout),
@@ -62,7 +63,7 @@ func protectedFamilies() []protectedFamily {
 		family(bus.RoleDeadLetterSubjects, writerRoleService),
 		family(native.CatchupVisibilitySubject, writerCatchupStore),
 		family(envoyLane+"catchup.witness", writerCatchupStore),
-		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
+		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator, writerClosedStore),
 		family(envoyLane+"brokerwake.>", writerBrokerWake),
 		family(envoyLane+"mark.owner.>", writerOwner),
 		family(envoyLane + "mark.*.*"),
