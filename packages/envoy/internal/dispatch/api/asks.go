@@ -507,6 +507,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		}
 		asThePerson = &person
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -592,7 +595,7 @@ func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 	if !ok {
 		return model.Actor{}, false
 	}
-	return actSessionFromBody(w, r, person, supplied)
+	return s.actSessionFromBody(w, r, person, supplied)
 }
 
 type askWording struct {

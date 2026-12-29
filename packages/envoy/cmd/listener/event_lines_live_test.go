@@ -529,9 +529,7 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	var unmodeled []string
 	for _, m := range stored {
 		messages[m.Family]++
-		if !slices.Contains(linesOwnLanes, m.Family) {
-			recipients[recipientsKey{m.Family, "durable"}]++
-		}
+		recipients[recipientsKey{m.Family, "durable"}]++
 		caused := ledger.recipients[m.Seq]
 		if len(caused) == 0 && (m.Family == "agent" || m.Family == "team") && !strings.HasPrefix(m.Subject, linesUnfollowed) {
 			unmodeled = append(unmodeled, fmt.Sprintf("%d %s", m.Seq, m.Subject))
@@ -670,9 +668,7 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		t.Parallel()
 		acked := map[string]int{}
 		for _, m := range stored {
-			if !slices.Contains(linesOwnLanes, m.Family) {
-				acked[m.Family]++
-			}
+			acked[m.Family]++
 		}
 		for family, n := range ledger.deletedAcked {
 			acked[family] += n

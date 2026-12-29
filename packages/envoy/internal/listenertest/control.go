@@ -28,6 +28,8 @@ const (
 	BarrierListenerBeforeOwnershipDrain          = "listener-before-ownership-drain"
 	BarrierRelayStartAfterJudgmentBeforeRecord   = "relay-start-after-judgment-before-record"
 	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
+	BarrierPresenceObserverBeforeExit            = "presence-observer-before-exit"
+	BarrierListenerBeforeDrain                   = "listener-before-drain"
 )
 
 // Barriers is every barrier, in the order cmd/listener lists them.
@@ -41,6 +43,8 @@ var Barriers = []string{
 	BarrierListenerBeforeOwnershipDrain,
 	BarrierRelayStartAfterJudgmentBeforeRecord,
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
+	BarrierPresenceObserverBeforeExit,
+	BarrierListenerBeforeDrain,
 }
 
 // The census records' hooks of the listener's observation build, as the control server's
@@ -92,6 +96,8 @@ const (
 	EventRunExit = "run-exit"
 	// EventBindHolderRead: an acquisition read found another process holding the binding.
 	EventBindHolderRead = "bind-holder-read"
+	// EventKVLoopsWait: the ordered stop came to its wait for the key-value loops.
+	EventKVLoopsWait = "kv-loops-wait"
 )
 
 // Point is what a barrier is reached for, and Selector what a hold catches reaches by: each field a
@@ -233,6 +239,14 @@ func (c *Control) HoldEventLog(t testing.TB) {
 func (c *Control) ReleaseEventLog(t testing.TB) {
 	t.Helper()
 	c.call(t, http.MethodPost, "/test/event-log/release", nil, http.StatusNoContent, nil)
+}
+
+// HeldEventLog counts the lines and records that wait behind the hold of the listener's event Log's
+// writer, by their message. It answers false where ctx ended before the listener answered.
+func (c *Control) HeldEventLog(t testing.TB, ctx context.Context) (held map[string]int, ok bool) {
+	t.Helper()
+	ok = c.callWithin(t, ctx, http.MethodGet, "/test/event-log/held", nil, http.StatusOK, &held)
+	return held, ok
 }
 
 // CloseV1Socket closes the socket the listener serves /v1 on, so its HTTP server's Serve returns

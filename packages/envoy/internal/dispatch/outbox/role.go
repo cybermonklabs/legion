@@ -9,18 +9,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
+
+func writeRoleSend(event model.Event, role string) {
+	eventline.NewOutboxRoleSend(role, strconv.FormatInt(event.ID, 10), event.Actor.ID).Write()
+}
 
 // roleForwardAckTimeout bounds the wait for the stream's acknowledgement of a role forward's
 // stored copy, which is what counts the forward as reached: no holder answers a forward. A
@@ -35,8 +41,10 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // roleForward is how a role route of one event reaches the role's holder: Dispatch resolves the
 // holder itself (roles.ResolveHolder, the one resolution the listener's role routes and its role
 // lane use) and forwards to the holder's agent subject, so nothing of Dispatch's crosses
-// notifications.role.*. Exactly one of four holds:
+// notifications.role.*. Exactly one of five holds:
 //
+//   - service is the copy's send through Envoy's role service, set wherever Deps.RoleSender is and
+//     none of skip and err holds;
 //   - keptFor names a role no claim holds, whose copy is kept on that role's kept lane for the
 //     holder that claims it next (keptOrSkipped, send), and is empty for every other forward;
 //   - skip names why the destination counts as reached with nothing sent: the holder is the
@@ -55,7 +63,7 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // holder is the claim's holder whenever it is known, so the destination's key is the holder's agent
 // subject (destination.key) even while it stays pending; a keep carries none, since it reaches no
 // session. settledKeys is the comment's settled mentions by session, a delivered mention's
-// included (decideKeptIntentCopy), which a keep stores on the copy it keeps so that whoever
+// included (decideRoleIntentCopy), which a keep stores on the copy it keeps so that whoever
 // forwards it to the role's next holder keys it by that holder's own mention (keep,
 // contracts.Envelope.MentionDedupeKeys). A keep of a comment's copy carries it, and so does the
 // keep the expiry pass makes again of such a copy (keepExpiredCopiesAgain); it is empty for every
@@ -76,6 +84,7 @@ type roleForward struct {
 	// batch's own keep, and the attempt after the one whose copy expired for a keep the expiry pass
 	// makes again (keepExpiredCopiesAgain). Every other forward ignores it.
 	keepAttempt int
+	service     *serviceSend
 }
 
 // errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
@@ -105,14 +114,19 @@ type roleResolution struct {
 	at         time.Time
 }
 
+func (r roleResolution) live() bool { return r.resolution.State == roles.Live }
+
 var errControllerVacant = errors.New("no live session holds the controller role")
 
-func eventRoleForward(eventType, role string, item contracts.Envelope, result roleResolution) *roleForward {
+func eventRoleForward(deps Deps, event model.Event, role string, item contracts.Envelope, result roleResolution) *roleForward {
 	forward := forwardOf(role, item, result.resolution, result.err, result.at)
-	if eventType == model.ControllerFeedEventType && forward.keptFor != "" {
+	if event.Type == model.ControllerFeedEventType && forward.keptFor != "" {
 		forward.keptFor = ""
 		forward.heldState = heldControllerVacant
 		forward.err = errControllerVacant
+	}
+	if deps.RoleSender != nil {
+		return throughRoleService(event, role, forward)
 	}
 	return forward
 }
@@ -184,7 +198,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 				continue
 			}
 			if result, ok := resolved[dest.role]; ok {
-				dest.forward = eventRoleForward(event.event.Type, dest.role, event.item, result)
+				dest.forward = eventRoleForward(deps, event.event, dest.role, event.item, result)
 			}
 		}
 	}
@@ -310,6 +324,9 @@ func keptOrSkipped(role, skipped string, resolvedAt time.Time) *roleForward {
 }
 
 func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
+	if f.service != nil {
+		return f.sendThroughRoleService(ctx, deps, item)
+	}
 	if f.keptFor != "" {
 		return f.keep(ctx, deps, sender, item, handed)
 	}
@@ -407,7 +424,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 // outbox's own retry, which the MsgId makes idempotent at the stream.
 //
 // The map names the mentions of the comment that had settled when the keep was decided
-// (decideKeptIntentCopy), which may be a part of them or none at all.
+// (decideRoleIntentCopy), which may be a part of them or none at all.
 //
 // Acknowledged, the copy is handed to a holder that claimed the role while the keep was in
 // flight, before that answer is given (handOverKept), so the route's own answer stays the keep's

@@ -3,7 +3,6 @@ package workflowcore_test
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"testing"
 	"time"
@@ -12,13 +11,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func putDefaultTaskLine(ctx context.Context, tx pgx.Tx, version int, roles ...string) error {
@@ -63,8 +60,8 @@ func acceptedWhereAReviewerStood(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		records, accepting := record.NewStore(), contractStep(2)
-		if err := putDefaultTaskLine(ctx, tx, 1, "implementer", "reviewer", "acceptance"); err != nil {
+		records, accepting := record.NewStore(), contractStep(3)
+		if err := putDefaultTaskLine(ctx, tx, 1, "implementer", "tester", "reviewer", "acceptance"); err != nil {
 			return err
 		}
 		if err := records.MarkRunStarted(ctx, tx, issueKey, 7, issueKey, epoch.Add(-4*time.Hour), true); err != nil {
@@ -73,14 +70,23 @@ func acceptedWhereAReviewerStood(t *testing.T) *rig {
 		if err := endedReviewAt(ctx, tx, accepting, 3); err != nil {
 			return err
 		}
-		if err := putDefaultTaskLine(ctx, tx, 2, "implementer", "acceptance"); err != nil {
+		if err := putDefaultTaskLine(ctx, tx, 2, "implementer", "tester", "acceptance"); err != nil {
 			return err
 		}
 		issue, err := records.Issue(ctx, tx, issueKey)
 		if err != nil {
 			return err
 		}
-		if _, err := recordtest.SeedAt(ctx, tx, records, *issue, phase.Accepting); err != nil {
+		testingIssue, err := recordtest.SeedAt(ctx, tx, records, *issue, phase.Testing)
+		if err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issueKey, claim.RoleTester, record.RunEntry{
+			Entry: 1, Task: "test", Given: "test",
+		}, epoch.Add(-2*time.Hour)); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedAt(ctx, tx, records, testingIssue, phase.Accepting); err != nil {
 			return err
 		}
 		acceptance, ran, err := records.LatestRun(ctx, tx, issueKey, accepting.StepPlace(plan.DefaultTask))
@@ -90,8 +96,7 @@ func acceptedWhereAReviewerStood(t *testing.T) *rig {
 		if _, _, err := records.EndRun(ctx, tx, acceptance.Ref, "h1"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into step_sign_offs (issue, task, kind, place, generation, unproved, signed_at)
-			values ($1, $2, 'step', 2, 7, null, $3)`, issueKey, plan.DefaultTask, epoch.Add(-time.Minute)); err != nil {
+		if err := records.MarkSignedOff(ctx, tx, acceptance.Ref.Task(), accepting, epoch.Add(-time.Minute)); err != nil {
 			return err
 		}
 		if err := records.SetPassedHead(ctx, tx, issueKey, 7, plan.DefaultTask, "h1"); err != nil {
@@ -112,48 +117,57 @@ func TestAnAcceptedTaskHeldAtAPlaceAReviewerStoodAtGoesOnToItsMerge(t *testing.T
 	stood := r.load(workflow.NewSettle(0))
 	entries := map[string]int64{}
 	for _, run := range stood.Runs {
-		if run.Place == 2 {
+		if run.Place == 3 {
 			entries[run.Role] = run.Entry
 		}
 	}
-	if task := stood.Tasks[0]; task.At != 2 || task.Wait != workflow.WaitAttestation || !workflow.WaitsAtMergeGate(task) ||
+	if len(stood.Tasks) != 1 || !stood.Attests {
+		t.Fatalf("the store loads tasks %+v with attestation mode %t, want one attesting task", stood.Tasks, stood.Attests)
+	}
+	task := stood.Tasks[0]
+	if task.At != 3 || task.Wait != workflow.WaitAttestation || !workflow.WaitsAtMergeGate(task) ||
 		!reflect.DeepEqual(entries, map[string]int64{"reviewer": 3, "architect": 0}) {
-		t.Fatalf("the rows load task %+v with the runs %+v; want it at its acceptance, waiting for its attestation read, with the reviewer's run of entry 3 and the architect's of entry 0 there", task, stood.Runs)
+		t.Fatalf("the store loads task %+v with runs %+v at its acceptance, want a held acceptance with the reviewer's entry 3 and architect's entry 0", task, entries)
 	}
 
-	r.apply("settle:stuck", workflow.NewSettle(0))
-	reads := payloads[record.TaskAttestationRead](r, record.OutboxKindTaskAttestationRead)
-	want := []record.TaskAttestationRead{{Generation: 7, Task: plan.DefaultTask, AttestationPosition: 2}}
-	if !reflect.DeepEqual(reads, want) {
-		t.Fatalf("the settle queues the reads %+v; want %+v, of the acceptance's run", reads, want)
+	r.apply("settle:held", workflow.NewSettle(0))
+	held := r.load(workflow.NewSettle(0))
+	if task := held.Tasks[0]; task.At != 3 || task.State != workflow.TaskRunning || task.Wait != workflow.WaitAttestation ||
+		len(held.Evidence) != 0 {
+		t.Fatalf("without an attestation, the store holds task %+v with evidence %+v, want it still held at its acceptance", task, held.Evidence)
 	}
-	var task record.PlanTask
+	if starts := r.starts(); len(starts) != 0 {
+		t.Fatalf("the settle before the tester's attestation queued starts %+v, want none", starts)
+	}
+
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		stored, err := records.Plan(ctx, tx, issueKey, 7)
-		if err != nil {
-			return err
+		run, found, err := records.LatestRun(ctx, tx, issueKey, contractStep(2).StepPlace(plan.DefaultTask))
+		if err != nil || !found || run.Role != claim.RoleTester || run.Entry.Entry != 1 {
+			return fmt.Errorf("read the tester's first run at place 2: got %+v (found %t, %v)", run, found, err)
 		}
-		task, _ = stored.TaskOf(plan.DefaultTask)
-		latest, _, err := records.LatestRun(ctx, tx, issueKey, task.Place.StepPlace(task.Task))
-		if err == nil && !task.ReadsRun(latest, reads[0].AttestationPosition, reads[0].AttestationEntry) {
-			return fmt.Errorf("the queued read %+v does not name the latest run %+v at the place, so the outbox drops it", reads[0], latest)
-		}
-		return err
+		return records.PutAttestation(ctx, tx, record.Attestation{Issue: issueKey, Generation: 7, Task: plan.DefaultTask,
+			Attester: plan.DefaultTask, Position: 2, Entry: 1, SourceHead: "h1", ReadHead: "h1", Verdict: workflow.VerdictPass})
 	})
-
-	flow := engine.New(record.NewStore(), engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler), workflowtest.Core)
-	result, err := intake.ApplyFact(t.Context(), r.facts, "outbox", "read:1", intake.TaskJoined{Issue: issueKey, Generation: 7, Task: task.Task,
-		Branch: task.BranchOf(issueKey), Needs: task.Needs, Attempt: reads[0].Attempt, Head: "h1", SourceHeads: map[string]string{},
-		Inputs: map[string]string{record.HeadReadKey(task.Task): "h1"}, ReadAttestations: true,
-		AttestationPosition: reads[0].AttestationPosition, AttestationEntry: reads[0].AttestationEntry}, flow)
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("the read's answer = %+v, %v; want it taken", result, err)
+	want := []workflow.Attestation{{Task: plan.DefaultTask, Attester: plan.DefaultTask, Position: 2, Entry: 1,
+		SourceHead: "h1", ReadHead: "h1", Verdict: workflow.VerdictPass}}
+	if stored := r.load(workflow.NewSettle(0)); !reflect.DeepEqual(stored.Evidence, want) {
+		t.Fatalf("the store loads evidence %+v, want the tester's attestation %+v", stored.Evidence, want)
+	}
+	result := r.apply("settle:attested", workflow.NewSettle(0))
+	var ended []workflow.StepRecord
+	for _, effect := range workflowEffects(result.Effects) {
+		if effect.Kind == workflow.EffectEndStep && effect.Step.Task == plan.DefaultTask && effect.Step.Place == 3 {
+			ended = append(ended, effect.Step)
+		}
+	}
+	if len(ended) != 1 || ended[0].Role != workflow.Architect || ended[0].Entry != 0 || ended[0].Result != workflow.ResultPassed {
+		t.Fatalf("ends at the acceptance = %+v, want one passed end of the owner's entry 0", ended)
 	}
 	after := r.load(workflow.NewSettle(0)).Tasks[0]
-	step := after.Line[after.At-1]
-	if after.State != workflow.TaskRunning || step.Phase != workflow.Merging || after.Wait == workflow.WaitAttestation {
-		t.Fatalf("after the read's answer the task = %+v; want it running at its merge", after)
+	if after.State != workflow.TaskRunning || after.At < 1 || after.At != int64(len(after.Line)) ||
+		after.Line[after.At-1].Phase != workflow.Merging || after.Wait != "" {
+		t.Fatalf("after the tester's attestation the store holds task %+v, want it running at its merge", after)
 	}
 	merger := 0
 	for _, start := range r.starts() {

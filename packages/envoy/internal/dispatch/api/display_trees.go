@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"iter"
 	"maps"
@@ -420,17 +421,17 @@ func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displa
 	return read
 }
 
-func artifactReads(artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
-	return artifactReadsWithVersionCounts(artifacts, nil, reader)
+func artifactReads(ctx context.Context, artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
+	return artifactReadsWithVersionCounts(ctx, artifacts, nil, reader)
 }
 
-func artifactReadsWithVersionCounts(artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
+func artifactReadsWithVersionCounts(ctx context.Context, artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
 	if artifacts == nil {
 		return nil
 	}
 	reads := make([]artifactRead, len(artifacts))
 	for index := range artifacts {
-		reads[index].Artifact = artifacts[index]
+		reads[index].Artifact = visibleArtifactAttribution(ctx, artifacts[index])
 		if counts != nil {
 			count := counts[artifacts[index].ID]
 			reads[index].VersionCount = &count

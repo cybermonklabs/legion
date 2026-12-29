@@ -146,6 +146,29 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
 			quiet: false,
 		},
+		{
+			name: "the committed project rank order",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: model.ProjectRankOrderEventPayload{
+				Changed:   []string{model.ProjectRankOrderField},
+				RankOrder: model.ProjectRankOrder{Revision: 17, Keys: []string{"T-2", "T-1"}},
+			}},
+			quiet: true,
+		},
+		{
+			name: "the committed project rank order decoded from the outbox",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: map[string]any{
+				"changed":    []any{model.ProjectRankOrderField},
+				"rank_order": map[string]any{"revision": 17, "keys": []string{"T-2", "T-1"}},
+			}},
+			quiet: true,
+		},
+		{
+			name: "a person changes a project field alongside its order",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: map[string]any{
+				"changed": []any{"name", model.ProjectRankOrderField},
+			}},
+			quiet: false,
+		},
 	}
 	for _, resolved := range []struct {
 		changed []string

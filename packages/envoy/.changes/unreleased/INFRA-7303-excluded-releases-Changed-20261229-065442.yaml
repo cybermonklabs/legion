@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's rollback guides exclude legion-envoy-v59.8.0 (9c78591d) through the last release before the create and board move return to the published lock order.
+  #13801 makes a create take its project's rank lock before its project-owner locks.
+  Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
+  PostgreSQL then aborts one request with 40P01, and that request answers 500.
+  The rollback floor remains legion-envoy-v56.2.3 (d9a8040c67e0).
+time: 2026-12-29T06:54:42Z
+custom:
+  Issue: INFRA-7303

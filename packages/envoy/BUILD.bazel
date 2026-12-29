@@ -53,6 +53,7 @@ workspace_sources(
 # keep
 exports_files(
     [
+        "docker/Dockerfile",
         "docker/rds-global-bundle.pem",
     ],
     visibility = ["//packages/envoy:__subpackages__"],
@@ -307,13 +308,17 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_linux",
-    variants = {"host": [""]},
+    derived_host = True,
+    tag_set_test_tags = ["cpu:2"],
+    tag_sources = _VET_TAG_SOURCES,
+    variants = {"host": [""] + _VET_TAG_SETS},
 )
 
 # keep
 go_vet(
     name = "code_rules_vet",
     derived_host = True,
+    tag_set_test_tags = ["cpu:2"],
     tag_sources = _VET_TAG_SOURCES,
     variants = {"host": _VET_TAG_SETS},
 )
@@ -437,6 +442,7 @@ sh_binary(
     name = "edited_migrations_command",
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
+        "//packages/envoy/internal/cipher/logindb:files_migrations_any",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
