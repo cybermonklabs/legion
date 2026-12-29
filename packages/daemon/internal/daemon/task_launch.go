@@ -785,7 +785,7 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 // serves is read once at the turn. The turn runs on the claim's machine; the offer does not wait, and when the
 // reconcile engine has no room for it, the read waits for the reconcile loop's retry.
 func (w *workflowRuntime) sourceReadTurn(source string) supervise.TaskStartTurn {
-	return supervise.TaskStartTurn{Key: source, Ask: func() { w.taskIssues.wakeOutsideIssue(source) }}
+	return supervise.TaskStartTurn{Key: source, Ask: func() { w.taskIssues.deferRead(intake.IssueHint{Issue: source}) }}
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
