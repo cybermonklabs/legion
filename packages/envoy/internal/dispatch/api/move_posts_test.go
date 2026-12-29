@@ -87,7 +87,7 @@ func TestAnAskMovesToAnotherPlaceOfItsTreeAndBackUnderTheIssue(t *testing.T) {
 
 // A root comment takes a new place by the same op, by any writer the route admits. Its replies
 // stand under it wherever it goes, and the move writes nothing to the columns that hold its
-// thread. It never becomes a reply: under an ask, a comment or a message it is refused. A root
+// thread. Under a message it is refused. A root
 // written with no under already stands under the issue, so a move there without after keeps it.
 func TestARootCommentMovesWithItsRepliesAndKeepsItsThread(t *testing.T) {
 	t.Parallel()
@@ -127,8 +127,6 @@ func TestARootCommentMovesWithItsRepliesAndKeepsItsThread(t *testing.T) {
 		t.Errorf("the move gave the root comment the thread columns %v, want none", got)
 	}
 	for _, under := range []struct{ name, under, code string }{
-		{"an ask", question, "UNDER_INPUT"},
-		{"another root comment", rig.post("Beside it.", "", ""), "UNDER_INPUT"},
 		{"a message", rig.source(), "UNDER_INPUT"},
 		{"a comment of another issue", elsewhere, "UNDER_INPUT"},
 		{"a requirement of another issue", decodeBody[nodeOperationsAnswer](t, otherRequirement).Nodes[0].Address, "UNDER_INPUT"},
@@ -262,4 +260,50 @@ func TestAnOpOtherThanMoveRefusesAnAskOrACommentAddress(t *testing.T) {
 			rig.refused(op+" of a post", rig.send("alice", body), http.StatusBadRequest, "NODE_OPERATION_INPUT")
 		}
 	}
+}
+
+// A root comment moves under an ask and under another comment: the move writes one part_of, which
+// is where the tree draws it, and none of the columns that make a reply, so the comment keeps its
+// own thread, wakes nobody, and moves out again. A chain that mixes a reply with a place is still
+// a chain, so a move under a node beneath the comment is refused. A parent that is deleted after
+// the move leaves the comment where the reader can still read it.
+func TestARootCommentMovesUnderAnAskOrACommentAsAPlaceAndNotAsAReply(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	issue := "dispatch://" + rig.issue
+	question := rig.ask(issue, "")
+	rig.answer(question)
+	root := rig.post("A thought of its own.", "", "")
+	reply := rig.comment("alice", map[string]any{"body": "And this follows it.", "reply_to": addressedNode(root).ID})
+	beside := rig.post("Beside it.", "", "")
+	thread := commentThreadColumns(t, rig, root)
+
+	rig.write("move the root comment under the question", "alice", moveOp(root, question))
+	rig.wantOrder("the tree draws it under the question", question, root)
+	rig.wantOrder("its reply still stands under it", root, reply)
+	if got := commentThreadColumns(t, rig, root); got != thread || got != [3]string{"", "", ""} {
+		t.Errorf("the move gave the comment the thread columns %v, want none", got)
+	}
+	if placed := currentPartOf(t, rig.database, graphstore.KindComment, addressedNode(root).ID); !slices.Equal(
+		placed, []placedUnder{addressedNode(question)}) {
+		t.Errorf("under the question the comment stands under %v, want %s", placed, question)
+	}
+
+	rig.write("move the root comment under the comment beside it", "alice", moveOp(root, beside))
+	rig.wantOrder("the tree draws it under that comment", beside, root)
+	if got := commentThreadColumns(t, rig, root); got != [3]string{"", "", ""} {
+		t.Errorf("under a comment the move gave it the thread columns %v, want none", got)
+	}
+
+	// A chain of a place and a reply together: the comment's own reply is beneath it.
+	rig.refused("move the comment under its own reply", rig.send("alice", moveOp(root, reply)),
+		http.StatusConflict, "NODE_UNDER_ITSELF")
+
+	wantStatus(t, "alice deletes the comment it now stands under", dispatchRequest(t, rig.handler, http.MethodDelete,
+		"/api/v2/comments/"+beside[strings.LastIndex(beside, "/")+1:], nil, "alice"), http.StatusOK)
+	rig.wantOrder("the deleted comment keeps the one that stands under it", beside, root)
+	rig.wantOrder("and its own reply is still there", root, reply)
+
+	rig.write("move the root comment back under the issue", "alice", moveOp(root, issue))
+	rig.wantOrder("it is a root again", issue, question, beside, root)
 }
