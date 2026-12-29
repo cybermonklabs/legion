@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_service.go
++++ b/packages/envoy/internal/dispatch/outbox/role_service.go
+@@ -10,7 +10,6 @@
+ 	"github.com/google/uuid"
+ 	"github.com/jackc/pgx/v5"
+ 
+-	"github.com/sjawhar/envoy/envoybus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+@@ -49,7 +48,7 @@
+ 		if err != nil {
+ 			return failedAnswer(err)
+ 		}
+-		publicationID = envoybus.KeptAttemptMsgID(item.DedupeKey, claim.Key, f.keepAttempt)
++		publicationID = fmt.Sprintf("%s:again:%s:%d", item.DedupeKey, claim.Key, f.keepAttempt)
+ 	}
+ 	answer := make(chan error, 1)
+ 	go func() {

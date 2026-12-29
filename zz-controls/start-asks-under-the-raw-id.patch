@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/boot_config_features.go
++++ b/packages/envoy/cmd/dispatch/boot_config_features.go
+@@ -429,7 +429,7 @@
+ 	machineID := strings.TrimSpace(env.get(machineIDSetting))
+ 	switch boot.RoleDelivery {
+ 	case roleDeliveryListener:
+-		if caller, err := dispatchenvoy.NewRoleCaller(bus.ListenerSpelling(machineID)); err == nil {
++		if caller, err := dispatchenvoy.NewRoleCaller(machineID); err == nil {
+ 			boot.RoleCaller = caller
+ 		}
+ 		return

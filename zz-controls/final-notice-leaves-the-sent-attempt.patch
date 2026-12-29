@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry_notices.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry_notices.go
+@@ -304,7 +304,7 @@
+ 					where not $7 and i.post_kind = $5 and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt and i.last_error = any($6)
+ 				), $4)
+ 				where comment_id = $1 and target = $2 and envelope_id = $3 and reply_id is null
+-				  and (state = 'queued' and session_id is null or $7 and state in `+model.DeliveryTakenStatesSQL+`)
++				  and state = 'queued' and session_id is null
+ 				returning attempt, delivery, session_id, duplicate, error
+ 			`, post.ID, target, envelopeID, failure, model.IntentPostComment, rolesend.PossiblyDeliveredCauses, final)
+ 			if err != nil {
+@@ -349,7 +349,7 @@
+ 					where not $7 and i.post_kind = $4 and i.post_id = d.message_id and i.target = $5 and i.attempt = d.attempt and i.last_error = any($6)
+ 				), $3)
+ 				where message_id = $1 and envelope_id = $2 and reply_id is null
+-				  and (state = 'queued' and session_id = '' or $7 and state in `+model.DeliveryTakenStatesSQL+`)
++				  and state = 'queued' and session_id = ''
+ 				returning attempt, delivery, session_id, duplicate, error
+ 			`, post.ID, envelopeID, failure, model.IntentPostMessage, target, rolesend.PossiblyDeliveredCauses, final)
+ 			if err != nil {

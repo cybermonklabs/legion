@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/delivered_graph.go
++++ b/packages/envoy/internal/dispatch/outbox/delivered_graph.go
+@@ -53,7 +53,7 @@
+ }
+ 
+ func (r resolvedRole) follows(known resolvedRole) bool {
+-	if r.epoch != 0 && known.epoch != 0 && r.epoch != known.epoch {
++	if r.epoch != 0 && known.epoch != 0 && r.epoch != known.epoch && r.epoch == 0 {
+ 		return r.epoch > known.epoch
+ 	}
+ 	return r.resolvedAt.After(known.resolvedAt)

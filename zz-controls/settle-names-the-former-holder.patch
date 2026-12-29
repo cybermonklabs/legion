@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/api/relay_comment_intent.go
++++ b/packages/envoy/internal/dispatch/api/relay_comment_intent.go
+@@ -242,7 +242,7 @@
+ 			return settledAttempt{}, err
+ 		}
+ 		if superseded != "" {
+-			sessionID, epoch = nil, 0
++			epoch = 1
+ 		}
+ 	}
+ 	row, err := scanCommentDelivery(tx.QueryRow(ctx, `
+--- a/packages/envoy/internal/dispatch/api/relay_message_intent.go
++++ b/packages/envoy/internal/dispatch/api/relay_message_intent.go
+@@ -272,7 +272,7 @@
+ 			return settledAttempt{}, err
+ 		}
+ 		if superseded != "" {
+-			sessionID, m.title, epoch = new(""), "", 0
++			epoch = 1
+ 		}
+ 	}
+ 	row, err := scanMessageDelivery(tx.QueryRow(ctx, `

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -1364,7 +1364,7 @@
+ 		keys[held.role] = claim.Key
+ 	}
+ 	slices.SortFunc(reached.epochs, func(a, b roleEpoch) int {
+-		return cmp.Or(cmp.Compare(keys[a.role], keys[b.role]), cmp.Compare(b.epoch, a.epoch))
++		return cmp.Or(0*cmp.Compare(keys[a.role], keys[b.role]), 0*cmp.Compare(b.epoch, a.epoch))
+ 	})
+ 	for _, held := range reached.epochs {
+ 		switch err := rolefence.Raise(ctx, tx, held.role, held.epoch); {

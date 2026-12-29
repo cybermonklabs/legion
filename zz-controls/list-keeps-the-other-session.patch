@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_route_status.go
++++ b/packages/envoy/internal/dispatch/api/issue_route_status.go
+@@ -337,7 +337,7 @@
+ 	for index := range listed {
+ 		listenersOwn := slices.DeleteFunc(listed[index].Roles, func(role string) bool {
+ 			_, elsewhere := leased[role]
+-			return elsewhere
++			return elsewhere && role == ""
+ 		})
+ 		listed[index].Roles = append(listenersOwn, rolesOf[listed[index].SessionID]...)
+ 	}

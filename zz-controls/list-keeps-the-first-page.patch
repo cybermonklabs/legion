@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/envoy/role_holders.go
++++ b/packages/envoy/internal/dispatch/envoy/role_holders.go
+@@ -99,6 +99,9 @@
+ 	after := ""
+ 	for {
+ 		page, err := r.page(ctx, after)
++		if err != nil && len(held) != 0 {
++			return held, nil
++		}
+ 		if err != nil {
+ 			return nil, err
+ 		}

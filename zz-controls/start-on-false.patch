@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/startup_role_check.go
++++ b/packages/envoy/cmd/dispatch/startup_role_check.go
+@@ -52,7 +52,7 @@
+ 		case err == nil && all:
+ 			return nil
+ 		case err == nil:
+-			return errRolesMoved
++			return nil
+ 		case errors.Is(err, envoybus.ErrNobodyListens):
+ 			log.Info("dispatch: no role service that holds roles runs, so the listener serves them all")
+ 			return nil

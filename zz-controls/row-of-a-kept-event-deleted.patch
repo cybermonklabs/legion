@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/event_recipients_delete.go
++++ b/packages/envoy/internal/dispatch/store/event_recipients_delete.go
+@@ -50,7 +50,7 @@
+ 				   and e.created_at < $1
+ 				   and case when r.addressee_kind = 'role' then e.published_at < $3 and not exists (
+ 				         select from outbox_role_copy_expiries x
+-				         where x.event_id = r.event_id and x.role = r.addressee and (x.settled_at is null or x.settled_at >= $3)
++				         where x.event_id = r.event_id and x.role = r.addressee and x.settled_at is null
+ 				       ) else e.published_at is not null end
+ 				 limit $2
+ 			)
