@@ -216,7 +216,7 @@ func TestASyncBringsAKeyToTheNewestSwitchOfAnExplainedProject(t *testing.T) {
 		{"no key and a cancelled switch", "", at(6, cancelled), ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			require.NoError(t, hub.bucket(t).Purge("X1"))
+			require.NoError(t, hub.bucket(t).Delete("X1"))
 			if row.key != "" {
 				_, err := hub.bucket(t).Put("X1", []byte(row.key))
 				require.NoError(t, err)
@@ -251,7 +251,7 @@ func TestASyncLeavesAnUnexplainedProjectsKeyAndAnswersItsRevision(t *testing.T) 
 		{"5 cancelled", 0, ""},
 	} {
 		t.Run(row.key, func(t *testing.T) {
-			require.NoError(t, hub.bucket(t).Purge("X1"))
+			require.NoError(t, hub.bucket(t).Delete("X1"))
 			want := envoybus.UnexplainedProject{Project: "X1", Revision: row.names, State: row.state}
 			if row.key != "" {
 				_, err := hub.bucket(t).Put("X1", []byte(row.key))
