@@ -77,8 +77,10 @@ This file owns the interface between those two plugins and the rules both follow
   A picture part with no data lists nothing and counts nothing, so it keeps its `[image]` text: Claude Code passes a picture in a message that way.
   Claude Code passes a picture in a tool result as the text `[image]`, and Codex passes the text `[image]` only for a generated image.
   An event row lists its pictures as a message does: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
-  A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`; those facts are read once per row and kept, so a replay or a later page reads them no more.
-  The ring keeps the parts of the first 16 pictures of an event row it detaches, so a row the live view sees before the transcript answers still lists and sends them.
+  A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`.
+  A row keeps a description of each such picture, its place, type, byte count and digest, and never its bytes: the facts are read once for the description, and again when a viewer asks for a picture's bytes.
+  The ring keeps no picture body for an event row it detaches, only those descriptions, so a frame lists the row's pictures and the transcript answers the read, as it answers the read of an older row.
+  A row lists the first 16 pictures it can send and counts every other picture part, so a part that holds no bytes hides none.
 
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
