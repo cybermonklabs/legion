@@ -128,6 +128,50 @@ func TestATableWithARowOnTwoLinesReadsBackWhole(t *testing.T) {
 	}
 }
 
+func TestARowPutInAgainWithOtherIDsCountsAsChanged(t *testing.T) {
+	t.Parallel()
+	doc, err := pmdoc.Parse("| a | b |\n| :--- | --- |\n| c | d |\n| e | f |\n| g | h |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := doc.Children[0]
+	misaligned := before.Children[2].Children[0]
+	core, ok := misaligned.Attrs.Core.(pmdoc.TableCellAttrs)
+	if !ok {
+		t.Fatalf("the cell holds attributes %#v, want a table cell's", misaligned.Attrs.Core)
+	}
+	core.Alignment = pmdoc.Some("right")
+	misaligned.Attrs.Core = core
+
+	again := *before.Children[2]
+	again.Attrs.BlockID = pmdoc.Some("again")
+	again.Children = slices.Clone(again.Children)
+	for index, cell := range again.Children {
+		put := *cell
+		put.Attrs.BlockID = pmdoc.Some(fmt.Sprintf("again-%d", index))
+		again.Children[index] = &put
+	}
+	last := *before.Children[3]
+	cell := *last.Children[0]
+	paragraph := *cell.Children[0]
+	paragraph.Children = []*pmdoc.Node{{Type: "text", Text: "changed"}}
+	cell.Children = []*pmdoc.Node{&paragraph}
+	last.Children = []*pmdoc.Node{&cell, last.Children[1]}
+	after := &pmdoc.Node{Type: before.Type, Attrs: before.Attrs, Children: []*pmdoc.Node{before.Children[0], before.Children[1], &again, &last}}
+
+	whole := settledBy(before, after, pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after))
+	if whole.EqualWithBlockIDs(after) {
+		t.Fatal("the whole tables settle nothing, so this edit shows no difference")
+	}
+	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+	if !holdsOwnRow(after, readAfter.Block) {
+		t.Fatal("the pair read the whole table, want its changed rows alone")
+	}
+	if !settledBy(before, after, readBefore, readAfter).EqualWithBlockIDs(whole) {
+		t.Error("a row put in again with other ids settles otherwise by the pair than by the whole tables")
+	}
+}
+
 func settledBy(before, after *pmdoc.Node, readBefore, readAfter pmdoc.BlockReadBack) *pmdoc.Node {
 	docOf := func(table *pmdoc.Node) *pmdoc.Node {
 		return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{table}}

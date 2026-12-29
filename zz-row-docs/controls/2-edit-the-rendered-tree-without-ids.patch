@@ -1,8 +1,0 @@
---- a/packages/envoy/internal/dispatch/docs/mutation.go
-+++ b/packages/envoy/internal/dispatch/docs/mutation.go
-@@ -1945,4 +1945,4 @@
- func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {
--	if current.Node() != nil && pmdoc.BlockIDRepairCount(current.Node()) == 0 {
-+	if current.Node() != nil {
- 		return validatedBatchTree(current), nil
- 	}
