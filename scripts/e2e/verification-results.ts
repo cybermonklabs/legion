@@ -51,6 +51,32 @@ const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
 const sweepRepo = "acme/verification-sweep";
 
+const repositoryIds: Readonly<Record<string, number>> = {
+  [repo]: 41_001,
+  [hiddenRepo]: 41_002,
+  [sweepRepo]: 41_003,
+};
+
+function pullIdOf(repository: string, number: string): number {
+  const repositoryId = repositoryIds[repository];
+  if (repositoryId === undefined || !/^[1-9][0-9]*$/.test(number)) {
+    throw new Error(`no GitHub id for ${repository}#${number}`);
+  }
+  return repositoryId * 100_000 + Number(number);
+}
+
+function withPullIds(
+  repository: string,
+  pulls: Record<string, FakePullRequest>
+): Record<string, FakePullRequest & { readonly id: number }> {
+  return Object.fromEntries(
+    Object.entries(pulls).map(([number, pull]) => [
+      number,
+      { ...pull, id: pullIdOf(repository, number) },
+    ])
+  );
+}
+
 const heldCommits = {
   comparedHeadA: "a1".repeat(20),
   comparedHeadA2: "a2".repeat(20),
@@ -166,10 +192,17 @@ async function publishPullRequest(
   payload: Record<string, string>,
   eventID?: string
 ): Promise<string> {
+  const repository = payload.repo ?? repo;
+  const number = payload.number ?? "";
   return publishPullRequestEnvelope(
     nats,
-    payload.repo ?? repo,
-    payload,
+    repository,
+    {
+      ...(payload.base_ref === "main" ? { base_sha: commits.mainHead } : {}),
+      pull_repository_id: String(repositoryIds[repository]),
+      pull_request_id: String(pullIdOf(repository, number)),
+      ...payload,
+    },
     "verification-results-pr",
     eventID
   );
@@ -367,19 +400,26 @@ async function seedRepositories(
         commits: Object.values(heldCommits),
         commit_pulls: githubCommitPulls,
         contents: "read",
+        database_id: repositoryIds[repo],
         default_branch: "main",
         installation_id: 256,
         pull_requests: "read",
-        pulls: githubPulls,
+        pulls: withPullIds(repo, githubPulls),
       },
-      [hiddenRepo]: { contents: "read", installation_id: 257, installation_missing: true },
+      [hiddenRepo]: {
+        contents: "read",
+        database_id: repositoryIds[hiddenRepo],
+        installation_id: 257,
+        installation_missing: true,
+      },
       [sweepRepo]: {
         actions: "read",
         contents: "read",
+        database_id: repositoryIds[sweepRepo],
         default_branch: "main",
         installation_id: 258,
         pull_requests: "read",
-        pulls: sweepGithubPulls,
+        pulls: withPullIds(sweepRepo, sweepGithubPulls),
         workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],
       },
     }),

@@ -57,6 +57,7 @@ interface FakePull {
   readonly created_at?: string;
   readonly labels?: readonly string[];
   readonly messages?: readonly string[];
+  readonly id?: number;
 }
 
 interface FakeCheckRun {
@@ -125,19 +126,26 @@ function pageOf<T>(items: readonly T[], url: URL): T[] {
 }
 
 function pullResponse(fullName: string, number: number, pull: FakePull) {
+  const baseName = pull.base_repo ?? fullName;
+  const headName = pull.head_repo ?? fullName;
   return {
     base: {
       ref: pull.base_ref ?? "main",
-      repo: { archived: false, full_name: pull.base_repo ?? fullName },
+      repo: {
+        archived: false,
+        full_name: baseName,
+        id: databaseIdOf(baseName, repos.get(baseName)),
+      },
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
       ref: pull.head_ref ?? `branch-${number}`,
-      repo: { full_name: pull.head_repo ?? fullName },
+      repo: { full_name: headName, id: databaseIdOf(headName, repos.get(headName)) },
       sha: pull.head_sha,
     },
     html_url: `https://github.com/${fullName}/pull/${number}`,
+    id: pull.id ?? databaseIdOf(fullName, repos.get(fullName)) * 100_000 + number,
     labels: (pull.labels ?? []).map((name) => ({ name })),
     merged: pull.merged ?? false,
     merge_commit_sha: pull.merge_commit_sha ?? null,
@@ -205,8 +213,8 @@ interface FakeRepo {
   readonly parent?: string;
 }
 
-function databaseIdOf(fullName: string, repo: FakeRepo): number {
-  if (repo.database_id !== undefined) return repo.database_id;
+function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
+  if (repo?.database_id !== undefined) return repo.database_id;
   const digest = createHash("sha256").update(fullName).digest();
   return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
 }
