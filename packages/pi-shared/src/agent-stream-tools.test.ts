@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { TranscriptSources } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_WORK_LIMITS,
@@ -34,6 +35,7 @@ function harness(describeTools?: AgentStreamToolDescriber) {
     schedule: (run, ms) => {
       due.push({ ms, run });
     },
+    transcriptSources: () => ({ kind: "none" }),
     ...(describeTools !== undefined && { describeTools }),
   });
   publisher.noteViewer();
@@ -304,7 +306,7 @@ const BEFORE_TOOL_KINDS = {
     '{"kind":"tool-result","result":{"at":60,"isError":true,"output":"a.ts","toolCallId":"call-1","toolName":"bash"},"seq":1000003,"v":1,"publishedAt":1000}',
   ],
   replay:
-    '{"frames":[{"kind":"message","message":{"at":40,"id":"u40","parts":[{"text":"list files","type":"text"}],"role":"user","streaming":false},"seq":1000001,"v":1},{"kind":"message","message":{"at":50,"id":"a50","parts":[{"text":"Listing.","type":"text"},{"argsText":"{\\n  \\"command\\": \\"ls\\"\\n}","toolCallId":"call-1","toolName":"bash","type":"tool-call","title":"ls"}],"role":"assistant","streaming":false},"seq":1000002,"v":1},{"kind":"tool-result","result":{"at":60,"isError":true,"output":"a.ts","toolCallId":"call-1","toolName":"bash"},"seq":1000003,"v":1}],"session_id":"s1","v":1}',
+    '{"frames":[{"kind":"message","message":{"at":40,"id":"u40","parts":[{"text":"list files","type":"text"}],"role":"user","streaming":false},"seq":1000001,"v":1},{"kind":"message","message":{"at":50,"id":"a50","parts":[{"text":"Listing.","type":"text"},{"argsText":"{\\n  \\"command\\": \\"ls\\"\\n}","toolCallId":"call-1","toolName":"bash","type":"tool-call","title":"ls"}],"role":"assistant","streaming":false},"seq":1000002,"v":1},{"kind":"tool-result","result":{"at":60,"isError":true,"output":"a.ts","toolCallId":"call-1","toolName":"bash"},"seq":1000003,"v":1}],"session_id":"s1","v":1,"transcriptSources":{"kind":"none"}}',
 };
 
 test("without a describer, a publisher sends the bytes it sent before tool kinds, live and in a replay", () => {
@@ -314,6 +316,7 @@ test("without a describer, a publisher sends the bytes it sent before tool kinds
     publish: (_subject, payload) => {
       payloads.push(payload);
     },
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.noteViewer();
   publisher.record(SUBJECT, { content: "list files", role: "user", timestamp: 40 }, false);
@@ -491,6 +494,7 @@ describe("a call the runtime says has started", () => {
       schedule: (run) => {
         due.push(run);
       },
+      transcriptSources: () => ({ kind: "none" }),
     });
     publisher.noteViewer();
     publisher.record(SUBJECT, call, false);
@@ -833,6 +837,44 @@ describe("a description at the byte budget", () => {
     });
     expect(described.replay.frames).toBeGreaterThan(0);
     expect(described).toEqual(await read());
+  });
+
+  test("says which sessions the transcript comes from in a replay and an older page it cuts", async () => {
+    const sources: TranscriptSources = { kind: "sessions", sessions: ["parent", "root"] };
+    const long = "x".repeat(1_950);
+    const publisher = new AgentStreamPublisher({
+      describeTools: {
+        call: () => ({ kind: "execute", view: { command: long, cwd: long, kind: "execute" } }),
+        result: () => ({}),
+      },
+      now: () => 1_000,
+      publish: () => undefined,
+      transcriptSources: () => sources,
+    });
+    publisher.noteViewer();
+    const secret = new Uint8Array(32);
+    publisher.attachHistory("s1", { read: () => undefined }, () => false, secret);
+    for (let index = 0; index < 8; index += 1) {
+      publisher.record(
+        SUBJECT,
+        {
+          content: Array.from({ length: 30 }, (_, call) => ({
+            arguments: { command: long, cwd: long },
+            id: `call-${index}-${call}`,
+            name: "bash",
+            type: "toolCall",
+          })),
+          role: "assistant",
+          timestamp: 50 + index,
+        },
+        false
+      );
+    }
+    const replay = publisher.replay("s1");
+    const page = await publisher.history("s1", historyCursor(secret, undefined));
+    expect(replay.earlier).toBeDefined();
+    expect(page?.earlier).toBeDefined();
+    expect([replay.transcriptSources, page?.transcriptSources]).toEqual([sources, sources]);
   });
 
   test("sends a live frame too large for the bus as the frame without the describer", () => {
