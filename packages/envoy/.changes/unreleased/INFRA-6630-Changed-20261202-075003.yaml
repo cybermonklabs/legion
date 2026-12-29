@@ -31,6 +31,10 @@ body: |-
     within 72 hours.`, and a role nobody runs in a reference picker as `not running`. A stop now
     also marks withdrawn the newest attempt of a message queued for a role the stopping session
     holds.
+    Roll the NATS layout of this release before its listener: the layout imports
+    `notifications.envoy.kept.forwarded.>` into the CLIENTS account, and without that import every
+    forward notice the listener publishes is refused, so each kept copy it forwards holds its
+    role's lane until the hour ends and Dispatch settles no attempt the copy carried.
 time: 2026-12-02T07:50:03Z
 custom:
     Issue: INFRA-6630
