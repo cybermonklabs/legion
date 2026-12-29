@@ -368,6 +368,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   saving_priorities: "Saving priorities…",
   saving_release: "Releasing…",
   saving_reopen: "Reopening…",
+  saving_unsubscribe: "Unsubscribing…",
 } as const);
 
 export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", {

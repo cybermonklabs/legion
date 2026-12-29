@@ -203,7 +203,9 @@ const PeopleRows = memo(function PeopleRows({
                     if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.mutate(refused);
                   }
             }
-            refused={subscribers.unsubscribe.isPending}
+            refused={
+              subscribers.unsubscribe.isPending ? ANSWER_LINES.saving_unsubscribe : undefined
+            }
             {...writeRetry}
           />
         )}
