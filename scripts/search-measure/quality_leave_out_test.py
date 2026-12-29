@@ -17,7 +17,7 @@ from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
 from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
 from quality_judge import Judge, JudgePrompt, JudgingResult, kappa_text
-from quality_judge_test import OTHER_MODEL, PROMPT
+from quality_judge_test import IN_PROCESS_RESAMPLES, OTHER_MODEL, PROMPT
 from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
 from quality_score import ScoreRefused
 from quality_score_test import answer, request
@@ -169,6 +169,7 @@ class LeaveOutGateTest(unittest.TestCase):
         self.ids = [*self.held, *self.tuning]
         self.client = GateDispatch([agent(qid, pool={ITEM: 3, BAD: 0}) for qid in self.ids])
         self.records = {}
+        self.enterContext(patch("quality_score.BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES))
         self.enterContext(patch("score_set.ReadOnlyDispatch", return_value=self.client))
         self.enterContext(patch("quality_gate.ReadOnlyDispatch", return_value=self.client))
 
@@ -290,7 +291,8 @@ class LeaveOutGateTest(unittest.TestCase):
         for index, ((side, mode), path) in enumerate(paths.items()):
             hits = [f"issue:ACME-{900 + index * 12 + rank}" for rank in range(12)]
             expected[side, mode] = [
-                answer(qid, ITEM, *hits, requests=[request() | {"degraded": "meaning_timeout"}])
+                answer(qid, ITEM, *hits,
+                       requests=[request() | {"degraded": "meaning_timeout", "rerank_fallback": "timed_out"}])
                 if qid in excluded_ids else answer(qid, ITEM) for qid in self.ids
             ]
             self.write_run(path, mode, 3, side, expected[side, mode])
@@ -299,12 +301,33 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assert_default_sources(out, (by_id, by_wording))
         numbers = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["modes"]["full"]
         self.assertEqual(numbers["degraded"], {"main": 0, "change": 0})
+        self.assertEqual(numbers["rerank_fallback"], {"main": 0, "change": 0})
         self.assertEqual(numbers["agreement"]["change"], {"opened": [99, 99], "named": [1, 1]})
         for side, mode in paths:
             [payload] = self.records[ISSUE, f"answers-gate-{CHANGE.lower()}-{side}-{mode}.jsonl.gz"]
             _, *answers = map(json.loads, gzip.decompress(payload).splitlines())
             self.assertEqual([(row["id"], row["results"]) for row in answers],
                              [(row["id"], row["results"]) for row in expected[side, mode]])
+
+    def test_v3_gate_counts_a_timed_out_rerank_as_a_fallback_and_not_as_reranked(self):
+        self.version_three()
+        timed_out = self.held[2]
+        lines = [answer(qid, ITEM, requests=[request() | {"rerank_fallback": "timed_out"}])
+                 if qid == timed_out else answer(qid, ITEM) for qid in self.ids]
+        for mode in MODES:
+            self.write_run(self.paths["change", mode], mode, 3, "change", lines)
+        out, err = self.gate()
+        self.assertEqual(err, "")
+        modes = json.loads(self.records[CHANGE, GATE_RECORD][-1])["numbers"]["modes"]
+        self.assertEqual(modes["full"]["rerank_fallback"], {"main": 0, "change": 1})
+        self.assertEqual(modes["keywords_only"]["rerank_fallback"], {"main": 0, "change": 0})
+        self.assertIn("  change: degraded 0, rerank_fallback 1\n", out)
+        self.assertIn("  main: degraded 0, rerank_fallback 0\n", out)
+        for side, expected in (("main", {}), ("change", {timed_out: True})):
+            [payload] = self.records[ISSUE, f"answers-gate-{CHANGE.lower()}-{side}-full.jsonl.gz"]
+            _, *answers = map(json.loads, gzip.decompress(payload).splitlines())
+            self.assertEqual({row["id"]: row["requests"][0]["rerank_fallback"] for row in answers
+                              if "rerank_fallback" in row["requests"][0]}, expected, side)
 
     def test_v3_gate_sends_only_retained_candidates_to_the_judges(self):
         excluded, _ = self.version_three()
@@ -826,6 +849,10 @@ class LeaveOutGateTest(unittest.TestCase):
         self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
             {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
         self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        timed_out = self.held[2]
+        self.write_run(self.paths["change", "full"], "full", 3, "change", [
+            answer(qid, ITEM, requests=[request() | {"rerank_fallback": "timed_out"}]) if qid == timed_out
+            else answer(qid, ITEM) for qid in self.ids])
         out, err = io.StringIO(), io.StringIO()
         first, second = "private-score-before", "private-score-after"
         with redirect_stdout(out), redirect_stderr(err):
@@ -834,12 +861,16 @@ class LeaveOutGateTest(unittest.TestCase):
                            "--run", f"{second}={self.paths['change', 'full']}", "--compare", second, first])
         self.assertEqual(status, 0, err.getvalue())
         self.assertIn("Paired difference: run 1 minus run 2", out.getvalue())
+        self.assertIn("run 1: degraded 0, rerank_fallback 0, failed 0\n", out.getvalue())
+        self.assertIn("run 2: degraded 0, rerank_fallback 1, failed 0\n", out.getvalue())
         self.assertEqual(set(self.records), {(ISSUE, "answers-run-1.jsonl.gz"), (ISSUE, "answers-run-2.jsonl.gz")})
-        for index in (1, 2):
+        for index, expected in ((1, {}), (2, {timed_out: True})):
             [payload] = self.records[ISSUE, f"answers-run-{index}.jsonl.gz"]
-            header, first_row, *_ = map(json.loads, gzip.decompress(payload).splitlines())
+            header, first_row, *rows = map(json.loads, gzip.decompress(payload).splitlines())
             self.assertEqual(header["saved_run"]["label"], f"run-{index}")
             self.assertEqual(first_row["results"], answer(self.ids[0], ITEM)["results"])
+            self.assertEqual({row["id"]: row["requests"][0]["rerank_fallback"] for row in (first_row, *rows)
+                              if "rerank_fallback" in row["requests"][0]}, expected)
         self.assert_hidden([first, second], out.getvalue(), err.getvalue())
 
     def test_v3_gate_reports_invalid_options_without_echoing_caller_values(self):
