@@ -1729,8 +1729,8 @@ func TestANonTransactionalStepWhoseResetFailsClosesItsConnection(t *testing.T) {
 		}
 		b.lock, b.err = blocker.Begin(ctx)
 		if b.err == nil {
-			held.Store(&b.lock)
 			_, b.err = b.lock.Exec(ctx, "lock table things in access share mode")
+			held.Store(&b.lock)
 		}
 		arm()
 		return b.err
