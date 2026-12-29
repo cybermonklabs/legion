@@ -358,7 +358,7 @@ func (s *server) openAsk(
 	var followed graphstore.Uncaused
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
-		followed, err = follow.Queue(b, graphstore.NoEvent)
+		followed, err = follow.Queue(r.Context(), b, graphstore.NoEvent)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)

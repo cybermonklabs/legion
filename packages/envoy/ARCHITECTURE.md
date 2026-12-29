@@ -48,6 +48,12 @@ The three share one module, which pins their dependency versions, and one image;
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
 
+- An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
+  So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
+  A mark that an earlier build wrote keeps its agent's id.
+  Such a record keeps it until Dispatch stores the record again: at an edit or a deletion in the thread, a change of the comment's state, or a reply.
+  An answer to a mention's delivery stores no record, and neither does any write in a retired document.
+
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
@@ -105,6 +111,29 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/dispatch/app` composes the API from its module list.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
+- One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
+  The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
+  A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
+  A row that an earlier build wrote has no keys until its next change, and no read depends on them.
+  A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
+  A row that names a parent that nobody stores is saved, and it is closed until the parent is there (`RowSecurityParent.Required`).
+  The store's lock order writes an item's graph node before the item, so the item's insert passes its keys to that node (`RowSecurityParent.Late`).
+  Several rows of one table are locked in one order on every path.
+  A propagation follows the registry's `KeyOrder` where the rows pass keys on, or where a statement of the server locks several of them (`OrdersRestamp`).
+  So such a statement takes its rows in that order too; a store test lists the orders of today's statements, and no check reads a new one.
+
+- A stamp locks each source before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
+  Where it reads a source without a lock, it relies on the source's change to stamp the row again, and the generator refuses a source whose keys can change where nothing does that.
+  A stamp reads a source only for a row that names one, because PostgreSQL would otherwise plan the read of a null again for each row.
+  The conditions that a propagation adds so that an index finds its rows (`lookupHints`) follow from the edge's own condition, or a row would keep its old keys.
+- Remove a route in the release after its last caller stops using it.
+  Expand a schema in one release and contract it in the next, after builds that need the old schema have stopped (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
+
+- Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
+  A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
+
+- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/routes_table.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
+
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
   Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry.
@@ -144,6 +173,29 @@ The three share one module, which pins their dependency versions, and one image;
   Its hold runs on the shared connection pool, because a pool that stalls may lose the hold: one of the processes then takes it again.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
+
+- The triggers that give a row its keys are made from one list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), and nothing reads those keys yet.
+  The stamp of a link starts with a short way (`store/row_security_stamp_plain.go`): a new row takes the project of its own item, and that of the item it names, at once where neither has an owner, a second project or a marker.
+  A new link to a row without keys stays without keys until the fill of its table, which gives it those of the full way.
+  Every other row goes the full way, which finds the locks of the short way held in the same order.
+  A write that states nodes, tuples or references first locks the rows that their stamps read, in one statement and in the order of that list (`store.QueueGraphSourceLocks`), so two writes that cite each other's items cannot deadlock in their stamps.
+
+- A row that finds its source by a value alone, such as a commit or a pull request's number, can be stored while another transaction stores the source.
+  Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
+  A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
+  Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work holds no keys: `pull_request_link_reads` (`RowSecurityBeside`).
+  A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
+
+- A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
+  It stores the projects whose issues claim a pull request that it is about, and two flags: whether no own word of a pull request names an issue, and whether some of those words are not read yet.
+  A null flag means that the row is not filled.
+  The server writes a pull request's stored row with an insert that turns into an update, and PostgreSQL stamps the proposed row first, so that stamp takes the keys of the stored row (`Upserted`).
+
+- A row that names an item which is not found takes a marker as its target, and no project's key can be one.
+  `*` stands on a link whose source is not found (`refs`, `priority_tuples`, `graph_tuples`), and on an event that has no issue, document or project although its type is about one: such a row can name a hidden item, so it is for a reader who sees every project.
+  `!` stands on a copy of an item's words whose item is not found (`embeddings`, `embedding_window_states`, `search_text_versions`): it is for nobody, because the words can be from a direct message between other people.
+  A stored marker counts as not filled, so the row's next stamp gives it its real keys once the item exists.
+  The server writes a link's source before the link, so `*` hides no link that is still being written.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
   No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
@@ -247,6 +299,12 @@ The three share one module, which pins their dependency versions, and one image;
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
 
+- A stored row that knows only a commit, such as a deploy, a run or a CI check, counts as unread while Dispatch knows neither a pull request of the commit nor that it is on the default branch.
+  A head of the commit opens such rows in its own transaction.
+  A commit that reaches the default branch leaves a mark in `landed_commits`, whether a merge, a push, a comparison with GitHub or a run of that branch says so, and the worker of the item claims stamps the rows again.
+  Every stamp takes a shared lock on its commit before it looks, so the worker tries the same lock first: once it gets it, each write that could not see the landing has ended.
+  It gives the lock back at once and holds none while it stamps, so no write waits behind it; where a write is still open, it comes back a second later.
+
 - Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request first (`refs.PullRequestHeadLock`) and settles its item in the same transaction.
   A write without that lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
   While something is hidden from somebody, the request that left the mark settles it after its commit, for at most 2 seconds.
@@ -316,52 +374,15 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
 
-- The hub's authorization assembly in `infra/gcp` owns the refusal of a static user whose rules admit a protected subject, a stream barrier or a flow-control form; `core`'s generic validation of an authorization, which `aws:NatsService` also takes, refuses no such user, and the ECS NATS service renders only the rules its deployment writes.
+- The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
 
 ### The infrastructure module
 
-- `infra/` is the Go module `github.com/sjawhar/envoy/infra`, released on its own: the Pulumi plugin whose components deploy Envoy, and the `envoy-infra` command.
-
-- Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
-
-- The provider's census gate starts no external work during preview and checks a fresh reading on every update.
-  Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
-  Both modes use the same connection and guarded-window evaluator.
-
-- The census reads writer holds through the broker, not its database.
-  The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.
-  Every census hold read requests verified-snapshot mode through `natsholdwire.SnapshotHeader` (`X-Envoy-Hold-Snapshot: 1`) and requires the matching acknowledgment before accepting a `200` row or `404 no_row`.
-  Marked reads verify signatures and the shared floor for every admitted role: a listed reader, Google operator or Kubernetes operator.
-  A census read against an older broker fails closed as `hold_unreadable`.
-  The hold row is the census's only evidence of a pause: it reads no ConfigMap and no pod of the hub, and no hold excuses a server that the hub's StatefulSet declares from answering.
-  `natsholdwire` defines those additive read and no-row responses and snapshot header constants without importing broker or infrastructure code, and effective phase metadata never replaces the stored signed fields.
-
-- Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
-
-- `core` imports `natslayout` and its verifier, since a layout ships at the envoy-infra pin that applies it.
-  The verifier brings `nats-server/v2/server` (`SubjectMatchesFilter`, `NewSubjectTransformStrict` and `IsValidPublishSubject`) into the plugin and `envoy-infra` alone.
-
-- `core` also imports nats-server's `conf` to parse the one input of the deny digest, a hub's `auth.conf`.
-  The digest holds each static user's name and nonempty deny set alone, the held marker riding its own pod-template annotation and the step the callout annotation, so a step or the held marker alone leaves it unchanged.
-  Custom static grants stay supported: a user passes with denies that cover what its allow admits.
-  The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
-
-- `infra/aws-provider/` builds a corrected Pulumi AWS plugin from pinned upstream sources.
-  `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
-  The consumer's explicit AWS provider selects that plugin's version and download URL; the component only inherits the provider and refuses any other version.
-
-- The bootstrap of `aws:Dispatch` runs as the server's master login, and inside a database that Dispatch's login owns.
-  It resolves names in `pg_catalog` alone and names the schema `public` for each extension, because a function that another login made in `public` would otherwise run as the master.
-  It runs before the service, the backup and the restore change, so a failed upgrade that left the server below PostgreSQL 17 stops the update while each task still fits that server.
-
-- `infra/eventstore` renders Legion's event store with no cloud's types: the ClickHouse server's files, its logins, the Keeper ensemble's file of a store of several replicas, the backup job's script and login, and the bus reader's configuration and environment.
-  Each cloud's component turns them into that cloud's resources, so every cloud's store runs the same files, and the reader runs the configuration Legion's store tests run (`internal/dispatch/telemetry`).
-
-- `gcp:Dispatch` renders one Deployment for each entry of its `roles` input from a copy of the server's role and pool table, which a test holds equal to the server's; the entry that runs `api` is the one the app Service selects, and its Deployment waits for every other entry's.
-  With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
-  It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
+The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the separately released Pulumi components, their dependency rules and the `envoy-infra` command.
 
 ## Invariants
+
+- The Envoy image also carries the `envoy-infra` command, which lets a deployment run [infrastructure operations](infra/ARCHITECTURE.md#build-and-deploy) from the image it already pins.
 
 - Broker test IO give-up is admitted against the process's actual declared development backend and test-enabled build, never a guessed remote store.
   A diagnostic opens no store and, with give-up unset, requires no backend declaration even inside a pod.
@@ -375,9 +396,6 @@ The three share one module, which pins their dependency versions, and one image;
 - No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; a start counts from the moment its raise reads the database's clock, after its migrations, and that clock does not go back; and the first process that writes after the restore runs this build.
   A first start with the sequence ahead of its clock is outside this limit.
   Each starting process raises the sequence to the database clock in milliseconds when it stands more than sixty seconds behind.
-
-- The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
-  Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
 - A process started with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, changes and deletes no stream or bucket: the topology Job's table (`topology.Declared`), the hub's session listener at its start and `envoy-infra buckets create` make them, and such a process opens each store it needs and names the maker of one it finds missing.
   A store that a later release adds to such a process holds up no start, though the process may try to open it before it is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
@@ -447,6 +465,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
+- The listener never creates a bucket it copies (`bus.CopiedBuckets`), since recreating one under running writers loses writes the old bucket acknowledged.
+  A missing copied bucket is named on `/healthz`, and the listener answers 503 for writes that need it.
+  The known-session bucket is the one the listener can serve without.
+  The [infrastructure bucket command](infra/docs/buckets.md) owns operator creation and recreation, and `bus.EnsureKeyValue` creates a copied bucket only on a fixture connection.
+
 - A head's CI records and the read requests are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
   A list that is refused, cut or late is an error and no empty list.
@@ -509,6 +532,12 @@ The three share one module, which pins their dependency versions, and one image;
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
   Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
+
+- A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).
+  nats-server stores a message that a client published on a literal `*` or `>`, so a listed name can be a wildcard: a reader leaves out each name that `bus.ConcreteSubject` refuses.
+  On a stream of 65,536 subjects or more, nats-server reads each storage block up to a wildcard's next match, and every write to the stream waits for that read.
+  For a full name it skips the blocks before the subject's first message and after its last one, and still reads each block between two of them, so a read starts as late in the log as it can.
+  A read of the newest message is answered from the server's index, so it can take a wildcard.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
   So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.
@@ -650,11 +679,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
 
-- `infra/frontdoor-tailscale/` builds the image of Dispatch's tailnet front door, and `.github/workflows/frontdoor-tailscale-image.yaml` pushes `ghcr.io/cybermonklabs/legion/frontdoor-tailscale` from main, which a `gcp:Dispatch` deployment pins as `tailscaleImage`.
-  It is upstream's Tailscale image with only tailscaled rebuilt, by upstream's own Go, from upstream's source plus one patch.
-  Upstream's Serve proxy asks the app for gzip on behalf of a client that sent no `Accept-Encoding` and decodes the answer under the gzip `ETag`; the patch passes the client's `Accept-Encoding`, and the app's coding and validators, through unchanged.
-  A move back to upstream's image breaks each conditional read of an answer with a strong `ETag` through the front door.
-
 ## Where to start
 
 - `docs/architecture.md`, then `cmd/listener/main.go`.
@@ -669,6 +693,6 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
 
-- `envoy-infra.md`: the Pulumi components of `infra/` and the `envoy-infra` command.
+- [`envoy-infra.md`](../../.dispatch/architecture/envoy-infra.md) describes the Pulumi components and `envoy-infra` command, which have their own [architecture guide](infra/ARCHITECTURE.md).
 
 - `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.

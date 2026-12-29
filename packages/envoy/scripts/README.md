@@ -143,8 +143,13 @@ Each step prints `== <step>` and `ok <step>`, or `FAIL <step>: <why>` and ends t
   and the stream stores each on the session's own subject.
 - `stand-in-auth`: the stand-in refused no App JWT and no installation token of Dispatch's.
 - `shutdown`: `envoy-dispatch` exits by itself within 10 seconds of SIGTERM, and it released the hold
-  of the merge-state reader first, so another process reads at once and not after the hold runs out.
-- `query-pace`: no two merge-state queries of the run reached the stand-in less than 3 seconds apart.
+  of the merge-state reader first. Another process tries to take the hold every 10 seconds, so it
+  gets it then and not after the hold runs out, and waits 10 more before its first query.
+- `query-pace`: no two merge-state queries of the run reached the stand-in less than 3 seconds apart,
+  so no two came together. The run does not prove the pace of 4 seconds, because its queries come
+  about 5 seconds apart: the rows of the hourly limit in `internal/mergestate/load_test.go` do.
+
+The run fails at its end, by the name of the step, when a step up to the last one did not run.
 
 No setting shortens the confirmation, so the run waits at the code's own timers: its fixed waits
 alone are two 90-second quiet windows and two confirmations of at least 60 seconds each.

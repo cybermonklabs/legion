@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RunItemClaimMarks settles committed item repairs at boot and after each notification or reconnect.
+const landedCommitsRetry = time.Second
+
+// RunItemClaimMarks settles committed item repairs and landed commits at boot and after each notification or reconnect.
 // It runs independently of key-fill completion, pause and pacing.
 func RunItemClaimMarks(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	c := clock.Real()
@@ -22,7 +24,17 @@ func RunItemClaimMarks(ctx context.Context, database *store.Store, wake <-chan s
 			}
 			return c.Now().Add(retry.Next())
 		}
+		left, err := database.SettleLandedCommits(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("dispatch: the rows of landed commits remain for the worker's retry", "error", err)
+			}
+			return c.Now().Add(retry.Next())
+		}
 		retry.Reset()
+		if left != 0 {
+			return c.Now().Add(landedCommitsRetry)
+		}
 		return time.Time{}
 	}})
 }

@@ -134,6 +134,21 @@ func (c *Branches) ApplyCommitOnBranch(
 	return answer
 }
 
+// LearnOnDefaultBranch asks GitHub whether sha is on the default branch of repoFull, where no stored answer says so, and
+// stores that it is with the branch being the default one. Rows that know the commit alone are then no longer unread.
+func (c *Branches) LearnOnDefaultBranch(ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, sha string, now time.Time) {
+	branch, read := c.DefaultBranchOf(ctx, client, repoFull, now)
+	if read != RepositoryReadable || c.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, repoFull, branch, sha, now, nil) != BranchCarries {
+		return
+	}
+	if err := keepAnswer(ctx, pool, `
+		update branch_commits set on_default_branch = true
+		where repo = lower($1) and branch = $2 and sha = $3 and on_branch and not on_default_branch
+	`, repoFull, branch, sha); err != nil {
+		slog.Warn("dispatch: record that a commit is on the default branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
+	}
+}
+
 // StoredBranchObservation is the effective stored answer that a comparison read or wrote.
 // An empty branch means that the comparison did not reach the stored lookup.
 type StoredBranchObservation struct {
@@ -364,25 +379,28 @@ func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sh
 }
 
 func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, branch, sha string, onBranch bool, now time.Time) error {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return keepAnswer(ctx, pool, recordBranchCommit, repoFull, branch, sha, onBranch, now)
 }
 
-func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
-	_, err := db.Exec(ctx, `
+const recordBranchCommit = `
 		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
 		where not branch_commits.on_branch or excluded.on_branch
-	`, repoFull, branch, sha, onBranch, now)
-	if err != nil {
+	`
+
+// recordBranchTip records the commit that a repository's default branch ends at. merge_window_repositories holds the newest
+// one alone, and passes nothing on: by this row the merge groups that stand on the commit learn that it has landed, and it
+// stays known once the branch has moved on.
+const recordBranchTip = `
+		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
+		select lower(repo), default_branch, $3, true, clock_timestamp() from merge_window_repositories where repo = $1 and default_branch = $2
+		on conflict (repo, branch, sha) do update set on_branch = true, checked_at = excluded.checked_at
+		where not branch_commits.on_branch
+	`
+
+func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
+	if _, err := db.Exec(ctx, recordBranchCommit, repoFull, branch, sha, onBranch, now); err != nil {
 		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
 	return nil
