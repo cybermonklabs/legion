@@ -10,4 +10,4 @@ if extra <= 0: print(f'DOCUMENTS {have}, nothing to add'); sys.exit(0)
 index = [i[0] for i in sql("select indexdef from pg_indexes where schemaname = 'public' and tablename = 'document_search' and indexdef ilike '%using gin%';")]
 text = open(f'{K}/documents.sql').read()
 for name, value in dict(extra=str(extra), drop=' '.join(f'drop index public.{i.split()[2]};' for i in index), create='; '.join(index)).items(): text = text.replace('{' + name + '}', value)
-print('DOCUMENTS', *sql(text)[0])
+for line in sql(text): print('DOCUMENTS', *line)
