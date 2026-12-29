@@ -51,7 +51,6 @@ go_stdlib_cache(
     name = "go_stdlib_cache",
     packages = [
         "encoding/json",
-        "net/http/httptest",
         "testing",
     ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
