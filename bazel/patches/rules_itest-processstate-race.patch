@@ -108,7 +108,7 @@ diff --git a/cmd/svcinit/shutdown_workload_unix_test.go b/cmd/svcinit/shutdown_w
 new file mode 100644
 --- /dev/null
 +++ b/cmd/svcinit/shutdown_workload_unix_test.go
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,168 @@
 +//go:build unix
 +
 +package main
@@ -141,6 +141,7 @@ new file mode 100644
 +			signal.Ignore(syscall.SIGTERM)
 +			stop := make(chan os.Signal, 1)
 +			signal.Notify(stop, syscall.SIGUSR1)
++			must(os.WriteFile(os.Args[2]+".pid", []byte(strconv.Itoa(os.Getpid())), 0o600))
 +			ready, err := os.OpenFile(os.Args[2], os.O_WRONLY, 0)
 +			must(err)
 +			must(ready.Close())
@@ -262,6 +263,17 @@ new file mode 100644
 +	}
 +	if _, statErr := os.Stat(ready + ".ran"); statErr != nil {
 +		t.Fatalf("workload did not reach its exit: %v\n%s", statErr, got)
++	}
++	pidText, readErr := os.ReadFile(ready + ".pid")
++	if readErr != nil {
++		t.Fatalf("read service PID: %v\n%s", readErr, got)
++	}
++	pid, parseErr := strconv.Atoi(string(pidText))
++	if parseErr != nil || pid <= 0 {
++		t.Fatalf("invalid service PID %q: %v", pidText, parseErr)
++	}
++	if probeErr := syscall.Kill(pid, 0); !errors.Is(probeErr, syscall.ESRCH) {
++		t.Errorf("supervisor returned before reaping service %d: kill(0) = %v\n%s", pid, probeErr, got)
 +	}
 +	return got, err
 +}
