@@ -6,10 +6,14 @@ import {
   readableSessionSkillsSchema,
   type SkillRead,
   skillCallTimeUnknownSource,
+  skillOfferInventoryUnknownSource,
   skillSubagentsLoadingSource,
+  skillSubagentsReplacedSource,
   skillSubagentsSchema,
   skillTranscriptCoverage,
   unmatchedSkillOffers,
+  workflowSkillSessionsLoadingSource,
+  workflowSkillSessionsReplacedSource,
   workflowSkillSessionsSchema,
 } from "../../../../shared/skills";
 import { ActivityReadError, isStaleGeneration, readActivity } from "../../api";
@@ -90,16 +94,34 @@ export function WorkflowSkillsPanel({
       </>
     );
   }
-  if (query.data.sessions.length === 0)
-    return <p>No additional sessions with transcripts were found in this window.</p>;
+  const { receipt: workflowReceipt, sessions, truncated } = query.data;
+  const workflowNotices = workflowReceipt.coverage
+    .filter(
+      ({ source, detail }) =>
+        detail &&
+        (source === workflowSkillSessionsReplacedSource ||
+          source === workflowSkillSessionsLoadingSource)
+    )
+    .map(({ source, host, detail }) => (
+      <p key={`${source}:${host}`} className="ins-note" role="status">
+        {detail}
+      </p>
+    ));
+  if (sessions.length === 0)
+    return workflowNotices.length > 0 ? (
+      workflowNotices
+    ) : (
+      <p>No additional sessions with transcripts were found in this window.</p>
+    );
   return (
     <>
       <p className="ins-note">
         Sessions recorded by workflow visits outside the issue session map.
       </p>
-      {query.data.truncated && <p>Narrow the time window to see more sessions.</p>}
+      {workflowNotices}
+      {truncated && <p>Narrow the time window to see more sessions.</p>}
       <ul className="space-y-2">
-        {query.data.sessions.map((session) => (
+        {sessions.map((session) => (
           <li key={JSON.stringify([session.host, session.sessionId])}>
             <Button variant="secondary-compact" onClick={() => setSelected(session)}>
               {`${session.role ?? "Unknown role"} · ${session.host} · ${session.sessionId}`}
@@ -210,8 +232,23 @@ function SkillEvidence({
   }
   const [{ reads, earlierReads, offered, callsObserved, appended, workerRole }] =
     query.data.sessions;
+  const { coverage } = query.data.receipt;
   const transcriptCoverage =
-    callsObserved === null ? skillTranscriptCoverage(query.data.receipt.coverage, host) : undefined;
+    callsObserved === null ? skillTranscriptCoverage(coverage, host) : undefined;
+  const hostCoverage = coverage.find((row) => row.source === "transcripts" && row.host === host);
+  const hostState = hostCoverage?.state ?? "unknown";
+  const hostBoundary =
+    hostState === "partial" && hostCoverage?.through
+      ? `Transcripts are complete through ${stamp(hostCoverage.through)} UTC.`
+      : null;
+  const hostIssue =
+    hostState === "complete"
+      ? null
+      : [hostBoundary, hostCoverage?.detail].filter(Boolean).join(" ") ||
+        "Transcript import coverage is unknown for this host.";
+  const inventoryIssue = coverage.find(
+    (row) => row.source === skillOfferInventoryUnknownSource && row.host === host
+  )?.detail;
   const transcriptIssue =
     callsObserved === null
       ? (transcriptCoverage?.detail ??
@@ -222,17 +259,21 @@ function SkillEvidence({
   const unread = unmatchedSkillOffers(
     offered ?? [],
     [...reads, ...priorReads],
-    historyChecked && callsObserved !== null && !appended
+    historyChecked && callsObserved !== null && !appended && hostState === "complete"
   );
   const notObserved = unread[0]?.state === "not_observed";
   const unknownOfferReason =
     transcriptCoverage?.source === skillCallTimeUnknownSource
       ? transcriptCoverage.detail
-      : !historyChecked
-        ? "earlier reads unverified"
-        : appended
-          ? "transcript grew after this generation"
-          : "offered with no successful read to compare";
+      : transcriptIssue
+        ? "transcript evidence is incomplete"
+        : hostIssue
+          ? "selected host transcript coverage is incomplete"
+          : !historyChecked
+            ? "earlier reads unverified"
+            : appended
+              ? "transcript grew after this generation"
+              : "offered with no successful read to compare";
   return (
     <section className="space-y-1">
       <h3 className="font-semibold">
@@ -249,9 +290,16 @@ function SkillEvidence({
           offers stay unknown until the newer records are included.
         </p>
       )}
-      {transcriptIssue ? (
-        <p role="status" aria-label="Skill read coverage" data-state="unknown">
-          <strong className={tones.unknown}>Unknown.</strong> {transcriptIssue}
+      {transcriptIssue || hostIssue ? (
+        <p
+          role="status"
+          aria-label="Skill read coverage"
+          data-state={transcriptIssue ? "unknown" : hostState}
+        >
+          <strong className={tones.unknown}>
+            {transcriptIssue || hostState === "unknown" ? "Unknown." : "Partial coverage."}
+          </strong>{" "}
+          {[transcriptIssue, hostIssue].filter(Boolean).join(" ")}
         </p>
       ) : reads.length === 0 && callsObserved === 0 ? (
         <p role="status" aria-label="Skill read coverage" data-state="empty">
@@ -263,9 +311,10 @@ function SkillEvidence({
           for this session in this window.
         </p>
       ) : null}
-      {callsObserved !== null && offered === null && (
+      {offered === null && (inventoryIssue || callsObserved !== null) && (
         <p className="ins-note">
-          The offer inventory could not be verified through the end of this window.
+          {inventoryIssue ??
+            "The offer inventory could not be verified through the end of this window."}
         </p>
       )}
       {offered !== null &&
@@ -343,18 +392,23 @@ function SkillSubagents({
   const parentCoverage = params.host
     ? skillTranscriptCoverage(receipt.coverage, params.host)
     : undefined;
-  const childCoverage = receipt.coverage.find(
+  const childCoverage = receipt.coverage.filter(
     (row) =>
-      row.source === skillSubagentsLoadingSource &&
+      (row.source === skillSubagentsLoadingSource || row.source === skillSubagentsReplacedSource) &&
       row.host === params.host &&
-      row.state === "partial"
+      row.state === "partial" &&
+      row.detail
   );
   if (total === 0) return null;
   return (
     <section className="space-y-1">
       <h3 className="font-semibold">Subagents ({total})</h3>
       {parentCoverage && <p className="ins-note">{parentCoverage.detail}</p>}
-      {childCoverage?.detail && <p className="ins-note">{childCoverage.detail}</p>}
+      {childCoverage.map(({ source, detail }) => (
+        <p key={source} className="ins-note">
+          {detail}
+        </p>
+      ))}
       <ul className="space-y-1">
         {subagents.map((child) => (
           <li key={child.sessionId}>

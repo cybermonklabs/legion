@@ -308,6 +308,8 @@ const routeStore: StoreReader = async function* (sql, params, decode, signal) {
   const observedAt = Number(params.observedAt);
   const transcript = transcriptStates[session] ?? "absent";
   expect(observedAt).toBe(target.observedAt);
+  if (Array.isArray(params.hosts) && sql.includes("transcripts.load_starts")) return;
+  if (params.limit === undefined && sql.includes("events.stage_visits_public")) return;
   if (sql.includes("parent_session") && params.child && params.session === undefined) {
     if (host !== target.host) return;
     const pages = params.issue
@@ -332,6 +334,12 @@ const routeStore: StoreReader = async function* (sql, params, decode, signal) {
     }
     if (session === "undated-call") {
       yield decode({ ...emptyEvidence, sessionId: session, undated: 1 });
+      if (sql !== skillPriorCallsQuery)
+        yield decode({
+          ...emptyEvidence,
+          sessionId: session,
+          payload: JSON.stringify("<skills>\n</skills>"),
+        });
     }
     if (transcript === "changed") {
       yield decode({ ...emptyEvidence, sessionId: session, changed: 1 });

@@ -1,0 +1,1363 @@
+import { afterAll, expect, test } from "bun:test";
+import assert from "node:assert/strict";
+import { renameSync } from "node:fs";
+import { errorSchema, type Receipt } from "../../../shared/contract";
+import {
+  sessionSkillsSchema,
+  skillSubagentsSchema,
+  workflowSkillSessionsSchema,
+} from "../../../shared/skills";
+import {
+  type BoundParameters,
+  type Recording,
+  recordSql,
+  replaySql,
+} from "../../sources/sql-workload";
+import {
+  aprilEnd,
+  aprilStart,
+  type Census,
+  cleanHost,
+  emptyVisitIssue,
+  experiment,
+  from,
+  host,
+  issue,
+  markerlessHost,
+  nativeFixture,
+  openHost,
+  openVisitIssue,
+  otherHost,
+  pagedChildren,
+  type Route,
+  resetHost,
+  resetVisitIssue,
+  routeFixture,
+  type Selector,
+  singleVisitIssue,
+  to,
+  witnessHost,
+  witnessVisitIssue,
+  workflowIssue,
+} from "./skills-replacement-fixture";
+
+const recordingFile = new URL("./skills-replacement.recording.json", import.meta.url);
+const binary = process.env.ACTIVITY_SKILLS_CLICKHOUSE;
+const record = process.env.ACTIVITY_RECORD_SKILLS_REPLACEMENT === "1";
+const phases = ["retained", "compacted"] as const;
+const groups = ["calls", "offers", "experiment", "issue", "workflow", "host"] as const;
+type Group = (typeof groups)[number];
+type Phase = (typeof phases)[number];
+type Request = { route: Route; selector?: Selector };
+type HttpResult = { path: string; status: number; text: string; body: unknown };
+type Client = {
+  generation: string;
+  get(route: Route, selector?: Selector): Promise<HttpResult>;
+};
+type Responses<Requests extends readonly Request[]> = { [Index in keyof Requests]: HttpResult };
+type Scenario = {
+  group: Group;
+  name: string;
+  run(client: Client, phase: Phase): Promise<void>;
+};
+type Query = { sql: string; params: BoundParameters };
+type PhysicalEvidence = {
+  merge: Array<{ sql: string; exitCode: number }>;
+  retained: Census;
+  compacted: Census;
+};
+type Snapshots = Record<Phase, Recording[]>;
+type Evidence = {
+  physical: PhysicalEvidence;
+  groups: Record<Group, Snapshots>;
+};
+
+const inIssue = { project: "DEMO", issue, host };
+const inExperiment = { experiment, experimentId: experiment, host };
+const date = (epoch: number) => new Date(epoch).toISOString();
+const window = { period: "window" };
+const prior = { period: "before" };
+const callReasons = [
+  "skill transcript absent",
+  "skill transcript loading",
+  "skill transcript changed",
+  "skill transcript replaced",
+  "skill call time unknown",
+];
+const replaced = "skill transcript replaced";
+const inventoryUnknown = "skill offer inventory unknown";
+const childrenReplaced = "skill subagents replaced";
+const childConflict = "skill_subagents_replaced";
+const workflowReplaced = "workflow skill sessions replaced";
+const missingChild = "absent-fixture-child";
+const detailRoutes = ["skills", "skill-subagents"] as const;
+
+function skills(session: string, selector: Selector = {}): Request {
+  const scope = selector.experiment ? inExperiment : inIssue;
+  return { route: "skills", selector: { ...scope, session, ...selector } };
+}
+
+function children(session: string, selector: Selector = {}): Request {
+  return { route: "skill-subagents", selector: { ...inExperiment, session, ...selector } };
+}
+
+function issueChildren(session: string, selector: Selector = {}): Request {
+  return { route: "skill-subagents", selector: { ...inIssue, session, ...selector } };
+}
+
+function open(
+  route: (typeof detailRoutes)[number],
+  session: string,
+  parent: string,
+  selector: Selector
+): Request {
+  return { route, selector: { ...selector, session, parent } };
+}
+
+function workflow(issue: string, selector: Selector = {}): Request {
+  return { route: "workflow-skill-sessions", selector: { project: "DEMO", issue, ...selector } };
+}
+
+function success<T>(
+  result: HttpResult,
+  generation: string,
+  parse: (body: unknown) => T & { receipt: Receipt }
+) {
+  assert.equal(result.status, 200, `${result.path}: ${result.text}`);
+  const body = parse(result.body);
+  expect(body.receipt.generation).toBe(generation);
+  return body;
+}
+
+function requireValue<T>(value: T | undefined, name: string): T {
+  assert(value !== undefined, `Missing ${name}`);
+  return value;
+}
+
+function selectedCoverage(receipt: Receipt, source: string, onHost = host) {
+  const rows = receipt.coverage.filter((item) => item.source === source && item.host === onHost);
+  expect(rows).toHaveLength(1);
+  const row = requireValue(rows[0], `${source} coverage for ${onHost}`);
+  expect(row.detail).toMatch(/\S/);
+  return row;
+}
+
+function count(
+  result: HttpResult,
+  generation: string,
+  expected: number | null,
+  reason?: string,
+  onHost = host
+) {
+  const body = success(result, generation, sessionSkillsSchema.parse);
+  const [session] = body.sessions;
+  assert.equal(session.callsObserved, expected, `call count at ${result.path}`);
+  const row = body.receipt.coverage.find(
+    (item) => item.source === "transcripts" && item.host === onHost
+  );
+  expect(row).toMatchObject({ state: "complete", through: date(to) });
+  expect(
+    body.receipt.coverage
+      .filter((item) => callReasons.includes(item.source))
+      .map((item) => [item.source, item.host])
+  ).toEqual(reason ? [[reason, onHost]] : []);
+  if (reason) expect(selectedCoverage(body.receipt, reason, onHost).state).toBe("unknown");
+  return { ...body, session };
+}
+
+function refusal(result: HttpResult, status: number, code: string) {
+  assert.equal(result.status, status, `${result.path}: ${result.text}`);
+  const { error } = errorSchema.parse(result.body);
+  expect(error.code).toBe(code);
+  expect(error.message).toMatch(/\S/);
+  return error.message;
+}
+
+function page(
+  result: HttpResult,
+  generation: string,
+  children: readonly string[],
+  total: number,
+  next: number | null = null
+) {
+  const body = success(result, generation, skillSubagentsSchema.parse);
+  expect(body.subagents.map(({ sessionId }) => sessionId)).toEqual([...children]);
+  expect(body.total).toBe(total);
+  expect(body.next).toBe(next);
+  return body;
+}
+
+function sameConflict(displaced: HttpResult, absent: HttpResult, child: string, parent: string) {
+  refusal(displaced, 409, childConflict);
+  refusal(absent, 409, childConflict);
+  expect(displaced.text).toBe(absent.text);
+  for (const privateValue of [
+    child,
+    missingChild,
+    parent,
+    "pending-role",
+    "issue-other",
+    "new-root",
+  ])
+    expect(displaced.text).not.toContain(privateValue);
+}
+
+function scenario<const Requests extends readonly Request[]>({
+  group,
+  name,
+  requests,
+  check,
+}: {
+  group: Group;
+  name: string;
+  requests: Requests;
+  check(phase: Phase, generation: string, results: NoInfer<Responses<Requests>>): void;
+}): Scenario {
+  return {
+    group,
+    name,
+    async run(client, phase) {
+      const results: HttpResult[] = [];
+      for (const req of requests) results.push(await client.get(req.route, req.selector));
+      assert.equal(results.length, requests.length, `Incomplete HTTP responses for ${name}`);
+      check(phase, client.generation, results as Responses<Requests>);
+    },
+  };
+}
+
+const scenarios: Scenario[] = [
+  scenario({
+    group: "calls",
+    name: "a retimed call loses its count but keeps an independent comparison in both scopes",
+    requests: [
+      skills("retimed", window),
+      skills("retimed"),
+      skills("retimed", { ...window, ...inExperiment }),
+    ],
+    check(phase, generation, results) {
+      for (const result of results) {
+        const { session } =
+          phase === "retained"
+            ? count(result, generation, 2)
+            : count(result, generation, null, replaced);
+        expect(session.reads.map(({ name, state }) => [name, state])).toEqual([
+          ["comparison-guide", "loaded"],
+        ]);
+      }
+    },
+  }),
+  scenario({
+    group: "calls",
+    name: "default and before expose lost earlier evidence while bounds and partitions protect controls",
+    requests: [
+      skills("earlier"),
+      skills("earlier", prior),
+      skills("earlier", window),
+      skills("earlier-month"),
+      skills("earlier-month", window),
+      skills("cross-month", { ...window, from: date(aprilStart), to: date(aprilEnd) }),
+      skills("cross-month", window),
+      skills("latest-committed", window),
+      skills("latest-committed", prior),
+      skills("right-edge", window),
+      skills("outside-month"),
+      skills("quiet", window),
+      skills("ambiguous-first", window),
+      skills("undated-late", prior),
+    ],
+    check(
+      phase,
+      generation,
+      [
+        all,
+        before,
+        onlyWindow,
+        aprilDefault,
+        aprilWindow,
+        crossing,
+        may,
+        latest,
+        latestBefore,
+        edge,
+        later,
+        quiet,
+        ambiguous,
+        undated,
+      ]
+    ) {
+      const retained = phase === "retained";
+      const earlier = count(
+        all,
+        generation,
+        retained ? 0 : null,
+        retained ? undefined : replaced
+      ).session;
+      const earlierOnly = count(
+        before,
+        generation,
+        retained ? 1 : null,
+        retained ? undefined : replaced
+      ).session;
+      expect(earlier.earlierReads?.map(({ name }) => name) ?? []).toEqual(
+        retained ? ["earlier-guide"] : []
+      );
+      expect(earlierOnly.reads.map(({ name }) => name)).toEqual(retained ? ["earlier-guide"] : []);
+      expect(earlierOnly.offered).toBeNull();
+      count(onlyWindow, generation, retained ? 0 : null, retained ? undefined : replaced);
+      const april = count(aprilDefault, generation, null, "skill transcript loading");
+      if (!retained)
+        expect(selectedCoverage(april.receipt, "skill transcript loading").detail).toMatch(
+          /replac/i
+        );
+      count(aprilWindow, generation, 0);
+      count(crossing, generation, 1);
+      count(may, generation, 0);
+      count(latest, generation, 1);
+      count(latestBefore, generation, 0);
+      count(edge, generation, 0);
+      count(later, generation, 0);
+      expect(count(quiet, generation, 0).session.offered).toEqual([]);
+      count(ambiguous, generation, null, replaced);
+      count(undated, generation, null, replaced);
+    },
+  }),
+  scenario({
+    group: "offers",
+    name: "a partial merge cannot substitute an older call or capture for the latest committed version",
+    requests: [skills("partial-call"), skills("partial-offer"), skills("partial-offer", prior)],
+    check(phase, generation, [call, offer, before]) {
+      const retained = phase === "retained";
+      const callData = count(
+        call,
+        generation,
+        retained ? 2 : null,
+        retained ? undefined : replaced
+      ).session;
+      expect(callData.reads.map(({ name, state }) => [name, state])).toEqual(
+        retained
+          ? [
+              ["latest-guide", "loaded"],
+              ["comparison-guide", "loaded"],
+            ]
+          : [["comparison-guide", "loaded"]]
+      );
+      expect(callData.earlierReads?.map(({ name }) => name) ?? []).toEqual([]);
+      const { receipt, session } = count(offer, generation, 1);
+      expect(session.reads.map(({ name, state }) => [name, state])).toEqual([
+        ["comparison-guide", "loaded"],
+      ]);
+      expect(session.offered).toEqual(retained ? ["latest-offer", "other-guide"] : null);
+      if (!retained) expect(selectedCoverage(receipt, inventoryUnknown).detail).toMatch(/replac/i);
+      const prior = count(before, generation, 0);
+      expect(prior.session.offered).toBeNull();
+      expect(prior.receipt.coverage.some(({ source }) => source === inventoryUnknown)).toBe(false);
+    },
+  }),
+  scenario({
+    group: "offers",
+    name: "offer retiming, an untagged survivor, and unknown inventory preserve numeric counts",
+    requests: [
+      skills("offers"),
+      skills("offers", window),
+      skills("offers", prior),
+      skills("undated-offer"),
+      skills("no-offer"),
+      skills("ambiguous-offer"),
+    ],
+    check(phase, generation, [all, window, before, undated, missing, late]) {
+      for (const response of [all, window]) {
+        const { receipt, session } = count(response, generation, 1);
+        expect(session.offered).toEqual(
+          phase === "retained" ? ["other-guide", "retimed-guide", "same-time-guide"] : null
+        );
+        expect(session.reads.map(({ name, state }) => [name, state])).toEqual([
+          ["comparison-guide", "loaded"],
+        ]);
+        if (phase === "compacted")
+          expect(selectedCoverage(receipt, inventoryUnknown).detail).toMatch(/replac/i);
+      }
+      expect(count(before, generation, 0).session.offered).toBeNull();
+      for (const [result, expected, detail] of [
+        [undated, 1, /undated|time|dated/i],
+        [missing, 0, /captur|inventor/i],
+        [late, 0, /replac/i],
+      ] as const) {
+        const { receipt, session } = count(result, generation, expected);
+        expect(session.offered).toBeNull();
+        expect(selectedCoverage(receipt, inventoryUnknown).detail).toMatch(detail);
+      }
+    },
+  }),
+  scenario({
+    group: "calls",
+    name: "reset and dated loading keep their precedence over replacement and unknown time",
+    requests: [
+      skills("reset-count", window),
+      skills("undated-call", window),
+      skills("pending-call", window),
+      skills("loading-count", window),
+    ],
+    check(_phase, generation, [reset, undated, pending, loading]) {
+      count(reset, generation, null, "skill transcript changed");
+      count(undated, generation, null, "skill call time unknown");
+      count(pending, generation, null, "skill transcript loading");
+      const { receipt } = count(loading, generation, null, "skill transcript loading");
+      expect(selectedCoverage(receipt, "skill transcript loading").detail).toMatch(/replac/i);
+    },
+  }),
+  scenario({
+    group: "experiment",
+    name: "experiment movement without a later touch changes both parents and keeps populated paging",
+    requests: [
+      children("old-root"),
+      children("new-root"),
+      children("absent-root"),
+      children("paged-root"),
+      children("paged-root", { offset: "20" }),
+      children("paged-root", { offset: "40" }),
+      children("clean-root", { host: cleanHost }),
+      children("clean-pending", { host: cleanHost }),
+      children("reset-root", { host: resetHost }),
+    ],
+    check(phase, generation, [old, next, absent, first, last, pastEnd, clean, pending, reset]) {
+      if (phase === "retained") {
+        const retained = page(old, generation, ["moved-child"], 1);
+        expect(retained.subagents.map(({ role }) => role)).toEqual(["tester"]);
+      } else {
+        expect(refusal(old, 409, childConflict)).toMatch(/load|commit/i);
+      }
+      const newParent = page(next, generation, ["committed-conflict"], 1);
+      expect(newParent.subagents.map(({ role }) => role)).toEqual(["runner"]);
+      const pages = [
+        page(first, generation, pagedChildren.slice(0, 20), 21, 20),
+        page(last, generation, pagedChildren.slice(20), 21),
+        page(pastEnd, generation, [], 21),
+        newParent,
+      ];
+      for (const { receipt } of pages) {
+        if (phase === "compacted")
+          expect(selectedCoverage(receipt, childrenReplaced).state).toBe("partial");
+        else expect(receipt.coverage.some(({ source }) => source === childrenReplaced)).toBe(false);
+      }
+      refusal(absent, 409, "skill_transcript_absent");
+      expect(
+        page(clean, generation, [], 0).receipt.coverage.some(
+          ({ source }) => source === childrenReplaced
+        )
+      ).toBe(false);
+      refusal(pending, 409, "skill_subagents_loading");
+      refusal(reset, 409, childConflict);
+    },
+  }),
+  ...detailRoutes.flatMap((route) => [
+    scenario({
+      group: "experiment",
+      name: `${route} verifies experiment ancestry before a generic child conflict`,
+      requests: [
+        open(route, "moved-child", "old-root", inExperiment),
+        open(route, missingChild, "old-root", inExperiment),
+        open(route, "committed-conflict", "old-root", inExperiment),
+        open(route, "out-of-window", "old-root", inExperiment),
+        open(route, "moved-child", "unverified-parent", inExperiment),
+        open(route, "moved-child", "old-root", { ...inExperiment, host: otherHost }),
+        open(route, missingChild, "clean-root", { ...inExperiment, host: cleanHost }),
+        open(route, "fresh-clean-child", "clean-pending", { ...inExperiment, host: cleanHost }),
+        open(route, "rowless-reset", "reset-root", { ...inExperiment, host: resetHost }),
+        open(route, missingChild, "reset-root", { ...inExperiment, host: resetHost }),
+      ],
+      check(
+        phase,
+        generation,
+        [moved, absent, conflict, end, chain, foreign, clean, pending, reset, resetAbsent]
+      ) {
+        if (phase === "retained") {
+          const parse = route === "skills" ? sessionSkillsSchema.parse : skillSubagentsSchema.parse;
+          assert.equal(moved.status, 200, `${moved.path}: ${moved.text}`);
+          expect(parse(moved.body).receipt.generation).toBe(generation);
+          refusal(absent, 404, "session_not_in_scope");
+        } else sameConflict(moved, absent, "moved-child", "old-root");
+        for (const response of [conflict, end, chain, foreign, clean])
+          refusal(response, 404, "session_not_in_scope");
+        refusal(pending, 409, "skill_subagents_loading");
+        sameConflict(reset, resetAbsent, "rowless-reset", "reset-root");
+      },
+    }),
+    scenario({
+      group: "issue",
+      name: `${route} withholds future issue keys without leaking identity or reviving a tombstone`,
+      requests: [
+        open(route, "issue-moved", "issue-empty", inIssue),
+        open(route, missingChild, "issue-empty", inIssue),
+        open(route, "partial-tombstone", "issue-empty", inIssue),
+        open(route, "issue-conflict", "issue-empty", inIssue),
+        open(route, "issue-at-to", "issue-empty", inIssue),
+        open(route, "committed-tombstone", "issue-empty", inIssue),
+        open(route, "issue-moved", "issue-empty", { ...inIssue, project: "OTHER" }),
+        open(route, "issue-moved", "issue-empty", { ...inIssue, host: otherHost }),
+        open(route, "issue-moved", "unverified-parent", inIssue),
+        open(route, "stable-issue-child", "issue-root", inIssue),
+      ],
+      check(
+        _phase,
+        generation,
+        [moved, absent, erased, conflict, edge, tombstone, scope, foreign, chain, stable]
+      ) {
+        sameConflict(moved, absent, "issue-moved", "issue-empty");
+        sameConflict(erased, absent, "partial-tombstone", "issue-empty");
+        for (const response of [conflict, edge, tombstone, foreign, chain])
+          refusal(response, 404, "session_not_in_scope");
+        refusal(scope, 404, "issue_not_in_scope");
+        if (route === "skills") {
+          success(stable, generation, sessionSkillsSchema.parse);
+        } else {
+          const { receipt } = page(stable, generation, ["stable-issue-grandchild"], 1);
+          expect(selectedCoverage(receipt, childrenReplaced).state).toBe("partial");
+        }
+      },
+    }),
+    scenario({
+      group: "workflow",
+      name: `${route} requires a retained workflow-only ancestry anchor`,
+      requests: [
+        open(route, "workflow-child", "workflow-moved", { ...inIssue, issue: workflowIssue }),
+        open(route, "workflow-kept-child", "workflow-kept", { ...inIssue, issue: workflowIssue }),
+        open(route, "workflow-child", "workflow-moved", {
+          ...inIssue,
+          issue: workflowIssue,
+          host: otherHost,
+        }),
+        open(route, "workflow-child", "workflow-moved", { ...inIssue, issue: emptyVisitIssue }),
+        { route, selector: { ...inIssue, issue: workflowIssue, session: "workflow-moved" } },
+        { route, selector: { ...inIssue, issue: emptyVisitIssue, session: "workflow-at-to" } },
+      ],
+      check(phase, generation, [moved, kept, foreign, otherIssue, direct, edge]) {
+        const parse = route === "skills" ? sessionSkillsSchema.parse : skillSubagentsSchema.parse;
+        assert.equal(kept.status, 200, `${kept.path}: ${kept.text}`);
+        expect(parse(kept.body).receipt.generation).toBe(generation);
+        for (const response of [foreign, otherIssue, edge])
+          refusal(response, 404, "session_not_in_scope");
+        for (const response of [moved, direct]) {
+          if (phase === "compacted") refusal(response, 404, "session_not_in_scope");
+          else {
+            assert.equal(response.status, 200, `${response.path}: ${response.text}`);
+            expect(parse(response.body).receipt.generation).toBe(generation);
+          }
+        }
+      },
+    }),
+  ]),
+  scenario({
+    group: "issue",
+    name: "issue lists keep confirmed links while withholding every future key in scope",
+    requests: [
+      issueChildren("issue-empty"),
+      issueChildren("issue-root"),
+      issueChildren("issue-root", { offset: "20" }),
+    ],
+    check(_phase, generation, [empty, confirmed, pastEnd]) {
+      refusal(empty, 409, childConflict);
+      for (const { receipt } of [
+        page(confirmed, generation, ["stable-issue-child"], 1),
+        page(pastEnd, generation, [], 1),
+      ]) {
+        expect(selectedCoverage(receipt, childrenReplaced).state).toBe("partial");
+      }
+    },
+  }),
+  scenario({
+    group: "workflow",
+    name: "workflow lists distinguish measured emptiness from a lost visit transcript",
+    requests: [
+      workflow(workflowIssue),
+      workflow(singleVisitIssue),
+      workflow(emptyVisitIssue),
+      workflow(resetVisitIssue),
+    ],
+    check(phase, generation, [multiple, single, noVisits, reset]) {
+      for (const [result, ids, reason] of [
+        [
+          multiple,
+          phase === "retained" ? ["workflow-kept", "workflow-moved"] : ["workflow-kept"],
+          phase === "compacted",
+        ],
+        [single, phase === "retained" ? ["workflow-moved"] : [], phase === "compacted"],
+        [noVisits, [], false],
+        [reset, [], true],
+      ] as const) {
+        const { receipt, sessions, truncated } = success(
+          result,
+          generation,
+          workflowSkillSessionsSchema.parse
+        );
+        expect(sessions).toEqual(ids.map((sessionId) => ({ host, sessionId, role: "reviewer" })));
+        expect(truncated).toBe(false);
+        const reasons = receipt.coverage.filter(({ source }) => source === workflowReplaced);
+        expect(reasons).toHaveLength(reason ? 1 : 0);
+        if (reason) expect(requireValue(reasons[0], workflowReplaced).detail).toMatch(/\S/);
+      }
+    },
+  }),
+  scenario({
+    group: "workflow",
+    name: "an unproved issue-map key cannot open through a workflow visit",
+    requests: [workflow(issue), skills("partial-tombstone"), issueChildren("partial-tombstone")],
+    check(_phase, generation, [list, evidence, children]) {
+      const { receipt, sessions, truncated } = success(
+        list,
+        generation,
+        workflowSkillSessionsSchema.parse
+      );
+      expect(sessions).toEqual([{ host, sessionId: "workflow-kept", role: "reviewer" }]);
+      expect(truncated).toBe(false);
+      expect(receipt.coverage.filter(({ source }) => source === workflowReplaced)).toMatchObject([
+        { state: "partial", detail: expect.stringMatching(/\S/) },
+      ]);
+      refusal(evidence, 404, "session_not_in_scope");
+      refusal(children, 404, "session_not_in_scope");
+    },
+  }),
+  scenario({
+    group: "workflow",
+    name: "an older session row needs a matching committed touch only when a newer row survives",
+    requests: [workflow(witnessVisitIssue)],
+    check(_phase, generation, [result]) {
+      const { receipt, sessions } = success(result, generation, workflowSkillSessionsSchema.parse);
+      expect(sessions).toEqual([{ host: witnessHost, sessionId: "visit-older", role: "reviewer" }]);
+      const reasons = receipt.coverage.filter(({ source }) => source === workflowReplaced);
+      expect(reasons).toHaveLength(1);
+      expect(requireValue(reasons[0], workflowReplaced).detail).toMatch(/\S/);
+    },
+  }),
+  scenario({
+    group: "host",
+    name: "an open host load with unrelated or no session markers limits evidence on that host",
+    requests: [
+      skills("open-quiet", { host: openHost, issue: openVisitIssue }),
+      skills("markerless-quiet", { host: markerlessHost, issue: openVisitIssue }),
+      issueChildren("open-quiet", { host: openHost, issue: openVisitIssue }),
+      issueChildren("open-populated", { host: openHost, issue: openVisitIssue }),
+      workflow(openVisitIssue),
+      skills("quiet"),
+      children("clean-root", { host: cleanHost }),
+    ],
+    check(
+      _phase,
+      generation,
+      [open, markerless, childList, populated, workflowList, closed, unaffected]
+    ) {
+      for (const [result, onHost] of [
+        [open, openHost],
+        [markerless, markerlessHost],
+      ] as const) {
+        const { receipt, session } = count(
+          result,
+          generation,
+          null,
+          "skill transcript loading",
+          onHost
+        );
+        expect(session.offered).toBeNull();
+        expect(selectedCoverage(receipt, "skill transcript loading", onHost).detail).toMatch(
+          /host load in progress/i
+        );
+      }
+      expect(refusal(childList, 409, "skill_subagents_loading")).toMatch(/host load in progress/i);
+      const { receipt, sessions } = success(
+        workflowList,
+        generation,
+        workflowSkillSessionsSchema.parse
+      );
+      expect(sessions).toEqual([
+        { host: cleanHost, sessionId: "open-kept-visit", role: "reviewer" },
+      ]);
+      expect(
+        receipt.coverage.some(({ detail }) => /host load in progress/i.test(detail ?? ""))
+      ).toBe(true);
+      count(closed, generation, 0);
+      page(unaffected, generation, [], 0);
+      const list = page(populated, generation, ["open-confirmed-child"], 1);
+      expect(selectedCoverage(list.receipt, "skill subagents loading", openHost).detail).toMatch(
+        /host load in progress/i
+      );
+    },
+  }),
+  ...detailRoutes.map((route) => {
+    const selected = { ...inIssue, issue: openVisitIssue, host: openHost };
+    return scenario({
+      group: "host",
+      name: `${route} limits host hold conflicts to verified parents and host-qualified visits`,
+      requests: [
+        open(route, "erased-open-child", "open-quiet", selected),
+        open(route, missingChild, "open-quiet", selected),
+        open(route, "open-conflicting-child", "open-quiet", selected),
+        open(route, "erased-open-child", "unverified-parent", selected),
+        open(route, "erased-open-child", "open-quiet", { ...selected, host: otherHost }),
+        open(route, "erased-open-child", "open-quiet", { ...selected, project: "OTHER" }),
+        { route, selector: { ...selected, session: "erased-open-visit" } },
+        { route, selector: { ...selected, host: markerlessHost, session: "erased-open-visit" } },
+      ],
+      check(
+        _phase,
+        _generation,
+        [erased, absent, conflict, chain, foreign, scope, visit, wrongVisitHost]
+      ) {
+        for (const result of [erased, absent, visit]) {
+          expect(refusal(result, 409, "skill_subagents_loading")).toMatch(/host load in progress/i);
+        }
+        expect(erased.text).toBe(absent.text);
+        expect(erased.text).not.toMatch(/erased-open-child|absent-fixture-child/);
+        for (const result of [conflict, chain, foreign, wrongVisitHost]) {
+          refusal(result, 404, "session_not_in_scope");
+        }
+        refusal(scope, 404, "issue_not_in_scope");
+      },
+    });
+  }),
+  scenario({
+    group: "issue",
+    name: "OpenAPI and the handler enforce generation, scopes and declared period selectors",
+    requests: [
+      { route: "openapi" },
+      skills("quiet", { period: "after" }),
+      issueChildren("issue-root", window),
+      workflow(workflowIssue, { host }),
+      workflow(workflowIssue, { session: "workflow-kept" }),
+      skills("quiet", { generation: "older-fixture-generation" }),
+      issueChildren("issue-root", { generation: "older-fixture-generation" }),
+      workflow(workflowIssue, { generation: "older-fixture-generation" }),
+      workflow(workflowIssue, { project: "OTHER" }),
+    ],
+    check(
+      _phase,
+      _generation,
+      [
+        api,
+        invalidPeriod,
+        childPeriod,
+        listHost,
+        listSession,
+        staleEvidence,
+        staleChildren,
+        staleWorkflow,
+        otherScope,
+      ]
+    ) {
+      expect(api.status).toBe(200);
+      const doc = api.body as {
+        paths: Record<
+          string,
+          {
+            get: {
+              parameters: { name: string; description?: string }[];
+              responses: Record<
+                string,
+                { description: string; content: Record<string, { schema: unknown }> }
+              >;
+            };
+          }
+        >;
+      };
+      const path = (url: string) => requireValue(doc.paths[url], `OpenAPI path ${url}`).get;
+      const evidence = path("/api/timeline/skills");
+      const children = path("/api/timeline/skill-subagents");
+      const visits = path("/api/timeline/workflow-skill-sessions");
+      expect(evidence.parameters.find(({ name }) => name === "period")?.description).toMatch(
+        /\bwindow\b.*\bbefore\b/i
+      );
+      expect(children.parameters.map(({ name }) => name)).not.toContain("period");
+      expect(visits.parameters.map(({ name }) => name)).not.toContain("host");
+      expect(visits.parameters.map(({ name }) => name)).not.toContain("session");
+      for (const route of [evidence, children])
+        expect(requireValue(route.responses["409"], "OpenAPI 409").description).toContain(
+          childConflict
+        );
+      const response = requireValue(
+        evidence.responses["200"]?.content["application/json"],
+        "OpenAPI 200 JSON response"
+      );
+      expect(response.schema).toMatchObject({
+        properties: {
+          sessions: {
+            prefixItems: [
+              {
+                properties: {
+                  callsObserved: {
+                    anyOf: expect.arrayContaining([
+                      expect.objectContaining({ type: "integer" }),
+                      expect.objectContaining({ type: "null" }),
+                    ]),
+                  },
+                },
+              },
+            ],
+          },
+        },
+      });
+      refusal(invalidPeriod, 400, "invalid_parameter");
+      for (const result of [childPeriod, listHost, listSession]) expect(result.status).toBe(400);
+      for (const result of [staleEvidence, staleChildren, staleWorkflow])
+        refusal(result, 409, "stale_generation");
+      refusal(otherScope, 404, "issue_not_in_scope");
+    },
+  }),
+];
+
+function assertPhysical(retained: Census, compacted: Census, merge: PhysicalEvidence["merge"]) {
+  expect(retained.clickhouseVersion).toMatch(/^\d+\.\d+/);
+  expect(compacted.clickhouseVersion).toBe(retained.clickhouseVersion);
+  expect(retained.callTimeType).toBe("Nullable(DateTime64(3, 'UTC'))");
+  expect(compacted.callTimeType).toBe(retained.callTimeType);
+  const expectedKeys = [
+    ["transcripts", "tool_calls", "session_id,host,call_id", "ReplacingMergeTree(rev)"],
+    ["transcripts", "sessions", "session_id,host", "ReplacingMergeTree(batch)"],
+    [
+      "transcripts",
+      "system_prompts",
+      "host,session_id,entry_id,block_index",
+      "ReplacingMergeTree(batch)",
+    ],
+    [
+      "events",
+      "issue_sessions",
+      "issue_key,host,session_id",
+      "ReplacingMergeTree(version,is_deleted)",
+    ],
+    ["events", "session_batches", "host,batch,session_id", "ReplacingMergeTree"],
+  ] as const;
+  for (const [database, table, key, engine] of expectedKeys) {
+    const row = retained.engines.find(([db, name]) => db === database && name === table);
+    assert(row, `missing engine ${database}.${table}`);
+    expect(row[2]).toBe("ReplacingMergeTree");
+    expect(String(row[3]).replaceAll(" ", "")).toBe(key);
+    expect(String(row[5]).replaceAll(" ", "")).toContain(engine);
+  }
+  const callEngine = requireValue(
+    retained.engines.find(([db, table]) => db === "transcripts" && table === "tool_calls"),
+    "transcripts.tool_calls engine"
+  );
+  expect(String(callEngine[4]).replaceAll(" ", "")).toBe(
+    "toYYYYMM(ifNull(started_at,toDateTime64(0,3,'UTC')))"
+  );
+  expect(merge).toHaveLength(11);
+  expect(merge.every(({ exitCode }) => exitCode === 0)).toBe(true);
+  expect(retained.parts.length).toBeGreaterThan(compacted.parts.length);
+
+  const callRows = (snapshot: Census, id: string) =>
+    snapshot.calls.filter(([h, session, key]) => h === host && session === id && key === "revised");
+  const retimed = callRows(retained, "retimed");
+  expect(retimed.map((row) => [row[3], row[4], Number(row[5]), row[8]])).toEqual([
+    [2, 2, to - 1, "202505"],
+    [3, 3, to, "202505"],
+  ]);
+  expect(new Set(retimed.map((row) => row[9])).size).toBe(2);
+  const retimedFuture = requireValue(
+    retimed.find(([, , , batch, rev]) => batch === 3 && rev === 3),
+    "retimed call at batch and revision 3"
+  );
+  expect(callRows(compacted, "retimed").map((row) => row.slice(0, -1))).toEqual([
+    retimedFuture.slice(0, -1),
+  ]);
+  const cross = callRows(retained, "cross-month");
+  expect(cross.map((row) => row[8])).toEqual(["202504", "202505"]);
+  expect(callRows(compacted, "cross-month").map((row) => row.slice(0, -1))).toEqual(
+    cross.map((row) => row.slice(0, -1))
+  );
+  for (const [id, before, after] of [
+    ["earlier", [2, 3], [3]],
+    ["earlier-month", [2, 3], [3]],
+    ["partial-call", [1, 2, 3], [1, 3]],
+  ] as const) {
+    const original = callRows(retained, id);
+    const actual = callRows(compacted, id);
+    expect(original.map((row) => row[3])).toEqual([...before]);
+    expect(new Set(original.map((row) => row[9])).size).toBe(before.length);
+    expect(actual.map((row) => row[3])).toEqual([...after]);
+    expect(actual.map((row) => row.slice(0, -1))).toEqual(
+      original
+        .filter((row) => [...after].some((batch) => row[3] === batch))
+        .map((row) => row.slice(0, -1))
+    );
+  }
+  const comparison = (s: Census) =>
+    s.calls
+      .filter(([h, id, key]) => h === host && id === "retimed" && key === "comparison")
+      .map((row) => row.slice(0, -1));
+  expect(comparison(retained)).toHaveLength(1);
+  expect(comparison(compacted)).toEqual(comparison(retained));
+
+  const promptRows = (snapshot: Census, id: string, entry: string) =>
+    snapshot.prompts.filter(([h, s, key]) => h === host && s === id && key === entry);
+  for (const [id, entry, before, after] of [
+    ["offers", "retimed", [2, 3], [3]],
+    ["offers", "same-time", [2, 3], [3]],
+    ["offers", "stable", [2], [2]],
+    ["partial-offer", "entry", [1, 2, 3], [1, 3]],
+  ] as const) {
+    const original = promptRows(retained, id, entry);
+    expect(original.map((row) => row[4])).toEqual([...before]);
+    expect(new Set(original.map((row) => row[7])).size).toBe(before.length);
+    expect(promptRows(compacted, id, entry).map((row) => row.slice(0, -1))).toEqual(
+      original
+        .filter((row) => [...after].some((batch) => row[4] === batch))
+        .map((row) => row.slice(0, -1))
+    );
+  }
+  const retimedPrompt = promptRows(retained, "offers", "retimed");
+  expect(retimedPrompt.map((row) => Number(row[5]))).toEqual([from - 1, to]);
+  const committedPrompt = requireValue(
+    retimedPrompt.find((row) => row[4] === 2),
+    "retimed offer at batch 2"
+  );
+  const futurePrompt = requireValue(
+    retimedPrompt.find((row) => row[4] === 3),
+    "retimed offer at batch 3"
+  );
+  expect(committedPrompt[6]).toContain("retimed-guide");
+  expect(futurePrompt[6]).not.toContain("<skills>");
+
+  const sessionRows = (snapshot: Census, id: string, onHost = host) =>
+    snapshot.sessions.filter(([h, s]) => h === onHost && s === id);
+  for (const [id, onHost, previousParent, nextParent] of [
+    ["moved-child", host, "old-root", "new-root"],
+    ["workflow-moved", host, null, null],
+    ["foreign-child", otherHost, "clean-root", "outside-root"],
+  ] as const) {
+    const original = sessionRows(retained, id, onHost);
+    expect(original.map((row) => [row[2], row[3]])).toEqual([
+      [2, previousParent],
+      [3, nextParent],
+    ]);
+    expect(new Set(original.map((row) => row[6])).size).toBe(2);
+    const future = requireValue(
+      original.find(([, , batch]) => batch === 3),
+      `${onHost}/${id} session at batch 3`
+    );
+    expect(Number(future[5])).toBe(to);
+    expect(sessionRows(compacted, id, onHost).map((row) => row.slice(0, -1))).toEqual([
+      future.slice(0, -1),
+    ]);
+  }
+  const olderVisit = sessionRows(retained, "visit-older", witnessHost);
+  const replacedVisit = sessionRows(retained, "visit-replaced", witnessHost);
+  expect(olderVisit.map((row) => row[2])).toEqual([1]);
+  expect(replacedVisit.map((row) => row[2])).toEqual([1, 3]);
+  expect(new Set(replacedVisit.map((row) => row[6])).size).toBe(2);
+  const olderSession = requireValue(olderVisit[0], "visit-older session at batch 1");
+  const futureSession = requireValue(
+    replacedVisit.find(([, , batch]) => batch === 3),
+    "visit-replaced session at batch 3"
+  );
+  expect(sessionRows(compacted, "visit-older", witnessHost).map((row) => row.slice(0, -1))).toEqual(
+    [olderSession.slice(0, -1)]
+  );
+  expect(
+    sessionRows(compacted, "visit-replaced", witnessHost).map((row) => row.slice(0, -1))
+  ).toEqual([futureSession.slice(0, -1)]);
+
+  const links = (snapshot: Census, id: string) =>
+    snapshot.links.filter(([key, h, s]) => key === issue && h === host && s === id);
+  const issueCutVersion = (to + 30 * 60_000) * 1000;
+  const tombstone = links(retained, "partial-tombstone");
+  expect(tombstone.map((row) => [Number(row[3]) - issueCutVersion, row[4], row[5]])).toEqual([
+    [-2, 0, "issue-empty"],
+    [-1, 1, "issue-empty"],
+    [1, 0, "issue-other"],
+  ]);
+  expect(new Set(tombstone.map((row) => row[8])).size).toBe(3);
+  const [olderLink, , futureLink] = tombstone;
+  assert(olderLink && futureLink, "Missing the older or future partial-tombstone link");
+  expect(links(compacted, "partial-tombstone").map((row) => row.slice(0, -1))).toEqual([
+    olderLink.slice(0, -1),
+    futureLink.slice(0, -1),
+  ]);
+  const pending = links(retained, "pending-tombstone");
+  expect(pending.map((row) => row[4])).toEqual([0, 1]);
+  const pendingDelete = requireValue(
+    pending.find((row) => row[4] === 1),
+    "pending-tombstone deletion"
+  );
+  expect(links(compacted, "pending-tombstone").map((row) => row.slice(0, -1))).toEqual([
+    pendingDelete.slice(0, -1),
+  ]);
+  const terminal = links(retained, "committed-tombstone");
+  expect(terminal.map((row) => row[4])).toEqual([0, 1]);
+  const committedDelete = requireValue(
+    terminal.find((row) => row[4] === 1),
+    "committed-tombstone deletion"
+  );
+  expect(links(compacted, "committed-tombstone").map((row) => row.slice(0, -1))).toEqual([
+    committedDelete.slice(0, -1),
+  ]);
+  for (const [id, parentId] of [
+    ["stable-issue-child", "issue-root"],
+    ["stable-issue-grandchild", "stable-issue-child"],
+  ] as const) {
+    const stable = links(retained, id);
+    expect(
+      stable.map(([, , , version, deleted, parent]) => [Number(version), deleted, parent])
+    ).toEqual([[issueCutVersion - 1, 0, parentId]]);
+    expect(links(compacted, id).map((row) => row.slice(0, -1))).toEqual(
+      stable.map((row) => row.slice(0, -1))
+    );
+  }
+  expect(links(retained, missingChild)).toEqual([]);
+  expect(sessionRows(retained, missingChild)).toEqual([]);
+  expect(sessionRows(compacted, missingChild)).toEqual([]);
+  expect(compacted.touches).toEqual(retained.touches);
+  expect(compacted.touches.filter(([h, id]) => h === host && id === "moved-child")).toEqual([
+    [host, "moved-child", 2],
+  ]);
+  expect(compacted.touches.filter(([h, id]) => h === host && id === "partial-tombstone")).toEqual([
+    [host, "partial-tombstone", 2],
+  ]);
+  expect(compacted.touches.filter(([h, id]) => h === host && id === "partial-call")).toEqual([
+    [host, "partial-call", 1],
+    [host, "partial-call", 2],
+    [host, "partial-call", 3],
+  ]);
+  expect(compacted.touches.filter(([h, id]) => h === host && id === "partial-offer")).toEqual([
+    [host, "partial-offer", 1],
+  ]);
+  expect(compacted.touches.filter(([h]) => h === witnessHost)).toEqual([
+    [witnessHost, "visit-older", 1],
+    [witnessHost, "visit-older", 2],
+    [witnessHost, "visit-replaced", 1],
+    [witnessHost, "visit-replaced", 2],
+    [witnessHost, "visit-replaced", 3],
+  ]);
+  expect(compacted.loads).toEqual(retained.loads);
+  const mainLoads = retained.loads
+    .filter(([h]) => h === host)
+    .map(([, batch, loadedAt]) => [batch, Number(loadedAt) - (to + 30 * 60_000)]);
+  expect(mainLoads).toEqual([
+    [1, -2],
+    [2, -1],
+    [3, 0],
+    [4, 1],
+  ]);
+  expect(compacted.starts).toEqual(retained.starts);
+  const open = retained.starts.filter(
+    ([h, b]) => !retained.loads.some(([loadedHost, batch]) => h === loadedHost && b === batch)
+  );
+  expect(open.map(([h, batch]) => [h, batch])).toEqual([
+    [markerlessHost, 5],
+    [openHost, 5],
+  ]);
+  const closedStart = requireValue(
+    retained.starts.find(([h, batch]) => h === host && batch === 4),
+    `${host} load start at batch 4`
+  );
+  expect(Number(closedStart[2])).toBe(to + 30 * 60_000 + 1);
+  expect(retained.touches.filter(([h, , batch]) => h === markerlessHost && batch === 5)).toEqual(
+    []
+  );
+  expect(retained.touches.filter(([h, , batch]) => h === openHost && batch === 5)).toEqual([
+    [openHost, "unrelated-open", 5],
+  ]);
+  expect(compacted.resets).toEqual(retained.resets);
+  expect(compacted.resets).toContainEqual([resetHost, "rowless-reset", 3, null]);
+  expect(compacted.resets).toContainEqual([cleanHost, "rowless-usage", 3, "usage"]);
+  expect(compacted.touches).toContainEqual([resetHost, "rowless-reset", 2]);
+  expect(compacted.touches).toContainEqual([cleanHost, "rowless-usage", 2]);
+  for (const snap of [retained, compacted]) {
+    expect(links(snap, "workflow-kept")).toEqual([]);
+    expect(sessionRows(snap, "partial-tombstone").map(([, , batch]) => batch)).toEqual([2]);
+    expect(sessionRows(snap, "rowless-reset", resetHost)).toEqual([]);
+    expect(sessionRows(snap, "rowless-usage", cleanHost)).toEqual([]);
+  }
+  expect(compacted.visits).toEqual(retained.visits);
+  expect(
+    retained.visits
+      .filter(([key, vid]) => key === issue && vid === "step/unproved-map")
+      .map(([, , ids]) => ids)
+  ).toEqual([["partial-tombstone", "workflow-kept"]]);
+  expect(
+    retained.visits.some(
+      ([key, , ids]) =>
+        key === workflowIssue && Array.isArray(ids) && ids.includes("workflow-moved")
+    )
+  ).toBe(true);
+}
+
+async function exercise(client: Client, group: Group, phase: Phase, failures: Error[]) {
+  for (const { name, run } of scenarios.filter((entry) => entry.group === group)) {
+    try {
+      await run(client, phase);
+    } catch (error) {
+      failures.push(new Error(`${phase}: ${name}`, { cause: error }));
+    }
+  }
+}
+
+function diagnostic(failures: Error[]) {
+  if (failures.length)
+    throw new Error(failures.map((failure) => `${failure.message}\n${failure.cause}`).join("\n\n"));
+}
+
+async function savedEvidence(): Promise<Evidence> {
+  const saved = Bun.file(recordingFile);
+  assert(
+    await saved.exists(),
+    "Missing real retained and compacted recordings. Run live recording against the fixed runtime."
+  );
+  return saved.json();
+}
+
+if (binary) {
+  const recorded = new Map<Group, Snapshots>();
+  let physical: PhysicalEvidence | undefined;
+  let overlapPassed = false;
+  for (const group of groups) {
+    test(`Skills replacement native: ${group}`, async () => {
+      const native = nativeFixture(binary);
+      const failures: Error[] = [];
+      try {
+        native.prepare();
+        const before = native.census();
+        const beforeMerge = recordSql(native.read);
+        const client = await routeFixture(beforeMerge.read);
+        try {
+          await exercise(client, group, "retained", failures);
+          const merge = native.compact(before);
+          const after = native.census();
+          assertPhysical(before, after, merge);
+          const compacted = recordSql(native.read);
+          client.use(compacted.read);
+          await exercise(client, group, "compacted", failures);
+          diagnostic(failures);
+          const snapshots = {
+            retained: beforeMerge.recordings(),
+            compacted: compacted.recordings(),
+          };
+          const key = (row: Recording) => JSON.stringify([row.fingerprint, row.params]);
+          const afterByKey = new Map(snapshots.compacted.map((row) => [key(row), row.ndjson]));
+          const matching = snapshots.retained.filter((row) => afterByKey.has(key(row)));
+          expect(matching.length).toBeGreaterThan(0);
+          if (group === "calls") {
+            const retimed = matching.filter(({ params }) =>
+              params.some(([name, value]) => name === "session" && value === "retimed")
+            );
+            expect(retimed.some((row) => afterByKey.get(key(row)) !== row.ndjson)).toBe(true);
+            physical = { merge, retained: before, compacted: after };
+          }
+          if (record) recorded.set(group, snapshots);
+        } finally {
+          await client.close();
+        }
+      } finally {
+        native.close();
+      }
+    }, 60_000);
+  }
+
+  test("Skills replacement native: host overlap closes before the second check", async () => {
+    const native = nativeFixture(binary);
+    try {
+      native.prepare();
+      native.startLoad(host, 10);
+      native.finishLoad(host, 10);
+      const client = await routeFixture(native.read);
+      try {
+        const quiet = skills("quiet", window);
+        const before = native.census();
+        expect(
+          count(await client.get(quiet.route, quiet.selector), client.generation, 0).session.offered
+        ).toEqual([]);
+        let during: Census | undefined;
+        const guards: { sql: string; params: BoundParameters; rows: string }[] = [];
+        client.use((sql, params) => {
+          if (
+            !during &&
+            sql.includes("transcripts.tool_calls") &&
+            params.some(([name, value]) => name === "session" && value === "quiet")
+          ) {
+            native.startLoad(host, 5);
+            during = native.census();
+            const rows = native.read(sql, params);
+            native.finishLoad(host, 5);
+            return rows;
+          }
+          const rows = native.read(sql, params);
+          if (sql.includes("transcripts.load_starts")) guards.push({ sql, params, rows });
+          return rows;
+        });
+        const response = await client.get(quiet.route, quiet.selector);
+        assert(during, "The selected call SQL must read between start and load markers");
+        expect(during.starts.some(([h, batch]) => h === host && batch === 5)).toBe(true);
+        expect(during.loads.some(([h, batch]) => h === host && batch === 5)).toBe(false);
+        const final = native.census();
+        expect(final.loads.some(([h, batch]) => h === host && batch === 5)).toBe(true);
+        const hostStarts = (snapshot: Census) =>
+          snapshot.starts.filter(([h]) => h === host).map(([, b]) => b);
+        expect(hostStarts(before)).toEqual([3, 4, 10]);
+        expect(hostStarts(final)).toEqual([3, 4, 5, 10]);
+        const { receipt, session } = count(
+          response,
+          client.generation,
+          null,
+          "skill transcript loading"
+        );
+        expect(session.offered).toBeNull();
+        expect(selectedCoverage(receipt, "skill transcript loading").detail).toMatch(
+          /host load in progress/i
+        );
+        expect(guards).toHaveLength(2);
+        const [beforeGuard, afterGuard] = guards;
+        assert(beforeGuard && afterGuard, "Missing host load guard reads");
+        expect([beforeGuard.sql, beforeGuard.params]).toEqual([afterGuard.sql, afterGuard.params]);
+        expect(beforeGuard.rows).not.toBe(afterGuard.rows);
+        client.use(native.read);
+        expect(
+          count(await client.get(quiet.route, quiet.selector), client.generation, 0).session.offered
+        ).toEqual([]);
+        let readCalls = false;
+        client.use((sql, params) => {
+          assert(
+            !sql.includes("transcripts.system_prompts"),
+            "Earlier evidence must not query offer captures"
+          );
+          readCalls ||= sql.includes("transcripts.tool_calls");
+          return native.read(sql, params);
+        });
+        const earlier = skills("quiet", prior);
+        expect(
+          count(await client.get(earlier.route, earlier.selector), client.generation, 0).session
+            .offered
+        ).toBeNull();
+        expect(readCalls).toBe(true);
+        client.use(native.read);
+        for (const [onHost, id] of [
+          [openHost, "open-quiet"],
+          [markerlessHost, "markerless-quiet"],
+        ] as const) {
+          native.finishLoad(onHost, 5);
+          const probe = skills(id, { host: onHost, issue: openVisitIssue });
+          count(
+            await client.get(probe.route, probe.selector),
+            client.generation,
+            0,
+            undefined,
+            onHost
+          );
+        }
+        overlapPassed = true;
+      } finally {
+        await client.close();
+      }
+    } finally {
+      native.close();
+    }
+  }, 60_000);
+
+  if (record)
+    afterAll(async () => {
+      if (recorded.size !== groups.length || !physical || !overlapPassed) {
+        throw new Error(
+          "Recording requires every native replacement group and the host overlap test to pass."
+        );
+      }
+      const temporary = new URL(`${recordingFile.href}.${process.pid}.tmp`);
+      await Bun.write(
+        temporary,
+        `${JSON.stringify({ physical, groups: Object.fromEntries(recorded) }, null, 2)}\n`
+      );
+      renameSync(temporary, recordingFile);
+    });
+} else {
+  test("Skills replacement replay records the physical transition", async () => {
+    const { physical } = await savedEvidence();
+    assertPhysical(physical.retained, physical.compacted, physical.merge);
+  });
+  for (const group of groups) {
+    test(`Skills replacement replay: ${group} consumes both physical SQL snapshots`, async () => {
+      assert(!record, "ACTIVITY_RECORD_SKILLS_REPLACEMENT requires ACTIVITY_SKILLS_CLICKHOUSE");
+      const saved = (await savedEvidence()).groups[group];
+      assert(saved, `Missing native recording for ${group}`);
+      const beforeMerge = replaySql(saved.retained);
+      const compacted = replaySql(saved.compacted);
+      const client = await routeFixture(beforeMerge.read);
+      const failures: Error[] = [];
+      try {
+        for (const [phase, replay] of [
+          [phases[0], beforeMerge],
+          [phases[1], compacted],
+        ] as const) {
+          client.use(replay.read);
+          await exercise(client, group, phase, failures);
+          replay.assertUsed();
+        }
+        diagnostic(failures);
+      } finally {
+        await client.close();
+      }
+    });
+  }
+
+  test("Skills replacement replay rejects missing, unused, duplicate and changed bindings", async () => {
+    const { retained } = (await savedEvidence()).groups.calls;
+    const replay = replaySql(retained);
+    const queries: Query[] = [];
+    const client = await routeFixture((sql, params) => {
+      queries.push({ sql, params });
+      return replay.read(sql, params);
+    });
+    try {
+      const failures: Error[] = [];
+      await exercise(client, "calls", "retained", failures);
+      diagnostic(failures);
+    } finally {
+      await client.close();
+    }
+    const first = queries.find(({ params }) => params.length >= 2);
+    const [recording] = retained;
+    assert(
+      first && recording && retained.length > 1,
+      "The replay needs multiple actual queries and bound values"
+    );
+    expect(replay.read(first.sql, [...first.params].reverse())).toBeDefined();
+    expect(() => replay.read(`${first.sql} `, first.params)).toThrow("Unrecorded SQL request");
+    expect(() =>
+      replay.read(
+        first.sql,
+        first.params.map(([name, value], i) => [name, i ? value : `${value}-changed`])
+      )
+    ).toThrow("Unrecorded SQL request");
+    expect(() => replaySql([...retained, recording])).toThrow("Duplicate recorded SQL request");
+    replay.assertUsed();
+    const extra = replaySql([...retained, { ...recording, fingerprint: "0".repeat(64) }]);
+    for (const { sql, params } of queries) extra.read(sql, params);
+    expect(() => extra.assertUsed()).toThrow("Some SQL recordings were not used");
+    const missing = replaySql(retained.filter((row) => row !== recording));
+    const matched = queries.find(({ sql, params }) => {
+      try {
+        missing.read(sql, params);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    assert(matched, "The removed fingerprint must correspond to a real recorded request");
+    expect(() => missing.read(matched.sql, matched.params)).toThrow("Unrecorded SQL request");
+  });
+
+  test("Skills replacement replay rejects swapped snapshots at the retimed call assertion", async () => {
+    const { retained, compacted } = (await savedEvidence()).groups.calls;
+    const probe = skills("retimed", window);
+    for (const [snapshot, expected] of [
+      [compacted, 2],
+      [retained, null],
+    ] as const) {
+      const replay = replaySql(snapshot);
+      const client = await routeFixture(replay.read);
+      try {
+        const result = await client.get(probe.route, probe.selector);
+        expect(result.status).toBe(200);
+        expect(() =>
+          count(result, client.generation, expected, expected === null ? replaced : undefined)
+        ).toThrow(/call count at/);
+      } finally {
+        await client.close();
+      }
+    }
+  });
+}

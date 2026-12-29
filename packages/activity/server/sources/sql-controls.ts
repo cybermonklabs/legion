@@ -170,8 +170,8 @@ const localFunctions = new Set(
   `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
    as assumenotnull cast char coalesce concat count countif distinct empty extract extractall from greatest
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
-   least length match max maxornull min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
-   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tuple
+   least length match max maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
+   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli toyyyymm tuple
    tupleelement upper using nullable prewhere where with`.split(/\s+/)
 );
 
@@ -185,12 +185,6 @@ export function fixtureQuery(
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
   const skillFixture =
     sql === skillCallsQuery || sql === skillPriorCallsQuery || sql === skillHistoryCallsQuery;
-  if (skillFixture) {
-    sql = sql.replace(
-      "FROM transcripts.system_prompts AS p FINAL",
-      "FROM (SELECT * FROM transcripts.system_prompts FINAL) AS p"
-    );
-  }
   const relations: Record<string, string> = {
     ...tables,
     ...(resetFixture ? recoveryResetRelations : {}),
@@ -428,20 +422,23 @@ export async function verifySkillTranscriptCoverage(
   const from = sqlCut.from - at;
   const to = sqlCut.to - at;
   const offer = (name: string) => json(`<skills>\n- ${name}: Example guide.\n</skills>`);
+  const heldHost = "fixture-held";
   const relations = {
     "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)',
-      ('${h}',1,${committedAt}), ('${h}',2,${cutoff}), ('${h}',4,${committedAt}), ('${other}',1,${committedAt}))`,
+      ('${h}',1,${committedAt}), ('${h}',2,${cutoff}), ('${h}',4,${committedAt}),
+      ('${other}',1,${committedAt}), ('${heldHost}',1,${committedAt}), ('${heldHost}',2,${cutoff}))`,
     "transcripts.calls": `values('host String, session_id String, batch Int32, started_at Nullable(DateTime64(3))',
-      ('${h}','held',1,${time(10)}), ('${h}','append-only',2,${time(10)}),
+      ('${heldHost}','held',1,${time(10)}), ('${h}','append-only',2,${time(10)}),
       ('${h}','earlier-call',1,${time(-1)}), ('${h}','replaced-file',1,${time(10)}))`,
-    "transcripts.tool_calls": `values('host String, session_id String, call_id String, raw_file String, tool Nullable(String), command Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3)), is_error Nullable(Bool), exit_code Nullable(Int64), is_async Nullable(Bool), result_line Nullable(Int64), batch Int32, rev Int32',
-      ('${h}','held','read','fixture.jsonl','read','{"path":"skill://fixture"}',${time(10)},${time(11)},false,NULL,false,2,1,1),
+    "transcripts.tool_calls": `values(${quote("host String, session_id String, call_id String, raw_file String, tool Nullable(String), command Nullable(String), started_at Nullable(DateTime64(3, 'UTC')), ended_at Nullable(DateTime64(3, 'UTC')), is_error Nullable(Bool), exit_code Nullable(Int64), is_async Nullable(Bool), result_line Nullable(Int64), batch Int32, rev Int32")},
+      ('${heldHost}','held','read','fixture.jsonl','read','{"path":"skill://fixture"}',${time(10)},${time(11)},false,NULL,false,2,1,1),
       ('${h}','append-only','append','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,2,1),
       ('${h}','earlier-call','earlier','fixture.jsonl','ordinary','',${time(-1)},NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','undated-call','call','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
-      ('${h}','undated-pending','call','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,2,1),
+      ('${h}','undated-pending','call','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','undated-pending','call','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,2,2),
       ('${h}','undated-invalidated','call','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
-      ('${h}','pending-at-end','call','fixture.jsonl','ordinary','',${time(to)},NULL,NULL,NULL,NULL,NULL,2,1),
+      ('${h}','committed-at-end','call','fixture.jsonl','ordinary','',${time(to)},NULL,NULL,NULL,NULL,NULL,1,1),
       ('${other}','silent','call','other.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','replaced-file','undated','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','dated-over-undated','revised','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
@@ -456,7 +453,7 @@ export async function verifySkillTranscriptCoverage(
       ('${h}','offer-edges','to','fixture.jsonl','ordinary','',${time(to)},NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','replaced-file','old','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,1,1))`,
     "transcripts.messages": `values('host String, session_id String, batch Int32, ts Nullable(DateTime64(3)), kind String, text String, raw_file String, raw_line Int64, tool_call_id Nullable(String)',
-      ('${h}','held',1,${time(11)},'tool_result','[Skill file: /fixture/SKILL.md]','fixture.jsonl',2,'read'),
+      ('${heldHost}','held',1,${time(11)},'tool_result','[Skill file: /fixture/SKILL.md]','fixture.jsonl',2,'read'),
       ('${h}','undated-offer',1,${time(11)},'tool_result','[Skill file: /earlier-version/SKILL.md]','fixture.jsonl',1,'revised'),
       ('${h}','undated-offer',1,${time(12)},'tool_result','[Skill file: /offered-guide/SKILL.md]','fixture.jsonl',2,'revised'),
       ('${h}','undated-offer',1,${time(14)},'tool_result','[Skill file: /comparison-guide/SKILL.md]','fixture.jsonl',3,'comparison'),
@@ -465,19 +462,23 @@ export async function verifySkillTranscriptCoverage(
       ('${h}',4,'replaced-file',NULL,'fixture.jsonl'))`,
     "events.session_invalidations": `values('host String, session_id String, at DateTime64(3)',
       ('${h}','undated-invalidated',${cutoff}))`,
-    "transcripts.system_prompts": `values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32',
-      ('${h}','undated-offer','fixture.jsonl',${time(from - 1)},'system-prompt',0,${offer("offered-guide")},1),
-      ('${h}','dated-offer','fixture.jsonl',${time(from - 1)},'system-prompt',0,${offer("offered-guide")},1),
-      ('${h}','offer-edges','fixture.jsonl',${time(from - 1)},'system-prompt',0,${offer("pre-window")},1),
-      ('${h}','offer-edges','fixture.jsonl',${time(from)},'system-prompt',1,${offer("from-edge")},1),
-      ('${h}','offer-edges','fixture.jsonl',${time(to - 1)},'system-prompt',2,${offer("right-inside")},1),
-      ('${h}','offer-edges','fixture.jsonl',${time(to)},'system-prompt',3,${offer("right-edge")},1),
-      ('${h}','offer-edges','fixture.jsonl',NULL,'system-prompt',4,'<skills>',1),
-      ('${h}','undated-prompt','fixture.jsonl',${time(from)},'system-prompt',0,${offer("known-capture")},1),
-      ('${h}','undated-prompt','fixture.jsonl',NULL,'system-prompt',1,${offer("unplaced-capture")},1))`,
+    "events.session_batches": `values('host String, batch Int32, session_id String',
+      ('${h}',1,'undated-pending'), ('${h}',1,'replaced-child'), ('${h}',1,'ancestry-node'),
+      ('${heldHost}',1,'held'))`,
+    "transcripts.system_prompts": `values('host String, session_id String, raw_file String, entry_id String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32',
+      ('${h}','undated-offer','fixture.jsonl','prompt',${time(from - 1)},'system-prompt',0,${offer("offered-guide")},1),
+      ('${h}','dated-offer','fixture.jsonl','prompt',${time(from - 1)},'system-prompt',0,${offer("offered-guide")},1),
+      ('${h}','offer-edges','fixture.jsonl','prompt',${time(from - 1)},'system-prompt',0,${offer("pre-window")},1),
+      ('${h}','offer-edges','fixture.jsonl','prompt',${time(from)},'system-prompt',1,${offer("from-edge")},1),
+      ('${h}','offer-edges','fixture.jsonl','prompt',${time(to - 1)},'system-prompt',2,${offer("right-inside")},1),
+      ('${h}','offer-edges','fixture.jsonl','prompt',${time(to)},'system-prompt',3,${offer("right-edge")},1),
+      ('${h}','offer-edges','fixture.jsonl','prompt',NULL,'system-prompt',4,'<skills>',1),
+      ('${h}','undated-prompt','fixture.jsonl','prompt',${time(from)},'system-prompt',0,${offer("known-capture")},1),
+      ('${h}','undated-prompt','fixture.jsonl','prompt',NULL,'system-prompt',1,${offer("unplaced-capture")},1))`,
     "events.issue_sessions": `values('issue_key String, host String, session_id String, parent_session Nullable(String), role String, started_at Nullable(DateTime64(3)), is_deleted UInt8, version UInt64',
       ('DEMO-6','${h}','retained-link','issue-parent','tester',${time(10)},0,${publishedVersion - 1}),
       ('DEMO-6','${h}','retained-link','other-parent','reviewer',${time(10)},0,${publishedVersion}),
+      ('DEMO-6','${h}','stable-link','issue-parent','tester',${time(10)},0,${publishedVersion - 1}),
       ('DEMO-6','${h}','deleted-link','issue-parent','tester',${time(10)},0,${publishedVersion - 2}),
       ('DEMO-6','${h}','deleted-link','issue-parent','tester',${time(10)},1,${publishedVersion - 1}))`,
   };
@@ -491,14 +492,14 @@ export async function verifySkillTranscriptCoverage(
       ('${h}','undated-call',1,NULL,NULL,${time(10)}),
       ('${h}','undated-pending',1,NULL,NULL,${time(10)}),
       ('${h}','undated-invalidated',1,NULL,NULL,${time(10)}),
-      ('${h}','pending-at-end',1,NULL,NULL,${time(10)}),
+      ('${h}','committed-at-end',1,NULL,NULL,${time(10)}),
       ('${h}','dated-over-undated',1,NULL,NULL,${time(10)}),
       ('${h}','undated-offer',1,NULL,NULL,${time(10)}),
       ('${h}','dated-offer',1,NULL,NULL,${time(10)}),
       ('${h}','offer-edges',1,NULL,NULL,${time(10)}),
       ('${h}','undated-prompt',1,NULL,NULL,${time(10)}),
       ('${other}','wrong-host',1,NULL,NULL,${time(10)}),
-      ('${h}','held',2,NULL,NULL,${time(10)}),
+      ('${heldHost}','held',2,NULL,NULL,${time(10)}),
       ('${h}','uncommitted',3,NULL,NULL,${time(10)}),
       ('${h}','mixed-parent',1,NULL,NULL,${time(10)}),
       ('${h}','confirmed-child',1,'mixed-parent','tester',${time(12)}),
@@ -513,7 +514,7 @@ export async function verifySkillTranscriptCoverage(
       ('${other}','other-host-child',2,'replacement-parent','reviewer',${time(10)}),
       ('${h}','out-of-window-child',3,'replacement-parent','reviewer',${time(120_000)})${
         retainOlder
-          ? `, ('${h}','held',1,NULL,NULL,${time(10)}),
+          ? `, ('${heldHost}','held',1,NULL,NULL,${time(10)}),
                ('${h}','replaced-child',1,'replacement-parent','tester',${time(14)})`
           : ""
       })`;
@@ -563,12 +564,12 @@ export async function verifySkillTranscriptCoverage(
     }
     const end = await readSessionSkills(
       store,
-      { ...selection, session: "pending-at-end" },
+      { ...selection, session: "committed-at-end" },
       signal,
       period
     );
-    assert.equal(end.sessions[0].callsObserved, 0, `pending-at-end/${period}`);
-    assert.equal(end.transcriptIssue, undefined, `pending-at-end/${period}`);
+    assert.equal(end.sessions[0].callsObserved, 0, `committed-at-end/${period}`);
+    assert.equal(end.transcriptIssue, undefined, `committed-at-end/${period}`);
   }
   const revised = await readSessionSkills(
     store,
@@ -637,7 +638,11 @@ export async function verifySkillTranscriptCoverage(
   assert.equal(undatedPrompt.sessions[0].offered, null);
   for (const retain of [true, false]) {
     retainOlder = retain;
-    const evidence = await readSessionSkills(store, { ...selection, session: "held" }, signal);
+    const evidence = await readSessionSkills(
+      store,
+      { ...selection, host: heldHost, session: "held" },
+      signal
+    );
     assert.equal(evidence.sessions[0].callsObserved, null);
     assert.equal(evidence.transcriptIssue?.source, "skill transcript loading");
     assert.deepEqual(
@@ -650,7 +655,8 @@ export async function verifySkillTranscriptCoverage(
       signal
     );
     assert.equal(page.total, retain ? 1 : 0);
-    assert.equal(page.loading, !retain);
+    assert.equal(page.loading, false);
+    assert.equal(page.replaced, !retain);
     assert.deepEqual(
       page.rows.map(({ sessionId, role }) => [sessionId, role]),
       retain ? [["replaced-child", "tester"]] : []
@@ -659,7 +665,7 @@ export async function verifySkillTranscriptCoverage(
   }
   const committed = await readSessionSkills(
     store,
-    { ...selection, session: "held", observedAt: selection.observedAt + 1 },
+    { ...selection, host: heldHost, session: "held", observedAt: selection.observedAt + 1 },
     signal
   );
   assert.equal(committed.sessions[0].callsObserved, 1);
@@ -685,18 +691,21 @@ export async function verifySkillTranscriptCoverage(
   const first = await readSkillSubagents(store, { ...issueChildren, offset: 0 }, signal);
   assert.deepEqual(
     first.rows.map(({ sessionId, role }) => [sessionId, role]),
-    [["retained-link", "tester"]]
+    [["stable-link", "tester"]]
   );
   assert.equal(first.total, 1);
+  assert.equal(first.replaced, true);
   const pastEnd = await readSkillSubagents(store, { ...issueChildren, offset: 20 }, signal);
   assert.deepEqual(pastEnd.rows, []);
   assert.equal(pastEnd.total, 1);
+  assert.equal(pastEnd.replaced, true);
   for (const [host, issue, child, parent] of [
     [h, "", "ancestry-node", "committed-anchor"],
     [other, "", "ancestry-node", "foreign-anchor"],
     [h, "", "ancestry-at-end", null],
     [h, "", "ancestry-pending-only", null],
-    [h, "DEMO-6", "retained-link", "issue-parent"],
+    [h, "DEMO-6", "retained-link", null],
+    [h, "DEMO-6", "stable-link", "issue-parent"],
     [h, "DEMO-6", "deleted-link", null],
   ] as const) {
     const parentId = await readSkillParent(store, { ...selection, host, issue, child }, signal);
@@ -889,7 +898,7 @@ if (import.meta.main) {
         "transcripts.resets":
           "values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('unselected',1,'other',NULL,'other.jsonl'))",
         "transcripts.system_prompts":
-          "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl',NULL,'none',0,'',1))",
+          "values('host String, session_id String, raw_file String, entry_id String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl','prompt',NULL,'none',0,'',1))",
       }
     )
   )
@@ -980,7 +989,7 @@ if (import.meta.main) {
     "transcripts.messages": resultValues,
     "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('${h}',2,'${s}',NULL,'replaced.jsonl'))`,
     "transcripts.system_prompts":
-      "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl',NULL,'none',0,'',1))",
+      "values('host String, session_id String, raw_file String, entry_id String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl','prompt',NULL,'none',0,'',1))",
     "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)', ('${h}',1,${time(1)}),('${h}',2,${time(2)}),('${h}',3,${time(10_000_000)}))`,
   };
   for (const [query, expected, appended] of [

@@ -2,9 +2,14 @@ import { z } from "zod";
 import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/contract";
 import {
   sessionSkillsSchema,
+  skillOfferInventoryUnknownSource,
   skillSubagentsLoadingCode,
   skillSubagentsLoadingSource,
+  skillSubagentsReplacedCode,
+  skillSubagentsReplacedSource,
   skillSubagentsSchema,
+  workflowSkillSessionsLoadingSource,
+  workflowSkillSessionsReplacedSource,
   workflowSkillSessionsSchema,
 } from "../../../shared/skills";
 import {
@@ -32,9 +37,12 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
 import {
   readSessionSkills,
+  readSkillHostLoads,
   readSkillParent,
   readSkillSubagents,
+  readWorkflowSkillHosts,
   readWorkflowSkillSessions,
+  skillHostLoadOverlaps,
 } from "./skills";
 import { timelineSurface } from "./storage";
 
@@ -116,6 +124,21 @@ function mappedSessionRole(read: TimelineRead, issue: string, host: string, sess
   }
 }
 
+const hostLoadInProgress = "Host load in progress.";
+const childReplacement = "Later records may have replaced committed child links.";
+const workflowReplacement =
+  "Later records may have replaced committed sessions named by workflow visits.";
+const childBatchesPending = "Some child transcript batches did not commit before this generation.";
+
+function skillCoverage(
+  source: string,
+  host: string | null,
+  detail: string,
+  state: "partial" | "unknown" = "partial"
+) {
+  return { source, host, through: null, state, detail };
+}
+
 function skillsRoute(
   model: SurfaceDependencies["model"],
   store: SurfaceDependencies["store"],
@@ -131,8 +154,8 @@ function skillsRoute(
       : "Read skill evidence for one session.",
     failures: {
       409: subagents
-        ? `The generation changed or the child list is incomplete: skill_transcript_absent, skill_transcript_loading, skill_transcript_changed, or ${skillSubagentsLoadingCode}.`
-        : `The generation changed or the requested child is still loading (${skillSubagentsLoadingCode}).`,
+        ? `The generation changed or the child list is incomplete: skill_transcript_absent, skill_transcript_loading, skill_transcript_changed, ${skillSubagentsLoadingCode}, or ${skillSubagentsReplacedCode}.`
+        : `The generation changed or the requested child cannot be verified: ${skillSubagentsLoadingCode} or ${skillSubagentsReplacedCode}.`,
     },
     parameters: [
       ...sessionParameters,
@@ -141,16 +164,21 @@ function skillsRoute(
         description:
           "The immediate parent of a subagent opened from a Skills list. Its parent chain must reach a session verified in the selected row.",
       },
-      ...(subagents ? [{ name: "offset", description: "First subagent to return." }] : []),
-      {
-        name: "period",
-        description:
-          "Use window for calls and reads in the selected window or before for earlier calls and reads. The default and window responses include offer context captured before the window ends.",
-      },
+      ...(subagents
+        ? [{ name: "offset", description: "First subagent to return." }]
+        : [
+            {
+              name: "period",
+              description:
+                "Use window for calls and reads in the selected window or before for earlier calls and reads. The default and window responses include offer context captured before the window ends.",
+            },
+          ]),
     ],
     async handle(context) {
       const target = sessionTarget(context);
-      const period = param(context.url, "period", z.enum(["window", "before"]), false);
+      const period = subagents
+        ? undefined
+        : param(context.url, "period", z.enum(["window", "before"]), false);
       const parent = param(context.url, "parent", identifier, false);
       const isIssue = context.selection.scope.kind !== "experiments";
       const selectionRead = withSelection(
@@ -212,19 +240,30 @@ function skillsRoute(
         issue: isIssue ? target.issue : "",
       };
       const cut = { ...scopeCut, session: target.session };
+      function checkGeneration() {
+        if (model.current()?.id !== receipt.generation) throw staleGeneration();
+      }
+      const hosts = [target.host];
+      const loadsBefore = await readSkillHostLoads(store, hosts, observedAt, context.signal);
+      checkGeneration();
+      async function hostLoadHeld() {
+        const loadsAfter = await readSkillHostLoads(store, hosts, observedAt, context.signal);
+        checkGeneration();
+        return skillHostLoadOverlaps(target.host, loadsBefore, loadsAfter);
+      }
       async function readWorkflowSession(session: string) {
-        const [visit] = await readWorkflowSkillSessions(
+        const { rows } = await readWorkflowSkillSessions(
           store,
           { ...scopeCut, session },
           1,
           context.signal
         );
-        if (model.current()?.id !== receipt.generation) throw staleGeneration();
-        return visit;
+        checkGeneration();
+        return rows[0];
       }
 
       let parentVerified = false;
-      if (!mapped && parent) {
+      if (parent) {
         const seen = new Set([target.session]);
         let ancestor: string | null = parent;
         while (ancestor !== null && !seen.has(ancestor)) {
@@ -242,7 +281,7 @@ function skillsRoute(
           );
           if (parentVerified) break;
           ancestor = await readSkillParent(store, { ...scopeCut, child: session }, context.signal);
-          if (model.current()?.id !== receipt.generation) throw staleGeneration();
+          checkGeneration();
           if (ancestor === null && isIssue)
             parentVerified = (await readWorkflowSession(session)) !== undefined;
         }
@@ -255,19 +294,37 @@ function skillsRoute(
               context.signal
             )
           : null;
-      if (childPage && model.current()?.id !== receipt.generation) throw staleGeneration();
+      if (childPage) checkGeneration();
       const child = childPage?.rows[0];
-      if (!child && childPage?.loading)
-        throw new HttpError(
-          409,
-          skillSubagentsLoadingCode,
-          "The child transcript batch was not committed before the selected generation."
-        );
+      if (!child && childPage && !childPage.contradicts) {
+        const held = await hostLoadHeld();
+        if (childPage.replaced)
+          throw new HttpError(
+            409,
+            skillSubagentsReplacedCode,
+            held ? `${childReplacement} ${hostLoadInProgress}` : childReplacement
+          );
+        if (held || childPage.loading)
+          throw new HttpError(
+            409,
+            skillSubagentsLoadingCode,
+            held
+              ? hostLoadInProgress
+              : "The child transcript batch was not committed before the selected generation."
+          );
+      }
       const visit =
-        !mapped && !child && isIssue && !parent
-          ? await readWorkflowSession(target.session)
-          : undefined;
-      if (!mapped && !child && !visit)
+        !mapped && isIssue && !parent ? await readWorkflowSession(target.session) : undefined;
+      if (!mapped && !parent && isIssue && !visit) {
+        const visitHosts = await readWorkflowSkillHosts(store, cut, context.signal);
+        checkGeneration();
+        if (
+          visitHosts.some(({ host, touched }) => host === target.host && touched === 1) &&
+          (await hostLoadHeld())
+        )
+          throw new HttpError(409, skillSubagentsLoadingCode, hostLoadInProgress);
+      }
+      if (parent ? !child : !mapped && !visit)
         throw new HttpError(
           404,
           "session_not_in_scope",
@@ -279,12 +336,13 @@ function skillsRoute(
           param(context.url, "offset", z.string().regex(/^[0-9]{1,6}$/), false) ?? 0
         );
         const limit = 20;
-        const { rows, total, transcriptIssue, loading } = await readSkillSubagents(
+        const { rows, total, transcriptIssue, loading, replaced } = await readSkillSubagents(
           store,
           { ...cut, child: "", offset, limit },
           context.signal
         );
-        if (model.current()?.id !== receipt.generation) throw staleGeneration();
+        checkGeneration();
+        const held = await hostLoadHeld();
         const hostCompleteThrough = hostCoverage?.complete_through ?? null;
         const hostLag =
           hostCompleteThrough !== null && hostCompleteThrough < to
@@ -296,38 +354,47 @@ function skillsRoute(
               "The store has no complete transcript coverage for this host.")
             : hostLag;
         const loadingDetail = [
-          loading ? "Some child transcript batches did not commit before this generation." : null,
+          loading ? childBatchesPending : null,
+          held ? hostLoadInProgress : null,
           hostDetail,
         ]
           .filter(Boolean)
           .join(" ");
         if (total === 0) {
-          if (transcriptIssue)
+          if (transcriptIssue && !(held && transcriptIssue.source === "skill transcript absent"))
             throw new HttpError(
               409,
               transcriptIssue.code,
-              hostLag ? `${transcriptIssue.detail} ${hostLag}` : transcriptIssue.detail
+              [
+                transcriptIssue.detail,
+                replaced ? childReplacement : null,
+                loading ? childBatchesPending : null,
+                held ? hostLoadInProgress : null,
+                hostLag,
+              ]
+                .filter(Boolean)
+                .join(" ")
+            );
+          if (replaced)
+            throw new HttpError(
+              409,
+              skillSubagentsReplacedCode,
+              [childReplacement, loadingDetail].filter(Boolean).join(" ")
             );
           if (loadingDetail) throw new HttpError(409, skillSubagentsLoadingCode, loadingDetail);
         }
-        if (loadingDetail) {
-          receipt.coverage.push({
-            source: skillSubagentsLoadingSource,
-            host: target.host,
-            through: null,
-            state: "partial",
-            detail: loadingDetail,
-          });
-        }
-        if (transcriptIssue) {
-          receipt.coverage.push({
-            source: transcriptIssue.source,
-            detail: transcriptIssue.detail,
-            host: target.host,
-            through: null,
-            state: "partial",
-          });
-        }
+        if (loadingDetail)
+          receipt.coverage.push(
+            skillCoverage(skillSubagentsLoadingSource, target.host, loadingDetail)
+          );
+        if (replaced)
+          receipt.coverage.push(
+            skillCoverage(skillSubagentsReplacedSource, target.host, childReplacement)
+          );
+        if (transcriptIssue)
+          receipt.coverage.push(
+            skillCoverage(transcriptIssue.source, target.host, transcriptIssue.detail)
+          );
         return {
           receipt,
           subagents: rows.map(({ sessionId, role }) => ({ sessionId, role })),
@@ -335,22 +402,42 @@ function skillsRoute(
           next: offset + rows.length < total ? offset + rows.length : null,
         };
       }
-      const { transcriptIssue, sessions } = await readSessionSkills(
+      const { transcriptIssue, offerIssue, sessions } = await readSessionSkills(
         store,
         { ...cut, selectedRole: child?.role ?? selectedRole ?? visit?.role ?? null },
         context.signal,
         period === "before" ? "before" : period === "window" ? "window" : "all"
       );
-      if (model.current()?.id !== receipt.generation) throw staleGeneration();
-      if (transcriptIssue) {
-        receipt.coverage.push({
-          source: transcriptIssue.source,
-          detail: transcriptIssue.detail,
-          host: target.host,
-          through: null,
-          state: "unknown",
-        });
+      checkGeneration();
+      const held = await hostLoadHeld();
+      const countIssue = held
+        ? {
+            source:
+              transcriptIssue?.source === "skill transcript changed"
+                ? transcriptIssue.source
+                : "skill transcript loading",
+            detail: [
+              transcriptIssue?.source === "skill transcript absent"
+                ? null
+                : transcriptIssue?.detail,
+              hostLoadInProgress,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          }
+        : transcriptIssue;
+      if (held) {
+        sessions[0].callsObserved = null;
+        sessions[0].offered = null;
       }
+      if (countIssue)
+        receipt.coverage.push(
+          skillCoverage(countIssue.source, target.host, countIssue.detail, "unknown")
+        );
+      if (offerIssue && !held)
+        receipt.coverage.push(
+          skillCoverage(skillOfferInventoryUnknownSource, target.host, offerIssue, "unknown")
+        );
       return { receipt, sessions };
     },
   });
@@ -383,16 +470,49 @@ function workflowSkillsRoute(
         },
         param(context.url, "generation", identifier, true)
       );
+      const { from, to, observedAt, receipt } = cut;
+      const selection = { from, to, observedAt, issue, host: "", session: "" };
+      function checkGeneration() {
+        if (model.current()?.id !== receipt.generation) throw staleGeneration();
+      }
+      const visitHosts = await readWorkflowSkillHosts(store, selection, context.signal);
+      checkGeneration();
+      const hosts = [
+        ...new Set([
+          ...receipt.coverage.flatMap(({ source, host }) =>
+            source === "transcripts" && host ? [host] : []
+          ),
+          ...visitHosts.map(({ host }) => host),
+        ]),
+      ].sort();
+      const loadsBefore = hosts.length
+        ? await readSkillHostLoads(store, hosts, observedAt, context.signal)
+        : null;
+      checkGeneration();
       const limit = 100;
-      const rows = await readWorkflowSkillSessions(
+      const { rows, replaced } = await readWorkflowSkillSessions(
         store,
-        { from: cut.from, to: cut.to, observedAt: cut.observedAt, issue, host: "", session: "" },
+        selection,
         limit + 1,
         context.signal
       );
-      if (model.current()?.id !== cut.receipt.generation) throw staleGeneration();
+      checkGeneration();
+      if (loadsBefore) {
+        const loadsAfter = await readSkillHostLoads(store, hosts, observedAt, context.signal);
+        checkGeneration();
+        for (const host of hosts) {
+          if (skillHostLoadOverlaps(host, loadsBefore, loadsAfter))
+            receipt.coverage.push(
+              skillCoverage(workflowSkillSessionsLoadingSource, host, hostLoadInProgress)
+            );
+        }
+      }
+      if (replaced)
+        receipt.coverage.push(
+          skillCoverage(workflowSkillSessionsReplacedSource, null, workflowReplacement)
+        );
       return {
-        receipt: cut.receipt,
+        receipt,
         sessions: rows.slice(0, limit),
         truncated: rows.length > limit,
       };

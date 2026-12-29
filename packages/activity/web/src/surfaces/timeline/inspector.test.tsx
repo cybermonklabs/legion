@@ -1,6 +1,6 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { Receipt, Selection } from "../../../../shared/contract";
+import type { Coverage, Receipt, Selection } from "../../../../shared/contract";
 import type { SessionSkills, SkillRead } from "../../../../shared/skills";
 import type { IssueRow, RoleRow, SessionRow } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
@@ -59,8 +59,19 @@ const session: SessionRow = {
   activityThrough: null,
 };
 
-function renderInspector(target: Target, ask: (selection: Selection, question?: string) => void) {
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+const completeTranscript: Coverage = {
+  source: "transcripts",
+  host: session.host,
+  through: receipt.window.to,
+  state: "complete",
+  detail: null,
+};
+
+function renderInspector(
+  target: Target,
+  ask: (selection: Selection, question?: string) => void,
+  client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+) {
   if (target.kind === "session")
     client.setQueryData(transcriptPages(target, selection, receipt).queryKey, {
       pages: [{ receipt, entries: { rows: [], next: null } }],
@@ -178,7 +189,11 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
     ...selection,
     scope: { kind: "experiments", ids: [experiment.key] },
   };
-  const trialReceipt = { ...receipt, scope: trialSelection.scope };
+  const trialReceipt = {
+    ...receipt,
+    scope: trialSelection.scope,
+    coverage: [...receipt.coverage, completeTranscript],
+  };
   const params = {
     experimentId: experiment.key,
     host,
@@ -311,7 +326,7 @@ test.each([
     name: "committed and silent",
     callsObserved: 0,
     earlierReads: [] as SkillRead[],
-    coverage: [],
+    coverage: [completeTranscript],
   },
   {
     name: "missing",
@@ -413,6 +428,7 @@ test.each([
 test.each([
   { code: "skill_subagents_unknown", status: 409 },
   { code: "skill_subagents_loading", status: 409 },
+  { code: "skill_subagents_replaced", status: 409 },
   { code: "skills_timeout", status: 503 },
   { code: "skills_unavailable", status: 503 },
 ])("the Skills tab shows the subagent request's $code reason", async ({ code, status }) => {
@@ -646,4 +662,220 @@ test("both parent Skills timeouts leave a confirmed child actionable", async () 
   } finally {
     fetchSkills.mockRestore();
   }
+});
+
+const heldDetail = "The fixture import paused before publishing its transcript index.";
+const lagThrough = "2025-01-01T17:43:00.000Z";
+const otherTranscript: Coverage = {
+  source: "transcripts",
+  host: "host-b",
+  through: null,
+  state: "partial",
+  detail: "Another fixture host is held.",
+};
+const hostCoverageCases: {
+  name: string;
+  coverage: Coverage[];
+  label?: RegExp;
+  detail?: string;
+}[] = [
+  { name: "complete with another host held", coverage: [otherTranscript, completeTranscript] },
+  {
+    name: "held",
+    coverage: [{ ...completeTranscript, through: null, state: "partial", detail: heldDetail }],
+    detail: heldDetail,
+  },
+  {
+    name: "finite lag",
+    coverage: [{ ...completeTranscript, through: lagThrough, state: "partial" }],
+    label: /partial/i,
+    detail: "17:43",
+  },
+  {
+    name: "missing",
+    coverage: [{ ...completeTranscript, host: otherTranscript.host }],
+    label: /unknown/i,
+  },
+  {
+    name: "unknown",
+    coverage: [{ ...completeTranscript, through: null, state: "unknown" }],
+    label: /unknown/i,
+  },
+];
+const comparison: SkillRead = {
+  id: "selected-host-comparison",
+  at: session.startedAt,
+  name: "comparison-guide",
+  file: null,
+  method: "skill-uri",
+  state: "loaded",
+  reason: null,
+};
+const issueTarget = { kind: "issue", key: issue.key, row: issue } as const;
+
+test.each(
+  hostCoverageCases.flatMap((entry) => [
+    { ...entry, read: false },
+    { ...entry, read: true },
+  ])
+)(
+  "Skills uses selected-host response coverage when $name (comparison read: $read)",
+  ({ coverage, label, detail, read }) => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const params = {
+      issue: issue.key,
+      host: session.host,
+      session: session.sessionId,
+      generation: receipt.generation,
+    };
+    client.setQueryData(["/api/timeline/skills", selection, params], {
+      receipt: { ...receipt, coverage: [...receipt.coverage, ...coverage] },
+      sessions: [
+        {
+          sessionId: session.sessionId,
+          parentSession: null,
+          role: null,
+          workerRole: role.role,
+          depth: null,
+          callsObserved: read ? 1 : 0,
+          reads: read ? [comparison] : [],
+          offered: ["unread-fixture-offer"],
+          earlierReads: [],
+        },
+      ],
+    } satisfies SessionSkills);
+    client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
+      receipt,
+      subagents: [],
+      total: 0,
+      next: null,
+    });
+    const page = renderInspector(
+      { kind: "session", role, session, group: issueTarget },
+      () => undefined,
+      client
+    );
+    const tab = page.getByRole("tab", { name: "Skills" });
+    fireEvent.click(tab);
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    const panel = within(page.getByRole("tabpanel", { name: "Skills" }));
+    const status = panel.queryByRole("status", { name: "Skill read coverage" });
+    const complete = coverage.includes(completeTranscript);
+    expect(panel.getAllByText("unread-fixture-offer").length).toBeGreaterThan(0);
+    expect(panel.queryByText(otherTranscript.detail ?? "")).toBeNull();
+    expect(panel.queryByText(/not observed/i) !== null).toBe(complete && read);
+    if (read) expect(panel.getByText("skill://comparison-guide")).toBeDefined();
+    if (complete && !read) expect(status?.getAttribute("data-state")).toBe("empty");
+    if (!complete) {
+      expect(status).not.toBeNull();
+      expect(status?.getAttribute("data-state")).not.toBe("empty");
+      expect(status?.textContent).not.toMatch(/no tool calls/i);
+      if (label) expect(status?.textContent).toMatch(label);
+      if (detail) expect(status?.textContent).toContain(detail);
+    }
+  }
+);
+
+test("Skills shows inventory and subagent replacement while confirmed evidence stays visible", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const params = {
+    issue: issue.key,
+    host: session.host,
+    session: session.sessionId,
+    generation: receipt.generation,
+  };
+  const inventoryDetail = "The fixture importer replaced the older inventory blocks.";
+  const childDetail = "Some fixture child links cannot be verified after compaction.";
+  client.setQueryData(["/api/timeline/skills", selection, params], {
+    receipt: {
+      ...receipt,
+      coverage: [
+        completeTranscript,
+        {
+          source: "skill offer inventory unknown",
+          host: session.host,
+          through: null,
+          state: "unknown",
+          detail: inventoryDetail,
+        },
+      ],
+    },
+    sessions: [
+      {
+        sessionId: session.sessionId,
+        parentSession: null,
+        role: null,
+        workerRole: role.role,
+        depth: null,
+        callsObserved: 1,
+        reads: [comparison],
+        offered: null,
+        earlierReads: [],
+      },
+    ],
+  } satisfies SessionSkills);
+  client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
+    receipt: {
+      ...receipt,
+      coverage: [
+        completeTranscript,
+        {
+          source: "skill subagents replaced",
+          host: session.host,
+          through: null,
+          state: "partial",
+          detail: childDetail,
+        },
+      ],
+    },
+    subagents: [{ sessionId: "confirmed-child", role: "reviewer" }],
+    total: 1,
+    next: null,
+  });
+  const page = renderInspector(
+    { kind: "session", role, session, group: issueTarget },
+    () => undefined,
+    client
+  );
+  fireEvent.click(page.getByRole("tab", { name: "Skills" }));
+  const panel = within(page.getByRole("tabpanel", { name: "Skills" }));
+  expect(panel.getByText(inventoryDetail, { exact: false })).toBeDefined();
+  expect(panel.getByText(childDetail, { exact: false })).toBeDefined();
+  expect(panel.getByText("skill://comparison-guide")).toBeDefined();
+  expect(panel.getByRole("button", { name: /confirmed-child/ })).toBeDefined();
+  expect(panel.queryByText(/not observed/i)).toBeNull();
+});
+
+test.each([
+  { name: "a retained visit", hasSession: true, replaced: false },
+  { name: "a confirmed visit alongside one lost to replacement", hasSession: true, replaced: true },
+  { name: "only a replaced visit", hasSession: false, replaced: true },
+  { name: "a measured empty list", hasSession: false, replaced: false },
+])("Workflow skills renders $name", ({ hasSession, replaced }) => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const params = { issue: issue.key, generation: receipt.generation };
+  const detail =
+    "A fixture visit named a transcript whose committed revision is no longer retained.";
+  const replacement: Coverage = {
+    source: "workflow skill sessions replaced",
+    host: session.host,
+    through: null,
+    state: "partial",
+    detail,
+  };
+  client.setQueryData(["/api/timeline/workflow-skill-sessions", selection, params], {
+    receipt: { ...receipt, coverage: [...receipt.coverage, ...(replaced ? [replacement] : [])] },
+    sessions: hasSession
+      ? [{ host: session.host, sessionId: "confirmed-visit", role: "reviewer" }]
+      : [],
+    truncated: false,
+  });
+  const page = renderInspector({ kind: "group", group: issueTarget }, () => undefined, client);
+  const tab = page.getByRole("tab", { name: "Workflow skills" });
+  fireEvent.click(tab);
+  expect(tab.getAttribute("aria-selected")).toBe("true");
+  const panel = within(page.getByRole("tabpanel", { name: "Workflow skills" }));
+  expect(panel.queryByRole("button", { name: /confirmed-visit/ }) !== null).toBe(hasSession);
+  expect(panel.queryByText(detail, { exact: false }) !== null).toBe(replaced);
+  expect(panel.queryByText(/no additional sessions/i) !== null).toBe(!hasSession && !replaced);
 });

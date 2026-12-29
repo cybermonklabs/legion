@@ -34,11 +34,14 @@ const skillReadSchema = z.discriminatedUnion("state", [
 ]);
 
 export const skillCallTimeUnknownSource = "skill call time unknown";
+export const skillTranscriptReplacedSource = "skill transcript replaced";
+export const skillOfferInventoryUnknownSource = "skill offer inventory unknown";
 
 const skillTranscriptSourceSchema = z.enum([
   "skill transcript absent",
   "skill transcript loading",
   "skill transcript changed",
+  skillTranscriptReplacedSource,
   skillCallTimeUnknownSource,
 ]);
 const skillTranscriptCoverageSchema = coverageSchema.extend({
@@ -51,6 +54,10 @@ const skillTranscriptCoverageSchema = coverageSchema.extend({
 export type SkillTranscriptSource = z.infer<typeof skillTranscriptSourceSchema>;
 export const skillSubagentsLoadingSource = "skill subagents loading";
 export const skillSubagentsLoadingCode = "skill_subagents_loading";
+export const skillSubagentsReplacedSource = "skill subagents replaced";
+export const skillSubagentsReplacedCode = "skill_subagents_replaced";
+export const workflowSkillSessionsReplacedSource = "workflow skill sessions replaced";
+export const workflowSkillSessionsLoadingSource = "workflow skill sessions loading";
 
 const sessionSkillReadsSchema = z.strictObject({
   sessionId: z.string().min(1),
