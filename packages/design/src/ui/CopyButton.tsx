@@ -1,10 +1,19 @@
 import { useEffect, useState } from "react";
+import { PressButton } from "./Button";
+import { Icon } from "./Icon";
 import { IconButton } from "./IconButton";
+import { usePaletteMark } from "./PaletteScope";
 import { Tooltip } from "./Tooltip";
+
+interface CopyWords {
+  readonly text: string;
+  readonly marks?: Readonly<Record<`data-${string}`, string>>;
+}
 
 export interface CopyButtonProps {
   readonly label: string;
   readonly text: string;
+  readonly words?: CopyWords;
 }
 
 type CopyStatus = "idle" | "pending" | "copied" | "failed";
@@ -31,7 +40,7 @@ function copyFromSelection(text: string): boolean {
   }
 }
 
-export function CopyButton({ label, text }: CopyButtonProps) {
+export function CopyButton({ label, text, words }: CopyButtonProps) {
   const [status, setStatus] = useState<CopyStatus>("idle");
 
   useEffect(() => {
@@ -42,21 +51,46 @@ export function CopyButton({ label, text }: CopyButtonProps) {
 
   async function copy() {
     setStatus("pending");
+    const pressedFrom = document.activeElement;
     try {
       await navigator.clipboard.writeText(text);
       setStatus("copied");
     } catch {
-      setStatus(copyFromSelection(text) ? "copied" : "failed");
+      const focusStayed = document.activeElement === pressedFrom;
+      setStatus(focusStayed && copyFromSelection(text) ? "copied" : "failed");
     }
   }
 
+  const pending = status === "pending";
   return (
-    <span className="relative inline-flex shrink-0 items-center">
+    <span
+      className={`relative inline-flex items-center ${words === undefined ? "shrink-0" : "min-w-0 max-w-full flex-wrap gap-1"}`}
+    >
       <Tooltip label={label}>
-        <IconButton icon="copy" label={label} onClick={copy} pending={status === "pending"} />
+        {words === undefined ? (
+          <IconButton icon="copy" label={label} onClick={copy} pending={pending} />
+        ) : (
+          <PressButton
+            aria-label={label}
+            onClick={copy}
+            pending={pending}
+            square={false}
+            variant="ghost"
+            wrap
+          >
+            <Icon name="copy" />
+            <span {...words.marks} className="select-text">
+              {words.text}
+            </span>
+          </PressButton>
+        )}
       </Tooltip>
+      {words !== undefined && status === "failed" ? (
+        <code className="min-w-0 font-mono text-xs wrap-anywhere select-all">{text}</code>
+      ) : null}
       <span
-        className={`absolute end-0 top-full text-xs whitespace-nowrap ${status === "failed" ? "text-danger" : "text-success"}`}
+        {...usePaletteMark()}
+        className={`absolute end-0 top-full text-xs whitespace-nowrap ${status === "failed" ? "text-danger" : "text-success"} ${words === undefined ? "" : "z-10 rounded-sm bg-surface px-1"}`}
         role="status"
       >
         {status === "copied" ? "Copied" : status === "failed" ? "Copy failed" : null}

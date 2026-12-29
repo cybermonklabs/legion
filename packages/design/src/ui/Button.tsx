@@ -40,6 +40,9 @@ export function buttonLook(variant: StandardButtonVariant, square: boolean): str
   return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
 }
 
+const WRAPS =
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
+
 interface ShownReason {
   readonly id: string;
   readonly words: string;
@@ -60,6 +63,7 @@ export function PressButton({
   refused,
   pending = false,
   square,
+  wrap = false,
   type = "button",
   onClick,
   "aria-describedby": describedBy,
@@ -68,8 +72,12 @@ export function PressButton({
   ...props
 }: Omit<PressProps, "variant"> &
   (
-    | { readonly square: true; readonly variant?: StandardButtonVariant }
-    | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
+    | { readonly square: true; readonly variant?: StandardButtonVariant; readonly wrap?: never }
+    | {
+        readonly square: false;
+        readonly variant?: ButtonVariant | TextVariant;
+        readonly wrap?: boolean;
+      }
   ) & { readonly children: ReactNode }) {
   const standard = variant === "primary" || variant === "secondary" || variant === "ghost";
   const ownReasonId = useId();
@@ -86,7 +94,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={standard ? buttonLook(variant, square) : OWN_LOOK[variant]}
+        className={`${standard ? buttonLook(variant, square) : OWN_LOOK[variant]}${wrap ? ` ${WRAPS}` : ""}`}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {

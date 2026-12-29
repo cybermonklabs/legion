@@ -1,4 +1,5 @@
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import { CopyButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -13,7 +14,6 @@ import { flushSync } from "react-dom";
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
 import { StatusWord } from "../../components/list/status";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
@@ -160,21 +160,29 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
   const title = asker.origin?.session_title?.trim();
   const tmux = asker.origin?.tmux;
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
-      <CopyButton value={asker.id} what="session ID">
-        <span {...pageChrome}>{CONTROL_LABELS.session_id}</span>
-      </CopyButton>
-      {title === undefined || title === "" ? null : (
-        <CopyButton value={title} what="session title">
-          <span {...pageChrome}>{CONTROL_LABELS.session_title}</span>
-        </CopyButton>
-      )}
-      {tmux === undefined || tmux === "" ? null : (
-        <CopyButton value={tmux} what="tmux target">
-          <span {...authorText}>{tmux}</span>
-        </CopyButton>
-      )}
-    </span>
+    <PaletteScope name="page">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-1">
+        <CopyButton
+          label={`Copy session ID ${asker.id}`}
+          text={asker.id}
+          words={{ marks: pageChrome, text: CONTROL_LABELS.session_id }}
+        />
+        {title === undefined || title === "" ? null : (
+          <CopyButton
+            label={`Copy session title ${title}`}
+            text={title}
+            words={{ marks: pageChrome, text: CONTROL_LABELS.session_title }}
+          />
+        )}
+        {tmux === undefined || tmux === "" ? null : (
+          <CopyButton
+            label={`Copy tmux target ${tmux}`}
+            text={tmux}
+            words={{ marks: authorText, text: tmux }}
+          />
+        )}
+      </span>
+    </PaletteScope>
   );
 }
 
