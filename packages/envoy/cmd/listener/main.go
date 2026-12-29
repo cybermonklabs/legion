@@ -1354,10 +1354,11 @@ func main() {
 	reports := newReportKeeper(clock.Real(), newReportsDroppedCounter(met))
 	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	handOver := context.AfterFunc(stopping, func() {
+	leaveOnSignal := sync.OnceFunc(func() {
 		logger.Info("received signal, shutting down", slog.String("signal", context.Cause(stopping).Error()), slog.String("phase", "startup"))
 		reports.leave(1)
 	})
+	handOver := context.AfterFunc(stopping, leaveOnSignal)
 	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
@@ -1528,7 +1529,7 @@ func main() {
 	}
 
 	if !handOver() {
-		reports.leave(1)
+		leaveOnSignal()
 	}
 	observationStopsWith(stopping)
 
@@ -1843,7 +1844,7 @@ const (
 
 func shutdownListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
 	stopListener(logger, parts, loops)
-	os.Exit(1)
+	parts.reports.leave(1)
 }
 
 func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {

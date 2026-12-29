@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -10,6 +11,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strconv"
@@ -711,13 +714,17 @@ func (r *keptRig) stopListener(forwards *roleForwarder, handovers *roleKeepGuard
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		stopListener(r.cfg.logger, listenerParts{
-			server: cmp.Or(r.server, &http.Server{}), client: r.client, lane: roleLane{forwards: forwards}, reports: r.keeper,
-			handovers: handovers, caches: []listenerCache{{cache: reportsAtTheLastDrain{stop: atTheLastDrain}}},
-			clock: r.clock,
-		}, listenerLoops{})
+		stopListener(r.cfg.logger, r.parts(forwards, handovers, atTheLastDrain), listenerLoops{})
 	}()
 	return ended
+}
+
+func (r *keptRig) parts(forwards *roleForwarder, handovers *roleKeepGuards, atTheLastDrain func()) listenerParts {
+	return listenerParts{
+		server: cmp.Or(r.server, &http.Server{}), client: r.client, lane: roleLane{forwards: forwards}, reports: r.keeper,
+		handovers: handovers, caches: []listenerCache{{cache: reportsAtTheLastDrain{stop: atTheLastDrain}}},
+		clock: r.clock,
+	}
 }
 
 func (r *keptRig) requireStopWaits(t *testing.T, stopped <-chan struct{}, while string) {
@@ -751,6 +758,18 @@ type lineHook func()
 
 func (hook lineHook) Write(line []byte) (int, error) {
 	hook()
+	return len(line), nil
+}
+
+type lineOf struct {
+	text string
+	hook func()
+}
+
+func (l lineOf) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte(l.text)) {
+		l.hook()
+	}
 	return len(line), nil
 }
 
@@ -1027,6 +1046,103 @@ func TestTheKeepersLastStepWaitsForTheLineOfAReportThatEnds(t *testing.T) {
 	}
 }
 
+const (
+	exitBesideLateEnv     = "ENVOY_TEST_EXIT_BESIDE_A_LATE_REPORT"
+	exitBesideLateNATSEnv = "ENVOY_TEST_EXIT_BESIDE_A_LATE_REPORT_NATS_URL"
+	lateLineBegins        = "the late report's line begins"
+)
+
+var exitsBesideALateReport = []struct {
+	name string
+	exit func(rig *keptRig, open, late *listenerReport, begun <-chan struct{})
+	want map[string]int
+}{
+	{"while its line is written", func(rig *keptRig, _, late *listenerReport, begun <-chan struct{}) {
+		go rig.keeper.send(context.Background(), late)
+		<-begun
+		rig.keeper.leave(1)
+	}, map[string]int{"late": 1}},
+	{"without the cleanup that would raise it", func(rig *keptRig, open, late *listenerReport, begun <-chan struct{}) {
+		open.lost = func() {
+			go rig.keeper.open(late, firstTryUnended)
+			<-begun
+		}
+		rig.keeper.open(open, firstTryUnended)
+		rig.keeper.leave(1)
+	}, map[string]int{"open": 1}},
+	{"after the last step of the stop", func(rig *keptRig, _, late *listenerReport, begun <-chan struct{}) {
+		logger := logging.NewWithWriter("test", lineOf{"envoy-listener shutdown complete", func() {
+			go rig.keeper.open(late, firstTryUnended)
+			<-begun
+		}})
+		shutdownListener(logger, rig.parts(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() {}), listenerLoops{})
+	}, map[string]int{"late": 1}},
+}
+
+func TestNoExitCutsOffTheLineOfALateReport(t *testing.T) {
+	t.Parallel()
+	if name, isChild := os.LookupEnv(exitBesideLateEnv); isChild {
+		exitBesideALateReport(t, name)
+	}
+	for _, row := range exitsBesideALateReport {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stdout, stderr, err := testwait.RunChild(t, os.Args[0], time.Minute, "^TestNoExitCutsOffTheLineOfALateReport$",
+				exitBesideLateEnv+"="+row.name, exitBesideLateNATSEnv+"="+testnats.URL(t))
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || strings.Contains(stdout, "--- FAIL") {
+				t.Fatalf("the child ended with %v, want the listener's exit with 1:\n%s\n%s", err, stdout, stderr)
+			}
+			if counted := strings.Count(stdout, "reports counted as lost: 1\n"); counted != 1 {
+				t.Errorf("%d lines were written with one report counted as lost, want 1:\n%s", counted, stdout)
+			}
+			if begun := strings.Count(stdout, lateLineBegins); begun != row.want["late"] {
+				t.Errorf("the late report's line began %d times before the exit, want %d", begun, row.want["late"])
+			}
+			for _, key := range []string{"open", "late"} {
+				if lines := linesIn(stdout, exceptionPublishFailedLine, map[string]any{"report_topic": key + "-topic", "dedupe_key": key}); len(lines) != row.want[key] {
+					t.Errorf("%d whole lines name the %s report, want %d:\n%s", len(lines), key, row.want[key], stdout)
+				}
+			}
+		})
+	}
+}
+
+func exitBesideALateReport(t *testing.T, name string) {
+	t.Helper()
+	rig := newKeptRig(t, setupPublishTestClientOn(t, os.Getenv(exitBesideLateNATSEnv)))
+	begun := make(chan struct{})
+	report := func(key string, writing func()) *listenerReport {
+		return &listenerReport{
+			kind: reportKindDelivery, topic: key + "-topic", key: key, lostLine: exceptionPublishFailedLine,
+			send: func(context.Context) error { return bus.ErrPublishDenied },
+			logger: logging.NewWithWriter("test", lineBehind(func() {
+				writing()
+				fmt.Printf("reports counted as lost: %d\n", droppedReports(rig.keeper))
+			})),
+		}
+	}
+	open := report("open", func() {})
+	late := report("late", func() {
+		fmt.Println(lateLineBegins)
+		close(begun)
+		time.Sleep(200 * time.Millisecond)
+	})
+	for _, row := range exitsBesideALateReport {
+		if row.name == name {
+			row.exit(rig, open, late, begun)
+		}
+	}
+	t.Fatalf("the listener did not exit %q", name)
+}
+
+type lineBehind func()
+
+func (before lineBehind) Write(line []byte) (int, error) {
+	before()
+	return os.Stdout.Write(line)
+}
+
 func TestEachReportEndsOnceWhileTheKeeperEnds(t *testing.T) {
 	t.Parallel()
 	const reports = 192
@@ -1162,11 +1278,10 @@ func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
 	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket whose marker the start reads: %v", err)
 	}
-	marker := testnats.StartReplyHold(t, url)
-	exceptions := testnats.StartReplyHold(t, marker.URL())
-	markerRead := marker.Hold("$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket)
-	exceptionSent := exceptions.HoldFlush(bus.ExceptionTopicPrefix)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), exceptions.URL(), "reports-startup")
+	hold := testnats.StartReplyHold(t, url)
+	markerRead := hold.Hold("$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket)
+	exceptionSent := hold.HoldFlush(bus.ExceptionTopicPrefix)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), hold.URL(), "reports-startup")
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's log:\n%s", listener.Output.String())
@@ -1179,10 +1294,22 @@ func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	exceptions, err := admin.SubscribeSync(bus.ExceptionTopicPrefix + item.Topic)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := admin.Publish(item.Topic, data); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the answer to the flush after the refusal's exception to be withheld", exceptionSent.Withheld())
+	sent, err := exceptions.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the exception that the listener sent: %v", err)
+	}
+	var exception contracts.Envelope
+	if err := json.Unmarshal(sent.Data, &exception); err != nil {
+		t.Fatal(err)
+	}
 	listener.Terminate(t)
 	listener.WaitExit(t, "SIGTERM while its start waits for the marker")
 	text := listener.Output.String()
@@ -1194,9 +1321,10 @@ func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
 	}
 	lines := linesIn(text, exceptionPublishFailedLine, map[string]any{
 		"kind": reportKindDelivery, "report_topic": bus.ExceptionTopicPrefix + item.Topic, "event_id": item.EventID, "cause": reportDroppedStopped,
+		"dedupe_key": exception.DedupeKey,
 	})
-	if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "envoy.exception.") {
-		t.Errorf("the lines that name the exception at the listener's end are %v, want one with its topic and its key", lines)
+	if len(lines) != 1 {
+		t.Errorf("%d lines name the exception %s at the listener's end, want 1", len(lines), exception.DedupeKey)
 	}
 }
 

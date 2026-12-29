@@ -355,14 +355,19 @@ func (k *reportKeeper) terminate() {
 		return
 	}
 	k.mu.Lock()
-	k.ended, k.terminal = true, true
-	left := k.endAllLocked()
+	left := k.terminateLocked()
 	k.mu.Unlock()
 	k.release(left)
 }
 
+func (k *reportKeeper) terminateLocked() []*listenerReport {
+	k.ended, k.terminal = true, true
+	return k.endAllLocked()
+}
+
 func (k *reportKeeper) leave(code int) {
-	k.terminate()
+	k.mu.Lock()
+	k.terminateLocked()
 	os.Exit(code)
 }
 
