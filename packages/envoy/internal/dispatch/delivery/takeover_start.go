@@ -129,7 +129,7 @@ func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
 // nothing here either: a floor within it is kept, and a floor past its end moves to its first
 // message (withinStream).
 func streamCreatedAfter(deployed *natsgo.ConsumerInfo, ends streamEnds) bool {
-	return ends.created.After(deployed.Created)
+	return ends.created.After(deployed.Created) || deployed.Delivered.Last == nil
 }
 
 // firstMessage is the first message the stream holds, or its next sequence when it holds none.
