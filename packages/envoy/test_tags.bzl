@@ -11,10 +11,10 @@ the line and False here, the file is in a test that leaves it out, and no check 
 """
 
 _TESTHOOKS = {
-    "packages/envoy/internal/dispatch/api": False,
+    "packages/envoy/internal/dispatch/api": True,
     "packages/envoy/internal/dispatch/api/apicode": False,
 } | {
-    "packages/envoy/internal/dispatch/docs": False,
+    "packages/envoy/internal/dispatch/docs": True,
 } | {
     "packages/envoy/internal/dispatch/dashboard": True,
     "packages/envoy/internal/dispatch/delivery": True,
@@ -33,11 +33,11 @@ _TESTHOOKS = {
     "packages/envoy/internal/dispatch/texttreefill": True,
     "packages/envoy/internal/dispatch/texttrees": True,
 } | {
-    "packages/envoy/cmd/dispatch": False,
-    "packages/envoy/cmd/listener": False,
-    "packages/envoy/internal/bus": False,
-    "packages/envoy/internal/session": False,
-    "packages/envoy/loadtest": False,
+    "packages/envoy/cmd/dispatch": True,
+    "packages/envoy/cmd/listener": True,
+    "packages/envoy/internal/bus": True,
+    "packages/envoy/internal/session": True,
+    "packages/envoy/loadtest": True,
 }
 
 def envoy_test_tags(package):

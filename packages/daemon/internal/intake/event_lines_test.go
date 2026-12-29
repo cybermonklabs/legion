@@ -46,7 +46,7 @@ func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 // A daemon on fresh names that recreates its GitHub durable at a saved stream sequence first reads
 // the info of ENVOY_NOTIFICATIONS, to learn whether the stream still holds that sequence. That
 // read's answer writes its own envoy.jetstream_api_error line, of family STREAM.INFO and caller
-// durableNames.create, and no create follows it: here the server holds no such stream, so it
+// readNotificationStream, and no create follows it: here the server holds no such stream, so it
 // answers 10059.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
@@ -72,8 +72,8 @@ func TestTheGitHubRecreateWritesTheLineOfItsStreamRead(t *testing.T) {
 			written = append(written, entry)
 		}
 	}
-	if len(written) != 1 || written[0]["family"] != "STREAM.INFO" || written[0]["code"] != float64(10059) || written[0]["caller"] != "durableNames.create" {
-		t.Fatalf("the recreate wrote the API error lines %v, want one of family STREAM.INFO, code 10059 and caller durableNames.create", written)
+	if len(written) != 1 || written[0]["family"] != "STREAM.INFO" || written[0]["code"] != float64(10059) || written[0]["caller"] != "readNotificationStream" {
+		t.Fatalf("the recreate wrote the API error lines %v, want one of family STREAM.INFO, code 10059 and caller readNotificationStream", written)
 	}
 }
 

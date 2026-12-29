@@ -471,10 +471,8 @@ func (v validator) goTests(ctx context.Context, m object, kind string) (set, int
 		if err != nil {
 			return nil, 0, err
 		}
-		modFile := filepath.Join(module, "go.mod")
-		v.recordPath(modFile)
-		if !fileKind(modFile, "file") {
-			return nil, 0, v.error(field+".module", "directory has no go.mod")
+		if _, err := moduleDirectory(v.root, test.text("module"), v.recordPath); err != nil {
+			return nil, 0, v.error(field+".module", err.Error())
 		}
 		uses := v.workUses
 		if uses == nil {

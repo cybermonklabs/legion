@@ -84,3 +84,30 @@ func TestARecoveryDiallingALostServerEndsAtTheStop(t *testing.T) {
 		t.Fatalf("a recovery stopped by Close logged an error: %s", line)
 	}
 }
+
+// The client's connect timeout is longer than the test, so only the stop can end the dials.
+func TestACoreSubscribeDiallingALostServerEndsAtTheStop(t *testing.T) {
+	t.Parallel()
+	_, uri := startNATS(t)
+	relay := startRelayProxy(t, uri)
+	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithName("core-subscribe-stopped-mid-dial"), bus.WithCredential(nats.Timeout(time.Hour), nil))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	relay.hold()
+	client.Conn.Close()
+	testwait.Receive(t, "the recovery to dial", relay.held)
+	subscribed := make(chan error, 1)
+	go func() {
+		_, err := client.SubscribeCore("notifications.agent.stopped", func(*nats.Msg) {})
+		subscribed <- err
+	}()
+	testwait.Receive(t, "the subscribe to dial", relay.held)
+	client.Close()
+
+	if err := testwait.Receive(t, "the subscribe to end with its client", subscribed); err == nil {
+		t.Fatal("a stopped client subscribed")
+	}
+}

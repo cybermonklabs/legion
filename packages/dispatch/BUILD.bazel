@@ -158,6 +158,16 @@ tool_harness_test(
 )
 
 bun_test(
+    name = "preview_copy_test",
+    size = "small",
+    srcs = ["e2e/preview/preview-copy.test.ts"],
+    bun_args = ["e2e/preview/preview-copy.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = "test:harness",
+)
+
+bun_test(
     name = "check_slow_rows_test",
     size = "small",
     srcs = ["e2e/tools/check-slow-rows.test.ts"],
@@ -1611,27 +1621,17 @@ e2e_import_closure(
     stack = "real",
 )
 
-_CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
+_CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: unknown event type\\b"
 
-_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
+_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names"
 
-_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!returning tab:)"
-
-_CROSS_BUILD_RETURNING_TAB = "safe delete: flag and capability: returning tab:"
-
-_CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows: a page of|three texts)"
-
-_CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
+_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability:"
 
 _CROSS_BUILD_TRANSPORT = "works against the server"
 
 _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
 
 _CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
-
-# This test needs this tree's build as both processes and skips itself beside an earlier one. The
-# dashboard phases above run it.
-_CROSS_BUILD_ONE_BUILD = "a document holding newer content shows that state and no replace drop zone"
 
 _CROSS_BUILD_MOVED = [
     (
@@ -1641,9 +1641,6 @@ _CROSS_BUILD_MOVED = [
     for suffix, pattern in [
         ("_compatibility", _CROSS_BUILD_COMPATIBILITY),
         ("_safe_delete", _CROSS_BUILD_SAFE_DELETE),
-        ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
-        ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT),
-        ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT),
         ("_transport", _CROSS_BUILD_TRANSPORT),
         ("_store", _CROSS_BUILD_STORE),
         ("_reload", _CROSS_BUILD_RELOAD),
@@ -1654,7 +1651,7 @@ _CROSS_BUILD_PHASES = [
     (
         "",
         "--grep-invert",
-        "|".join([_CROSS_BUILD_ONE_BUILD] + [pattern for _, pattern in _CROSS_BUILD_MOVED]),
+        "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
     ),
 ] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
 
