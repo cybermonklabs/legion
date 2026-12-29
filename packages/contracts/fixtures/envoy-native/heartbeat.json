@@ -1,0 +1,389 @@
+{
+  "description": "A session's heartbeat to the read service, on the subject of `subject`, its answer, and the record that the service keeps of itself beside the presences (src/envoy-native-heartbeat.ts and native's heartbeat.go). requests are those of the session ses_a. In each table, valid rows are a value both decoders read and both encoders write back as encoded, or as it is where the row has none; refused rows are a value both decoders refuse, each with its reason, a text that both decoders' refusals hold (splice: the text at `at` replaced by those bytes). An answer's read_only rows are a refusal whose code a later release may add, which both decoders keep and both encoders refuse to write.",
+  "subject": {
+    "session": "ses_a",
+    "context": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+    "subject": "envoy.catchup.v1.heartbeat.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+  },
+  "requests": {
+    "valid": [
+      {
+        "name": "the presence of a process, with a tmux place",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}"
+      },
+      {
+        "name": "the presence of a process with no instance id",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"\",\"instance_missing\":true,\"plugin\":\"@sjawhar/claude-envoy\",\"plugin_version\":\"0.9.1\",\"machine_id\":\"hub-1\",\"host\":\"laptop\",\"dir\":\"/work\",\"title\":\"\",\"capabilities\":[\"shell-input\"]}}"
+      },
+      {
+        "name": "the end of a process",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\"}"
+      },
+      {
+        "name": "an end of 64 bytes",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"éééééééééééééééééééééééééééééééé\"}"
+      },
+      {
+        "name": "an end with a line separator",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"i\\u20281\"}"
+      },
+      {
+        "name": "fields the decoder does not know, in another order",
+        "value": "{\"later\":{\"x\":1},\"end\":\"i1\",\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"i1\"}"
+      },
+      {
+        "name": "a presence with fields that the decoder does not know, in it and in its tmux place",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"later\":{\"x\":[1,null]},\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"later\":true,\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}"
+      }
+    ],
+    "refused": [
+      {
+        "name": "null",
+        "value": "null",
+        "reason": "not a JSON object"
+      },
+      {
+        "name": "a list",
+        "value": "[]",
+        "reason": "not a JSON object"
+      },
+      {
+        "name": "no request id",
+        "value": "{\"end\":\"i1\"}",
+        "reason": "request_id is not 32 lowercase hexadecimal characters"
+      },
+      {
+        "name": "a request id in upper case",
+        "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"end\":\"i1\"}",
+        "reason": "request_id is not 32 lowercase hexadecimal characters"
+      },
+      {
+        "name": "a request id of 31 characters",
+        "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"end\":\"i1\"}",
+        "reason": "request_id is not 32 lowercase hexadecimal characters"
+      },
+      {
+        "name": "a request id of null",
+        "value": "{\"request_id\":null,\"end\":\"i1\"}",
+        "reason": "request_id is not 32 lowercase hexadecimal characters"
+      },
+      {
+        "name": "neither presence nor end",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
+        "reason": "a request of no form"
+      },
+      {
+        "name": "both presence and end",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"end\":\"i1\"}",
+        "reason": "a request of more than one form"
+      },
+      {
+        "name": "an end beside a presence of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":null,\"end\":\"i1\"}",
+        "reason": "a request of more than one form"
+      },
+      {
+        "name": "a presence of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":null}",
+        "reason": "presence: not a JSON object"
+      },
+      {
+        "name": "the presence of another session",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_b\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+        "reason": "session_id is not the session of the request's subject"
+      },
+      {
+        "name": "a presence of a protocol version that is not known",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":2,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+        "reason": "unknown protocol version 2"
+      },
+      {
+        "name": "a presence with a field that is not known and no plugin",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"later\":1,\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+        "reason": "missing field plugin"
+      },
+      {
+        "name": "a presence with no plugin",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+        "reason": "missing field plugin"
+      },
+      {
+        "name": "an empty end",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"\"}",
+        "reason": "end is empty"
+      },
+      {
+        "name": "an end of 65 bytes",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii\"}",
+        "reason": "end is longer than 64 bytes"
+      },
+      {
+        "name": "an end with a control character",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"i\\n1\"}",
+        "reason": "end holds a control character"
+      },
+      {
+        "name": "an end that is an object",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":{\"client_instance_id\":\"i1\"}}",
+        "reason": "end is not a string"
+      },
+      {
+        "name": "an end with an escaped lone surrogate",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"\\ud800\"}",
+        "reason": "lone surrogate"
+      },
+      {
+        "name": "an end that is not UTF-8",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"SPLICE\"}",
+        "splice": {
+          "at": "SPLICE",
+          "bytes": [255]
+        },
+        "reason": "not UTF-8"
+      }
+    ]
+  },
+  "answers": {
+    "valid": [
+      {
+        "name": "the presence stands",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"}}"
+      },
+      {
+        "name": "the presence ended",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"ended\"}}"
+      },
+      {
+        "name": "unavailable",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1000}}"
+      },
+      {
+        "name": "unavailable with the longest wait",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":9007199254740991}}"
+      },
+      {
+        "name": "bad_request",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "name": "fields the decoder does not know, in another order",
+        "value": "{\"later\":1,\"result\":{\"later\":1,\"presence\":\"stands\"},\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"}}"
+      },
+      {
+        "name": "a wait beside bad_request, which carries none",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"retry_after_ms\":1000,\"later\":1,\"code\":\"bad_request\"}}",
+        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
+      }
+    ],
+    "read_only": [
+      {
+        "name": "a code that this release does not declare",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"not_yours\"}}",
+        "code": "not_yours"
+      },
+      {
+        "name": "a code that this release does not declare, with a wait",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"slow_down\",\"retry_after_ms\":0}}",
+        "code": "slow_down"
+      },
+      {
+        "name": "a code of 64 bytes",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-9\"}}",
+        "code": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-9"
+      }
+    ],
+    "refused": [
+      {
+        "name": "null",
+        "value": "null",
+        "reason": "not a JSON object"
+      },
+      {
+        "name": "no request id",
+        "value": "{\"result\":{\"presence\":\"stands\"}}",
+        "reason": "request_id is not 32 lowercase hexadecimal characters"
+      },
+      {
+        "name": "a request id in upper case",
+        "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"presence\":\"stands\"}}",
+        "reason": "request_id is not 32 lowercase hexadecimal characters"
+      },
+      {
+        "name": "neither result nor refusal",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
+        "reason": "an answer of no form"
+      },
+      {
+        "name": "both result and refusal",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"},\"refusal\":{\"code\":\"bad_request\"}}",
+        "reason": "an answer of more than one form"
+      },
+      {
+        "name": "a result beside a refusal of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"},\"refusal\":null}",
+        "reason": "an answer of more than one form"
+      },
+      {
+        "name": "a result of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":null}",
+        "reason": "result: not a JSON object"
+      },
+      {
+        "name": "a result with no presence",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}",
+        "reason": "presence is not a string"
+      },
+      {
+        "name": "a result whose presence is not declared",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"kept\"}}",
+        "reason": "presence \"kept\" is none of"
+      },
+      {
+        "name": "a refusal that is a string",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":\"unavailable\"}",
+        "reason": "refusal: not a JSON object"
+      },
+      {
+        "name": "a refusal with no code",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{}}",
+        "reason": "code is not one lowercase word of at most 64 bytes"
+      },
+      {
+        "name": "an empty code",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"\"}}",
+        "reason": "code is not one lowercase word of at most 64 bytes"
+      },
+      {
+        "name": "a code of 65 bytes",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"}}",
+        "reason": "code is not one lowercase word of at most 64 bytes"
+      },
+      {
+        "name": "a code in upper case",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"Unavailable\",\"retry_after_ms\":1}}",
+        "reason": "code is not one lowercase word of at most 64 bytes"
+      },
+      {
+        "name": "a code that ends in a line feed",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\\n\"}}",
+        "reason": "code is not one lowercase word of at most 64 bytes"
+      },
+      {
+        "name": "unavailable with no wait",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\"}}",
+        "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+      },
+      {
+        "name": "unavailable with a wait of 0",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":0}}",
+        "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+      },
+      {
+        "name": "unavailable with a wait written 1.0",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1.0}}",
+        "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+      },
+      {
+        "name": "unavailable with a wait of null",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":null}}",
+        "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+      },
+      {
+        "name": "unavailable with a wait past the largest number",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":9007199254740992}}",
+        "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+      },
+      {
+        "name": "a field the decoder does not know that is not UTF-8",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"},\"later\":\"SPLICE\"}",
+        "splice": {
+          "at": "SPLICE",
+          "bytes": [255]
+        },
+        "reason": "not UTF-8"
+      }
+    ]
+  },
+  "read_service": {
+    "valid": [
+      {
+        "name": "the first record after a break",
+        "value": "{\"protocol\":1}"
+      },
+      {
+        "name": "a record that rests on another",
+        "value": "{\"protocol\":1,\"since\":\"2026-12-27T22:30:00.123456789Z\",\"previous\":\"2026-12-27T23:30:00Z\"}"
+      },
+      {
+        "name": "its fields in another order",
+        "value": "{\"previous\":\"2026-12-27T23:30:00Z\",\"since\":\"2026-12-27T22:30:00Z\",\"protocol\":1}",
+        "encoded": "{\"protocol\":1,\"since\":\"2026-12-27T22:30:00Z\",\"previous\":\"2026-12-27T23:30:00Z\"}"
+      }
+    ],
+    "refused": [
+      {
+        "name": "null",
+        "value": "null",
+        "reason": "not a JSON object"
+      },
+      {
+        "name": "no protocol",
+        "value": "{\"since\":\"2026-12-27T22:30:00Z\",\"previous\":\"2026-12-27T23:30:00Z\"}",
+        "reason": "missing field protocol"
+      },
+      {
+        "name": "a protocol version that is not known",
+        "value": "{\"protocol\":2}",
+        "reason": "unknown protocol version 2"
+      },
+      {
+        "name": "a field that is not known",
+        "value": "{\"protocol\":1,\"until\":\"2026-12-27T23:30:00Z\"}",
+        "reason": "unknown field until"
+      },
+      {
+        "name": "a since with no previous",
+        "value": "{\"protocol\":1,\"since\":\"2026-12-27T22:30:00Z\"}",
+        "reason": "a record carries both since and previous, or neither"
+      },
+      {
+        "name": "a previous with no since",
+        "value": "{\"protocol\":1,\"previous\":\"2026-12-27T23:30:00Z\"}",
+        "reason": "a record carries both since and previous, or neither"
+      },
+      {
+        "name": "a since of null",
+        "value": "{\"protocol\":1,\"since\":null,\"previous\":\"2026-12-27T23:30:00Z\"}",
+        "reason": "since is not a"
+      },
+      {
+        "name": "a since that is a number",
+        "value": "{\"protocol\":1,\"since\":1798414200,\"previous\":\"2026-12-27T23:30:00Z\"}",
+        "reason": "since is not a"
+      },
+      {
+        "name": "a since in another zone",
+        "value": "{\"protocol\":1,\"since\":\"2026-12-27T23:30:00+01:00\",\"previous\":\"2026-12-27T23:30:00Z\"}",
+        "reason": "since is not a"
+      },
+      {
+        "name": "a since of the zero time",
+        "value": "{\"protocol\":1,\"since\":\"0001-01-01T00:00:00Z\",\"previous\":\"2026-12-27T23:30:00Z\"}",
+        "reason": "since is not a"
+      },
+      {
+        "name": "an empty since",
+        "value": "{\"protocol\":1,\"since\":\"\",\"previous\":\"2026-12-27T23:30:00Z\"}",
+        "reason": "since is not a"
+      },
+      {
+        "name": "a previous that is no time",
+        "value": "{\"protocol\":1,\"since\":\"2026-12-27T22:30:00Z\",\"previous\":\"now\"}",
+        "reason": "previous is not a"
+      }
+    ]
+  }
+}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 import (
@@ -414,6 +416,32 @@ func ownForm(t *testing.T) func(subject string, err error) string {
 		}
 		return subject
 	}
+}
+
+// TestAReaperStopsAtItsCapOfReads holds a round over a session with more new messages than the reads
+// it may spend on one subject. Two reads find the newest message and the first new one, which leaves
+// the count one short of the cap, and it is bounded. The round's clock stands still, so its time limit
+// does not end it.
+func TestAReaperStopsAtItsCapOfReads(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_mail_past_the_cap"
+	client := setupNATS(t)
+	clock := clocktest.New(time.Now().Add(-time.Second))
+	var logs logtest.Buffer
+	registry := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	registerInSession(t, registry, sessionID)
+	stream := client.JS()
+	for range reapStoredMessageCap + 10 {
+		if _, err := stream.PublishAsync(contracts.LegacyAgentSubject(sessionID), []byte("{}")); err != nil {
+			t.Fatalf("store a new message: %v", err)
+		}
+	}
+	testwait.Receive(t, "the new messages to be stored", stream.PublishAsyncComplete())
+	clock.Advance(3 * time.Minute)
+	if reaped := reapPass(t, registry, SessionReaper{Client: client}); reaped != 1 {
+		t.Fatalf("the round reaped %d records, want the one past the horizon", reaped)
+	}
+	requireStoredCount(t, &logs, sessionID, reapStoredMessageCap-1, true)
 }
 
 func registerInSession(t *testing.T, registry *SessionRegistry, sessionID string) {
