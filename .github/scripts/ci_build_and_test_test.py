@@ -1,0 +1,296 @@
+import concurrent.futures
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).absolute().parents[2]
+STEPS = {step.get("name"): step.get("run") for step in yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]}
+HEAD = "a" * 40
+LIMIT, STEP_SECONDS = 1 << 20, 30
+BAZEL = r"""#!/usr/bin/env bash
+phase=${ci_bazel_phase:-$1} events=/dev/null
+for arg in "$@"; do case $arg in --build_event_json_file=*) events=${arg#*=} ;; esac; done
+exit_name=BAZEL_EXIT_${phase//-/_} events_name=BAZEL_EVENTS_${phase//-/_}
+status=${!exit_name:-0}
+printf '{"id":{"started":{}},"started":{"command":"%s"}}\n' "$1" > "$events"
+if [[ -n ${!events_name:-} ]]; then printf '%s\n' "${!events_name}" >> "$events"; fi
+case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/ci-build-and-test/$phase.exit" ;; esac
+case $status in
+  stops-on-term) exec sleep 30 ;;
+  ignores-term) trap '' TERM; exec sleep 30 ;;
+esac
+printf '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"EXIT","code":%s}},"lastMessage":true}\n' "$status" >> "$events"
+exit "$status"
+"""
+
+
+def events(*items):
+    return "\n".join(json.dumps(item) for item in items)
+
+
+def summary(label, status):
+    return {"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": status}}
+
+
+ERROR = "ERROR: BUILD.bazel:1:1: Compiling broken failed: (Exit 1)\n  long command line\n", "broken.go:7:2: undefined: Foo\n"
+FIRST_ERROR = "test-build", "".join(ERROR).rstrip()
+BROKEN = events(*({"id": {"progress": {}}, "progress": {"stderr": text}} for text in ERROR),
+                {"id": {"targetCompleted": {"label": "//:broken"}}, "completed": {}})
+FAILED = events(summary("//:small", "FAILED"))
+BUILT, TESTED = ("test-build", "//:broken", "FAILED_TO_BUILD"), ("test", "//:small", "FAILED")
+FIRST_BUILD = ("build", "exited", 1, "complete", [BUILT], FIRST_ERROR)
+LAST_BUILD = ("build", "exited", 0, "complete", [], None)
+BOTH = dict(BAZEL_EXIT_test_build="1", BAZEL_EVENTS_test_build=BROKEN, BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED)
+
+
+def cut(path, lines):
+    path.write_text("".join(path.read_text().splitlines(keepends=True)[:lines]))
+
+
+def unwritten_files_left_empty(before=""):
+    return ('bazel() { ci_bazel_run "$@"; }',
+            'bazel() { ' + before + 'ci_bazel_run "$@"; local status=$?; for path in "$state"/*; do '
+            'if [[ -L $path ]]; then rm -- "$path"; : > "$path"; fi; done; return "$status"; }')
+
+
+def budget(ran):
+    lines = [line for line in ran.stderr.splitlines() if line.startswith("::error::Bazel build budget expired ")]
+    return [line.split(" (")[0].removeprefix("::error::Bazel build budget expired ") for line in lines]
+
+
+def written(runner):
+    records = {}
+    for path in sorted((runner / "bazel-bep").glob("ci-failed-targets*.json")):
+        record = json.loads(path.read_text())
+        rows = [(row["phase"], row["label"], row["status"]) for row in record["failed_targets"]]
+        error = record["first_error"] and (record["first_error"]["phase"], record["first_error"]["text"])
+        records[path.stem] = record["command"], record["termination"], record["exit_code"], record["event_file"], rows, error
+    return records
+
+
+class RecorderTest(unittest.TestCase):
+    """Run ci.yaml's steps that run Bazel and record how it ended, with a stand-in for Bazel, on a pull request."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        stand_in = cls.temp / "bin"
+        stand_in.mkdir()
+        (stand_in / "bazel").write_text(BAZEL)
+        (stand_in / "bazel").chmod(0o755)
+        home = cls.temp / "home"
+        home.mkdir()
+        (home / ".bazelrc").write_text("test --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab\n")
+        cls.environment = dict(
+            PATH=f"{stand_in}:{os.environ['PATH']}", HOME=str(home), GITHUB_WORKSPACE=str(ROOT),
+            GITHUB_EVENT_NAME="pull_request", GITHUB_REPOSITORY="owner/repository", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1",
+            GITHUB_JOB="ci", LEGION_BASE_SHA="b" * 40, LEGION_BASE_KIND="pull-request", REGISTRY_MODE="head",
+            REGISTRY_BASE_SHA="b" * 40, REGISTRY_HEAD_SHA=HEAD, TESTED_SHA=HEAD, LEGION_SELECTION_COMPLETE=HEAD,
+            BAZEL_REPOSITORY_CACHE="", CI_TEST_HEAD=HEAD,
+        )
+        background = cls.enterClassContext(concurrent.futures.ThreadPoolExecutor(2))
+        cls.real_deadlines = {client: background.submit(
+            cls.build_and_test, f"real deadline, {client}", deadline=3, BAZEL_EXIT_test_build=client,
+            full=("test-build.timeout", "test-build.exit")) for client in ("stops-on-term", "ignores-term")}
+        cls.both, ran = cls.build_and_test("both", **BOTH)
+        cls.both_exit = ran.returncode
+
+    @classmethod
+    def bash(cls, script, runner, **given):
+        environment = dict(cls.environment, RUNNER_TEMP=str(runner), BEP_DIR=str(runner / "bazel-bep"), **given)
+        stopped = []
+
+        def stop(reason):
+            stopped.append(reason)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        def read(stream):
+            data = stream.read(LIMIT)
+            if len(data) == LIMIT:
+                stop(f"{LIMIT} bytes of output")
+            return data.decode(errors="replace")
+
+        with subprocess.Popen(["bash", "-e", "-c", script], cwd=runner, env=environment, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=True) as process, \
+                concurrent.futures.ThreadPoolExecutor(2) as pool:
+            streams = [pool.submit(read, stream) for stream in (process.stdout, process.stderr)]
+            try:
+                process.wait(STEP_SECONDS)
+            except subprocess.TimeoutExpired:
+                stop(f"{STEP_SECONDS} s")
+            stdout, stderr = (stream.result() for stream in streams)
+        if stopped:
+            raise AssertionError(f"the step was stopped after {stopped[0]}; its stderr began {stderr[:300]!r}")
+        return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+
+    @classmethod
+    def step(cls, name, runner, *edits, **given):
+        script = STEPS[name]
+        for old, new in edits:
+            if script.count(old) != 1:
+                raise AssertionError(f"{name} holds {script.count(old)} of {old!r}")
+            script = script.replace(old, new)
+        return cls.bash(script, runner, **given)
+
+    @classmethod
+    def build_and_test(cls, name, before="", deadline=3590, full=(), **given):
+        runner = cls.temp / name
+        state = runner / "ci-build-and-test"
+        state.mkdir(parents=True)
+        for path in full:
+            (state / path).symlink_to("/dev/full")
+        (runner / "affected-targets.txt").write_text("//:small\n")
+        return runner, cls.step("Build and test", runner, ("ci_bazel_prepare 3590", f"ci_bazel_prepare {deadline}"),
+                                unwritten_files_left_empty(before), **given)
+
+    def record(self, runner):
+        for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
+            ran = self.step(name, runner)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+        return written(runner)
+
+    def changed(self, name, change):
+        runner = self.temp / name
+        shutil.copytree(self.both, runner, symlinks=True)
+        change(runner / "bazel-bep", runner / "ci-build-and-test")
+        return self.record(runner)
+
+    def test_the_last_record_keeps_what_the_first_named_after_an_event_file_was_cut_or_removed(self):
+        self.assertEqual(self.both_exit, 1)
+        tests = ("test", "exited", 3, "complete", [BUILT, TESTED], FIRST_ERROR)
+        for name, change, want in (
+            ("unchanged", lambda records, state: None, {}),
+            ("bep.json cut before its failure, test-build.json removed",
+             lambda records, state: [cut(records / "bep.json", 1), (records / "test-build.json").unlink()],
+             {"ci-failed-targets": ("test", "exited", 3, "incomplete", [BUILT, TESTED], FIRST_ERROR),
+              "ci-failed-targets-test-build": ("build", "exited", 1, "missing", [BUILT], FIRST_ERROR)}),
+            ("bep.json cut after its failure, test-build.json cut inside its first error",
+             lambda records, state: [cut(records / "bep.json", 2), cut(records / "test-build.json", 2)],
+             {"ci-failed-targets": ("test", "exited", 3, "incomplete", [BUILT, TESTED], FIRST_ERROR),
+              "ci-failed-targets-test-build": ("build", "exited", 1, "incomplete", [BUILT], FIRST_ERROR)}),
+            ("bep.json and test.exit removed", lambda records, state: [(records / "bep.json").unlink(), (state / "test.exit").unlink()],
+             {"ci-failed-targets": ("test", "interrupted", None, "missing", [BUILT, TESTED], FIRST_ERROR)}),
+            ("monitor files removed", lambda records, state: [path.unlink() for path in state.glob("*.timeout")], {}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.changed(name, change), {
+                    "ci-failed-targets": tests, "ci-failed-targets-test-build": FIRST_BUILD, "ci-failed-targets-build": LAST_BUILD, **want})
+
+    def test_a_complete_event_file_drops_a_saved_failure_that_it_shows_passed(self):
+        replaced = events({"id": {"started": {}}, "started": {"command": "test"}}, summary("//:small", "PASSED"),
+                          summary("//:other", "FAILED"),
+                          {"id": {"buildFinished": {}}, "finished": {"exitCode": {"name": "EXIT", "code": 3}}, "lastMessage": True})
+        records = self.changed("replaced", lambda records, state: (records / "bep.json").write_text(replaced + "\n"))
+        self.assertEqual(records["ci-failed-targets"],
+                         ("test", "exited", 3, "complete", [BUILT, ("test", "//:other", "FAILED")], FIRST_ERROR))
+
+    def test_a_saved_record_that_is_not_this_commands_in_this_run_is_not_kept(self):
+        for key, value in (("version", 2), ("producer", "other"), ("run_id", "owner/repository/1/2/ci"),
+                           ("head_sha", "c" * 40), ("command", "build"), ("unreadable", None)):
+            with self.subTest(key):
+                runner = self.temp / f"other {key}"
+                shutil.copytree(self.both, runner, symlinks=True)
+                cut(runner / "bazel-bep/bep.json", 1)
+                saved = runner / "bazel-bep/ci-failed-targets.json"
+                saved.write_text("{" if key == "unreadable" else json.dumps({**json.loads(saved.read_text()), key: value}))
+                ran = self.bash('source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"\n'
+                                'record_phase test "$BEP_DIR/bep.json" "$BEP_DIR/ci-failed-targets.json" github-actions '
+                                '"$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"', runner)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(written(runner)["ci-failed-targets"], ("test", "exited", 3, "incomplete", [BUILT], FIRST_ERROR))
+
+    def test_a_full_disk_as_a_command_ends_keeps_its_record_and_fails_the_step(self):
+        unread = ("test", "interrupted", None, "incomplete")
+        for name, given, step_exit, want in (
+            ("tests fail after the first build failed", dict(BOTH, BAZEL_FULL_DISK="test"), 1,
+             {"ci-failed-targets": (*unread, [BUILT, TESTED], FIRST_ERROR), "ci-failed-targets-test-build": FIRST_BUILD,
+              "ci-failed-targets-build": LAST_BUILD}),
+            ("tests fail", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_FULL_DISK="test"), 3,
+             {"ci-failed-targets": (*unread, [TESTED], None), "ci-failed-targets-build": LAST_BUILD}),
+            ("tests pass", dict(BAZEL_FULL_DISK="test"), 1,
+             {"ci-failed-targets": (*unread, [], None), "ci-failed-targets-build": LAST_BUILD}),
+            ("no eligible test", dict(BAZEL_EXIT_test="4", BAZEL_FULL_DISK="test"), 1,
+             {"ci-failed-targets": (*unread, [], None), "ci-failed-targets-build": LAST_BUILD}),
+            ("the first build fails", dict(BOTH, BAZEL_FULL_DISK="test-build"), 1,
+             {"ci-failed-targets": ("test", "exited", 3, "complete", [BUILT, TESTED], FIRST_ERROR),
+              "ci-failed-targets-test-build": ("build", "interrupted", None, "incomplete", [BUILT], FIRST_ERROR),
+              "ci-failed-targets-build": LAST_BUILD}),
+            ("the first build passes", dict(BAZEL_FULL_DISK="test-build"), 1,
+             {"ci-failed-targets": ("test", "exited", 0, "complete", [], None),
+              "ci-failed-targets-test-build": ("build", "interrupted", None, "incomplete", [], None),
+              "ci-failed-targets-build": LAST_BUILD}),
+            ("the last build passes", dict(BAZEL_FULL_DISK="build"), 1,
+             {"ci-failed-targets": ("test", "exited", 0, "complete", [], None),
+              "ci-failed-targets-build": ("build", "interrupted", None, "incomplete", [], None)}),
+        ):
+            with self.subTest(name):
+                runner, ran = self.build_and_test(name, **given)
+                self.assertEqual(ran.returncode, step_exit, ran.stderr)
+                self.assertEqual(self.record(runner), want)
+
+    def test_a_full_disk_at_the_deadline_keeps_the_timeout_and_its_error(self):
+        not_started = (None, "not_started", None, "missing", [], None)
+        for name, given, step_exit, want, message in (
+            ("the tests", dict(BAZEL_EXIT_test="124", BAZEL_EVENTS_test=FAILED, BAZEL_FULL_DISK="test"), 124,
+             {"ci-failed-targets": ("test", "timed_out", None, "incomplete", [TESTED], None), "ci-failed-targets-build": not_started}, None),
+            ("the last build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build"), 3,
+             {"ci-failed-targets": ("test", "interrupted", None, "incomplete", [TESTED], None),
+              "ci-failed-targets-build": ("build", "timed_out", None, "incomplete", [], None)}, "after the tests had ended"),
+        ):
+            with self.subTest(name):
+                runner, ran = self.build_and_test(f"deadline in {name}", **given)
+                self.assertEqual(ran.returncode, step_exit, ran.stderr)
+                self.assertEqual(budget(ran), [message] if message else [])
+                self.assertEqual(self.record(runner), want)
+
+    def test_a_full_disk_at_a_real_deadline_keeps_the_timeout_whether_bazel_stops_on_term_or_is_killed(self):
+        not_started = (None, "not_started", None, "missing", [], None)
+        for client, step_exit, signals in (("stops-on-term", 124, ["TERM"]), ("ignores-term", 137, ["TERM", "KILL"])):
+            with self.subTest(client):
+                runner, ran = self.real_deadlines[client].result()
+                self.assertEqual(ran.returncode, step_exit, ran.stderr)
+                self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), signals)
+                self.assertEqual(budget(ran), ["with no tests judged"])
+                self.assertEqual(self.record(runner), {
+                    "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
+                    "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
+
+    def test_a_step_whose_output_is_closed_fails_although_bazel_does_not_start(self):
+        runner, ran = self.build_and_test("closed output", "exec >&-; ")
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertEqual(sorted((runner / "bazel-bep").glob("bep.json")), [])
+
+    def test_a_command_that_could_not_write_its_name_did_not_start_and_leaves_each_record_its_own(self):
+        no_room = 'if [[ ${ci_bazel_phase:-$1} == "$NO_ROOM_FOR" ]]; then ln -sfn /dev/full "$state/command"; fi; '
+        for phase, given, want, event_files in (
+            ("test", dict(BAZEL_EXIT_test_build="1", BAZEL_EVENTS_test_build=BROKEN),
+             {"ci-failed-targets": (None, "not_started", None, "missing", [BUILT], FIRST_ERROR),
+              "ci-failed-targets-test-build": FIRST_BUILD, "ci-failed-targets-build": LAST_BUILD},
+             ["build.json", "test-build.json"]),
+            ("test-build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED),
+             {"ci-failed-targets": ("test", "exited", 3, "complete", [TESTED], None), "ci-failed-targets-build": LAST_BUILD},
+             ["bep.json", "build.json"]),
+        ):
+            with self.subTest(phase):
+                runner, ran = self.build_and_test(f"no room for {phase}", no_room, NO_ROOM_FOR=phase, **given)
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                self.assertEqual(sorted(path.name for path in (runner / "ci-build-and-test").glob("*.timeout")),
+                                 sorted(f"{other}.timeout" for other in ("test-build", "test", "build") if other != phase))
+                self.assertEqual(self.record(runner), want)
+                self.assertEqual(sorted(path.name for path in (runner / "bazel-bep").glob("*.json") if "failed" not in path.name),
+                                 event_files)
+
+
+if __name__ == "__main__":
+    unittest.main()
