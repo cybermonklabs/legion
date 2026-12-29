@@ -700,6 +700,65 @@ func TestTheObserverWritesASeenLinePerSourceAndHour(t *testing.T) {
 	}
 }
 
+// TestARefusalLineNamesItsHTTPStatus: each writer of github_quota_refusal, LogRefusal (the secrets
+// broker), the observer (ObserveResponse) and the counter's transport (Dispatch), names the HTTP
+// status GitHub answered with, as an integer, status. A 429 with no Retry-After while requests
+// remain and a 403 whose message the refusal rule does not know are both unclassified, so the
+// status is what tells the two apart afterwards (INFRA-3663, for INFRA-8862's alert split). The
+// named revert: githubrate-refusal-line-drops-status.
+func TestARefusalLineNamesItsHTTPStatus(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_900_000_000, 0)
+	for _, row := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"a 429 with no Retry-After and requests remaining", http.StatusTooManyRequests, `{"message":"Too many requests"}`},
+		{"a 403 whose message the rule does not know", http.StatusForbidden, `{"message":"A message GitHub has not documented"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			header := http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"4000"}}
+			var broker, observer, counted bytes.Buffer
+			LogRefusal(slog.New(slog.NewJSONHandler(&broker, nil)), "101", "4242", "/repos/acme/widgets", row.status, header, []byte(row.body), true, now)
+			NewQuotaObserver(slog.New(slog.NewJSONHandler(&observer, nil)), func() time.Time { return now }).
+				ObserveResponse("101", "/repos/acme/widgets", &http.Response{StatusCode: row.status, Header: header, Body: snapshotBody([]byte(row.body), true)})
+			url := refusingServer(t, row.status, header, row.body)
+			counter := NewCounterWithClock(func() time.Time { return now })
+			counter.quota.Store(NewQuotaObserver(slog.New(slog.NewJSONHandler(&counted, nil)), func() time.Time { return now }))
+			counter.RegisterInstallation("ghs_known", "101", "4242")
+			call(t, &http.Client{Transport: counter.Transport(url, nil)}, url+"/repos/acme/widgets", "Bearer ghs_known", "outbox")
+			for _, writer := range []struct {
+				name string
+				log  *bytes.Buffer
+			}{{"LogRefusal", &broker}, {"the observer", &observer}, {"the counter's transport", &counted}} {
+				refusals := 0
+				for line := range strings.Lines(writer.log.String()) {
+					var written struct {
+						Msg    string `json:"msg"`
+						Class  string `json:"class"`
+						Status *int   `json:"status"`
+					}
+					if err := json.Unmarshal([]byte(line), &written); err != nil {
+						t.Fatalf("%s wrote %q: %v", writer.name, line, err)
+					}
+					if written.Msg != QuotaRefusalMsg {
+						continue
+					}
+					refusals++
+					if written.Class != "unclassified" || written.Status == nil || *written.Status != row.status {
+						t.Errorf("%s wrote the refusal line %q; want class unclassified and status %d", writer.name, line, row.status)
+					}
+				}
+				if refusals != 1 {
+					t.Errorf("%s wrote %d refusal lines; want one:\n%s", writer.name, refusals, writer.log.String())
+				}
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	t.Parallel()

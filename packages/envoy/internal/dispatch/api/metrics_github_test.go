@@ -508,7 +508,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	for _, event := range events {
 		for field := range event {
 			switch field {
-			case "time", "level", "msg", "installation", "resource", "class", "observed_timestamp_seconds", "request_id":
+			case "time", "level", "msg", "installation", "resource", "class", "status", "observed_timestamp_seconds", "request_id":
 			default:
 				t.Errorf("unexpected quota event field %q", field)
 			}
