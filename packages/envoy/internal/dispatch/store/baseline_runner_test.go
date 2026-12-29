@@ -645,7 +645,6 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		run      func(t *testing.T, store *Store)
-		dead     int
 		vacuumed bool
 	}{
 		"the runner's migrate": {vacuumed: true, run: func(t *testing.T, store *Store) {
@@ -664,7 +663,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			if want := []pgx.Identifier{{"public", "restamped_t"}, {"public", "stamped_t"}}; !slices.EqualFunc(rewritten, want, slices.Equal) {
 				t.Errorf("the baseline's transaction rewrote %v, want %v", rewritten, want)
 			}
-		}, dead: 100},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -678,19 +677,24 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 				if vacuumed != tc.vacuumed || analyzed {
 					t.Errorf("after %s, %s was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, table, vacuumed, analyzed, tc.vacuumed)
 				}
-				if dead := deadItemsOf(t, store, table); dead != tc.dead {
-					t.Errorf("a vacuum of %s after %s reports %d dead item identifiers, want %d", table, name, dead, tc.dead)
+				deadRows, leftItems := vacuumReport(t, store, table)
+				if leftItems != 0 {
+					t.Errorf("%s left %d dead item identifiers in %s, want 0", name, leftItems, table)
+				}
+				if !tc.vacuumed && deadRows != 100 {
+					t.Errorf("a vacuum of %s after %s finds %d dead rows, want 100", table, name, deadRows)
 				}
 			}
 		})
 	}
 }
 
-var deadItems = regexp.MustCompile(`(\d+) dead item identifiers`)
+var (
+	deadItems  = regexp.MustCompile(`(\d+) dead item identifiers`)
+	deadTuples = regexp.MustCompile(`tuples: (\d+) removed, \d+ remain, (\d+) are dead but not yet removable`)
+)
 
-// deadItemsOf runs VACUUM (VERBOSE) of table and answers the dead item identifiers its report of
-// the table's heap names, read from the connection's notices.
-func deadItemsOf(t *testing.T, store *Store, table string) int {
+func vacuumReport(t *testing.T, store *Store, table string) (deadRows, leftItems int) {
 	t.Helper()
 	ctx := context.Background()
 	config := store.Pool.Config().ConnConfig.Copy()
@@ -708,14 +712,20 @@ func deadItemsOf(t *testing.T, store *Store, table string) int {
 		if !strings.HasPrefix(notice, "finished vacuuming ") || !strings.Contains(notice, ".public."+table+`"`) {
 			continue
 		}
-		if match := deadItems.FindStringSubmatch(notice); match != nil {
-			n, err := strconv.Atoi(match[1])
+		items, tuples := deadItems.FindStringSubmatch(notice), deadTuples.FindStringSubmatch(notice)
+		if items == nil || tuples == nil {
+			break
+		}
+		counts := make([]int, 0, 3)
+		for _, digits := range []string{items[1], tuples[1], tuples[2]} {
+			n, err := strconv.Atoi(digits)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return n
+			counts = append(counts, n)
 		}
+		return counts[1] + counts[2], counts[0] - counts[1]
 	}
-	t.Fatalf("vacuum (verbose) %s reported no dead item identifiers of its heap; notices: %q", table, notices)
-	return 0
+	t.Fatalf("vacuum (verbose) %s reported no dead rows and item identifiers of its heap; notices: %q", table, notices)
+	return 0, 0
 }
