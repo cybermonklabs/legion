@@ -86,6 +86,11 @@ def main():
             except Exception as error:
                 if failure is None:
                     failure = error
+            proof.control_inventory("after")
+            try:
+                proof.record("timed-control", proof.control)
+            except OSError:
+                print("timed control evidence could not be written", file=sys.stderr)
     if proof is not None and proof.cleanup_errors and failure is None:
         failure = ProofFailure("run-owned resources could not all be removed")
     if failure is not None:
@@ -214,6 +219,7 @@ class CredentialProof:
         self.logs = {}
         self.roles = {}
         self.summaries = {}
+        self.control = {}
         self.stage_attempted = False
         self.stage = None
         self.broker = None
@@ -516,12 +522,28 @@ class CredentialProof:
             re.fullmatch(r"dispatch_shared_v1_[0-9a-f]{16}_[0-9a-f]{12}", template),
             "PostgreSQL has no unique prepared Dispatch template",
         )
+        clone_source = template
         self.run(
             "creating run-owned databases",
             [*psql, "-c", 'CREATE DATABASE "' + broker_database + '"',
-             "-c", 'CREATE DATABASE "' + dispatch_database + '" TEMPLATE "' + template + '" STRATEGY FILE_COPY'],
+             "-c", 'CREATE DATABASE "' + dispatch_database + '" TEMPLATE "' + clone_source + '" STRATEGY FILE_COPY'],
             environment=environment,
         )
+        migrations = ""
+        try:
+            migrations = self.run(
+                "reading the starting Dispatch migration ledger",
+                [*psql[:-1], login._replace(path="/" + dispatch_database).geturl(), "-At", "-c",
+                 "SELECT to_regclass('public.schema_migrations') IS NOT NULL"],
+                environment=environment, private=True, cap=0.6,
+            ).stdout.strip()
+        except ProofFailure as error:
+            if str(error) == "received termination signal":
+                raise
+        self.control["database"] = {
+            "clone_source": clone_source,
+            "migration_ledger_present": {"t": True, "f": False}.get(migrations),
+        }
         self.broker_dsn = server._replace(path="/" + broker_database).geturl()
         self.dollar_marker = "credential-proof$DCC_LITERAL"
         query = server.query + "&" + urllib.parse.urlencode({"application_name": self.dollar_marker}, safe="$")
@@ -689,6 +711,17 @@ class CredentialProof:
         self.check_resolved_bind(rendered, expected_source)
         container = self.register_container(name, self.project + "-dispatch-1")
         require(not self.inspect_resources("container", [container]), "the Compose container name already exists")
+        if name == "admitted":
+            budget = 10.25
+            before = self.remaining()
+            time.sleep(max(0.0, self.deadline - budget - time.monotonic()))
+            self.control["admission"] = {
+                "requested_seconds": budget,
+                "remaining_before_hold_seconds": before,
+                "remaining_at_start_seconds": self.deadline - time.monotonic(),
+                "work_deadline_seconds": self.deadline - self.started,
+                "final_deadline_seconds": self.final_deadline - self.started,
+            }
         result = self.compose(
             "starting production Compose Dispatch", "up", "-d", "--no-build", "--pull", "never",
             "--no-deps", "--scale", "dispatch=1", "dispatch", check=False,
@@ -809,14 +842,47 @@ class CredentialProof:
     def stop_dispatch(self, name):
         container = self.project + "-dispatch-1"
         identity = self.container_ids[container]
-        self.docker("stopping owned Compose Dispatch", "stop", "--time", "1", identity)
-        self.docker("removing owned Compose Dispatch", "rm", "--volumes", identity)
+        for operation, description, flags in (
+            ("stop", "stopping owned Compose Dispatch", ("--time", "1")),
+            ("rm", "removing owned Compose Dispatch", ("--volumes",)),
+        ):
+            began = time.monotonic()
+            passed = False
+            try:
+                self.docker(description, operation, *flags, identity)
+                passed = True
+            finally:
+                self.control[operation] = {
+                    "passed": passed,
+                    "remaining_at_start_seconds": self.deadline - began,
+                    "elapsed_seconds": time.monotonic() - began,
+                }
         del self.container_ids[container]
         logs = self.logs[container]
         logs.close()
         (self.evidence / ("dispatch-" + name + ".log")).write_text(logs.snapshot(), encoding="utf-8")
         del self.logs[container]
         self.record("stopped-" + name, {"removed": True})
+
+    def control_inventory(self, phase):
+        owner = "label=" + self.owner_label + "=" + self.owner_marker
+        counts = {}
+        for kind, flags, column, header, pattern in (
+            ("container", ("--all", "--no-trunc"), "ID", "CONTAINER ID", r"[0-9a-f]{64}"),
+            ("volume", (), "Name", "VOLUME NAME", r"[A-Za-z0-9][A-Za-z0-9_.-]*"),
+        ):
+            counts[kind] = None
+            try:
+                rows = self.docker(
+                    "listing run-owned " + kind + " resources", kind, "ls", *flags,
+                    "--filter", owner, "--format", "table {{." + column + "}}",
+                    private=True, cap=0.6,
+                ).stdout.splitlines()
+                if rows and rows[0].strip() == header and all(re.fullmatch(pattern, row.strip()) for row in rows[1:]):
+                    counts[kind] = len(rows) - 1
+            except ProofFailure:
+                pass
+        self.control["inventory_" + phase] = counts
 
     def cleanup_command(self, what, arguments, *, cap=2, missing_ok=False):
         try:
@@ -835,6 +901,7 @@ class CredentialProof:
         for number in self.previous_signals:
             signal.signal(number, signal.SIG_IGN)
         try:
+            self.control_inventory("before")
             try:
                 for container, logs in self.logs.items():
                     (self.evidence / ("logs-" + self.roles[container] + ".log")).write_text(
