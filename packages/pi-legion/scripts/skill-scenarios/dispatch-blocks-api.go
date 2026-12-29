@@ -130,7 +130,7 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 		multipart = requestType == "multipart/form-data"
 		input, read = skillScenariosUploadInput(answer, request, multipart)
 	default:
-		(&server{}).uploadArtifactFor(answer, request, artifactTarget{})
+		skillScenariosUploadArtifact(answer, request)
 	}
 	if !read {
 		return nil, multipart, answer.Code, answer.Body.Bytes()
@@ -155,7 +155,7 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 				retry.Header.Set("Content-Type", contentType)
 				retry = retry.WithContext(skillScenariosCarryCaller(retry.Context(), resolvedCaller{human: true}))
 				answer := httptest.NewRecorder()
-				(&server{}).uploadArtifactFor(answer, retry, artifactTarget{})
+				skillScenariosUploadArtifact(answer, retry)
 				upload.TextRefusal = &skillScenariosRefused{Status: answer.Code, Body: answer.Body.Bytes()}
 			}
 		} else if refusal := unstorableText("file Content-Type", input.contentType); refusal != nil {

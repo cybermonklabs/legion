@@ -2,7 +2,6 @@ package api
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -118,6 +117,7 @@ type routeDecl struct {
 	Sight       sightClass
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
+	Recovery    func(*server) recoveryRoute
 
 	VariesOnAsks bool
 
@@ -162,9 +162,7 @@ type routeDecl struct {
 	HandlerKey HandlerKey
 
 	BodyLimit         routeBodyLimit
-	Replay            func(*server) keyedReplay
 	Resumes           bool
-	RefuseKey         func(s *server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	Reread            keyedReread
 	AnswerHoldsSecret bool
 

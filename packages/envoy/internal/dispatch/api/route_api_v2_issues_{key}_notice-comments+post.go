@@ -19,10 +19,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"Dispatch adds only required party-address backslashes and the fixed bounded artifact-refusal sentence before the marker, without reapplying ordinary source bounds to that generated growth. " +
 			"A delivering party or decision in final source is 500 NOTICE_RENDER_FAILED and writes nothing; a caller that is no proven daemon is 403 NOTICE_DAEMON_REQUIRED, whatever issue the path names, but a limited token is refused before that with its own code, such as 403 READ_ONLY_TOKEN; another project's daemon, a missing issue and an issue that the daemon's person does not see are 403 PROJECT_SCOPE; and a wrong supplied actor is 403 ACTOR_SESSION_MISMATCH. " +
 			"Returns 201 with the ordinary comment response and keyed comment recovery under the original row key. A receiver without this route leaves the sender's row pending; no ordinary-route fallback is permitted.",
-		Handler: s.createNoticeCommentV2, Resource: "comments", Kind: kindCollection, Key: "{id}",
+		Recovery: recoverableWrite[commentRecovery]{write: s.createNoticeCommentV2, replay: s.replayComment}.on(s),
+		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: noticeCommentInput{}}, BodyLimit: noticeCommentBodyLimit,
 		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue, OwnProjectOnly: true, Replay: replayRecovered(s, s.replayComment),
+		Scope: scopeProject, ProjectOf: projectPathIssue, OwnProjectOnly: true,
 		NoCommand: "program-only:daemon notices",
 		Refusals: commentWriteRefusals(
 			apicode.Refusal{Condition: apicode.NoticeCallerNotDaemon, Code: apicode.NoticeDaemonRequired},

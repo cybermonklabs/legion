@@ -344,11 +344,12 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				case "round trip":
 					served.writeRoundTrip(w, r, "", failure)
 				case "status key":
-					served.refuseStatusChangeKey(w, r, failure, nil)
+					served.refuseStatusChangeKey(w, r, failure, statusChangeRecovery{})
 				case "keyed":
 					served.refuseKeyed(w, r, keyedRoute{}, failure, nil)
 				case "keyed status":
-					served.refuseKeyed(w, r, served.statusChangeKeyedRoute(), failure, nil)
+					statusChange := v1Route(served, packageRegistries().declaration(routePostV1IssuesKeyStatusChange))
+					served.refuseKeyed(w, r, statusChange.keyed(), failure, nil)
 				}
 				_, _, lastLine, _ = runtime.Caller(0)
 			}

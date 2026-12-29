@@ -111,6 +111,7 @@ type runReportWrite struct {
 	request                   *http.Request
 	tx                        pgx.Tx
 	writer                    issueWriter
+	recovery                  recoveryHandle[runReportRecovery]
 	project                   string
 	teamProject               string
 	teamIssue                 string
@@ -998,8 +999,9 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-func (s *server) putRunReport(w http.ResponseWriter, r *http.Request) {
+func (s *server) putRunReport(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[runReportRecovery]) {
 	s.mutateRunReport(w, r, false, func(write *runReportWrite) (any, error) {
+		write.recovery = recovery
 		answer, err := s.acceptRunReport(write)
 		if receipt, ok := answer.(report.Receipt); ok && err == nil {
 			err = write.keepAcceptance(receipt)
@@ -1067,7 +1069,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return answer, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &answer})
+		return answer, write.recovery.bind(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &answer})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -1178,7 +1180,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			}
 		}
 	}
-	if err := bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt}); err != nil {
+	if err := write.recovery.bind(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt}); err != nil {
 		return nil, err
 	}
 	events = append(events, issueOwner(write.issue).event(report.Event, author, report.Wake{Run: write.run, Receipt: receipt.ID}))
@@ -1249,7 +1251,7 @@ func (s *server) retainAssignedSideReview(write *runReportWrite, launch workflow
 		return true, nil, err
 	}
 	write.events = []model.Event{event}
-	return true, receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt})
+	return true, receipt, write.recovery.bind(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt})
 }
 
 func originalRunReportAnswer(ctx context.Context, tx pgx.Tx, receipt report.Receipt) (report.Receipt, error) {

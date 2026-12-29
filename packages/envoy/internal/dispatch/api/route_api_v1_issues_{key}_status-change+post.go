@@ -39,10 +39,9 @@ var routePostV1IssuesKeyStatusChange = declareRoute(routeDecl{
 		"would leave. The error text names the visible conflicting issues and " +
 		"their statuses. The planner makes at most " + countInWords(parentLockAttempts, "attempt") + " to lock the affected issues. " +
 		"If every attempt finds that the issues changed, it applies nothing." + closeBasisPreviewText + issueCloseChecksText,
-	Handler:          (*server).changeIssueStatus,
-	Replay:           statusChangeReplay,
-	Resumes:          true,
-	RefuseKey:        (*server).refuseStatusChangeKey,
+	Recovery: func(s *server) recoveryRoute {
+		return recoverableWrite[statusChangeRecovery]{write: s.changeIssueStatus, replay: s.replayStatusChange, refuse: s.refuseStatusChangeKey, resumes: true}.on(s)
+	},
 	StatusChangeForm: true,
 	Successor:        successorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass:       scopeProject,

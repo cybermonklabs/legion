@@ -20,12 +20,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"broadcast the key made, every recipient's attempts as they stand and the first answer's exclusions. 400 " +
 			"BROADCAST_INPUT, INVALID_MESSAGE, CAP_EXCEEDED or DECISION_BLOCK_IN_BODY for a send it refuses, 503 " +
 			"ENVOY_UNAVAILABLE without a listener.",
-		Handler:  s.createBroadcastV2,
+		Recovery: recoverableWrite[broadcastRecovery]{write: s.createBroadcastV2, replay: s.replayBroadcast}.on(s),
 		Resource: "broadcasts", Kind: kindCollection, Key: "{id}",
-		Body:   requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
-		Shape:  routeShape{Status: http.StatusCreated, Response: broadcastCreated{}},
-		Scope:  scopeDeployment,
-		Replay: replayRecovered(s, s.replayBroadcast),
+		Body:  requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: broadcastCreated{}},
+		Scope: scopeDeployment,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
 			envoyUnreachableRefusal, recoveryUnreadableRefusal,

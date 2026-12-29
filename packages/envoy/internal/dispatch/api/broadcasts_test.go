@@ -530,7 +530,7 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	}
 
 	refused := send(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		expired.createBroadcast(w, withAdmittedCaller(t, expired, r))
+		expired.createBroadcast(w, withAdmittedCaller(t, expired, r), recoveryHandle[broadcastRecovery]{})
 	}))
 	if refused.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(refused.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {

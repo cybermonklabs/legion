@@ -190,9 +190,9 @@ func (body jsonAgentArtifactUpload) upload() jsonArtifactUpload {
 	}
 }
 
-func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
+func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[uploadRecovery]) {
 	issueKey := r.PathValue("key")
-	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
+	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey}, recovery)
 }
 
 // refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
@@ -310,7 +310,7 @@ func unstorableDocumentText[T string | []byte](field string, content T) *apiErro
 	return unstorableText(field, string(content))
 }
 
-func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) {
+func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) {
 	prepared := preparedArtifactUpload(r)
 	if prepared == nil {
 		prepared = &artifactUploadPreparation{}
@@ -325,10 +325,10 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	if !ok {
 		return
 	}
-	s.storeUpload(w, r, input, target, answerUploadV1)
+	s.storeUpload(w, r, input, target, answerUploadV1, recovery)
 }
 
-func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
+func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer, recovery recoveryHandle[uploadRecovery]) {
 	actor, ok := s.requireActor(w, r, input.supplied)
 	if !ok {
 		return
@@ -340,7 +340,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 		return
 	}
 	input.contentType = storedType
-	s.storeArtifact(w, r, input, actor, kind, target, answer)
+	s.storeArtifact(w, r, input, actor, kind, target, answer, recovery)
 }
 
 func uploadKind(input artifactUploadInput, target artifactTarget) (kind, storedType string, err error) {
@@ -693,6 +693,7 @@ func (s *server) storeArtifact(
 	kind string,
 	target artifactTarget,
 	answer uploadAnswer,
+	recovery recoveryHandle[uploadRecovery],
 ) {
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
@@ -861,7 +862,7 @@ func (s *server) storeArtifact(
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
+		return recovery.queue(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -229,8 +229,8 @@ func (t commentThreadTarget) eventThread(waitingOn string) commentEventThread {
 	return thread
 }
 
-func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
-	s.createCommentFor(w, r, issueOwner(r.PathValue("key")))
+func (s *server) createComment(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[commentRecovery]) {
+	s.createCommentFor(w, r, issueOwner(r.PathValue("key")), recovery)
 }
 
 type commentRecovery struct {
@@ -547,16 +547,16 @@ func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, r
 	return status, nil
 }
 
-func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner owner) {
+func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner owner, recovery recoveryHandle[commentRecovery]) {
 	var input commentInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.validateAndWriteComment(w, r, owner, input)
+	s.validateAndWriteComment(w, r, owner, input, recovery)
 }
 
-func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, recovery recoveryHandle[commentRecovery]) {
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
 		input.Suggestion.ReplaceWith = lineending.ToLF(input.Suggestion.ReplaceWith)
@@ -595,7 +595,7 @@ func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, owner, validatedComment{input: input, actor: actor, visibility: visibility, delivery: delivery, parties: parties})
+	s.writeComment(w, r, owner, validatedComment{input: input, actor: actor, visibility: visibility, delivery: delivery, parties: parties}, recovery)
 }
 
 type validatedComment struct {
@@ -606,7 +606,7 @@ type validatedComment struct {
 	parties    commentParties
 }
 
-func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, validated validatedComment) {
+func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, validated validatedComment, recovery recoveryHandle[commentRecovery]) {
 	input, actor, visibility, delivery, parties := validated.input, validated.actor, validated.visibility, validated.delivery, validated.parties
 	mentionTargets := parties.targets
 	isSuggestion := input.Suggestion != nil
@@ -734,7 +734,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID, JoinedThread: joinedThread})
+		return recovery.queue(r.Context(), b, commentRecovery{CommentID: rowID, JoinedThread: joinedThread})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -70,10 +70,11 @@ var routePatchV1IssuesKey = declareRoute(routeDecl{
 		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+issueCloseChecksText,
 		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
-	Handler:    (*server).patchIssue,
+	Recovery: func(s *server) recoveryRoute {
+		return recoverableWrite[issueAdmissionRecovery]{write: s.patchIssue, replay: s.replayIssueAdmission}.on(s)
+	},
 	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass: scopeProject,
-	Replay:     issueAdmissionReplay,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issuePatchAnswer{}, Request: updateIssueInput{}, Advice: writeAdvice{},
 		Refusals: []routeAnswer{

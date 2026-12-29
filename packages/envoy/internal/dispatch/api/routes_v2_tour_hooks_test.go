@@ -301,11 +301,11 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 				events := tour.eventsBesideReceipts(t)
 				again := tour.send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
-				if route.Replay != nil || route.Reread != nil {
+				if route.Recovery.handler != nil || route.Reread != nil {
 					sameAnswer = jsonEqual(t, withoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(withoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
-				if route.AnswerHoldsSecret && route.Replay == nil {
+				if route.AnswerHoldsSecret && route.Recovery.handler == nil {
 					if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 						t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
 							again.Code, again.Body.String())

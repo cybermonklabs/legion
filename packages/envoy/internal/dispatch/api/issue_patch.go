@@ -66,13 +66,13 @@ type updateIssueInput struct {
 	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
 }
 
-func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
+func (s *server) patchIssue(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[issueAdmissionRecovery]) {
 	var input updateIssueInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, issueWriteCall{fields: input})
+	s.answerIssueWrite(w, r, issueWriteCall{fields: input, admission: recovery})
 }
 
 func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
@@ -182,12 +182,14 @@ type issueWriteCall struct {
 	close          *issueCloseRequest
 	writeID        string
 	rankVisibility []byte
+	admission      recoveryHandle[issueAdmissionRecovery]
 }
 
 type issueWriteCallStep struct {
 	named       string
 	fence       *issueWriteFence
 	claim       *requestKeyClaim
+	point       statusChangePoint
 	leaves      func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error)
 	moved       func(before model.Issue) statusChangeMove
 	sweepsLater bool
@@ -1444,7 +1446,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				entries = movedAbove.appendEntries(ctx, entries, call.writer.callerProject, func(key string) int {
 					return appendedIssueLastSeq(key, appended)
 				})
-				return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
+				return step.point.queueStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
 			}); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -1514,7 +1516,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 					point.EventIDs = append(point.EventIDs, event.ID)
 				}
 			}
-			return bindRequestKeyRecovery(ctx, tx, point)
+			return call.admission.bind(ctx, tx, point)
 		}
 	}
 	if err := ledger.CommitReading(ctx, goingCommit); err != nil {

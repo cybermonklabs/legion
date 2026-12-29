@@ -63,8 +63,9 @@ var routePostV1IssuesKeyArtifacts = declareRoute(routeDecl{
 		"gives 400 KEY_INVALID first.",
 		maxNewArtifactKeyBytes, artifactUploadLimitsDescription,
 	),
-	Handler:            (*server).uploadArtifact,
-	Replay:             uploadReplayV1,
+	Recovery: func(s *server) recoveryRoute {
+		return recoverableWrite[uploadRecovery]{write: s.uploadArtifact, replay: s.replayUpload(s.replayedUploadV1), keepsAnswer: true}.on(s)
+	},
 	BodyLimit:          uploadBodyLimit,
 	RefusesClosedOwner: true,
 	Successor:          successorIs(http.MethodPost, "/issues/{key}/artifacts"),

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -259,10 +258,9 @@ type routeRow struct {
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
-	Replay                 keyedReplay
+	Recovery               recoveryRoute
 	Reread                 keyedReread
 	Resumes                bool
-	RefuseKey              func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	KeyedFor               func(*http.Request) (keyedRoute, bool)
 	AnswerHoldsSecret      bool
 	CacheControl           string
@@ -346,16 +344,15 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	switch {
 	case declaration.HandlerKey != "":
 		row.Handler = s.deps.BoundHandlers[declaration.HandlerKey]
+	case declaration.Recovery != nil:
+		row.Recovery = declaration.Recovery(s)
+		row.Handler = row.Recovery.handler
 	case declaration.Handler != nil:
 		row.Handler = s.bound(declaration.Handler)
 	}
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
-	if declaration.Replay != nil {
-		row.Replay = declaration.Replay(s)
-	}
-	row.RefuseKey = declaration.RefuseKey
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	if declaration.ResolvesQueryIDPrefix {
 		row.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
@@ -385,6 +382,9 @@ func documentOwnerOf(pattern string) documentOwnerKind {
 
 func mountRow(row routeRow) []apiRoute {
 	row.ProjectOf = projectPathOf(row.ProjectOf, row.Pattern)
+	if row.Recovery.handler != nil {
+		row.Handler = row.Recovery.handler
+	}
 	versions := []apiVersion{apiV1, apiV2}
 	if row.Versions == OnlyV2 {
 		versions = []apiVersion{apiV2}

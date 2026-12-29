@@ -1345,7 +1345,7 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 		return report.Receipt{}, err
 	}
 	write.events = append(write.events, event)
-	return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt})
+	return receipt, write.recovery.bind(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt})
 }
 
 func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *workflowstore.TaskAttempt, receipt report.Receipt, placement *report.Placement) error {

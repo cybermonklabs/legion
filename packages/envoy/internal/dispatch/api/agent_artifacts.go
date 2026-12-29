@@ -58,13 +58,13 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 	return bySlug(ctx, q, artifactTarget{Session: session}, r.PathValue("slug"))
 }
 
-func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
+func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[uploadRecovery]) {
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.uploadArtifactFor(w, r, artifactTarget{Session: session})
+	s.uploadArtifactFor(w, r, artifactTarget{Session: session}, recovery)
 }
 
 func (s *server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {

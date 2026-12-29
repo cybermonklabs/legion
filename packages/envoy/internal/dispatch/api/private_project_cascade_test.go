@@ -176,7 +176,7 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 		request := rig.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+key+"/status-change", token, body)
 		request.SetPathValue("key", key)
 		recorder := httptest.NewRecorder()
-		rig.served.changeIssueStatus(recorder, withAdmittedCaller(t, rig.served, request))
+		rig.served.changeIssueStatus(recorder, withAdmittedCaller(t, rig.served, request), recoveryHandle[statusChangeRecovery]{})
 		return recorder
 	}
 

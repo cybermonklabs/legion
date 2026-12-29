@@ -72,14 +72,6 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
-// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
-func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point statusChangeRecovery
-	if recovery != nil {
-		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
-			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
-			return
-		}
-	}
+func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, point statusChangeRecovery) {
 	s.writeStatusChangeRefusal(w, r, err, point.Changed)
 }

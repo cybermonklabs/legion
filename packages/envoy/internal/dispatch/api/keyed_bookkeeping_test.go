@@ -70,7 +70,7 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	stale := context.WithValue(ctx, requestKeyClaimKey{}, original)
-	if err := bindRequestKeyRecovery(stale, tx, runReportRecovery{Receipt: "old"}); !errors.Is(err, errRequestKeyTakenOver) {
+	if err := (recoveryHandle[runReportRecovery]{}).bind(stale, tx, runReportRecovery{Receipt: "old"}); !errors.Is(err, errRequestKeyTakenOver) {
 		t.Fatalf("the expired claim bound the replacement key: %v", err)
 	}
 	if err := tx.Rollback(ctx); err != nil {

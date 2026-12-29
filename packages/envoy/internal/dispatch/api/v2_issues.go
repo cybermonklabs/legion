@@ -320,9 +320,7 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func (s *server) patchIssueKeyedFor() func(*http.Request) (keyedRoute, bool) {
-	statusChange := s.statusChangeKeyedRoute()
-	admission := keyedRoute{replay: issueAdmissionReplay(s)}
+func patchIssueKeyedFor(statusChange, admission keyedRoute) func(*http.Request) (keyedRoute, bool) {
 	return func(r *http.Request) (keyedRoute, bool) {
 		body := v2Body[patchIssueV2Input](r)
 		switch {
@@ -866,20 +864,30 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	return rows, nil
 }
 
-func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	body := v2Body[patchIssueV2Input](r)
-	if body.isStatusChange() {
-		input, err := body.statusChangeInput()
-		if err != nil {
-			s.writeStatusChangeRefusal(w, r, err, nil)
+func (s *server) patchIssueV2(statusChange, fields http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireIssueV2(w, r, r.PathValue("key")) {
 			return
 		}
-		s.changeIssueStatusFrom(w, r, input)
+		if v2Body[patchIssueV2Input](r).isStatusChange() {
+			statusChange(w, r)
+			return
+		}
+		fields(w, r)
+	}
+}
+
+func (s *server) patchIssueStatusV2(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[statusChangeRecovery]) {
+	input, err := v2Body[patchIssueV2Input](r).statusChangeInput()
+	if err != nil {
+		s.writeStatusChangeRefusal(w, r, err, nil)
 		return
 	}
+	s.changeIssueStatusFrom(w, r, input, recovery)
+}
+
+func (s *server) patchIssueFieldsV2(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[issueAdmissionRecovery]) {
+	body := v2Body[patchIssueV2Input](r)
 	var gates []issueDesignGate
 	if body.DesignGates != nil {
 		if body.FoldedInto != nil || body.FoldReason != nil {
@@ -893,7 +901,7 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 		gates = valid
 	}
-	s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
+	s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates, admission: recovery})
 }
 
 func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {

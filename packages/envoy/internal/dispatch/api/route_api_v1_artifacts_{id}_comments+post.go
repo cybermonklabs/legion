@@ -15,8 +15,9 @@ var routePostV1ArtifactsIdComments = declareRoute(routeDecl{
 		" " + limitedCommentMentionDescription +
 		" This route creates comments and suggestions. The document must not belong to an issue or to an " +
 		"agent conversation.",
-	Handler:    (*server).createArtifactComment,
-	Replay:     commentReplay,
+	Recovery: func(s *server) recoveryRoute {
+		return recoverableWrite[commentRecovery]{write: s.createArtifactComment, replay: s.replayComment}.on(s)
+	},
 	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/comments"),
 	WriteClass: scopeProject,
 	Delegation: delegationDocumentComment,

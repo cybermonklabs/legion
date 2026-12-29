@@ -87,12 +87,12 @@ func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
 	s.answerCommentList(w, r, who, owner, "", r.PathValue("id"))
 }
 
-func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
+func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[commentRecovery]) {
 	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
 	}
-	s.createCommentFor(w, r, owner)
+	s.createCommentFor(w, r, owner, recovery)
 }
 
 func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {

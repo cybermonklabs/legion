@@ -561,12 +561,12 @@ func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, o
 	return listed, nil
 }
 
-func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
+func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[commentRecovery]) {
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	s.validateAndWriteComment(w, r, issueOwner(key), v2Body[commentInput](r))
+	s.validateAndWriteComment(w, r, issueOwner(key), v2Body[commentInput](r), recovery)
 }
 
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -729,7 +729,7 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, listed.Total, query))
 }
 
-func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
+func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[messageRecovery]) {
 	actor, human, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
@@ -737,7 +737,7 @@ func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r))
+	s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r), recovery)
 }
 
 func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
@@ -768,12 +768,12 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }
 
-func (s *server) createAgentMessageV2(w http.ResponseWriter, r *http.Request) {
+func (s *server) createAgentMessageV2(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[messageRecovery]) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	s.sendAgentMessage(w, r, actor, v2Body[createAgentMessageInput](r))
+	s.sendAgentMessage(w, r, actor, v2Body[createAgentMessageInput](r), recovery)
 }
 
 func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
@@ -794,13 +794,13 @@ func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(summaries, total, query))
 }
 
-func (s *server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {
+func (s *server) createBroadcastV2(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[broadcastRecovery]) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
 	input := v2Body[createBroadcastV2Input](r)
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
+	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, recovery)
 }
 
 func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {

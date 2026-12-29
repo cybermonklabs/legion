@@ -8,7 +8,6 @@ import (
 )
 
 var _ = declareRow(func(s *server) routeRow {
-	replay := replayRecovered(s, s.replayRunReport)
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: callerRule{Kind: callerReportSession}, Versions: onlyV2,
 		Sight: sightPath,
@@ -25,13 +24,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"A closed task or retired task launch can submit authenticated historical evidence. A retired step launch cannot submit a fresh report. " +
 			"An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. " +
 			"Read the named receipt for its current disposition. A step correction names the latest returned receipt for the same launch in after_receipt.",
-		Handler: s.putRunReport, Resource: "report", Kind: kindCollection, Key: "{run}",
+		Recovery: recoverableWrite[runReportRecovery]{write: s.putRunReport, replay: s.replayRunReport, beforeClaim: s.replayRunReportDecision}.on(s),
+		Resource: "report", Kind: kindCollection, Key: "{run}",
 		Body: requestBody{Kind: bodyJSON, Type: report.Submission{}}, Shape: routeShape{Status: http.StatusOK, Response: report.Receipt{}},
 		BodyLimit: handoffBodyLimit, Scope: scopeProject, ProjectOf: projectPathIssue, NoCommand: "program-only:run-report",
-		Replay: replay,
-		KeyedFor: func(*http.Request) (keyedRoute, bool) {
-			return keyedRoute{replay: replay, replayBeforeClaim: s.replayRunReportDecision}, true
-		},
 		AnswerHoldsSecret:   true,
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,

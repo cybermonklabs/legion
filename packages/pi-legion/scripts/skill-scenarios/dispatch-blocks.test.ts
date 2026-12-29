@@ -30,7 +30,9 @@ import {
   READ_BACK_GLUE,
   readBackGlue,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
+  UPLOAD_RECOVERY_GLUE,
   uploadPreconditionGlue,
+  uploadRecoveryGlue,
   VERSION_BLOCKS_GLUE,
   type VersionBlocksGlue,
   versionBlocksGlue,
@@ -998,6 +1000,68 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
       `declares of prepareArtifactUpload, readPreparedArtifactUpload: ${declarations.join("; ")}`
     );
   }
+});
+
+const UPLOAD_RECOVERY_DECLARATIONS = {
+  withRecovery:
+    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) { _, _ = w.Write([]byte("with recovery")) }',
+  withoutRecovery:
+    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) { _, _ = w.Write([]byte("without recovery")) }',
+  other:
+    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("other")) }',
+} as const;
+
+function uploadRecoveryModule(declaration: keyof typeof UPLOAD_RECOVERY_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/api/artifacts.go": [
+      "package api",
+      "",
+      'import "net/http"',
+      "",
+      "type server struct{}",
+      "type artifactTarget struct{}",
+      "type uploadRecovery struct{}",
+      "type recoveryHandle[T any] struct{}",
+      "",
+      UPLOAD_RECOVERY_DECLARATIONS[declaration],
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      `import (\n\t"net/http"\n\t"net/http/httptest"\n)`,
+      "",
+      "func Probe() string {",
+      "\tanswer := httptest.NewRecorder()",
+      '\tskillScenariosUploadArtifact(answer, httptest.NewRequest(http.MethodPost, "/api/v1", nil))',
+      "\treturn answer.Body.String()",
+      "}",
+    ],
+  });
+}
+
+test("the upload-recovery glue selects a buildable form for each signature of the upload handler, and refuses another", () => {
+  const commit = "6".repeat(40);
+  const { withRecovery, withoutRecovery } = UPLOAD_RECOVERY_GLUE.forms;
+  expect(uploadRecoveryGlue(ENVOY_MODULE, commit)).toBe(withRecovery.source);
+  const other = uploadRecoveryModule("other");
+  expect(() => uploadRecoveryGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its upload-recovery glue matches what ${path.join(other, "internal", "dispatch", "api")} declares of uploadArtifactFor: ${UPLOAD_RECOVERY_DECLARATIONS.other}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[UPLOAD_RECOVERY_GLUE.placed, source]], "api"));
+  for (const [declaration, source, answered] of [
+    ["withRecovery", withRecovery.source, "with recovery"],
+    ["withoutRecovery", withoutRecovery.source, "without recovery"],
+  ] as const) {
+    const module = uploadRecoveryModule(declaration);
+    expect(uploadRecoveryGlue(module, commit)).toBe(source);
+    const called = probe(module, source);
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toBe(answered);
+  }
+  const mismatched = probe(uploadRecoveryModule("withRecovery"), withoutRecovery.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("not enough arguments in call");
 });
 
 test("an upload's read answers the file's bytes, and a refusal with its status and code", () => {

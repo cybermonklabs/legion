@@ -441,7 +441,7 @@ func handlerSite() string {
 	for {
 		frame, more := frames.Next()
 		switch {
-		case handlerErrorWriters[frame.Function]:
+		case handlerErrorWriters[frame.Function], strings.HasSuffix(frame.Function, ".recoverableWrite[...].refuseKey"):
 			writing = true
 		case writing:
 			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]

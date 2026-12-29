@@ -67,7 +67,7 @@ type agentConversationRead struct {
 	Unread  bool                       `json:"unread,omitempty"`
 }
 
-func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
+func (s *server) createMessage(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[messageRecovery]) {
 	actor, human, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
@@ -77,10 +77,10 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.postIssueMessage(w, r, actor, human, input)
+	s.postIssueMessage(w, r, actor, human, input, recovery)
 }
 
-func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
+func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput, recovery recoveryHandle[messageRecovery]) {
 	var err error
 	if !human {
 		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
@@ -100,7 +100,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	var people []string
 	input.mentionPeople = &people
-	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
+	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor, &recovery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -120,7 +120,7 @@ type createAgentMessageInput struct {
 	ConnectedOnly  bool    `json:"connected_only"`
 }
 
-func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
+func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[messageRecovery]) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
@@ -130,14 +130,14 @@ func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.sendAgentMessage(w, r, actor, input)
+	s.sendAgentMessage(w, r, actor, input, recovery)
 }
 
 func hasLiveViewMessageSource(r *http.Request) bool {
 	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
 }
 
-func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
+func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput, recovery recoveryHandle[messageRecovery]) {
 	target := "session:" + r.PathValue("session_id")
 	messageInput := createMessageInput{
 		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
@@ -154,7 +154,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
 		messageInput.sendRequestKey = &claim.key
 	}
-	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
+	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor, &recovery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -321,6 +321,7 @@ func (s *server) createStoredMessage(
 	delivery string,
 	connectedOnly bool,
 	actor model.Actor,
+	recovery *recoveryHandle[messageRecovery],
 ) (model.Message, *writeAdvice, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -477,10 +478,12 @@ func (s *server) createStoredMessage(
 				insert into message_send_request_keys (message_id, send_request_key) values ($1, $2)
 			`, messageID, *input.sendRequestKey)
 		}
-		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{
-			MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
-		}); err != nil {
-			return err
+		if recovery != nil {
+			if err := recovery.queue(ctx, b, messageRecovery{
+				MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
+			}); err != nil {
+				return err
+			}
 		}
 		if marksAgentRead {
 			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)

@@ -73,7 +73,7 @@ func (input noticeCommentInput) forbidden() string {
 	return ""
 }
 
-func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
+func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[commentRecovery]) {
 	caller, _, _ := admittedCallerOf(r)
 	input := v2Body[noticeCommentInput](r)
 	if input.Actor == nil || input.Actor.Kind != "session" || input.Actor.ID != caller.ID {
@@ -131,5 +131,5 @@ func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, issueOwner(r.PathValue("key")), validatedComment{input: comment, actor: actor, visibility: graphstore.VisibilityProject, delivery: delivery, parties: parties})
+	s.writeComment(w, r, issueOwner(r.PathValue("key")), validatedComment{input: comment, actor: actor, visibility: graphstore.VisibilityProject, delivery: delivery, parties: parties}, recovery)
 }

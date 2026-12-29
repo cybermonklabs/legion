@@ -110,16 +110,16 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 	}, nil
 }
 
-func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
+func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[statusChangeRecovery]) {
 	var input statusChangeInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeStatusChangeRefusal(w, r, err, []statusChangeEntry{})
 		return
 	}
-	s.changeIssueStatusFrom(w, r, input)
+	s.changeIssueStatusFrom(w, r, input, recovery)
 }
 
-func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput) {
+func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput, recovery recoveryHandle[statusChangeRecovery]) {
 	none := []statusChangeEntry{}
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
@@ -132,7 +132,8 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	resumed, err := s.resumedStatusChange(ctx)
+	point := statusChangePoint{recovery}
+	resumed, err := point.resumed(ctx, s)
 	if err != nil {
 		s.writeStatusChangeRefusal(w, r, err, none)
 		return
@@ -142,7 +143,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	run := &statusChangeRun{
 		server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor),
-		outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
+		outliving: outlivingTheClient(r), point: point, resumed: resumed, pointed: resumed != nil,
 		adviceRoute: routeName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
@@ -425,6 +426,7 @@ type statusChangeRun struct {
 	writer      issueWriter
 	callerName  string
 	outliving   context.Context
+	point       statusChangePoint
 	resumed     *statusChangeRecovery
 	pointed     bool
 	named       issueWriteResult
@@ -600,7 +602,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 	}
 	defer tx.Rollback(ctx)
 	if body == "" {
-		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := run.point.finish(ctx, tx, issue); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
@@ -614,7 +616,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return err
 	}
 	if run.pointed {
-		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := run.point.finish(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -634,7 +636,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
-			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key,
+			named: run.key, fence: fence, claim: claim, point: run.point, sweepsLater: step.key == run.key,
 		},
 	}
 	if step.reparent {

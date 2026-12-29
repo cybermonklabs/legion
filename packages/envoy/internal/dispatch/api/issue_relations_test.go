@@ -530,7 +530,8 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	s := &server{}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
-	replayRecovered(s, s.replayStatusChange)(response, request, heldRequestKey{recovery: point}, nil)
+	route := recoverableWrite[statusChangeRecovery]{replay: s.replayStatusChange}.on(s)
+	route.keyed.replay(response, request, heldRequestKey{recovery: point}, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("replay = %d %s, want 200", response.Code, response.Body.String())
 	}
@@ -668,9 +669,9 @@ func TestRecoveryDependencyCopiesFollowStoredBlockedBy(t *testing.T) {
 		{`{"blocked_by":[],"needs":["IGNORED-1"]}`, []string{}},
 		{`{"blocked_by":["STORED-1"],"needs":["IGNORED-1"]}`, []string{"STORED-1"}},
 	} {
-		var point statusChangeRecovery
 		body := `{"issue":` + row.issue + `,"changed":[{"issue":` + row.issue + `}]}`
-		if err := json.Unmarshal([]byte(body), &point); err != nil {
+		point, err := recoveryHandle[statusChangeRecovery]{}.decode(json.RawMessage(body))
+		if err != nil {
 			t.Fatal(err)
 		}
 		if point.Issue == nil || len(point.Changed) != 1 || point.Changed[0].Issue == nil {

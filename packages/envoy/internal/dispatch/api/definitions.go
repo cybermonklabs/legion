@@ -117,7 +117,7 @@ type defineSubject struct {
 	version    *int
 }
 
-func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
+func (s *server) createDefinition(w http.ResponseWriter, r *http.Request, recovery recoveryHandle[definitionRecovery]) {
 	started := s.clock().Now()
 	deadline := started.Add(s.defineBound())
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)
@@ -205,7 +205,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := bindRequestKeyRecovery(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
+	if err := recovery.bind(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

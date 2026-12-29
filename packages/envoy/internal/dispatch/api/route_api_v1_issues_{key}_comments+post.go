@@ -29,8 +29,9 @@ var routePostV1IssuesKeyComments = declareRoute(routeDecl{
 		"suggestion and its replacement. A write that exceeds either limit and increases its size returns 413 " +
 		"CAP_EXCEEDED with the bound and both sizes. A quote mark returns 413 CAP_EXCEEDED if it increases " +
 		fmt.Sprintf("mark IDs and authors past the document’s %s mark limit.", docs.MaxAnchorSizeText()),
-	Handler:    (*server).createComment,
-	Replay:     commentReplay,
+	Recovery: func(s *server) recoveryRoute {
+		return recoverableWrite[commentRecovery]{write: s.createComment, replay: s.replayComment}.on(s)
+	},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/comments"),
 	WriteClass: scopeProject,
 	Delegation: delegationIssueComment,
