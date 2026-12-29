@@ -3057,8 +3057,8 @@ scale_at=$(grep -n -m1 -- 'scale deployment listener --replicas 1' "$fake/kubect
 probe_at=$(grep -n -m1 -- 'printf "Authorization: Bearer' "$fake/kubectl.log" | cut -d: -f1)
 dispatch_at=$(grep -n -m1 -- 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
 [ -n "$rollout_at" ] && [ -n "$scale_at" ] && ((rollout_at < scale_at)) || fail "up did not wait for the issuer's rollout before it scaled the listener"
-dl_scale_at=$(grep -n -m1 -- 'scale deployment dispatch-listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
-dl_ready_at=$(grep -n -m1 -- 'rollout status deployment/dispatch-listener ' "$fake/kubectl.log" | cut -d: -f1)
+dl_scale_at=$(awk '/scale deployment dispatch-listener --replicas 1/ { print NR; exit }' "$fake/kubectl.log")
+dl_ready_at=$(awk '/rollout status deployment\/dispatch-listener / { print NR; exit }' "$fake/kubectl.log")
 { [ -n "$dl_scale_at" ] && [ -n "$dl_ready_at" ] && ((scale_at < dl_scale_at && dl_scale_at < dl_ready_at && dl_ready_at < dispatch_at)); } ||
   fail "up did not start dispatch-listener after the listener and wait for it before Dispatch started (listener ${scale_at:-none}, dispatch-listener ${dl_scale_at:-none}, its rollout ${dl_ready_at:-none}, Dispatch ${dispatch_at:-none})"
 [ -n "$probe_at" ] && [ -n "$dispatch_at" ] && ((dispatch_at < probe_at)) || fail "up did not check Dispatch's identity once Dispatch was up"
@@ -3102,7 +3102,7 @@ for want in "listener	listener-6b8f	envoy-listener" "dispatch-listener	dispatch-
 done
 grep -q -- 'logs dispatch-listener-7d4c -c envoy-listener --since-time=' "$fake/kubectl.log" && [ -f "$run_dir/steps/smoke/dispatch-listener.log" ] ||
   fail "the step kept no log of dispatch-listener: $(ls "$run_dir/steps/smoke")"
-reset_at=$(grep -n -m1 -- 'scale deployment dispatch-listener --replicas 0' "$fake/kubectl.log" | cut -d: -f1)
+reset_at=$(awk '/scale deployment dispatch-listener --replicas 0/ { print NR; exit }' "$fake/kubectl.log")
 { [ -n "$reset_at" ] && awk -v r="$reset_at" 'NR > r && /scale deployment dispatch-listener --replicas 1/ { f = 1 } END { exit !f }' "$fake/kubectl.log"; } ||
   fail "the step's reset did not stop and start dispatch-listener: $(grep 'scale deployment' "$fake/kubectl.log")"
 cmp -s "$fake/stepdir/heap.txt" "$run_dir/steps/smoke/heap.txt" || fail "heap.txt did not come back from the runner"
