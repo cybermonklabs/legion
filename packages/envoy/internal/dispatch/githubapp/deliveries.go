@@ -327,7 +327,7 @@ func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *Rat
 }
 
 func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, bool) {
-	return readGraphQLLimitEvidence(status, body).pacingLimit(status, header, body, now)
+	return readGraphQLLimitEvidence(http.StatusOK, body).pacingLimit(status, header, body, now)
 }
 
 func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
