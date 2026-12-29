@@ -484,7 +484,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-				cause.Unknown = fmt.Sprintf("job %q exceeded its execution time limit", job.Name)
+				cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", job.Name), false
 				break
 			}
 		}
@@ -534,11 +534,11 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				}
 				return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", ")), nil)
 			}
-			reason := cause.Unknown
+			reason, namesOnlyMembers := cause.Unknown, cause.UnknownNamesOnlyMembers
 			if reason == "" {
-				reason = "the failed targets do not identify a unique responsible member of this unit"
+				reason, namesOnlyMembers = "the failed targets do not identify a unique responsible member of this unit", true
 			}
-			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s)))
+			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, namesOnlyMembers, b.endMode(s)))
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 	}

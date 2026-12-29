@@ -114,7 +114,7 @@ func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 		merged bool
 	}{
 		{"not judged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), nil, false},
-		{"conflicts with main", mergewindow.ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged into it, and the window judges it then.", []int{}, false},
+		{"conflicts with main", mergewindow.ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged into it, and the window judges it then.", nil, false},
 		{"waits for a layer", mergewindow.WaitsForLayer, "#2 waits for #11517, a layer below it.", []int{11517}, false},
 		{"merged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), nil, true},
 	} {
@@ -173,7 +173,7 @@ func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	r := newStagingRig(t)
 	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
 	r.group.Members = []mergebot.Member{{Number: 2, Head: "head-2"}, {Number: 4, Head: "head-4"}}
-	r.group.LeftOut = []mergebot.LeftOut{{Number: 3, Head: "head-3", Reason: mergebot.LeftOutCIOKNotPassed}}
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 3, Head: "head-3", Reason: mergebot.LeftOutCheckNotPassed, Check: "Compatibility with PR #42"}}
 	r.recordGroup(t)
 	seedSelectionEnding(t, r, []mergebot.Member{{Number: 2, Head: "head-2"}}, r.group.BaseSHA, mergebot.StagingUnknown, nil)
 	r.step(t)
@@ -187,7 +187,8 @@ func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	r.step(t)
 	requireHalfDeparture(t, r, split.ID, 1, "head-1", fmt.Sprintf("the merge window's read behind group %s did not include #1", r.group.ID))
 	requireHalfDeparture(t, r, split.ID, 2, "head-2", "held: 1 unknown result(s) of these exact heads, the last on base base")
-	requireHalfDeparture(t, r, split.ID, 3, "head-3", string(mergebot.LeftOutCIOKNotPassed))
+	requireHalfDeparture(t, r, split.ID, 3, "head-3", "check_not_passed: Compatibility with PR #42")
+	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: nil})
 }
 
 func TestStagingRetiredObsoleteHalfTellsTheMovedMember(t *testing.T) {
@@ -357,15 +358,15 @@ func TestStagingHalfMemberOnAnotherTrunkNamesBothBranches(t *testing.T) {
 	t.Parallel()
 	in := botInput(readyPulls(2), 4)
 	other := &in.Snapshot.PullRequests[1]
-	other.BaseRef, other.StackKnown = "release", true
+	other.BaseRef, other.StackKnown = "release/#42", true
 	in.EvidenceFor = []int{other.Number}
 	in.Evaluation.Admissions = in.Evaluation.Admissions[:1]
 	in.Evaluation.Heads = nil
 	g := mergebot.Build(in)
 	selected := mergebot.SelectStagingCandidates([]mergebot.Member{{Number: other.Number, Head: other.Head}}, g, nil, nil)
-	want := fmt.Sprintf("the merge window did not judge #%d: it lands on release, not %s", other.Number, in.Snapshot.DefaultBranch)
-	if len(selected.Drops) != 1 || selected.Drops[0].Cause != want {
-		t.Fatalf("drops = %+v from evidence %+v; want #%d with %q", selected.Drops, g.Verdicts, other.Number, want)
+	want := fmt.Sprintf("the merge window did not judge #%d: it lands on release/#42, not %s", other.Number, in.Snapshot.DefaultBranch)
+	if len(selected.Drops) != 1 || selected.Drops[0].Cause != want || selected.Drops[0].Named != nil {
+		t.Fatalf("drops = %+v from evidence %+v; want #%d with %q and names that are not known", selected.Drops, g.Verdicts, other.Number, want)
 	}
 }
 

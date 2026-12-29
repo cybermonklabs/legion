@@ -87,3 +87,4 @@
 20261227150500_legion_read_projects.up.sql
 20261227153000_issue_list_and_run_columns.up.sql
 20261227153600_departure_named_pull_requests.up.sql
+20261229080759_staging_unknown_names.up.sql

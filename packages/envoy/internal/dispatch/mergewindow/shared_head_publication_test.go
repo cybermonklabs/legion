@@ -375,8 +375,6 @@ func stCheck(c stCase) stOutcome {
 	return o
 }
 
-// stRequireRule checks the rule in every combination of ties under queueCap, and that the fixture asked
-// the window about each input it varies.
 func stRequireRule(t *testing.T, queueCap stCap, ties ...bool) {
 	t.Helper()
 	members := make([]stMember, 0, 72)
