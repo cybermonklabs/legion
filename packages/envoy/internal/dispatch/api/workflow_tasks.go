@@ -1240,6 +1240,13 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if a == nil || launch.Session == "" || launch.Placement == nil {
 		return nil, errReportStale
 	}
+	if workflowstore.IsGeneratedRetro(a) {
+		for _, input := range a.Inputs {
+			if contributor := workflow.Attempt(input.Attempt); contributor != nil && contributor.Delivered {
+				return nil, errReportStale
+			}
+		}
+	}
 	slot := workflow.Slot(a.TaskKey)
 	latest := a.LatestLaunch()
 	current := a.Current && latest != nil && latest.Number == launch.Number
