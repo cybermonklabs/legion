@@ -1,0 +1,15 @@
+# nats-closed-operator-snapshots-no-store: the closed hub's operator takes no snapshot of a store, so a move cannot compare the copy with the store that it left.
+# package: ./natsgrant/
+# must fail: TestClosedOperatorRowsStayInTheirStoreAccount
+# package: ./internal/cipher/natscallout/
+# must fail: TestClosedOperatorCreatesAndUpdatesEachDestinationStore
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -100,7 +100,6 @@
+ 	grant := OperatorHeldIn(streams)
+ 	for _, stream := range streams {
+ 		grant.Publish = union(grant.Publish, []string{jsAPI + "STREAM.CREATE." + stream, jsAPI + "STREAM.UPDATE." + stream})
+-		grant.Publish = union(grant.Publish, MoveSourceRows(stream))
+ 	}
+ 	grant.Publish = union(grant.Publish, MoveReaderRows(mirrored))
+ 	for _, stream := range mirrored {

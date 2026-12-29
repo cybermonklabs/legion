@@ -957,8 +957,11 @@ start. From a closed server the auth service lets in the operator's entry alone 
 client `hub_closed`. It answers `service`, `hold-census` and each store account's user as while the row
 reads `held`, whatever the row says and without a read of it. A store account's user then holds
 `natsgrant.OperatorClosedIn` in place of `OperatorHeldIn`: the same rows, and the create
-`$JS.API.STREAM.CREATE.<store>` and the update `$JS.API.STREAM.UPDATE.<store>` of each store of its
-account. In the account of a mirrored stream it also holds the reads above of that stream, and
+`$JS.API.STREAM.CREATE.<store>`, the update `$JS.API.STREAM.UPDATE.<store>` and the snapshot
+(`$JS.API.STREAM.SNAPSHOT.<store>` and `$JS.SNAPSHOT.ACK.<store>.>`) of each store of its account. By the
+snapshot the move compares each message of the copy with the store that it left. In the account of a
+mirrored stream the user also holds the reads above of that stream, the read of a stored message
+`$JS.API.STREAM.MSG.GET.<stream>`, by which the move finds the last message for each consumer, and
 `$JS.API.CONSUMER.CREATE.<stream>.>`, `$JS.API.CONSUMER.RESET.<stream>.*` and
 `$JS.API.CONSUMER.DELETE.<stream>.*`. A mirror carries no consumer, and a session's gets its name while
 the old hub runs, so these rows name the stream alone. The user pulls, acknowledges and pauses none, and
