@@ -26,7 +26,6 @@ const (
 	changeRetryPause   = 500 * time.Millisecond
 	changeClaimPause   = time.Second
 	changeEndTime      = 10 * time.Second
-	changeEarlierTurns = 8
 	changeRowTime      = time.Minute
 	changeLongestPause = 5 * time.Second
 
@@ -112,6 +111,8 @@ type changeWork struct {
 	run    agentwire.ClaimedRun
 	step   int
 	tokens int
+
+	sources goingSourceList
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
@@ -263,12 +264,11 @@ func passingRefusal(refusal *agentwire.Error) bool {
 }
 
 func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
-	pool := w.a.s.deps.Store.Pool
-	page, err := goingrun.ReadContext(ctx, pool, w.run.ID, login)
+	page, err := goingrun.ReadContext(ctx, w.a.s.deps.Store.Pool, w.run.ID, login)
 	if err != nil {
 		return "", err
 	}
-	turns, err := goingrun.EarlierTurns(ctx, pool, w.run.ID, login, changeEarlierTurns)
+	turns, err := w.earlierTurns(ctx, login)
 	if err != nil {
 		return "", err
 	}
@@ -285,6 +285,9 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	}
 	if outcome.Proposal == nil {
 		return agentwire.StateDone, w.reply(ctx, outcome.Question)
+	}
+	if err := w.saveSources(ctx); err != nil {
+		return "", err
 	}
 	request := w.request(agentwire.KindPlan)
 	request.Proposal = outcome.Proposal

@@ -53,6 +53,9 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	case answer.Status != http.StatusOK || answer.Cut:
 		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
 	}
+	if err := w.recordRead(ctx, caller.actor, asked, answer); err != nil {
+		return false, err
+	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
 	}
@@ -288,13 +291,7 @@ func (w *changeWork) show(ctx context.Context, note, frame string, data map[stri
 	if err != nil {
 		return err
 	}
-	w.step++
-	_, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
-		Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: note, Frames: []agentwire.Frame{{Name: frame, Data: encoded}}})
-	if refusal != nil {
-		return refusal
-	}
-	return nil
+	return w.modelStep(ctx, note, agentwire.Frame{Name: frame, Data: encoded})
 }
 
 func pauseFor(ctx context.Context, wait time.Duration) error {

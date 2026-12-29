@@ -150,7 +150,7 @@ func TestAnAnswerCutByARestartIsGivenWhateverItHadRead(t *testing.T) {
 				t.Fatalf("the run replied %q after the restart, want %q", got, want)
 			}
 			var read, replied int
-			if err := w.db.Pool.QueryRow(ctx, `select count(*) filter (where kind = 'tool'), count(*) filter (where kind = 'model')
+			if err := w.db.Pool.QueryRow(ctx, `select count(*) filter (where kind = 'tool'), count(*) filter (where note = 'Replied')
 				from going_run_steps where run_id = $1::uuid and step > $2`, run, saved).Scan(&read, &replied); err != nil {
 				t.Fatal(err)
 			}
