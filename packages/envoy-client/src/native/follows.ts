@@ -58,7 +58,7 @@ export interface Follows extends NewsQueue {
     | "ready-empty"
     | "ready-list"
     | { readonly at: ListAt; readonly topics: readonly string[] };
-  readonly recovery?: "asking" | "saving";
+  readonly recovery?: { readonly list: SessionList } | "saving";
   readonly listWasAsked: boolean;
   readonly firstPageHadGap?: boolean;
   readonly split: readonly string[];
@@ -205,19 +205,10 @@ export function startList(
     : { state: { ...state, calls: call.call, open: call }, call };
 }
 
-export function wholeList(state: Follows, words: readonly TopicChange[] | "not-known"): Follows {
-  if (state.whole !== "wanted") return state;
-  const { firstPageHadGap, ...beforePage } = state;
-  const next = {
-    ...beforePage,
-    listWasAsked: !state.isNew,
-  };
-  if (words === "not-known") {
-    const { recovery, ...rest } = next;
-    return recovery === undefined
-      ? queueNews({ ...rest, whole: "saving-empty" }, { followsGone: true })
-      : { ...rest, due: "start", whole: "none" };
-  }
+export function withWhole(
+  state: Follows,
+  words: readonly TopicChange[]
+): ReadonlyMap<string, PendingChange> {
   const changes = joined(new Map(), words);
   for (const [topic, word] of state.changes) {
     const listed = changes.get(topic);
@@ -226,7 +217,7 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
       changes.set(topic, { ...listed, before: [...chain(word), ...listed.before] });
     else changes.set(topic, { ...word, before: [...chain(listed), ...word.before] });
   }
-  return { ...next, changes, whole: "ready-list" };
+  return changes;
 }
 
 export function saveNews(state: Follows, id: number): Follows {

@@ -31,7 +31,6 @@ import {
   saveNews,
   signIn,
   startList,
-  wholeList,
 } from "./follows";
 import { takeAnswer as listAnswered } from "./list-answer";
 import { type SessionNews, type TopicChange } from "./session-news";
