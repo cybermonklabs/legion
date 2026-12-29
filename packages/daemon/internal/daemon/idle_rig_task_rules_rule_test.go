@@ -102,7 +102,7 @@ func TestTheIdleRigsDispatchFakeHoldsDispatchsTaskLaunchRules(t *testing.T) {
 func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	t.Parallel()
 	const issue, task, attempt = "T-9", "implementer", "a-1"
-	w := &idleRigTaskWork{rig: &idleWakeRig{t: t}, held: map[string][]idleRigTaskGiven{issue: {{key: task, attempt: attempt}}},
+	w := &idleRigTaskWork{rig: &idleWakeRig{t: t}, t: t, held: map[string][]idleRigTaskGiven{issue: {{key: task, attempt: attempt}}},
 		runs: map[string]string{"/api/v2/issues/" + issue + "/runs/" + attempt + "/launches/": issue}, folds: map[string]int{},
 		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{issue + "/" + attempt: task},
 		slots: map[string]idleRigTaskSlot{}}
