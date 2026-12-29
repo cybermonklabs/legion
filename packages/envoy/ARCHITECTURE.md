@@ -821,12 +821,22 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session on `native` has one list of projects at a time (`internal/cipher/sessionlist`), since its mail is copied by that list: with two at once, one program would get mail that it may not see.
   The hub's login alone stores the list, in the statement that also decides between two first logins; a token request compares and tells.
   Another list gets in once the last login by the first one is over, or sooner once a look has found no connection of the session: a refused login asks for one, and each named server has to say two times that it holds none.
-  A finished look only permits. The login that brings the other list uses it up in its own statement, where the look's stamp has to be that of the row it has locked.
+  A finished look only permits.
+  The login that brings the other list uses it up in its own statement, where the look's stamp has to be that of the row it has locked.
   The database gives the row another stamp at each login by the first list, so one at an auth process of an older release counts too, and so does one that changes neither the list's id nor its end.
+  Requested keys are retained keys plus verified issuer omissions; an effective change gets a fresh id without changing the request or shortening its reservation.
+  Requested keys and membership count only with the stamp of their admission, since an older writer can preserve both id and expiry while replacing their authority.
+  A mismatched stamp falls back to retained projects and unknown membership.
   A look ends no connection and has no time limit: a silent server leaves the wait for the first list's end as it is.
 
-- The login's `internal/login/people` reopens signed source state through `accesswire`; its pure `rights` leaf compares that list with token-neutral session authority.
-  Requested keys include only verified issuer omissions beside retained keys, and never grant omitted authority; neither package knows token encodings, databases or NATS.
+- The login's `internal/login/people` owns the applied Dispatch list and its semantic loss rows in one login-local transaction.
+  Source verification belongs to `accesswire`, outside the state-row lock; a generation check retries a concurrent application against the new state.
+  Its pure `rights` leaf compares token-neutral authority without token encodings, database access or NATS.
+  Requested keys include verified issuer omissions beside retained keys and never grant omitted authority.
+  Contact counts from the database's request-send time, and with cuts enabled a newer contact cannot extend admission or confirm Dispatch until its durable closure work has begun.
+  The preceding usable deadline remains in force meanwhile.
+  A restored database needs an answer to a question sent after restore before any stored source authority counts.
+  Dispatch losses are semantic events rather than permanently ended credentials, since current rights permit a lifted hold or regained project.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.

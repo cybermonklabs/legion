@@ -56,7 +56,7 @@ each of them in both runs of the proxy package's TestMain, the HTTP/1.1 one and 
 and must pass each in both on the unpatched copy. Each named test runs in a test binary run of its
 own in each run, under a deadline of its own: AIRLOCK_MUTANT_RUN_TIMEOUT, whole seconds or
 minutes above 30s (90s by default). A requests-*.patch and a nats-session-path-*.patch,
-nats-session-list-*.patch, nats-cut-*.patch or nats-daemon-projects-*.patch need the Postgres
+nats-session-list-*.patch, nats-cut-*.patch, nats-daemon-projects-*.patch or nats-people-*.patch need the Postgres
 BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and the run exits 3.
 
 A proxy-*.patch header can instead name the one run its defect is in: `# fails in: http/1.1`
@@ -89,8 +89,8 @@ the copy must equal the unpatched one again. A package under ./infra/ is built f
 infra module; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
 ENVOY_TEST_BINARIES manifest.
 
-  --skip-database-mutants   choose not to run the requests-*, nats-session-path-*,
-                            nats-session-list-*, nats-cut-* and nats-daemon-projects-* mutants
+  --skip-database-mutants   choose not to run the requests-*, nats-session-path-*, nats-session-list-*,
+                            nats-cut-*, nats-daemon-projects-* and nats-people-* mutants
                             when BROKER_TEST_DATABASE_URL names no database: each is reported
                             SKIPPED and listed at the end, and they alone do not make the run
                             exit 3
@@ -284,7 +284,7 @@ nats_plan() {
 
 leave_out_database_mutant() {
 	case "$1" in
-	requests-* | nats-session-path-* | nats-session-list-* | nats-cut-* | nats-daemon-projects-*) ;;
+	requests-* | nats-session-path-* | nats-session-list-* | nats-cut-* | nats-daemon-projects-* | nats-people-*) ;;
 	*) return 1 ;;
 	esac
 	if [[ -n "${BROKER_TEST_DATABASE_URL:-}" ]]; then
@@ -832,7 +832,7 @@ if [[ ${#skipped[@]} -gt 0 ]]; then
 	echo "skipped by --skip-database-mutants, so neither caught nor missed: ${skipped[*]}"
 fi
 if [[ ${#unrun[@]} -gt 0 ]]; then
-	echo "UNKNOWN: ${#unrun[@]} mutant(s) not run, so neither caught nor missed: ${unrun[*]}; a requests-*, nats-session-path-*, nats-session-list-*, nats-cut-* or nats-daemon-projects-* mutant needs BROKER_TEST_DATABASE_URL to name a Postgres server that answers (or --skip-database-mutants to leave it out on purpose), a mutant whose named tests fail without it needs those tests fixed first, and a nats-* mutant whose patched copy did not build or gave no verdict needs that build fixed or a longer AIRLOCK_MUTANT_RUN_TIMEOUT"
+	echo "UNKNOWN: ${#unrun[@]} mutant(s) not run, so neither caught nor missed: ${unrun[*]}; a requests-*, nats-session-path-*, nats-session-list-*, nats-cut-*, nats-daemon-projects-* or nats-people-* mutant needs BROKER_TEST_DATABASE_URL to name a Postgres server that answers (or --skip-database-mutants to leave it out on purpose), a mutant whose named tests fail without it needs those tests fixed first, and a nats-* mutant whose patched copy did not build or gave no verdict needs that build fixed or a longer AIRLOCK_MUTANT_RUN_TIMEOUT"
 fi
 if [[ $ran -eq 0 ]]; then
 	echo "UNKNOWN: no mutant ran, so the run caught nothing"

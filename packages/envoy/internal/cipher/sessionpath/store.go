@@ -11,14 +11,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/login/people"
 )
 
 // Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
 // counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
-// can have 25, and in that hour a path that has lapsed would count again.
+// can have 25, and in that hour a path that has lapsed would count again. Access reads Dispatch's access
+// list beside the path of each login, and is nil on a stack without a Dispatch.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
+	Access *people.Access
 }
 
 // ErrUnknownPath is a stored word that this release does not know for a path.
@@ -40,6 +43,22 @@ type storedPath struct {
 	usedLongAgo  bool
 }
 
+const pathColumns = `coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
+	coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false)`
+
+func pathWhenStored(path Path, link string, newestTo Path, newestLink string) (Path, string, error) {
+	switch {
+	case path != "":
+		return path, link, nil
+	case newestTo == "" || newestTo == Legacy:
+		return "", "", nil
+	case !newestTo.Known():
+		return newestTo, "", ErrUnknownPath
+	default:
+		return newestTo, newestLink, nil
+	}
+}
+
 type queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -47,7 +66,7 @@ type queryer interface {
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
 func (s Store) selectPath(lock string) string {
-	return `select p.path, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - interval '1 day'
+	return `select ` + pathColumns + `
 		from ` + s.table("session_paths") + ` p where p.session = $1 and ` + counts + lock
 }
 
@@ -101,40 +120,34 @@ func (s Store) newestChange(ctx context.Context, q queryer, session string) (*Re
 }
 
 func withoutARow(newest *RecordedChange) (Path, string, error) {
-	switch {
-	case newest == nil || newest.To == Legacy:
+	if newest == nil {
 		return "", "", nil
-	case !newest.To.Known():
-		return newest.To, "", ErrUnknownPath
 	}
-	return newest.To, newest.Link, nil
+	return pathWhenStored("", "", newest.To, newest.Link)
+}
+
+type latestChange struct {
+	place int64
+	link  string
+	to    Path
 }
 
 type rowAndNewestChange struct {
-	row      storedPath
-	found    bool
-	newest   *RecordedChange
-	replaced *Path
+	row               storedPath
+	found             bool
+	newest            latestChange
+	firstReplacedPath *Path
 }
 
 func (n rowAndNewestChange) path() (Path, error) {
-	if n.found {
-		return n.row.path, nil
-	}
-	path, _, err := withoutARow(n.newest)
+	path, _, err := pathWhenStored(n.row.path, n.row.link, n.newest.to, n.newest.link)
 	return path, err
 }
 
-func (n rowAndNewestChange) place() *int64 {
-	if n.newest == nil {
-		return new(int64)
-	}
-	return &n.newest.Place
-}
+func (n rowAndNewestChange) place() *int64 { return &n.newest.place }
 
 func (s Store) selectRowAndNewestChange() string {
-	return `select p.session is not null, coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
-			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
+	return `select p.session is not null, ` + pathColumns + `,
 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
 			case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
 				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + countsAtTheStart + `
@@ -147,17 +160,13 @@ func (s Store) selectRowAndNewestChange() string {
 
 func (s Store) rowAndNewestChange(ctx context.Context, session, holder string, replaces []string) (rowAndNewestChange, error) {
 	var now rowAndNewestChange
-	var newest RecordedChange
 	if err := s.Pool.QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)]).
 		Scan(&now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
-			&newest.Place, &newest.Link, &newest.To, &now.replaced); err != nil {
+			&now.newest.place, &now.newest.link, &now.newest.to, &now.firstReplacedPath); err != nil {
 		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path, the newest change and the path of a replaced session: %w", err)
 	}
 	if now.found && !now.row.path.Known() {
 		return rowAndNewestChange{}, ErrUnknownPath
-	}
-	if newest.Place > 0 {
-		now.newest = &newest
 	}
 	return now, nil
 }
@@ -273,7 +282,7 @@ func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, err
 		return Told{}, err
 	}
 	if path == "" {
-		if path, err = newSessionsPath(rules, r, programs, now.replaced); err != nil {
+		if path, err = newSessionsPath(rules, r, programs, now.firstReplacedPath); err != nil {
 			return Told{}, err
 		}
 	}
@@ -335,10 +344,29 @@ func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Pat
 
 const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`
 
+func (s Store) selectPathAndAccess(lock string) string {
+	return `with p as (select p.* from ` + s.table("session_paths") + ` p where p.session = $1 and ` + counts + lock + `),
+		access as (` + people.SelectReading(s.Schema, "$2") + `)
+		select p.session is not null, ` + pathColumns + `, access.*
+		from (values (true)) asked left join p on true left join access on true`
+}
+
+func (s Store) storedPathAndAccess(ctx context.Context, session, lock string) (p storedPath, found bool, access *people.State, err error) {
+	reading := s.Access.Reading()
+	path := []any{&found, &p.path, &p.link, &p.holder, &p.programs, &p.actor, &p.usedLongAgo}
+	switch err := s.Pool.QueryRow(ctx, s.selectPathAndAccess(lock), session, reading.Known()).Scan(append(path, reading.Into()...)...); {
+	case err != nil:
+		return storedPath{}, false, nil, fmt.Errorf("sessionpath: read the stored path and Dispatch's access list: %w", err)
+	case found && !p.path.Known():
+		return p, true, nil, ErrUnknownPath
+	}
+	return p, found, reading.State(), nil
+}
+
 // PrepareAdmit prepares each statement of Admit on conn, so that a login waits for one answer a
 // statement on it: pgx finds a statement again that was prepared with its text as its name.
 func (s Store) PrepareAdmit(ctx context.Context, conn *pgx.Conn) error {
-	for _, statement := range []string{s.selectPath(sharedLock), s.selectNewestChange(), s.insertPath(), s.updateNote()} {
+	for _, statement := range []string{s.selectPathAndAccess(sharedLock), s.selectNewestChange(), s.insertPath(), s.updateNote()} {
 		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
 			return fmt.Errorf("sessionpath: prepare the statements of a login: %w", err)
 		}
@@ -362,7 +390,7 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 	}
 	programs := l.programs()
 	for {
-		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, sharedLock)
+		stored, found, access, err := s.storedPathAndAccess(ctx, l.Session, sharedLock)
 		if err != nil {
 			return Admission{}, nil, err
 		}
@@ -393,7 +421,7 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 			return Admission{}, nil, err
 		}
 		if kept {
-			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld}, nil, nil
+			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld, Access: access}, nil, nil
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/login/people"
 )
 
 // Path is the way a session takes its mail.
@@ -184,11 +185,14 @@ func (r Rules) standing(l Login, stored Path, place *int64) Standing {
 }
 
 // Admission is an admitted login's stored path and the id of that path, 64 lower-case hex
-// characters. TwoSubscribes is a program that cannot run the session's path: it gets no mail.
+// characters. TwoSubscribes is a program that cannot run the session's path: it gets no mail. Access is
+// Dispatch's access list as the statement that read the path found it, nil without a Dispatch. Admit does
+// not judge the login by it.
 type Admission struct {
 	Path          Path
 	Link          string
 	TwoSubscribes bool
+	Access        *people.State
 }
 
 // Refused is a login that the stored path refuses.
