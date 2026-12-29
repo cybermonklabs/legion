@@ -82,6 +82,8 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	storedPlansOnly   bool
+	selectedPlans     map[string]dispatch.WorkflowPlan
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -149,8 +151,14 @@ func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.Re
 		b.taskPlans = map[string][]dispatch.TaskPlanWrite{}
 	}
 	b.taskPlans[key] = append(b.taskPlans[key], write)
-	b.mu.Unlock()
 	selected := dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	if held, kept := b.selectedPlans[key]; !kept || held.Generation <= selected.Generation {
+		if b.selectedPlans == nil {
+			b.selectedPlans = map[string]dispatch.WorkflowPlan{}
+		}
+		b.selectedPlans[key] = selected
+	}
+	b.mu.Unlock()
 	if err := json.NewEncoder(w).Encode(selected); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the task plan %s of %s: %v", id, key, err)
 	}
@@ -585,7 +593,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.bindRunLaunch(key, path, req, w)
 	case req.Method == http.MethodDelete && key != "" && isRunLaunchPath(path, key):
 		b.retireRunLaunch(key, path, req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && b.showsWorkflow(key):
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && (b.showsWorkflow(key) || b.storedPlansOnly):
 		b.takeTaskPlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodGet && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
 		b.showRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
@@ -1989,7 +1997,7 @@ var livePlanTaskFields = []string{"block_id", "steps", "role", "type", "agent", 
 // workflowPlanLocked answers the issue's plan as planRecord shapes it, or the derived positional default plan.
 func (b *liveDispatch) workflowPlanLocked(key string, issue liveDispatchIssue) map[string]any {
 	stored := b.newestPlanLocked(key)
-	if stored == nil && issue.handed && slices.Contains(liveInFlight, issue.status) {
+	if stored == nil && !b.storedPlansOnly && issue.handed && slices.Contains(liveInFlight, issue.status) {
 		generation := int64(1)
 		for _, step := range b.steps {
 			if step["issue"] == key {
@@ -2141,7 +2149,9 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 	}
 	eligible := open && issue.handed && len(blockedBy) == 0 && (issue.status == "todo" || slices.Contains(liveInFlight, issue.status))
 	var plan any
-	if answered := b.workflowPlanLocked(key, issue); answered != nil {
+	if selected, kept := b.selectedPlans[key]; kept && b.storedPlansOnly {
+		plan = selected
+	} else if answered := b.workflowPlanLocked(key, issue); answered != nil {
 		plan = answered
 	}
 	return map[string]any{

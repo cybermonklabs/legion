@@ -204,6 +204,7 @@ func newFlowLive(t *testing.T, natsURL, project, dsn string, clock *waveClock) *
 		cfg.PostgresDSN = dsn
 	}
 	r := &flowLive{liveProof: newLiveProofWithConfig(t, cfg, false, true), clock: clock}
+	r.board.storedPlansOnly = true
 	if project == "FQ" {
 		r.board.numbered = liveEventIDs + 1000
 	}
