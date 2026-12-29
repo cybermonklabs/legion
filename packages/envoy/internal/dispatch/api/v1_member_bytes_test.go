@@ -287,6 +287,7 @@ func TestTheV1AnswersKeepEveryOtherByte(t *testing.T) {
 
 func v1MemberReadOperations() []string {
 	return []string{
+		"GET /api/v1/agents/{session_id}/comments",
 		"GET /api/v1/agents/{session_id}/messages",
 		"GET /api/v1/artifacts/{id}/asks",
 		"GET /api/v1/artifacts/{id}/comments",
@@ -321,6 +322,7 @@ func v1MemberWriteOperations() []string {
 	return []string{
 		"PATCH /api/v1/asks/{id}",
 		"PATCH /api/v1/comments/{id}",
+		"POST /api/v1/agents/{session_id}/comments",
 		"POST /api/v1/agents/{session_id}/messages",
 		"POST /api/v1/artifacts/{id}/approval-requests",
 		"POST /api/v1/artifacts/{id}/asks",
@@ -330,6 +332,7 @@ func v1MemberWriteOperations() []string {
 		"POST /api/v1/asks/{id}/resolve",
 		"POST /api/v1/broadcasts",
 		"POST /api/v1/comments/{id}/accept",
+		"POST /api/v1/comments/{id}/direct-replies",
 		"POST /api/v1/comments/{id}/reject",
 		"POST /api/v1/comments/{id}/reopen",
 		"POST /api/v1/comments/{id}/reply",
@@ -344,8 +347,8 @@ func v1MemberWriteOperations() []string {
 
 func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string) {
 	t.Helper()
-	if len(reads) != 27 || len(writes) != 20 {
-		t.Fatalf("proof inventory has %d reads and %d writes; want 27 and 20", len(reads), len(writes))
+	if len(reads) != 28 || len(writes) != 22 {
+		t.Fatalf("proof inventory has %d reads and %d writes; want 28 and 22", len(reads), len(writes))
 	}
 	var document struct {
 		Paths      map[string]map[string]any `json:"paths"`
@@ -663,8 +666,21 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	f.bind(decodeBody[model.Message](t, replied).ID, "CALLBACK_MESSAGE_REPLY")
 	f.write(t, "POST /api/v1/messages/{id}/reply", "message-reply-duplicate", http.MethodPost, "/api/v1/messages/"+callbackMessage.ID+"/reply",
 		messageCallback, true, http.StatusOK)
-	if len(f.writeCases) != 20 {
-		t.Fatalf("seed exercised %d distinct write operations, want 20", len(f.writeCases))
+	// An issue's message list holds what was a message (messageListedSQL), and these two went
+	// through a message route with no recipient.
+	seedExec(t, database, "the messages of the message lists", `
+		update comments set moved = true where id = any($1::uuid[])
+	`, []string{f.message, callbackMessage.ID})
+	commentedDirect := f.write(t, "POST /api/v1/agents/{session_id}/comments", "agent-comment", http.MethodPost,
+		"/api/v1/agents/"+v1MemberSession+"/comments", map[string]any{"body": "The direct comment.", "delivery": "btw"}, false, http.StatusCreated)
+	directComment := f.bind(decodeBody[model.Comment](t, commentedDirect).ID, "DIRECT_COMMENT")
+	v1MemberAwaitDeliveries(t, f)
+	answeredDirect := f.write(t, "POST /api/v1/comments/{id}/direct-replies", "direct-reply", http.MethodPost,
+		"/api/v1/comments/"+directComment+"/direct-replies", map[string]any{"actor": callback["actor"], "attempt": 1, "body": "The direct answer."},
+		true, http.StatusCreated)
+	f.bind(decodeBody[model.Comment](t, answeredDirect).ID, "DIRECT_COMMENT_REPLY")
+	if len(f.writeCases) != 22 {
+		t.Fatalf("seed exercised %d distinct write operations, want 22", len(f.writeCases))
 	}
 	for _, operation := range v1MemberWriteOperations() {
 		if !f.writeCases[operation] {
@@ -775,6 +791,7 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		return "/api/v1/references?" + url.Values{"to": {ref}, "kind": {"mentions"}}.Encode()
 	}
 	return []v1MemberReadCase{
+		{name: "agent-comments", operation: "GET /api/v1/agents/{session_id}/comments", target: "/api/v1/agents/" + v1MemberSession + "/comments"},
 		{name: "agent-messages", operation: "GET /api/v1/agents/{session_id}/messages", target: "/api/v1/agents/" + v1MemberSession + "/messages"},
 		{name: "artifact-asks", operation: "GET /api/v1/artifacts/{id}/asks", target: artifact + "/asks?state=all"},
 		{name: "artifact-comments", operation: "GET /api/v1/artifacts/{id}/comments", target: artifact + "/comments"},
@@ -863,8 +880,8 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 			driven[read.operation] = true
 		}
 	}
-	if len(driven) != 27 || conflicts != 6 {
-		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 27 and 6", len(driven), conflicts)
+	if len(driven) != 28 || conflicts != 6 {
+		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 28 and 6", len(driven), conflicts)
 	}
 	for _, operation := range v1MemberReadOperations() {
 		if !driven[operation] {
@@ -1246,6 +1263,12 @@ func v1MemberRequireReference(t *testing.T, f *v1MemberFixture, name string, str
 
 func v1MemberStabilizeFixture(t *testing.T, f *v1MemberFixture) {
 	t.Helper()
+	v1MemberAwaitDeliveries(t, f)
+	refreshTermStats(t, f.database, v1MemberProject)
+}
+
+func v1MemberAwaitDeliveries(t *testing.T, f *v1MemberFixture) {
+	t.Helper()
 	testwait.Until(t, "the proof's pending deliveries to settle", func() (int, bool) {
 		var pending int
 		if err := f.database.Pool.QueryRow(context.Background(), `
@@ -1255,5 +1278,4 @@ func v1MemberStabilizeFixture(t *testing.T, f *v1MemberFixture) {
 		}
 		return pending, pending == 0
 	})
-	refreshTermStats(t, f.database, v1MemberProject)
 }

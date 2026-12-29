@@ -22,10 +22,9 @@ func TestTheInboxThreadReadsAnswerATimingIDThroughTheServersRoutes(t *testing.T)
 	handler, _, _ := newTestServer(t, testServerOptions{logger: logger})
 	issue := createInteractionIssue(t, handler, "THREADTIME", "Timed thread reads", "A spec")
 	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment thread.")
-	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message thread."}, "alice")
 	for _, read := range []struct{ name, target string }{
 		{"comment thread", "/api/v1/comments/" + comment.ID},
-		{"issue message thread", "/api/v1/issues/" + issue.Key + "/messages/" + message.ID},
+		{"issue's comment threads", "/api/v1/issues/" + issue.Key + "/comments"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			before := len(accessLines(t, logged))

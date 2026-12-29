@@ -1,27 +1,27 @@
-import { afterAll, beforeAll, expect } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { hostGate } from "@legion/test-fixtures/host-gate";
 import { type OwnDatabase, ownDatabase } from "@legion/test-fixtures/postgres";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SQL } from "bun";
 import {
-  COUNTED_AT,
   commentId,
+  DAY_AFTER,
   DAY_BEFORE,
-  makeTables,
   PLANTED,
-  plant,
+  plantBeforeTheRelease,
   RELEASE_AT,
-  SESSION_LIST,
-  SEVEN_DAYS,
-  TRANSCRIPTS,
+  release,
 } from "../__fixtures__/older-plugin-cases/planted.ts";
-import { READ_TABLES, readComments } from "../older-plugin-cases/dispatch-records.ts";
-import type { Report, WindowReport } from "../older-plugin-cases/report.ts";
-import { CASES } from "../older-plugin-cases/rule.ts";
-import { DATABASE_VARIABLE } from "../older-plugin-cases.ts";
+import {
+  type CommentRecord,
+  DATABASE_VARIABLE,
+  readComments,
+} from "../older-plugin-cases/dispatch-records.ts";
 
+const DATABASE_WORK_MS = 25_000;
 const SCRIPT = join(import.meta.dir, "..", "older-plugin-cases.ts");
 const gate = hostGate({
   ...(process.env.LEGION_TEST_PG_DSN
@@ -29,146 +29,114 @@ const gate = hostGate({
     : { reason: "LEGION_TEST_PG_DSN names no PostgreSQL server for this test's own database." }),
 });
 const scratch = temporaryDirectory("older-plugin-cases");
-const LIST = join(scratch, "sessions.json");
-const STORED = join(scratch, "transcripts.json");
 
-interface Printed {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
+const hoursOf = (day: string) => ({ from: `${day}T10:00:00.000Z`, to: `${day}T16:00:00.000Z` });
 
-async function command(url: string | undefined, args: readonly string[]): Promise<Printed> {
-  const child = Bun.spawn([process.execPath, SCRIPT, ...args], {
-    env: { ...process.env, [DATABASE_VARIABLE]: url },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return { code, stdout, stderr };
-}
-
-const LISTS = ["--sessions-attached", LIST, "--sessions-now", LIST];
-const AFTER_SEVEN_DAYS = [
-  ...["--release-at", RELEASE_AT, "--from", SEVEN_DAYS.from, "--to", SEVEN_DAYS.to],
-  ...["--counted-at", COUNTED_AT, ...LISTS, "--transcripts", STORED],
-];
-
-gate.describe("the count over planted rows", () => {
+gate.describe("the count over planted posts", () => {
   let database: OwnDatabase;
-  let sql: SQL;
-  let printed: Printed;
-  let report: Report;
+  let after: CommentRecord[];
+  let before: CommentRecord[];
+  let beforeWithoutTheRelease: CommentRecord[];
+
+  const connect = () => new SQL(database.url, { max: 1 });
 
   beforeAll(async () => {
+    useRowGuard(DATABASE_WORK_MS);
     database = await ownDatabase("older_plugin_cases");
-    sql = new SQL(database.url, { max: 2 });
-    await makeTables(sql, "after");
-    await plant(sql);
-    await writeFile(LIST, JSON.stringify({ sessions: SESSION_LIST }));
-    await writeFile(STORED, JSON.stringify(TRANSCRIPTS));
-    printed = await command(database.url, [...AFTER_SEVEN_DAYS, "--json"]);
-    if (printed.code !== 0) throw new Error(printed.stderr);
-    report = JSON.parse(printed.stdout);
-  });
+    const sql = connect();
+    try {
+      await sql.begin(plantBeforeTheRelease);
+      beforeWithoutTheRelease = await readComments(connect, hoursOf(DAY_BEFORE), false);
+      await sql.begin(release);
+      before = await readComments(connect, hoursOf(DAY_BEFORE), false);
+      after = await readComments(connect, hoursOf(DAY_AFTER), true);
+    } finally {
+      await sql.close();
+    }
+  }, DATABASE_WORK_MS);
   afterAll(async () => {
-    await sql?.close();
     await database?.drop();
   });
 
-  const found = (window: WindowReport | null, name: string, session: string) =>
-    window?.pairs.find((p) => p.commentId === commentId(name) && p.sessionId === session);
-
-  for (const { name, session, outcome, list, before } of PLANTED) {
-    gate.test(`finds ${name}`, () => {
-      expect(found(before ? report.before : report.after, name, session)).toMatchObject({
-        outcome,
-        list,
-      });
+  for (const { name, day, reads = {} } of PLANTED) {
+    const id = commentId(name);
+    test(`${day === "never" ? "leaves out" : `reads in the day ${day}`} ${name}`, () => {
+      expect(after.filter((comment) => comment.id === id)).toMatchObject(
+        day === "after" ? [reads] : []
+      );
+      expect(before.filter((comment) => comment.id === id)).toMatchObject(
+        day === "before" ? [reads] : []
+      );
     });
   }
 
-  gate.test("counts each accepted case once, and no other pair as one", () => {
-    const cases = report.after?.pairs.filter((pair) => pair.outcome.startsWith("case_"));
-    expect(cases?.map((pair) => pair.outcome).sort()).toEqual([...CASES]);
+  test("reads the day before alike in the schema without the release", () => {
+    expect(beforeWithoutTheRelease).toEqual(before);
   });
 
-  gate.test("gives the comments of the day before beside those after the release", () => {
-    expect(report.after?.comments).toBe(PLANTED.length - 1);
-    expect(report.before.comments).toBe(1);
-    expect(report.before.window.from).toBe(`${DAY_BEFORE}T00:00:00.000Z`);
-  });
-
-  gate.test("prints each limit with its number, and each loss under Report at once", async () => {
-    const { stdout } = await command(database.url, AFTER_SEVEN_DAYS);
-    const [, limits] = stdout.split("## What this report cannot see");
-    expect(limits).toContain("not stored: 1 (Oh My Pi 0, Claude Code 1");
-    expect(limits).toContain("a role's hand-over brought");
-    expect(limits).not.toContain("72 hours");
-    const [, atOnce] = stdout.split("## Report at once");
-    for (const name of ["case 6", "case 7", "a lost first btw"]) {
-      expect(atOnce).toContain(commentId(name));
-    }
-    expect(atOnce).not.toContain(commentId("case 1"));
-  });
-
-  gate.test("says after one day that case 2 needs 72 hours", async () => {
-    const { stdout } = await command(database.url, [
-      ...[
-        "--release-at",
-        RELEASE_AT,
-        "--day",
-        "2026-12-28",
-        "--counted-at",
-        "2026-12-29T00:10:00Z",
-      ],
-      ...[...LISTS, "--transcripts", STORED],
-    ]);
-    expect(stdout).toContain("Case 2, which needs 72 hours");
-  });
-
-  gate.test("writes nothing, since its transaction is read only", async () => {
-    const read = sql.begin("isolation level repeatable read read only", (transaction) =>
-      transaction.unsafe("delete from comments")
-    );
-    expect(read).rejects.toThrow("read-only transaction");
-    const tables = await sql.unsafe("select tablename from pg_tables where schemaname = 'public'");
-    expect(tables.map(({ tablename }: { tablename: string }) => tablename).sort()).toEqual(
-      [...READ_TABLES].sort()
-    );
-  });
-
-  gate.test("takes the database from its environment variable alone", async () => {
-    const unset = await command(undefined, AFTER_SEVEN_DAYS);
-    expect(unset).toMatchObject({ code: 1, stdout: "" });
-    expect(unset.stderr).toContain(DATABASE_VARIABLE);
-    const onArgv = await command(database.url, [...AFTER_SEVEN_DAYS, "postgres://example/db"]);
-    expect(onArgv).toMatchObject({ code: 1, stdout: "" });
-  });
-});
-
-gate.test("the count reads a database that the release has not migrated yet", async () => {
-  const database = await ownDatabase("older_plugin_cases");
-  const sql = new SQL(database.url, { max: 1 });
-  try {
-    await makeTables(sql, "before");
-    await plant(
-      sql,
-      PLANTED.filter((planted) => planted.before),
-      "before"
-    );
-    const comments = await readComments(
-      sql,
-      { from: `${DAY_BEFORE}T00:00:00.000Z`, to: "2026-12-26T00:00:00.000Z" },
-      false
-    );
-    expect(comments).toHaveLength(1);
-  } finally {
-    await sql.close();
-    await database.drop();
-  }
+  test(
+    "prints the day after the release beside the day before it",
+    async () => {
+      useRowGuard(DATABASE_WORK_MS);
+      const shown = [
+        { sessionId: "s-copy", post: "a comment with a copy, a refused copy and an edit" },
+        { sessionId: "s-comment", post: "a comment of the day before" },
+        { sessionId: "s-message", post: "a message of the day before, with a Retry" },
+      ];
+      const lines = (rows: readonly object[]) =>
+        rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+      const times = { startedAt: null, endedAt: null, openCallAt: null };
+      const stored = { host: "host-a", cwd: "/work", format: "omp", parent: null, ...times };
+      const heads = join(scratch, "heads");
+      const cards = join(scratch, "cards");
+      await writeFile(heads, lines(shown.map(({ sessionId }) => ({ id: sessionId, ...stored }))));
+      await writeFile(
+        cards,
+        lines(
+          shown.map(({ sessionId, post }) => ({
+            sessionId,
+            at: `${DAY_AFTER}T11:01:00.000Z`,
+            role: "custom:envoy-message",
+            text: `envoy:\n  dispatch:\n    type: comment.created\n    payload:\n      id: ${commentId(post)}`,
+          }))
+        )
+      );
+      await writeFile(
+        join(scratch, "tq"),
+        `#!/bin/sh\ncase "$(cat)" in *sessions_latest*) cat '${heads}' ;; *) cat '${cards}' ;; esac\n`,
+        { mode: 0o755 }
+      );
+      const lists = join(scratch, "sessions.json");
+      await writeFile(lists, "[]");
+      const child = Bun.spawn(
+        [
+          ...[process.execPath, SCRIPT, "--release-at", RELEASE_AT, "--day", DAY_AFTER],
+          ...["--sessions-attached", lists],
+        ],
+        {
+          env: {
+            ...process.env,
+            PATH: `${scratch}:${process.env.PATH}`,
+            [DATABASE_VARIABLE]: database.url,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+      expect(stdout).toContain(
+        `After the release: ${RELEASE_AT} to 2026-12-29T00:00:00.000Z, 5 comments sent to a session.`
+      );
+      expect(stdout).toContain(
+        `Before the release: ${DAY_BEFORE}T00:00:00.000Z to 2026-12-26T00:00:00.000Z, 3 comments sent to a session.`
+      );
+      expect(stdout).toContain("| Shown once | 1 / 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 1 / 2 |");
+    },
+    DATABASE_WORK_MS
+  );
 });
