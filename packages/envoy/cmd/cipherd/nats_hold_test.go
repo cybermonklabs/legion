@@ -150,6 +150,12 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	natsToken := func(account string) string {
+		claims := issuer.Claims(account, natsAudience)
+		now := time.Now()
+		claims["iat"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(10*time.Minute).Unix()
+		return issuer.Mint(t, signer, claims)
+	}
 	keys := testnats.NewCalloutKeys(t)
 	hub := testnats.StartWithCallout(t, keys)
 	operatorKey, signingKey := holdKeyText(t)
@@ -168,18 +174,13 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		"BROKER_NATS_URLS="+hub,
 		"BROKER_NATS_SERVICES=operator/-/*="+operatorAccount+" listener/example-hub/*="+listenerAccount+" connection-cut/-/*="+cutAccount,
 		"BROKER_NATS_SERVER_NAMES=example-hub-0",
+		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(natsToken(cutAccount))),
 		"BROKER_NATS_K8S_AUDIENCE="+natsAudience,
 		"BROKER_NATS_HOLD_READ=true",
 		"BROKER_NATS_HOLD_SIGNING_KEYS="+signingKey,
 	)})
 	base := "http://" + broker.Addr
 	broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
-	natsToken := func(account string) string {
-		claims := issuer.Claims(account, natsAudience)
-		now := time.Now()
-		claims["iat"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(10*time.Minute).Unix()
-		return issuer.Mint(t, signer, claims)
-	}
 	connectListener := func() (*nats.Conn, error) {
 		return nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, natsToken(listenerAccount)), nats.NoReconnect(), nats.Timeout(5*time.Second))
 	}
