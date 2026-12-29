@@ -42,8 +42,13 @@ type MovedPostsCopyStep string
 // MovedPostsCopyComments is the first step of the copy, which makes the comments.
 const MovedPostsCopyComments MovedPostsCopyStep = "comments"
 
-// A batch that meets a held lock (55P03 past its lock_timeout) or ends a deadlock (40P01) rolls back
-// and runs again from the copy's last commit, after movedPostsCopyLockRetry, doubled for each further
+// MovedPostsLockBound is how long a batch of the moved posts may wait for all its locks together,
+// since a write to a post it has locked waits for the rest of them too. The server ends the batch
+// there (ErrLockBound).
+const MovedPostsLockBound = 500 * time.Millisecond
+
+// A batch that meets a held lock (55P03 past its lock_timeout, or ErrLockBound past
+// MovedPostsLockBound) or ends a deadlock (40P01) rolls back and runs again from the copy's last commit, after movedPostsCopyLockRetry, doubled for each further
 // try up to movedPostsCopyLockRetryMax. A batch that fails so copyBatchRetries times in a row, or
 // fails any other way, fails the run.
 const (
@@ -61,12 +66,12 @@ const (
 const movedPostsCopyHold = 500 * time.Millisecond
 
 // nextMovedPostsCopyBatch is the size of a step's next batch after one of rows rows held them for
-// held: half after a hold past target, never below floor; up to double after a hold under half of
-// target, never above ceiling; and rows after any other.
+// held: half after a hold past target, never below floor, or rows where that is less already; up to
+// double after a hold under half of target, never above ceiling; and rows after any other.
 func nextMovedPostsCopyBatch(rows int, held, target time.Duration, floor, ceiling int) int {
 	switch {
 	case held > target:
-		return max(rows/2, floor)
+		return max(rows/2, min(rows, floor))
 	case held < target/2:
 		return min(rows*2, ceiling)
 	}
@@ -315,19 +320,39 @@ type copyBatchResult struct {
 }
 
 // copyMovedPostsBatch runs the next batch of the copy, of size(step) rows for the step it runs, and
-// answers it with the attempts it took.
+// answers it with the attempts it took. An attempt after one that MovedPostsLockBound ended reads
+// half as many rows. A batch of one row that it ended runs again under its lock_timeout alone: the
+// row's own work, such as a long conversation, can take longer than the bound with no lock to wait
+// for, and a smaller batch does not exist.
 func copyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) int) (result copyBatchResult, attempts int, err error) {
+	bounded := true
 	attempts, err = retryMovedPostsBatch(ctx, "the copy of the moved posts", func() error {
-		result, err = tryCopyMovedPostsBatch(ctx, pool, size)
+		result, err = tryCopyMovedPostsBatch(ctx, pool, size, bounded)
+		if errors.Is(err, ErrLockBound) {
+			bounded = result.size > 1
+			half := max(result.size/2, 1)
+			size = func(copyStep) int { return half }
+		}
 		return err
 	})
+	if err != nil && result.step == MovedPostsCopyComments {
+		var post, owner string
+		if readErr := pool.QueryRow(ctx, `
+			select m.id::text, coalesce('issue:' || m.issue_key, m.target)
+			from messages m cross join moved_posts_copy r
+			where r.cursor[1] is null or m.id > r.cursor[1]::uuid
+			order by m.id limit 1`).Scan(&post, &owner); readErr == nil {
+			err = fmt.Errorf("copy post %s owned by %s: %w", post, owner, err)
+		}
+	}
 	return result, attempts, err
 }
 
 // InMovedPostsBatch runs batch in a transaction that it commits, under the bound of a batch of the
-// copy of the moved posts: a wait for a lock past half a second, or a deadlock, gives back every lock
-// the transaction holds and runs batch again in a new one, up to copyBatchRetries times in all. of
-// names what the batch is a part of, for the log and the error.
+// copy of the moved posts: a wait for a lock past half a second, a deadlock, or ErrLockBound from
+// batch gives back every lock the transaction holds and runs batch again in a new one, up to
+// copyBatchRetries times in all. batch takes its locks within MovedPostsLockBound. of names what the
+// batch is a part of, for the log and the error.
 func InMovedPostsBatch(ctx context.Context, pool *Pool, of string, batch func(tx pgx.Tx) error) error {
 	_, err := retryMovedPostsBatch(ctx, of, func() error {
 		tx, err := pool.Begin(ctx)
@@ -354,7 +379,7 @@ func retryMovedPostsBatch(ctx context.Context, of string, try func() error) (att
 			return attempt, nil
 		}
 		state := ReadSQLState(err)
-		if !state.Is(pgerrcode.LockNotAvailable) && !state.Is(pgerrcode.DeadlockDetected) {
+		if !errors.Is(err, ErrLockBound) && !state.Is(pgerrcode.LockNotAvailable) && !state.Is(pgerrcode.DeadlockDetected) {
 			return attempt, err
 		}
 		if attempt >= copyBatchRetries {
@@ -371,7 +396,7 @@ func retryMovedPostsBatch(ctx context.Context, of string, try func() error) (att
 // tryCopyMovedPostsBatch runs one batch in a transaction of its own: it takes the copy's record,
 // runs the batch of the step the record names from its cursor, and records the batch's last key, or
 // the next step where the batch read no row, or that every step has ended after the last one.
-func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) int) (copyBatchResult, error) {
+func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep) int, bounded bool) (copyBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -420,14 +445,25 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 	for i := range last {
 		scan = append(scan, &last[i])
 	}
-	switch err := tx.QueryRow(ctx, step.sql, args...).Scan(scan...); {
-	case errors.Is(err, pgx.ErrNoRows):
-		result.ended = true
-	case err != nil:
-		return copyBatchResult{}, fmt.Errorf("run a batch of step %s of the copy of the moved posts: %w", step.name, err)
-	default:
-		result.ended = result.rows < int64(result.size)
+	write := &pgx.Batch{}
+	restore := func() {}
+	if bounded {
+		restore = QueueStatementTimeout(write, MovedPostsLockBound)
 	}
+	write.Queue(step.sql, args...).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(scan...); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	restore()
+	if err := tx.SendBatch(ctx, write).Close(); err != nil {
+		if bounded {
+			err = PastLockBound(ctx, err)
+		}
+		return copyBatchResult{step: step.name, size: result.size}, fmt.Errorf("run a batch of step %s of the copy of the moved posts: %w", step.name, err)
+	}
+	result.ended = result.rows < int64(result.size)
 	if result.ended {
 		next := movedPostsCopyEnded
 		if index+1 < len(movedPostsCopySteps) {

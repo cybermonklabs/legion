@@ -21,22 +21,22 @@
   },
   "GET /api/v1/agents/{session_id}/messages": {
     "cold": {
-      "statements": 9,
-      "round_trips": 15
+      "statements": 10,
+      "round_trips": 17
     },
     "warm": {
-      "statements": 9,
-      "round_trips": 9
+      "statements": 10,
+      "round_trips": 10
     }
   },
   "GET /api/v1/agents/{session_id}/messages trees": {
     "cold": {
-      "statements": 9,
-      "round_trips": 15
+      "statements": 10,
+      "round_trips": 17
     },
     "warm": {
-      "statements": 9,
-      "round_trips": 9
+      "statements": 10,
+      "round_trips": 10
     }
   },
   "GET /api/v1/artifacts/{id}/asks": {

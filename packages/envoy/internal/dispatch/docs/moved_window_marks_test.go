@@ -388,3 +388,71 @@ func TestTheMarkOfOldPostsWaitsForTheirOwners(t *testing.T) {
 			process.owesWindows(t, "comment", kept), process.owesWindows(t, "comment", deleted))
 	}
 }
+
+// TestTheMovedWindowsTickLetsGoOfAnOwnerWhileAnotherIsHeld keeps the tick's last owner
+// held until a writer on its first owner completes, then checks that both posts owe windows.
+func TestTheMovedWindowsTickLetsGoOfAnOwnerWhileAnotherIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openMovedPostsBase(t)
+	movedExec(t, database.Pool, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('MOVED-2', 'MOVED', 2, 'More moved posts', '{"kind":"user","id":"alice"}', 'U0002')`)
+	posts := []string{movedID(91), movedID(92)}
+	writeBaseMessage(t, database, posts[0], twoSections)
+	movedExec(t, database.Pool, `
+		insert into messages (id, issue_key, author, body)
+		values ($1, 'MOVED-2', '{"kind":"user","id":"alice"}', $2)`, posts[1], twoSections)
+	migrateMovedPosts(t, database)
+	process := newMovedWindowsProcess(t, database)
+	embedPendingBatch(t, database, process.embedder)
+	var order []string
+	if err := database.Pool.QueryRow(ctx, `
+		select array_agg(key order by hashtext('issue:' || key)) from issues where project_key = 'MOVED'`).Scan(&order); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(order[1])); err != nil {
+		t.Fatal(err)
+	}
+	type tick struct {
+		owed int
+		err  error
+	}
+	marked := make(chan tick, 1)
+	go func() {
+		owed, err := process.service.oweMovedWindows(ctx)
+		marked <- tick{owed, err}
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	began := time.Now()
+	err = pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
+			return err
+		}
+		return store.LockOwner(ctx, tx, store.IssueOwner(order[0]))
+	})
+	waited := time.Since(began)
+	t.Logf("the first owner's writer waited %s while the tick waited for another owner", waited)
+	if err != nil || waited >= time.Second {
+		t.Errorf("the first owner's writer waited %s (%v), want less than one second", waited, err)
+	}
+	if len(marked) != 0 {
+		t.Fatalf("the tick ended while the last owner was held: %+v", <-marked)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the tick to mark both posts", marked); got.err != nil || got.owed != 2 {
+		t.Errorf("the tick marked %d posts (%v), want both", got.owed, got.err)
+	}
+	for _, post := range posts {
+		if !process.owesWindows(t, "comment", post) {
+			t.Errorf("post %s owes no window", post)
+		}
+	}
+}

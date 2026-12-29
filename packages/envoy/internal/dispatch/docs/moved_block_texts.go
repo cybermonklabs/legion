@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -81,12 +82,12 @@ func DrainCopiedBlockTexts(ctx context.Context, pool *store.Pool) (drained int, 
 	// The nil uuid sorts before every comment's id.
 	after := "00000000-0000-0000-0000-000000000000"
 	for {
-		posts, revisions, err := drainCopiedBatch(ctx, pool, after)
+		posts, revisions, last, err := drainCopiedBatch(ctx, pool, after)
 		if err != nil {
 			return drained, fmt.Errorf("record the copied block texts of the moved posts past %s: %w", after, err)
 		}
 		drained += revisions
-		if len(posts) < movedTextsBatch {
+		if last {
 			return drained, nil
 		}
 		after = posts[len(posts)-1]
@@ -96,31 +97,36 @@ func DrainCopiedBlockTexts(ctx context.Context, pool *store.Pool) (drained int, 
 // drainCopiedBatch drains the first movedTextsBatch queued posts past after, in one transaction of
 // the same statements however many posts it holds, since the migrate step waits for each round
 // trip. The transaction is bounded and tried again as a batch of the copy is
-// (store.InMovedPostsBatch), so a busy issue does not hold back the writes of the batch's other
-// issues. It lists the posts, takes their owner locks (refs.LockCommentOwners: the owners in one
-// statement, in the key-hash order every owner lock takes, and the rows of the posts no owner holds
-// in id order), reads their revisions and bodies (selectCopiedTexts), splits each body as the index
+// (store.InMovedPostsBatch), half as many posts after each time its locks together took too long
+// (store.MovedPostsLockBound), so busy issues do not hold back the writes of the batch's other
+// issues. It lists the posts, takes their owner locks (refs.LockCommentOwnersWithin: the owners in
+// one statement, in the key-hash order every owner lock takes, and the rows of the posts no owner
+// holds in id order), reads their revisions and bodies (selectCopiedTexts), splits each body as the index
 // splits a body and chooses each listed block's text by its hash (movedBlockTexts), then records
 // every text in one insert and deletes the revisions it read in one delete. A deleted post's
 // revision is deleted with no text recorded, since the delete cleared every text the post holds,
 // and so is a revision whose body matches none, which it logs at WARN. It answers the posts it
-// listed and how many revisions it drained.
-func drainCopiedBatch(ctx context.Context, pool *store.Pool, after string) (posts []string, drained int, err error) {
+// listed, how many revisions it drained, and whether no queued post is left after them.
+func drainCopiedBatch(ctx context.Context, pool *store.Pool, after string) (posts []string, drained int, last bool, err error) {
+	limit := movedTextsBatch
 	err = store.InMovedPostsBatch(ctx, pool, "the drain of the copied block texts", func(tx pgx.Tx) error {
-		posts, drained, err = drainCopiedPosts(ctx, tx, after)
+		posts, drained, err = drainCopiedPosts(ctx, tx, after, limit)
+		if errors.Is(err, store.ErrLockBound) {
+			limit = max(limit/2, 1)
+		}
 		return err
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
-	return posts, drained, nil
+	return posts, drained, len(posts) < limit, nil
 }
 
-func drainCopiedPosts(ctx context.Context, tx pgx.Tx, after string) (posts []string, drained int, err error) {
+func drainCopiedPosts(ctx context.Context, tx pgx.Tx, after string, limit int) (posts []string, drained int, err error) {
 	rows, err := tx.Query(ctx, `
 		select comment_id::text from comment_block_texts_owed
 		where comment_id > $1::uuid and revision = $2
-		order by comment_id limit $3`, after, copiedRevision, movedTextsBatch)
+		order by comment_id limit $3`, after, copiedRevision, limit)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list the posts: %w", err)
 	}
@@ -131,7 +137,7 @@ func drainCopiedPosts(ctx context.Context, tx pgx.Tx, after string) (posts []str
 	if len(posts) == 0 {
 		return nil, 0, nil
 	}
-	if err := refs.LockCommentOwners(ctx, tx, posts); err != nil {
+	if err := refs.LockCommentOwnersWithin(ctx, tx, posts, store.MovedPostsLockBound); err != nil {
 		return nil, 0, err
 	}
 	rows, err = tx.Query(ctx, selectCopiedTexts, posts, copiedRevision)

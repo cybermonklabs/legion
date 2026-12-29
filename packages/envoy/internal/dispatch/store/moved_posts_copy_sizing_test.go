@@ -38,6 +38,8 @@ func TestTheCopyBatchSizeFollowsItsHold(t *testing.T) {
 		{"a batch over the target halves", 4000, 600 * time.Millisecond, 2000},
 		{"a slow batch near the floor halves only to it", 400, 2 * time.Second, floor},
 		{"a slow batch at the floor stays at it", floor, 2 * time.Second, floor},
+		{"a single post below the floor stays single after a slow hold", 1, 2 * time.Second, 1},
+		{"a small batch below the floor does not grow after a slow hold", 8, 2 * time.Second, 8},
 		{"a batch under half the target doubles", 1000, 100 * time.Millisecond, 2000},
 		{"a fast batch near the ceiling grows only to it", 3000, 100 * time.Millisecond, ceiling},
 		{"a fast batch at the ceiling stays at it", ceiling, 10 * time.Millisecond, ceiling},

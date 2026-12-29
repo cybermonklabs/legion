@@ -439,6 +439,10 @@ Migration `20261227170104_message_bridge` holds every function and trigger that 
 It first counts the messages that have no issue and name no session, which no build writes and no comment can be made of, and stops where one stands, having changed nothing.
 `message_comments_make` makes the comment of a message, whole and with its thread, under the message's id, and marks it `comments.moved`.
 The copy calls it for the messages already stored, and each trigger calls it for a message that has no comment yet.
+An older session's answer keeps `messages.target` in `comments.answer_target`, written with the comment, including an answer with no delivery.
+This target is not a mention and creates no delivery; an ordinary message or a person's reply keeps no answer target.
+The live `user_threads_message` trigger uses the same unlimited root lookup (`message_thread_head`), so a new message brings its issue conversation back even beyond 64 parents.
+The comment made by the historical copy records no second reply, so it changes neither that conversation's version nor its dismissal.
 
 After that a trigger carries the act, and only what the statement changed.
 An edit puts the comment's own text in its history and takes the message's new text, and a delete leaves no text of the comment.
@@ -469,7 +473,10 @@ It locks no message.
 A write of the build before release 1 to a message whose comment a batch has made waits for that batch's commit, then reaches the comment; a write to a message no batch has reached makes the comment itself.
 A batch takes the copy's one record, `moved_posts_copy`, `for update` before any other row, and records its last key there in its own transaction, so two runs take turns and a stopped run goes on from the last commit.
 The record holds the step and the last key, never a post's content.
-A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle ends the batch with a lock timeout (55P03) or a deadlock (40P01); the batch rolls back and runs again from the last commit, up to `copyBatchRetries` (10) times, and any other error fails the pass, so the release fails and the build before serves on.
+A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle ends the batch with a lock timeout (55P03) or a deadlock (40P01).
+Its one write statement, with the waits for all its locks, has 500 ms in all (`store.MovedPostsLockBound`), which the server enforces, since a write to a post the batch has locked waits for the rest of its locks too.
+A batch that meets one of these rolls back and runs again from the last commit, up to `copyBatchRetries` (10) times, with half the rows after each time the 500 ms passed, and, where one row alone took longer than that, under the `lock_timeout` alone; any other error fails the pass, so the release fails and the build before serves on.
+A post still held after the last attempt stays pending with the cursor unchanged; the error names the post and its issue or session, and the next migrate run retries it.
 A step's first batch and largest batch is its size in `movedPostsCopySteps`: 200 messages, which took about 3 ms each on 2 CPUs.
 A later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
 Once every step has ended, the pass records the block texts the copy queued (below) and marks the copy done (`store.MarkMovedPostsCopyDone`), which refuses while a message has no comment.
@@ -492,6 +499,7 @@ A comment made from a message written during the rollout owes its windows at onc
 A delete that crosses the bridge deletes the other record's windows of the post and their stamp (`embeddings`, `embedding_window_states`), so neither keeps a deleted text.
 A comment with no issue and no document owes no windows: `comment_block_state_owner` clears the mark whichever writer sets it, so such a comment, whose text its conversation alone may read, gets no window and no vector from either build.
 The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, marks the copied posts owed their windows once the copy is done, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`).
+Its owner locks share the same 500 ms server-enforced bound and retry pauses as the copy and the block-text drain.
 It marks only while no embedding waits and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
 It runs in `worker`, in the job `block index reconciliation`, on that job's one lease connection.
 Its lease is its own, `moved-posts`, which the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold the marks back for as long as it serves.
@@ -499,7 +507,7 @@ Its lease is its own, `moved-posts`, which the release before never takes: under
 **A copied post's block texts are recorded before this build serves.**
 SQL cannot split a body as `itemblocks.Split` does, so a comment made from an indexed message queues its blocks in `comment_block_texts_owed`.
 The release pass records their texts in `comment_block_texts` from the body they were indexed from, the comment's current body or one that `post_body_history` keeps (`docs.DrainCopiedBlockTexts`), up to 200 posts in one transaction under their owner locks.
-That transaction has the bound of a batch of the copy (`store.InMovedPostsBatch`): past 500 ms of waiting for a lock it gives back every lock it holds and runs again, up to 10 times, so one busy issue does not hold back the writes of the others.
+That transaction has the bound of a batch of the copy (`store.InMovedPostsBatch`): past 500 ms of waiting for all its locks together it gives back every lock it holds and runs again with half the posts, up to 10 times, so busy issues do not hold back the writes of the others.
 A deleted post's row is deleted with no text recorded, and so is one whose body matches none, which it logs at WARN.
 A drain that fails fails the pass, and the next run goes on from the posts still queued.
 No later write queues a row, since every message has its comment by then.

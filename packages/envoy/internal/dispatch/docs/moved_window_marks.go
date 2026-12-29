@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const movedWindowsGroup = 32
@@ -34,12 +35,18 @@ const movedWindowsOwed = `
 	)
 	update moved_posts_copy set windows_cursor = $2::uuid where windows_cursor = $3::uuid`
 
-func (s *Service) oweMovedWindows(ctx context.Context) (int, error) {
-	tx, err := s.store.Pool.Begin(ctx)
+func (s *Service) oweMovedWindows(ctx context.Context) (owed int, err error) {
+	err = store.InMovedPostsBatch(ctx, s.store.Pool, "the marks of the copied posts owed their windows", func(tx pgx.Tx) error {
+		owed, err = oweMovedWindowsOf(ctx, tx)
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return owed, nil
+}
+
+func oweMovedWindowsOf(ctx context.Context, tx pgx.Tx) (int, error) {
 	var after string
 	var posts []string
 	switch err := tx.QueryRow(ctx, movedWindowsNext, movedWindowsGroup).Scan(&after, &posts); {
@@ -48,7 +55,7 @@ func (s *Service) oweMovedWindows(ctx context.Context) (int, error) {
 	case err != nil:
 		return 0, fmt.Errorf("list the next copied posts to owe their windows: %w", err)
 	}
-	if err := refs.LockCommentOwners(ctx, tx, posts); err != nil {
+	if err := refs.LockCommentOwnersWithin(ctx, tx, posts, store.MovedPostsLockBound); err != nil {
 		return 0, err
 	}
 	var reached *string
@@ -58,5 +65,5 @@ func (s *Service) oweMovedWindows(ctx context.Context) (int, error) {
 	if _, err := tx.Exec(ctx, movedWindowsOwed, posts, reached, after); err != nil {
 		return 0, fmt.Errorf("mark %d copied posts owed their windows: %w", len(posts), err)
 	}
-	return len(posts), tx.Commit(ctx)
+	return len(posts), nil
 }

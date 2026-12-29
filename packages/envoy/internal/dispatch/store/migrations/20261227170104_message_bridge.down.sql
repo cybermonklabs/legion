@@ -10,6 +10,27 @@ drop trigger write_comment_dismissal_of_message on user_agent_thread_dismissed;
 drop trigger write_comment_send_key_of_message on message_send_request_keys;
 drop trigger write_comment_source_of_message on going_request_posts;
 drop trigger name_question_comment_of_message on ask_rewrites;
+create or replace function user_threads_message() returns trigger language plpgsql as $$
+declare
+  v_root uuid := new.id;
+  v_parent uuid := new.in_reply_to;
+  v_depth integer := 0;
+begin
+  if new.issue_key is null then
+    return null;
+  end if;
+  while v_parent is not null and v_depth < 64 loop
+    v_root := v_parent;
+    select in_reply_to into v_parent from public.messages where id = v_root;
+    v_depth := v_depth + 1;
+  end loop;
+  perform public.user_threads_record(
+    v_root, 'message', new.author->>'kind', new.author->>'id', new.created_at, new.id, true,
+    new.issue_key, null
+  );
+  return null;
+end;
+$$;
 drop function write_comment_of_message(), write_comment_history_of_message(), write_comment_person_of_message(),
   write_comment_attempt_of_message(), write_message_attempt_of_comment(), delete_message_of_comment(),
   write_comment_dismissal_of_message(), write_comment_send_key_of_message(), write_comment_source_of_message(),

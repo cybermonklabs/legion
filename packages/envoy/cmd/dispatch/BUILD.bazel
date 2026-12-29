@@ -1576,7 +1576,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestTheOwnerCheckRefusesACommentWithNoOwner",
     "TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus",
     "TestTheBaseSearchAndReadsGiveNoTextOfADirectPost",
-    "TestTheKeywordFillPausesAtADirectPostOnTheBase",
+    "TestTheKeywordFillPassesADirectPostOnEitherBuild",
     "TestTheBaseAloneWindowsBothSidesAfterARollback",
     "TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent",
     "TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep",

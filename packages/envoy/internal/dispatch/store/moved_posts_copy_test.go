@@ -71,6 +71,8 @@ const copiedDifferences = `
 		('times', (c.created_at, c.edited_at, c.deleted_at) is not distinct from (m.created_at, m.edited_at, m.deleted_at)),
 		('who deleted it', c.deleted_by is not distinct from m.deleted_by),
 		('the post it answers', c.answers is not distinct from m.in_reply_to),
+		('the target it answers', c.answer_target is not distinct from
+			case when m.in_reply_to is not null and m.author->>'kind' = 'session' then m.target end),
 		('broadcast', (c.broadcast_id, c.broadcast_position) is not distinct from (m.broadcast_id, m.broadcast_position)),
 		('mark', c.moved),
 		('mention', m.target is null or not exists (select from message_deliveries d where d.message_id = m.id)
@@ -211,8 +213,8 @@ func TestACopyBatchHoldsNoBaseRowPastItsCommit(t *testing.T) {
 // batch of the size its step gives it, over more messages than two batches read. Once the first
 // batch has made its comments, and before it commits, an edit of the release before changes a message
 // of that batch. The edit waits for the batch, past the copy's target hold (movedPostsCopyHold) on
-// the database's clock, and commits before the second batch begins. The first batch reads the step's
-// measured size, and the second, after a hold past the target, half of it.
+// the database's clock, and commits before the second batch begins. A timed-out attempt halves
+// the size, and a committed batch held past the target halves the next within its floor.
 //
 // The test holds no wait to a second, since a slow machine breaks that limit with a right copy. It
 // holds the copy to what keeps a wait at about a second: a write waits for one batch alone, the target
@@ -265,13 +267,14 @@ func TestAWriteOfTheReleaseBeforeWaitsForOneBatchOfProductionsSize(t *testing.T)
 				where pid = $1 and not granted and $2 = any(pg_blocking_pids(pid))`, writerPID, int32(batch.PgConn().PID()))
 			return waited, waited > target
 		})
-		t.Logf("the edit had waited %s for a batch of %d messages when the batch went on to its commit", waited, first)
+		t.Logf("the edit had waited %s when the batch went on to its commit", waited)
 	})
 	var sizes []int
+	var attemptsPerBatch []int
 	copied := 0
 	if _, err := store.CopyMovedPosts(ctx, storetest.Traced(t, database.Pool, gate, nil), store.MovedPostsCopy{
 		StopAt: store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: 2},
-		AfterBatch: func(_ context.Context, _ store.MovedPostsCopyStep, batches, _ int) error {
+		AfterBatch: func(_ context.Context, _ store.MovedPostsCopyStep, batches, attempts int) error {
 			if batches == 1 {
 				if err := testwait.Receive(t, "the edit to end after the first batch, before the second begins", edited); err != nil {
 					return fmt.Errorf("the edit of a message of the open batch: %w", err)
@@ -281,13 +284,21 @@ func TestAWriteOfTheReleaseBeforeWaitsForOneBatchOfProductionsSize(t *testing.T)
 			copied = queryOne[int](t, ctx, database, "the messages read so far",
 				`select count(*) from messages m, moved_posts_copy c where m.id <= c.cursor[1]::uuid`)
 			sizes = append(sizes, copied-before)
+			attemptsPerBatch = append(attemptsPerBatch, attempts)
 			return nil
 		},
 	}); err != nil {
 		t.Fatalf("run two batches of the copy: %v", err)
 	}
-	if want := []int{first, first / 2}; !slices.Equal(sizes, want) {
-		t.Errorf("the first two batches read %v messages, want the step's size and, after a hold past %s, half of it: %v", sizes, target, want)
+	expected := first
+	for index, got := range sizes {
+		for retry := 1; retry < attemptsPerBatch[index]; retry++ {
+			expected = max(expected/2, 1)
+		}
+		if got != expected {
+			t.Errorf("batch %d read %d messages after %d attempts, want %d", index+1, got, attemptsPerBatch[index], expected)
+		}
+		expected = max(expected/2, min(expected, first/16))
 	}
 	storetest.CopyMovedPosts(t, database)
 	if body := queryOne[string](t, ctx, database, "the first post's comment", `select body from comments where id = $1`, movedFirstPost); body != edit {
@@ -467,5 +478,148 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 	}
 	if !done() {
 		t.Error("after the pass's drain and mark the copy reads not done")
+	}
+}
+
+// TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld covers one held owner and four
+// staggered holders. The first post's writer finishes within one second, and every post is copied.
+func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, releases := range [][]time.Duration{{1460 * time.Millisecond}, {
+		370 * time.Millisecond, 760 * time.Millisecond, 1090 * time.Millisecond, 1460 * time.Millisecond,
+	}} {
+		t.Run(fmt.Sprintf("%d holders", len(releases)), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
+			var posts []string
+			for index := 0; index <= len(releases); index++ {
+				issue, post := fmt.Sprintf("MOVED-%d", index+1), fmt.Sprintf("00000000-0000-0000-0000-%012d", index+1)
+				posts = append(posts, post)
+				exec(`insert into issues (key, project_key, number, title, created_by, rank)
+					values ($1, 'MOVED', $2, 'Moved posts', '{"kind":"user","id":"alice"}', $3)`,
+					issue, index+1, fmt.Sprintf("U%04d", index+1))
+				exec(`insert into messages (id, issue_key, author, body)
+					values ($1, $2, '{"kind":"user","id":"alice"}', 'A post.')`, post, issue)
+			}
+			if err := database.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			holders := make([]pgx.Tx, len(releases))
+			for index := range holders {
+				holder, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = holder.Rollback(ctx) }()
+				if _, err := holder.Exec(ctx, `select from issues where key = $1 for update`, fmt.Sprintf("MOVED-%d", index+2)); err != nil {
+					t.Fatal(err)
+				}
+				holders[index] = holder
+			}
+			copied := make(chan error, 1)
+			go func() {
+				_, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
+				copied <- err
+			}()
+			storetest.WaitForLockWaiters(t, holders[0], 1)
+			released := make(chan error, len(holders))
+			began := time.Now()
+			for index, holder := range holders {
+				go func() {
+					time.Sleep(time.Until(began.Add(releases[index])))
+					released <- holder.Rollback(ctx)
+				}()
+			}
+			err := movedProbe(ctx, database, "1s", `update messages set body = 'Edited.' where id = $1`, posts[0])
+			waited := time.Since(began)
+			t.Logf("the first post's writer waited %s with %d holders", waited, len(holders))
+			if err != nil || waited >= time.Second {
+				t.Errorf("the first post's writer waited %s (%v), want less than one second", waited, err)
+			}
+			for range holders {
+				if err := testwait.Receive(t, "a holder to release its owner", released); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := testwait.Receive(t, "the copy to end", copied); err != nil {
+				t.Fatal(err)
+			}
+			if missing := queryOne[int](t, ctx, database, "posts without comments",
+				`select count(*) from messages m where not exists (select from comments c where c.id = m.id)`); missing != 0 {
+				t.Errorf("%d posts have no comment after the copy", missing)
+			}
+		})
+	}
+}
+
+// TestOnePostsWorkCanOutlastTheLockBound copies a post whose trigger takes longer than the
+// shared lock bound without waiting for a lock. Its next attempt must complete that one post.
+func TestOnePostsWorkCanOutlastTheLockBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _ := movedPostsBeforeTheCopy(t)
+	for _, sql := range []string{
+		`create function slow_one_copied_post() returns trigger language plpgsql as $$
+		begin perform pg_sleep(0.7); return new; end; $$`,
+		`create trigger slow_one_copied_post before insert on comments
+			for each row when (new.id = '` + movedFirstPost + `'::uuid) execute function slow_one_copied_post()`,
+	} {
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var attempts int
+	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+		BatchRows: 1,
+		StopAt:    store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: 1},
+		AfterBatch: func(_ context.Context, _ store.MovedPostsCopyStep, _, tried int) error {
+			attempts = tried
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Errorf("the slow single post took %d attempts, want the bounded attempt and its retry", attempts)
+	}
+	if body := queryOne[string](t, ctx, database, "the slow post's comment", `select body from comments where id = $1`, movedFirstPost); body != "The first post." {
+		t.Errorf("the slow post reads %q, want its complete body", body)
+	}
+}
+
+// TestAStuckSinglePostNamesItsOwnerAndResumes leaves its owner's row held through every
+// attempt, then releases it and resumes the copy without skipping the post.
+func TestAStuckSinglePostNamesItsOwnerAndResumes(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, _ := movedPostsBeforeTheCopy(t)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `select from issues where key = 'MOVED-1' for update`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{BatchRows: 1})
+	if err == nil || !strings.Contains(err.Error(), movedFirstPost) || !strings.Contains(err.Error(), "issue:MOVED-1") {
+		t.Errorf("the stuck post's error is %v, want post %s and owner issue:MOVED-1", err, movedFirstPost)
+	}
+	if cursor := queryOne[*string](t, ctx, database, "the copy's unchanged cursor", `select cursor[1] from moved_posts_copy`); cursor != nil {
+		t.Errorf("the failed copy advanced its cursor to %s", *cursor)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	storetest.CopyMovedPosts(t, database)
+	if made := queryOne[bool](t, ctx, database, "the resumed post", `select exists (select from comments where id = $1)`, movedFirstPost); !made {
+		t.Error("the resumed copy skipped the post")
 	}
 }
