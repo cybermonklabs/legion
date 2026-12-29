@@ -514,7 +514,7 @@ export const workHourRows = `, ${measuredWorkPeriods}
   SELECT p.rowKey, w.state, w.classifier_tag AS tag, sum(w.ms) AS ms,
     NULL AS hour, NULL AS slope, NULL AS edges, NULL AS lo, NULL AS hi
   FROM work_measured p CROSS JOIN work_hours w ON w.host = p.host AND w.session_id = p.session_id
-    AND w.hour >= (p.lo + ${workHourMs - 1}) / ${workHourMs} * ${workHourMs}
+    AND w.hour >= p.lo
     AND w.hour <= p.hi - ${workHourMs}
   GROUP BY p.rowKey, w.state, w.classifier_tag
   UNION ALL

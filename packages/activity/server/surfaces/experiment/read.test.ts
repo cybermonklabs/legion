@@ -209,6 +209,31 @@ describe("whether the window's tool time and model cost are read", () => {
   });
 });
 
+test("fractional comparison bounds retain the whole work hours inside them", () => {
+  using model = experimentModel();
+  model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  model.db.run("DELETE FROM uncounted_work");
+  workHour(model, measured, day.from + hour, 1_800_000);
+
+  const from = day.from + hour / 2;
+  const to = from + 2 * hour;
+  expect(read(model, { from, to }).total.parts?.work).toBe(1_800_000);
+
+  const result = withSelection(model, selection, (selected) =>
+    experimentRead.readExperiment(
+      model.db,
+      {
+        ...selected,
+        from: from + 0.25,
+        to: to + 0.25,
+        bindings: { ...selected.bindings, from: from + 0.25, to: to + 0.25 },
+      },
+      { project: fixtureProject }
+    )
+  );
+  expect(result.total.parts?.work).toBe(1_800_000);
+});
+
 describe("the agents' work and model cost for each delivered proof", () => {
   const delivered = (
     proofs: number | null,
