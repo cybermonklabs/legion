@@ -40,6 +40,9 @@ export const lazyPieces = {
   "issue-map":
     "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
     "(features/issue/ChildrenTab.tsx)",
+  "issue-threads":
+    "the issue's Threads tab, which the URL switch ?threads=1 turns on " +
+    "(features/issue-threads/ThreadsTab.tsx, features/issue/IssuePage.tsx)",
   "markdown-worker":
     "the Markdown parse worker (features/refs/markdown-parse.worker.ts), which a body longer " +
     "than markdownWorkerThreshold is parsed in rather than on the page's own thread " +
