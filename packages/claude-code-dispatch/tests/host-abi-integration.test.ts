@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   discoverSocketPath,
-  HOST_ABI_POINTER_FILENAME,
   HostAbiClient,
   HostAbiError,
   type HostAbiServer,
+  hostAbiPointerFilename,
   startHostAbiServer,
 } from "@legion/host-abi";
 
@@ -336,7 +336,7 @@ describe("sibling plugin discovery", () => {
     server.register({ session: "test-session", major: 1, capabilities: [] });
     server.onMethod("ping", async () => "pong");
 
-    const pointerFile = join(envoyData, HOST_ABI_POINTER_FILENAME);
+    const pointerFile = join(envoyData, hostAbiPointerFilename(process.pid));
     writeFileSync(pointerFile, server.socketPath);
 
     try {
@@ -344,7 +344,7 @@ describe("sibling plugin discovery", () => {
       const pluginsDir = dirname(scopeDir);
       const siblingEnvoyData = join(pluginsDir, "@sjawhar", "claude-envoy", "data");
       const client = new HostAbiClient({
-        pointerFile: join(siblingEnvoyData, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(siblingEnvoyData, hostAbiPointerFilename(process.pid)),
       });
       const ok = await client.ping("test-session");
       expect(ok).toBe(true);
@@ -372,7 +372,7 @@ describe("sibling discovery: pointer file absent then present", () => {
     server.register({ session: "absent-session", major: 1, capabilities: [] });
     server.onMethod("ping", async () => "pong");
 
-    const pointerFile = join(envoyData, HOST_ABI_POINTER_FILENAME);
+    const pointerFile = join(envoyData, hostAbiPointerFilename(process.ppid));
     const original = process.env.CLAUDE_PLUGIN_DATA;
     process.env.CLAUDE_PLUGIN_DATA = dispatchData;
 

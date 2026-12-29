@@ -27,4 +27,11 @@ export type {
   HostAbiRequest,
   HostAbiResponse,
 } from "./types";
-export { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME, HostAbiDeliveryError } from "./types";
+export {
+  HOST_ABI_MAJOR,
+  HOST_ABI_POINTER_FILENAME,
+  HOST_ABI_POINTER_PREFIX,
+  HOST_ABI_POINTER_SUFFIX,
+  HostAbiDeliveryError,
+  hostAbiPointerFilename,
+} from "./types";

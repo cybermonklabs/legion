@@ -125,9 +125,9 @@ import {
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
 import {
-  HOST_ABI_POINTER_FILENAME,
   HostAbiDeliveryError,
   type HostAbiServer,
+  hostAbiPointerFilename,
   startHostAbiServer,
 } from "@legion/host-abi"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
@@ -4532,7 +4532,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
 
       hostAbiServer = await startHostAbiServer({
         hostPid: process.ppid,
-        pointerFile: join(stateDirectory, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(stateDirectory, hostAbiPointerFilename(process.ppid)),
       })
       const gateGeneration = hostAbiServer.register({
         session: identity.id,
