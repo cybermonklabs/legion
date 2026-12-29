@@ -1,12 +1,9 @@
 import { bench, Program, SESSION } from "./bench";
 import {
   askService,
+  checked,
   choose,
-  gaps,
-  inherit,
-  lists,
   type Mode,
-  newest,
   opening,
   random,
   reduceEvents,
@@ -17,49 +14,75 @@ import {
   type ServiceOrderOptions,
   type ServiceOrderResult,
   type ServiceRestore,
-  survives,
   text,
-  type Watch,
 } from "./service-order-events";
-import type { Moment, StoredList } from "./types";
+import {
+  ConfirmedLists,
+  gapsIn,
+  type Reader,
+  readOn,
+  type ToldLosses,
+} from "./service-order-lists";
+import { OwedMail } from "./service-order-mail";
+import type { Moment } from "./types";
 
-type Place = { log_id: string; log_seq: bigint };
-const NOTHING: ServiceAnswer = { gives: false, absent: false };
+const NOTHING: ServiceAnswer = { gives: false, absent: false, waits: false };
+const KEEPS_WRITE_BACK = ["second-program", "checkpoint", "deny-topic", "allow-topic"];
 
-/**
- * One random order of calls, losses and waits against the service alone, judged by what was seen from outside. A list never goes in
- * at or below a number that fan-out has read, and no list that a heartbeat confirmed is lost without a gap or an answer that no list
- * is there. A loss that fan-out's row alone shows is owed before fan-out's first copy by the later list, and not sooner.
- */
+/** @internal Everything but the session's record that can give a call a loss to note. */
+function causes({ log, records, mailboxes }: Moment, { read, row }: Reader, now: number): string {
+  const [logged, copy] = [log, records].map(({ lists }) => lists.get(SESSION));
+  return text([
+    now,
+    [log.id, log.last, records.id, mailboxes.id, mailboxes.last, read],
+    [logged, copy, row].map((list) => [list?.write_id, list?.log_seq]),
+  ]);
+}
+
 class Order {
   readonly bench = bench();
   readonly callers: ServiceCaller[] = [];
-  readonly checkpoints = new Map<number, { moment: Moment; read: Place; row?: StoredList }>();
+  readonly checkpoints = new Map<
+    number,
+    { readonly moment: Moment; readonly reader: Reader; readonly told: ToldLosses }
+  >();
+  readonly lists = new ConfirmedLists();
+  readonly mail = new OwedMail();
   moment = this.bench.service.moment();
-  watches: Watch[] = [];
-  read: Place = { log_id: "log-1", log_seq: 0n };
-  row?: StoredList;
+  reader: Reader = { read: { log_id: "log-1", log_seq: 0n } };
   held = false;
+  isWritingBack = false;
+  last?: { readonly event: ServiceOrderEvent; readonly causes: string };
   requests = 0;
+
   constructor(readonly mode: Mode) {
     if (mode !== "public" && mode !== "fanout-events")
       throw new RangeError("unknown service order mode");
     this.join(this.bench.program, true);
-    this.checkpoints.set(0, { moment: this.moment, read: this.read });
+    this.save(0);
   }
+
   get behind() {
-    return this.read.log_id === this.moment.log.id ? this.read.log_seq - this.moment.log.last : 0n;
+    const { read } = this.reader;
+    return read.log_id === this.moment.log.id ? read.log_seq - this.moment.log.last : 0n;
   }
+
   join(program: Program, fresh: boolean) {
     program.id = () => (++this.requests).toString(16).padStart(32, "0");
     this.callers.push({ program, whole: false, start: true, fresh, nullBase: false });
   }
-  restore({ checkpoint, stores, fresh, id }: ServiceRestore) {
+
+  save(id: number) {
+    const { moment, reader } = this;
+    this.checkpoints.set(id, { moment, reader, told: this.lists.told });
+  }
+
+  restore(event: ServiceRestore) {
+    const { checkpoint, stores, fresh, id } = event;
     const saved = this.checkpoints.get(checkpoint);
     if (
       saved === undefined ||
       stores.length === 0 ||
-      stores.some((store) => !(store in saved.moment)) ||
       (stores.includes("mailboxes") && !fresh.includes("mailboxes"))
     )
       return false;
@@ -71,16 +94,11 @@ class Order {
       ])
     );
     this.bench.service.restore(back, ids, saved.moment.mailboxes.last);
-    for (const watch of this.watches) {
-      if (fresh.length > 0) watch.renewed = true;
-      if (stores.includes("fanout")) watch.pending = undefined;
-    }
-    if (stores.includes("fanout")) {
-      this.read = saved.read;
-      this.row = saved.row;
-    }
+    this.lists.restored(event, saved.told);
+    if (stores.includes("fanout")) this.reader = saved.reader;
     return true;
   }
+
   async play(event: ServiceOrderEvent): Promise<ServiceAnswer | undefined> {
     const { service, clock, pass, store } = this.bench;
     if ("program" in event) {
@@ -93,7 +111,7 @@ class Order {
         this.join(new Program(service, clock, "program-2"), false);
         break;
       case "checkpoint":
-        this.checkpoints.set(event.id, { moment: this.moment, read: this.read, row: this.row });
+        this.save(event.id);
         break;
       case "restore":
         return this.restore(event) ? NOTHING : undefined;
@@ -119,109 +137,94 @@ class Order {
     }
     return NOTHING;
   }
-  isShown(watch: Watch) {
-    const { log, mailboxes } = this.moment;
-    const current = newest(this.moment);
-    const rowLost =
-      this.row !== undefined &&
-      watch.writes.has(this.row.write_id) &&
-      this.row.list.log_id === log.id &&
-      (current === undefined || this.row.log_seq > current.log_seq);
-    const copied =
-      watch.pending !== undefined &&
-      (mailboxes.entries.get(SESSION) ?? []).some(
-        (entry) =>
-          entry.type === "copy" &&
-          entry.seq > (watch.pending?.copiedTo ?? 0n) &&
-          entry.log_seq > (watch.pending?.log_seq ?? 0n)
-      );
-    return watch.renewed || rowLost || copied;
-  }
+
+  /** @internal The call's `base` lies above every list that the service still has. */
   isNamed(event: ServiceOrderEvent) {
     if (!("program" in event) || event.kind === "heartbeat" || event.kind === "mail") return false;
     const caller = this.callers[event.program];
     const base = caller?.nullBase ? undefined : caller?.saved;
+    const { log, records } = this.moment;
     return (
-      base?.log_id === this.moment.log.id &&
-      lists(this.moment).every(
-        ({ list }) => list.log_id !== base.log_id || list.list_seq < base.list_seq
-      )
+      base?.log_id === log.id &&
+      [log, records].every(({ lists }) => {
+        const list = lists.get(SESSION)?.list;
+        return list?.log_id !== base.log_id || list.list_seq < base.list_seq;
+      })
     );
   }
-  readLog(copiedTo: bigint) {
-    if (this.held) return;
-    const { log } = this.moment;
-    const from = this.read.log_id === log.id ? this.read.log_seq : -1n;
-    const list = log.lists.get(SESSION);
-    if (list !== undefined && list.log_seq > from) {
-      for (const watch of this.watches) {
-        if (watch.writes.has(list.write_id)) watch.pending = undefined;
-        else if (this.row !== undefined && watch.writes.has(this.row.write_id))
-          watch.pending = { log_seq: list.log_seq, copiedTo };
-      }
-      this.row = list;
-    }
-    this.read = { log_id: log.id, log_seq: from > log.last ? from : log.last };
-  }
+
   async step(event: ServiceOrderEvent): Promise<ServiceOrderResult> {
-    const before = this.moment;
-    const floor = this.read.log_id === before.log.id ? this.read.log_seq : 0n;
-    const shown = new Set(this.watches.filter((watch) => this.isShown(watch)));
-    const named = this.isNamed(event);
+    const { moment: before, last } = this;
+    const { read } = this.reader;
+    const floor = read.log_id === before.log.id ? read.log_seq : 0n;
+    const cause = causes(before, this.reader, this.bench.clock.now());
+    const shown = this.lists.shown(before, this.reader);
+    const isNamed = this.isNamed(event);
     const findings: ServiceOrderFinding[] = [];
+    const find = (check: ServiceOrderFinding["check"], detail: string) =>
+      findings.push({ check, detail });
     let answer: ServiceAnswer | undefined = NOTHING;
     try {
       answer = await this.play(event);
     } catch (error) {
-      findings.push({ check: "execution", detail: String(error) });
+      find("execution", String(error));
     }
     if (answer === undefined) return { findings: [], invalid: true };
     const after = this.bench.service.moment();
+    const now = this.bench.clock.now();
     this.moment = after;
-    const prior = before.log.lists.get(SESSION);
-    const list = after.log.lists.get(SESSION);
-    if (
+    this.last = { event, causes: cause };
+    const [prior, list] = [before, after].map(({ log }) => log.lists.get(SESSION));
+    const isWritten =
       event.kind !== "restore" &&
       list !== undefined &&
-      (prior?.write_id !== list.write_id || prior?.log_seq !== list.log_seq)
-    ) {
-      if (list.log_seq <= floor || (after.log.last > before.log.last && before.log.last < floor))
-        findings.push({
-          check: "write-floor",
-          detail: `list entry ${list.log_seq} went into ${after.log.id}, read through ${floor}`,
-        });
-      inherit(this.watches, before, after);
-    }
-    const known = gaps(before);
-    const told = event.kind !== "restore" && [...gaps(after)].some((name) => !known.has(name));
-    const lost = (watch: Watch) => !survives(after, watch);
+      (prior?.write_id !== list.write_id || prior.log_seq !== list.log_seq);
+    if (isWritten && (list.log_seq <= floor || before.log.last < floor))
+      find("write-floor", `list ${list.log_seq} went into ${after.log.id}, read through ${floor}`);
+    const known = gapsIn(before);
+    const told = event.kind === "restore" ? [] : [...gapsIn(after)].filter(([n]) => !known.has(n));
+    if (event.kind !== "restore" && this.lists.answered(before, after, answer, shown, isNamed))
+      find("confirmed-loss", "a confirmed list was lost, and no gap and no answer says so");
     if (
-      answer.gives &&
-      !told &&
-      this.watches.some((watch) => lost(watch) && (named || shown.has(watch)))
+      (event.kind === "heartbeat" || event.kind === "mail") &&
+      told.length > 0 &&
+      last?.causes === cause &&
+      Bun.deepEquals(last.event, event)
     )
-      findings.push({
-        check: "confirmed-loss",
-        detail: "a confirmed list was lost without a gap or an absent-list answer",
-      });
-    this.watches = this.watches.filter(
-      (watch) =>
-        !((answer.absent || told) && (list === undefined || !watch.writes.has(list.write_id)))
-    );
-    if (told || answer.gives) for (const watch of this.watches) watch.renewed = false;
-    if (answer.confirmed !== undefined && list?.list.list_seq === answer.confirmed) {
-      this.watches = this.watches.filter(({ writes }) => !writes.has(list.write_id));
-      this.watches.push({ writes: new Set([list.write_id]), renewed: false });
-    }
+      find("repeated-gap", `the same call again brought the gap ${told[0]?.[0]}`);
+    if (this.isWritingBack && answer.absent && event.kind !== "heartbeat")
+      find("pending-absent", "no list is said to be there while one goes back into the log");
+    if (isWritten || answer.gives || !("program" in event || KEEPS_WRITE_BACK.includes(event.kind)))
+      this.isWritingBack = false;
+    else if (answer.waits) this.isWritingBack = true;
     const copiedTo =
       event.kind === "restore" && event.stores.includes("mailboxes")
-        ? this.checkpoints.get(event.checkpoint)?.moment.mailboxes.last
+        ? (this.checkpoints.get(event.checkpoint)?.moment.mailboxes.last ?? 0n)
         : before.mailboxes.last;
-    this.readLog(copiedTo ?? 0n);
+    if (event.kind === "stored-message") this.mail.stored(after, this.reader, now);
+    this.mail.settle(
+      after,
+      this.reader,
+      this.held,
+      told.map(([, gap]) => gap),
+      now
+    );
+    if (answer.absent) this.mail.absent();
+    const late = this.mail.copiedLate(after, copiedTo);
+    if (late !== undefined) find("later-list", late);
+    if (answer.gives && this.mail.lost !== undefined)
+      find("message-loss", `message ${this.mail.lost} has no copy, and no gap covers it`);
+    if (!this.held) {
+      this.lists.read(after, this.reader, copiedTo);
+      this.reader = readOn(this.reader, after);
+    }
+    if (answer.confirmed !== undefined) this.lists.confirm(answer.confirmed, after, this.reader);
     return { findings, invalid: false };
   }
+
+  /** @internal The events after which each open loss is told, or nothing in any store proves it. */
   ending(id: number): ServiceOrderEvent[] {
-    if (this.watches.every((watch) => survives(this.moment, watch))) return [];
+    if (!this.lists.isOpen(this.moment) && !this.mail.isOpen) return [];
     return [
       ...(this.held ? [{ kind: "fanout-reads" } as const] : []),
       ...(this.behind > 0n ? [{ kind: "grow-log", by: Number(this.behind) } as const] : []),
@@ -236,14 +239,15 @@ class Order {
 export async function replayServiceOrder(
   events: readonly ServiceOrderEvent[],
   mode: Mode = "public"
-): Promise<ServiceOrderResult> {
+): Promise<ServiceOrderResult & { readonly undecided: boolean }> {
   const order = new Order(mode);
   for (const event of events) {
     const result = await order.step(event);
-    if (result.invalid || result.findings.length > 0) return result;
+    if (result.invalid || result.findings.length > 0) return { ...result, undecided: false };
   }
-  return { findings: [], invalid: false };
+  return { findings: [], invalid: false, undecided: order.lists.isOpen(order.moment) };
 }
+
 export async function reduceServiceOrder(
   events: readonly ServiceOrderEvent[],
   mode: Mode,
@@ -254,16 +258,14 @@ export async function reduceServiceOrder(
     return !result.invalid && result.findings.some((finding) => finding.check === check);
   });
 }
-/** @internal Throws on the first order that breaks a statement, with its seed and its shortest form. */
-export async function searchServiceOrders(options: ServiceOrderOptions): Promise<void> {
-  const { seed, count, steps, mode } = options;
-  if (
-    ![seed, count, steps].every(Number.isSafeInteger) ||
-    seed < 0 ||
-    seed > 0xffff_ffff ||
-    Math.min(count, steps) < 1
-  )
-    throw new RangeError("seed must be uint32; count and steps must be positive safe integers");
+
+/** @internal Throws on the first order that breaks a statement, with its seed. An order is undecided where the log, the records and
+ * fan-out's store have all lost a confirmed list under their own identities: nobody can tell that. */
+export async function searchServiceOrders(
+  options: ServiceOrderOptions
+): Promise<{ readonly played: number; readonly undecided: number }> {
+  const { seed, count, steps, mode } = checked(options);
+  let undecided = 0;
   for (let offset = 0; offset < count; offset += 1) {
     const current = (seed + offset) >>> 0;
     const pick = random(current);
@@ -276,17 +278,17 @@ export async function searchServiceOrders(options: ServiceOrderOptions): Promise
         programs: order.callers.length,
         behind: order.behind,
         checkpoints: [...order.checkpoints.keys()],
+        last: events.at(-1),
       };
       const event =
         index < steps ? (opening[index] ?? choose(state, pick, index + 2)) : ending[index - steps];
       if (event === undefined) break;
       events.push(event);
-      const result = await order.step(event);
-      if (result.invalid) throw new Error(`impossible event: ${text(event)}`);
-      if (result.findings.length > 0) {
-        const check =
-          result.findings.find((finding) => finding.check !== "execution")?.check ?? "execution";
-        const reduced = await reduceServiceOrder(events, mode, check);
+      const { invalid, findings } = await order.step(event);
+      if (invalid) throw new Error(`impossible event: ${text(event)}`);
+      const first = findings.find(({ check }) => check !== "execution") ?? findings[0];
+      if (first !== undefined) {
+        const reduced = await reduceServiceOrder(events, mode, first.check);
         const failure = await replayServiceOrder(reduced, mode);
         throw new Error(
           `service order seed=${current} mode=${mode}\n${text(failure.findings)}\nevents=${text(events)}\nreduced=${text(reduced)}`
@@ -294,5 +296,7 @@ export async function searchServiceOrders(options: ServiceOrderOptions): Promise
       }
       if (index === steps - 1) ending = order.ending(steps + 2);
     }
+    if (order.lists.isOpen(order.moment)) undecided += 1;
   }
+  return { played: count, undecided };
 }
