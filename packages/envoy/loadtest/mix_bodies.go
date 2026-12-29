@@ -172,7 +172,7 @@ func genUploadArtifact(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (an
 
 func (s *mixSetup) uploadAsTheDay(up mixUpload, day mixRecordedUpload, again bool, replica int, marker string) any {
 	if day.document {
-		doc := &mixDocumentUpload{walks: s.edits, id: copyReplicaID(day.artifact, replica), name: marker + ".md", marker: marker, actor: up.Actor, again: again}
+		doc := &mixDocumentUpload{walks: s.edits, id: copyReplicaID(day.artifact, replica), name: "copy of " + marker + ".md", marker: marker, actor: up.Actor, again: again}
 		if again {
 			doc.name = day.name
 		}

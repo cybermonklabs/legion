@@ -398,7 +398,7 @@ func (r *failoverRule) lacks(w journalWrite) string {
 	if r.Personal && w.Person == "" {
 		return "the request names no person"
 	}
-	if r.Marked && w.Marker == "" {
+	if len(r.Marked) > 0 && w.Marker == "" {
 		return "the request carries no marker"
 	}
 	return ""
