@@ -185,12 +185,10 @@ type scanner struct {
 	lost   string
 	step   int
 	// pending is the print a status line, a rate header or a JSON member opened, waiting for the
-	// print of its answer; last is the line it was last added to. response is the status of the
-	// answer whose status line came last in the step: a header after a status other than 403 or
-	// 429 is a header of no refusal.
-	pending  *print
-	last     int
-	response evidence
+	// print of its answer; last is the line it was last added to. A status line's status stays with
+	// its block, so its headers and its body are read on it (refused).
+	pending *print
+	last    int
 	// doc is the JSON body the step's last line was in, while it is open; docs counts the bodies.
 	doc  *document
 	docs int
@@ -227,7 +225,6 @@ func (s *scanner) flush() {
 func (s *scanner) newStep() {
 	s.flush()
 	s.step++
-	s.response = 0
 	s.doc, s.fold = nil, nil
 }
 
@@ -273,12 +270,7 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 	if statusLine.Match(body) || headerLine.Match(body) || jsonMember.Match(body) {
 		if statusLine.Match(body) {
 			s.flush()
-			s.response = e & (status403 | status429 | statusOther)
 		}
-		if s.response == statusOther {
-			e = 0
-		}
-		e &^= statusOther
 		if e != 0 {
 			if s.pending == nil {
 				s.pending = &print{line: n, at: at, step: s.step, text: string(body), credential: UnknownCredential}
@@ -925,7 +917,7 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 	if markCredential != "" {
 		record.Credential = markCredential
 	}
-	if all := e | quoted; all&permissionWords != 0 && all&status429 == 0 {
+	if excluded(e | quoted) {
 		return Record{}, false
 	}
 	class, ok := markClass, markClass != ""
