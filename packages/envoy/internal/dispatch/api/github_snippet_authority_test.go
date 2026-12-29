@@ -480,6 +480,43 @@ func linkGitHub(t *testing.T, connections *store.GitHubConnections, login string
 // count; moving the recheck timer inside the shared work loses the local waiter's observation.
 func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 	t.Parallel()
+	t.Run("two_rechecks_in_one_request", func(t *testing.T) {
+		rig := newSnippetAuthorityRig(t, "PRIVATE")
+		rig.connect(t, "alice", 10)
+		answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+		requireLines(t, answer, snippetCommit, 10, 12)
+		for _, operation := range []string{"refresh_token", "recheck_authority", "other"} {
+			if count := gitHubSnippetWaitValue(t, rig.servers[0].deps.Metrics, "_count", `operation="`+operation+`"`); count != 0 {
+				t.Fatalf("the first read observed %v %s waits, want none", count, operation)
+			}
+		}
+		seedExec(t, rig.database, "expired repository visibility", `update github_repository_visibility set validated_at = now() - interval '25 hours'`)
+		seedExec(t, rig.database, "expired reader proofs", `delete from github_reader_proofs`)
+		rechecks := func() (count int) {
+			rig.github.mu.Lock()
+			defer rig.github.mu.Unlock()
+			for _, arrival := range rig.github.arrivals {
+				if !arrival.file {
+					count++
+				}
+			}
+			return count
+		}
+		before := rechecks()
+		answer, _ = snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+		requireLines(t, answer, snippetCommit, 10, 12)
+		if asked := rechecks() - before; asked != 2 {
+			t.Fatalf("the request asked GitHub %d times, want 2 (visibility, then proof)", asked)
+		}
+		for _, row := range []struct {
+			operation string
+			count     float64
+		}{{"refresh_token", 0}, {"recheck_authority", 2}, {"other", 0}} {
+			if count := gitHubSnippetWaitValue(t, rig.servers[0].deps.Metrics, "_count", `operation="`+row.operation+`"`); count != row.count {
+				t.Errorf("the request observed %v %s waits, want %v", count, row.operation, row.count)
+			}
+		}
+	})
 	for _, row := range []struct {
 		name, operation            string
 		fail, shared, otherProcess bool

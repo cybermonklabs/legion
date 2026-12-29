@@ -15,6 +15,7 @@ The [access log page](/legion/dispatch/server/access-log/#access-writer) says wh
 `envoy_dispatch_github_snippet_wait_seconds{operation}` observes each snippet request's wait for a linked account's token refresh (`refresh_token`) or repository authority recheck (`recheck_authority`).
 It includes the call's database statements and time waiting for shared work, once per invocation, whether it succeeds or fails.
 Two requests waiting on one recheck each add their own observation.
+A request that rechecks visibility and then its reader's proof adds two observations, so p99 describes one wait rather than the request's total wait.
 A canceled request is observed when its call returns; shared work can continue after that return.
 Both waits, including the recheck's statements, stay outside `envoy_dispatch_auth_duration_seconds`.
 `envoy_dispatch_github_request_seconds` instead ends at the headers of each outbound call.
