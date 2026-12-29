@@ -64,7 +64,7 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 		reason: "it reads markdown's nullness alone, to skip a demotion",
 	},
 	"search_upkeep_artifact_versions_mark": {
-		md5: "9a9d23456f2ae90054a0bdff7d0cd4a8",
+		md5: "91fefcbf93386bad5ded12dcf2570ffc",
 		reason: "it keeps an issue_text mark's text from old.markdown and old_rows.markdown before the row changes or goes, " +
 			"where no accessor read could rebuild a deleted row; a mark names its issue's newest version, which every form keeps whole, " +
 			"and the update of markdown that makes a row a delta runs this function, which keeps the whole text then",
