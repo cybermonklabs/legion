@@ -349,7 +349,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	case taken && published.rendering.madeUnder(served):
 		if r.rereadAsks(view, blocks) {
 			r.paths.noteReused.Add(1)
-			r.take(note, before, published.rendering, view, blocks)
+			r.take(note, before, published.rendering, view, blocks, inFragment)
 			r.lastTaken = takenRendering{mark: published.mark, seq: note.seq}
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
@@ -361,7 +361,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	case before.madeUnder(served) && len(note.touched) <= maxTouchedBlocks:
 		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
-			r.take(note, before, spliced, view, blocks)
+			r.take(note, before, spliced, view, blocks, inFragment)
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
@@ -370,7 +370,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	if stale {
 		touched, blocks = nil, r.childBlocks(view, fragment)
 	}
-	r.renderWhole(view, fragment, blocks, touched, note, before, served)
+	r.renderWhole(view, fragment, blocks, touched, note, before, served, inFragment)
 	if !inFragment && before != nil {
 		note.contentChanged = false
 	}
@@ -593,7 +593,7 @@ func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView)
 	return takenPublish{rendering: rendered, mark: mark}, true
 }
 
-func (r *roomRendering) take(note *commitNote, before, rendering *layoutRendering, view *crdt.ApplyView, touched []roomBlock) {
+func (r *roomRendering) take(note *commitNote, before, rendering *layoutRendering, view *crdt.ApplyView, touched []roomBlock, inFragment bool) {
 	if before != nil && before != rendering && before.markdown == rendering.markdown {
 		kept := *rendering
 		kept.markdown = before.markdown
@@ -604,52 +604,19 @@ func (r *roomRendering) take(note *commitNote, before, rendering *layoutRenderin
 		note.contentChanged = true
 	case before.schema == rendering.schema:
 		note.contentChanged = before.markdown != rendering.markdown
+	case !inFragment:
+		note.contentChanged = false
 	default:
-		note.contentChanged = before.markdown != rendering.markdown && (touched == nil || r.touchedChanged(view, touched, before))
+		note.contentChanged = before.markdown != rendering.markdown
+		if touched != nil && len(note.touched) <= maxTouchedBlocks {
+			if spliced := r.splice(view, touched, before); spliced != nil {
+				note.contentChanged = spliced.markdown != before.markdown
+			}
+		}
 	}
 	note.asks, note.verdict = r.asks, verdictInsideSchema
 	r.rendering = rendering
 	r.measureVerdict(verdictInsideSchema, rendering.schema)
-}
-
-func (r *roomRendering) touchedChanged(view *crdt.ApplyView, touched []roomBlock, before *layoutRendering) bool {
-	parsed, err := pmdoc.ParseRendering(before.markdown)
-	if err != nil {
-		return true
-	}
-	var was, now []*pmdoc.Node
-	old, next := 0, 0
-	for _, run := range r.scratch.runs {
-		switch run.Edit {
-		case pmdoc.BlockKept:
-		case pmdoc.BlockChanged:
-			for index := range run.Blocks {
-				if old+index >= len(parsed.Children) {
-					return true
-				}
-				block, err := r.readBlock(view, touched, next+index)
-				if err != nil {
-					return true
-				}
-				was, now = append(was, parsed.Children[old+index]), append(now, block)
-			}
-		default:
-			return true
-		}
-		old, next = old+run.Blocks, next+run.Blocks
-	}
-	if old != len(parsed.Children) || next != len(touched) {
-		return true
-	}
-	if len(was) == 0 {
-		return false
-	}
-	wasText, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: was})
-	if err != nil {
-		return true
-	}
-	nowText, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: now})
-	return err != nil || wasText != nowText
 }
 
 func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering) *layoutRendering {
@@ -671,7 +638,7 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 	return layoutRenderingWith(before.schema, markdown, offsets, layout)
 }
 
-func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks, touched []roomBlock, note *commitNote, before *layoutRendering, schema pmdoc.Schema) {
+func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks, touched []roomBlock, note *commitNote, before *layoutRendering, schema pmdoc.Schema, inFragment bool) {
 	r.paths.noteRendered.Add(1)
 	tree, err := pmdoc.ReadInView(view, fragment)
 	var rendering *layoutRendering
@@ -696,7 +663,7 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		return
 	}
 	r.asks = asksOfTree(view, blocks, tree)
-	r.take(note, before, rendering, view, touched)
+	r.take(note, before, rendering, view, touched, inFragment)
 }
 
 func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[string]struct{} {
