@@ -43,7 +43,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	}
 	var running atomic.Pointer[listenerDeps]
 	running.Store(&listenerDeps{client: client, consumer: consumer, caches: []listenerCache{
-		{name: "role claim", cache: pingStreamGone{}, buckets: []string{bus.RoleClaimBucket}, missing: gone},
+		{name: "role claim", client: client, cache: pingStreamGone{}, buckets: []string{bus.RoleClaimBucket}, missing: gone},
 	}})
 	degradedError, err := json.Marshal((&bucketsMissingError{buckets: []string{bus.RoleClaimBucket}}).Error())
 	if err != nil {

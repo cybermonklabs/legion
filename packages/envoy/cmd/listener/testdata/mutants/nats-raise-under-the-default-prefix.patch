@@ -1,0 +1,18 @@
+# nats-raise-under-the-default-prefix: raise-holder-epochs connects under the default reply prefix, where it hears no role claim once these have an account of their own.
+# package: ./cmd/listener/
+# must fail: TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft/it_reads_the_claims_under_the_reply_prefix_of_their_account
+--- a/packages/envoy/cmd/listener/raise_holder_epochs.go
++++ b/packages/envoy/cmd/listener/raise_holder_epochs.go
+@@ -92,11 +92,7 @@
+ 	case cfg.HostListener:
+ 		return options, nil
+ 	}
+-	replies, err := storeReplies(cfg.MachineID, bucketStream(bus.RoleClaimBucket))
+-	if err != nil {
+-		return nil, err
+-	}
+-	return append(options, replies...), nil
++	return options, nil
+ }
+ 
+ func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stderr io.Writer) int {

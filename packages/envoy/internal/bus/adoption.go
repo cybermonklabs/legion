@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -110,10 +109,24 @@ func replyInbox(subject, inbox string) bool {
 }
 
 func (c *Client) replyInboxPrefix() string {
-	if prefix := c.Connection().Opts.InboxPrefix; prefix != "" {
-		return prefix + "."
+	return inboxPrefix(c.Connection()) + "."
+}
+
+func (c *Client) adoptedInboxes() []string {
+	inboxes := []string{c.replyInboxPrefix()}
+	if c.adoptedInbox != "" {
+		inboxes = append(inboxes, c.adoptedInbox+".")
 	}
-	return nats.InboxPrefix
+	return inboxes
+}
+
+// OwnInbox is subject where it is a reply inbox under the connection's own prefix, and a new inbox of
+// the connection otherwise.
+func (c *Client) OwnInbox(subject string) string {
+	if replyInbox(subject, c.replyInboxPrefix()) {
+		return subject
+	}
+	return c.NewInbox()
 }
 
 func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jetstream.ConsumerConfig) error {
@@ -127,7 +140,7 @@ func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jets
 	if response.Error != nil {
 		return fmt.Errorf("bus: read consumer %s: %w", name, response.Error)
 	}
-	why, err := adoptionRefusals(response.Config, create, c.replyInboxPrefix())
+	why, err := adoptionRefusals(response.Config, create, c.adoptedInboxes()...)
 	if err != nil {
 		return fmt.Errorf("bus: compare consumer %s with its family's create: %w", name, err)
 	}
@@ -137,7 +150,7 @@ func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jets
 	return nil
 }
 
-func adoptionRefusals(held map[string]json.RawMessage, create jetstream.ConsumerConfig, inbox string) ([]string, error) {
+func adoptionRefusals(held map[string]json.RawMessage, create jetstream.ConsumerConfig, inboxes ...string) ([]string, error) {
 	create = serverDefaulted(create)
 	data, err := json.Marshal(create)
 	if err != nil {
@@ -169,8 +182,8 @@ func adoptionRefusals(held map[string]json.RawMessage, create jetstream.Consumer
 				}
 			}
 			switch push := !zero(want[key]); {
-			case push && !replyInbox(subject, inbox):
-				why = append(why, fmt.Sprintf("deliver_subject %s, not a reply inbox under %s", shown(held[key]), inbox))
+			case push && !slices.ContainsFunc(inboxes, func(inbox string) bool { return replyInbox(subject, inbox) }):
+				why = append(why, fmt.Sprintf("deliver_subject %s, not a reply inbox under %s", shown(held[key]), strings.Join(inboxes, " or ")))
 			case !push && subject != "":
 				why = append(why, fmt.Sprintf("deliver_subject %s, as a push consumer, not none", shown(held[key])))
 			}
