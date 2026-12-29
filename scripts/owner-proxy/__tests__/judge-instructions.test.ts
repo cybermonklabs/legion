@@ -43,6 +43,7 @@ test("judging records the instruction revision and retirement changes the curren
       type: "principle_retired",
       at: new Date(now + 1000).toISOString(),
       principle_id: line.id,
+      reason: "owner_rejected",
     });
     const judged = await writeJudgeInstructions(directory, config, "LAB", [line], judgedAt);
     expect(judged).toMatch(/^[0-9a-f]{64}$/);

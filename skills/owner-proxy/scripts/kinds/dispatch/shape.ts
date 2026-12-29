@@ -1,6 +1,18 @@
-import type { JsonValue, SourceItem } from "../registry.ts";
+import type { JsonValue, SourceItem, SourceScope } from "../registry.ts";
 
 export type WireKind = "approval" | "question";
+
+export function scopedAskQuery(scope: SourceScope, kind: WireKind, inbox = false): URLSearchParams {
+  const query = new URLSearchParams({ assignee: "me", kind: kind === "question" ? "ask" : kind });
+  if (inbox) query.set("waiting_on", "human");
+  for (const project of scope.projects ?? []) query.append("project", project);
+  for (const project of scope.excludeProjects ?? []) query.append("exclude_project", project);
+  return query;
+}
+
+export function inProjectScope(scope: SourceScope, project: string): boolean {
+  return (scope.projects?.includes(project) ?? true) && !scope.excludeProjects?.includes(project);
+}
 
 export function object(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === "object" && value !== null && !Array.isArray(value)) {

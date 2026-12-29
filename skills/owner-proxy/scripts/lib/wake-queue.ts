@@ -2,7 +2,7 @@ export const JUDGE_TIMEOUT_MS = 20 * 60_000;
 export const VERDICT_AFTER_FREE_MS = 30 * 60_000;
 export const VERDICT_AFTER_ARRIVAL_MS = 60 * 60_000;
 
-const DEFAULT_LIMIT = 4;
+export const DEFAULT_LIMIT = 4;
 const RAISED_LIMIT = 12;
 
 export interface QueueItem {
@@ -19,6 +19,51 @@ export interface JudgeActivity {
   started: number;
   ended?: number;
   slot?: number;
+}
+
+export interface CapacityChange {
+  at: number;
+  limit?: number;
+  kind?: string;
+  occupied?: number;
+}
+
+export function capacityHistory(
+  limits: readonly { at: number; limit: number }[],
+  activity: Iterable<JudgeActivity>
+): CapacityChange[] {
+  const changes: CapacityChange[] = [...limits];
+  for (const { kind, started, ended } of activity) {
+    changes.push({ at: started, kind, occupied: 1 });
+    if (ended !== undefined && Number.isFinite(ended)) {
+      changes.push({ at: ended, kind, occupied: -1 });
+    }
+  }
+  return changes.sort((a, b) => a.at - b.at);
+}
+
+export function firstFreeAt(
+  changes: readonly CapacityChange[],
+  scope: { kind: string; cap?: number },
+  arrived: number,
+  discovered: number
+): number {
+  let time = arrived;
+  let limit = 0;
+  let running = 0;
+  let kindRunning = 0;
+  const cap = scope.cap ?? Infinity;
+  for (const change of changes) {
+    if (change.at > discovered) break;
+    if (change.at > time) {
+      if (running < limit && kindRunning < cap) return time;
+      time = change.at;
+    }
+    limit = change.limit ?? limit;
+    running += change.occupied ?? 0;
+    if (change.kind === scope.kind) kindRunning += change.occupied ?? 0;
+  }
+  return running < limit && kindRunning < cap ? time : Infinity;
 }
 
 interface Slot {

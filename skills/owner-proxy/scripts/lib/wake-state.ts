@@ -8,6 +8,7 @@ import type {
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
+import { DEFAULT_LIMIT } from "./wake-queue.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 
 export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
@@ -72,6 +73,14 @@ export function itemKey(kind: string, item: string): string {
 
 export function lastOf(records: readonly WakeEntry[], type: string): WakeEntry | undefined {
   return records.findLast((entry) => entry.type === type);
+}
+
+export function recordedJudgeLimits(records: readonly WakeEntry[]) {
+  return records.flatMap(({ type, at, limit }) => {
+    if (type === "start") return [{ at: Date.parse(at), limit: DEFAULT_LIMIT }];
+    if (type === "stop") return [{ at: Date.parse(at), limit: 0 }];
+    return type === "wake" && typeof limit === "number" ? [{ at: Date.parse(at), limit }] : [];
+  });
 }
 
 export function sourceSnapshot(
@@ -209,20 +218,6 @@ export class WakeState {
         kind: scope.kind,
         item: item.item,
         message: `The ${foundBy} read found ${item.item} without a delivered event.`,
-      });
-    }
-    if (
-      !alreadyFound &&
-      foundBy === "reconcile" &&
-      arrived !== null &&
-      this.runtime.now.getTime() - Date.parse(arrived) >= (scope.verdictDueMs ?? 60 * 60_000)
-    ) {
-      await this.report({
-        type: "late_discovery",
-        key: `late_discovery:${noticeKey}`,
-        kind: scope.kind,
-        item: item.item,
-        message: `Reconciliation found ${item.item} at ${this.at} after its verdict deadline. It arrived at ${arrived}.`,
       });
     }
     const fields = {

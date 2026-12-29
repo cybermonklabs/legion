@@ -1,6 +1,19 @@
-import type { WorkItem } from "../kinds/registry.ts";
-import { VERDICT_AFTER_ARRIVAL_MS, VERDICT_AFTER_FREE_MS } from "./wake-queue.ts";
-import { itemKey, stableRevision, type WakeState } from "./wake-state.ts";
+import type { JsonValue, WorkItem } from "../kinds/registry.ts";
+import {
+  type CapacityChange,
+  capacityHistory,
+  firstFreeAt,
+  VERDICT_AFTER_ARRIVAL_MS,
+  VERDICT_AFTER_FREE_MS,
+} from "./wake-queue.ts";
+import {
+  itemKey,
+  recordedJudgeLimits,
+  stableRevision,
+  type WakeEntry,
+  type WakeState,
+} from "./wake-state.ts";
+import { judgeActivity } from "./wake-work.ts";
 
 export async function reportJudgmentFailures(state: WakeState): Promise<void> {
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
@@ -40,55 +53,172 @@ export async function reportJudgmentFailures(state: WakeState): Promise<void> {
   }
 }
 
+type DeadlineItem = Pick<WorkItem, "kind" | "item" | "arrived" | "observed_at" | "free_at">;
+
+type ItemRecord = WakeEntry & { item: string; project: string; revision: JsonValue };
+
+function itemRecord(entry: WakeEntry): entry is ItemRecord {
+  return (
+    typeof entry.item === "string" &&
+    typeof entry.project === "string" &&
+    entry.revision !== undefined
+  );
+}
+
+async function reportItemDeadline(
+  state: WakeState,
+  item: DeadlineItem,
+  key: string,
+  due: number | undefined,
+  found: WakeEntry | undefined,
+  written?: string
+): Promise<void> {
+  const clock = item.arrived ?? item.observed_at;
+  if (!clock) return;
+  const arrived = Date.parse(clock);
+  const freeAt = item.free_at === null ? undefined : Date.parse(item.free_at);
+  const discovered =
+    found?.found_by === "reconcile" && typeof found.found_at === "string"
+      ? Date.parse(found.found_at)
+      : undefined;
+  const now = state.runtime.now.getTime();
+  const queueWait = (freeAt ?? (written ? arrived : now)) - arrived;
+  if (due === undefined && queueWait > VERDICT_AFTER_FREE_MS) {
+    const minutes = Math.floor(queueWait / 60_000);
+    await state.report({
+      type: "queue_wait",
+      key: `queue_wait:${key}`,
+      kind: item.kind,
+      item: item.item,
+      message:
+        item.arrived === null
+          ? `${item.item} was observed waiting for at least ${minutes} minutes before a judging slot.`
+          : `${item.item} waited ${minutes} minutes for a judging slot.`,
+    });
+  }
+  const deadline =
+    due !== undefined
+      ? arrived + due
+      : discovered !== undefined
+        ? discovered + VERDICT_AFTER_FREE_MS
+        : Math.min(
+            arrived + VERDICT_AFTER_ARRIVAL_MS,
+            (freeAt ?? Infinity) + VERDICT_AFTER_FREE_MS
+          );
+  if (written === undefined ? now >= deadline : Date.parse(written) > deadline) {
+    const dueAt = new Date(deadline).toISOString();
+    const message = written
+      ? `${item.item} received its verdict at ${written}, after its deadline ${dueAt}.`
+      : `${item.item} has no verdict at its deadline ${dueAt}.`;
+    await state.report({
+      type: "verdict_late",
+      key: `verdict_late:${key}`,
+      kind: item.kind,
+      item: item.item,
+      message:
+        item.arrived === null
+          ? `${message} The deadline uses first observation since arrival is unknown.`
+          : message,
+    });
+  }
+}
+
 export async function reportDeadlines(state: WakeState, work: readonly WorkItem[]): Promise<void> {
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
-  const now = state.runtime.now.getTime();
+  const found = new Map<string, ItemRecord>();
+  const free = new Map<string, string>();
+  const completed = new Map<string, ItemRecord>();
+  const reported = new Set<unknown>();
+  let history: CapacityChange[] | undefined;
+  for (const entry of state.records) {
+    if (entry.type === "report") {
+      reported.add(entry.key);
+      reported.add(entry.failure_key);
+      continue;
+    }
+    if (!["found", "slot_free", "verdict"].includes(entry.type) || !itemRecord(entry)) continue;
+    const revision = stableRevision(entry.revision);
+    const identity = JSON.stringify([entry.kind, entry.item, entry.project, revision]);
+    if (entry.type === "slot_free" && typeof entry.free_at === "string") {
+      free.set(identity, entry.free_at);
+    }
+    if (entry.type === "verdict" && !completed.has(identity)) completed.set(identity, entry);
+    if (entry.type !== "found" || found.has(identity)) continue;
+    found.set(identity, entry);
+  }
+  for (const entry of found.values()) {
+    if (
+      entry.found_by !== "reconcile" ||
+      typeof entry.arrived !== "string" ||
+      typeof entry.found_at !== "string"
+    )
+      continue;
+    const scope = scopes.get(entry.kind);
+    if (!scope || scope.mode(entry.project) === "off") continue;
+    const revision = stableRevision(entry.revision);
+    const key = `late_discovery:${JSON.stringify([itemKey(entry.kind, entry.item), revision])}`;
+    if (reported.has(key)) continue;
+    const arrived = Date.parse(entry.arrived);
+    const discovered = Date.parse(entry.found_at);
+    let deadline = arrived + (scope.verdictDueMs ?? VERDICT_AFTER_ARRIVAL_MS);
+    if (
+      scope.verdictDueMs === undefined &&
+      discovered >= arrived + VERDICT_AFTER_FREE_MS &&
+      discovered < deadline
+    ) {
+      history ??= capacityHistory(
+        recordedJudgeLimits(state.records),
+        judgeActivity(state.records).values()
+      );
+      deadline = Math.min(
+        deadline,
+        firstFreeAt(history, scope, arrived, discovered) + VERDICT_AFTER_FREE_MS
+      );
+    }
+    if (discovered >= deadline) {
+      await state.report({
+        type: "late_discovery",
+        key,
+        kind: entry.kind,
+        item: entry.item,
+        at: entry.found_at,
+        message: `${entry.item} arrived at ${entry.arrived} and reconciliation found it at ${entry.found_at}, after its verdict deadline.`,
+      });
+    }
+  }
   for (const item of work) {
     if (!["new", "changed", "resume"].includes(item.reason)) continue;
-    const found = state.found.get(itemKey(item.kind, item.item));
-    const clock = item.arrived ?? item.observed_at;
-    if (!clock) continue;
-    const arrived = Date.parse(clock);
-    const freeAt = item.free_at === null ? undefined : Date.parse(item.free_at);
-    const discoveredLate =
-      found?.found_by === "reconcile" && typeof found.found_at === "string"
-        ? Date.parse(found.found_at)
-        : undefined;
-    const due = scopes.get(item.kind)?.verdictDueMs;
-    const key = JSON.stringify([item.kind, item.item, stableRevision(item.revision)]);
-    const queueWait = (freeAt ?? now) - arrived;
-    if (due === undefined && queueWait > VERDICT_AFTER_FREE_MS) {
-      await state.report({
-        type: "queue_wait",
-        key: `queue_wait:${key}`,
-        kind: item.kind,
-        item: item.item,
-        message:
-          item.arrived === null
-            ? `${item.item} was observed waiting for at least ${Math.floor(queueWait / 60_000)} minutes before a judging slot.`
-            : `${item.item} waited ${Math.floor(queueWait / 60_000)} minutes for a judging slot.`,
-      });
-    }
-    const deadline =
-      due !== undefined
-        ? arrived + due
-        : discoveredLate !== undefined
-          ? discoveredLate + VERDICT_AFTER_FREE_MS
-          : Math.min(
-              arrived + VERDICT_AFTER_ARRIVAL_MS,
-              (freeAt ?? Infinity) + VERDICT_AFTER_FREE_MS
-            );
-    if (now >= deadline) {
-      await state.report({
-        type: "verdict_late",
-        key: `verdict_late:${key}`,
-        kind: item.kind,
-        item: item.item,
-        message:
-          item.arrived === null
-            ? `${item.item} has no verdict by ${new Date(deadline).toISOString()}, based on when it was first observed pending. The gate arrival time is unknown.`
-            : `${item.item} has no verdict at its deadline ${new Date(deadline).toISOString()}.`,
-      });
-    }
+    const revision = stableRevision(item.revision);
+    const identity = JSON.stringify([item.kind, item.item, item.project, revision]);
+    const key = JSON.stringify([item.kind, item.item, revision]);
+    await reportItemDeadline(
+      state,
+      item,
+      key,
+      scopes.get(item.kind)?.verdictDueMs,
+      found.get(identity)
+    );
+  }
+  for (const [identity, entry] of completed) {
+    const scope = scopes.get(entry.kind);
+    if (!scope || scope.mode(entry.project) === "off") continue;
+    const discovery = found.get(identity);
+    const arrived = discovery?.arrived === undefined ? entry.arrived : discovery.arrived;
+    const observedAt = discovery?.observed_at ?? entry.observed_at;
+    const freeAt = free.get(identity) ?? entry.free_at ?? discovery?.free_at;
+    const key = JSON.stringify([entry.kind, entry.item, stableRevision(entry.revision)]);
+    await reportItemDeadline(
+      state,
+      {
+        ...entry,
+        arrived: typeof arrived === "string" ? arrived : null,
+        observed_at: typeof observedAt === "string" ? observedAt : undefined,
+        free_at: typeof freeAt === "string" ? freeAt : null,
+      },
+      key,
+      scope.verdictDueMs,
+      discovery,
+      entry.at
+    );
   }
 }

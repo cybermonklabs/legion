@@ -32,10 +32,10 @@ function workReason(
   }
 }
 
-function currentJudges(state: WakeState): Map<string, JudgeActivity> {
+export function judgeActivity(records: readonly WakeEntry[]): Map<string, JudgeActivity> {
   const judges = new Map<string, JudgeActivity>();
   const claimedByItem = new Map<string, string>();
-  for (const entry of state.records) {
+  for (const entry of records) {
     if (typeof entry.item !== "string" || entry.revision === undefined) continue;
     const key = itemKey(entry.kind, entry.item) + stableRevision(entry.revision as JsonValue);
     const session =
@@ -56,12 +56,6 @@ function currentJudges(state: WakeState): Map<string, JudgeActivity> {
         judge.ended = Date.parse(typeof entry.finished === "string" ? entry.finished : entry.at);
     }
   }
-  if (state.runtime.judgeRunning) {
-    for (const [session, judge] of judges) {
-      if (judge.ended === undefined && !state.runtime.judgeRunning(session))
-        judge.ended = state.runtime.now.getTime();
-    }
-  }
   return judges;
 }
 
@@ -76,7 +70,12 @@ export async function listWork(
 ) {
   const now = state.runtime.now.getTime();
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
-  const judges = currentJudges(state);
+  const judges = judgeActivity(state.records);
+  if (state.runtime.judgeRunning) {
+    for (const [session, judge] of judges) {
+      if (judge.ended === undefined && !state.runtime.judgeRunning(session)) judge.ended = now;
+    }
+  }
   const recordedSlots = new Map<string, string>();
   for (const entry of state.records) {
     if (
