@@ -83,7 +83,7 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 }
 
 // LockCheckedDeploys excludes writers before a close compares current deploys.
-// It takes all repository-set locks first, sorted by repository, then all program locks sorted by repository and program.
+// It takes all repository-set locks first, sorted by repository, then all program locks, by repository and then in the order of each list, which the caller gives sorted and without repeats.
 // An empty program list selects the whole repository's set.
 func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repositories map[string][]string) error {
 	repos := slices.Sorted(maps.Keys(repositories))
@@ -95,9 +95,7 @@ func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repositories map[string]
 		}
 	}
 	for _, repo := range repos {
-		programs := repositories[repo]
-		slices.Sort(programs)
-		for _, program := range slices.Compact(programs) {
+		for _, program := range repositories[repo] {
 			if _, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Shared).Exec(ctx, tx); err != nil {
 				return err
 			}

@@ -30,8 +30,8 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || 'ACME'))`); err != nil {
-		t.Fatalf("hold ACME's rank lock: %v", err)
+	if _, err := advisorystore.OwnerLocks(advisorystore.Exclusive, []string{store.ProjectOwner("ACME").LockKey()}).Exec(ctx, holder); err != nil {
+		t.Fatalf("hold ACME's owner lock: %v", err)
 	}
 
 	created := make(chan httpAnswer, 2)
@@ -44,12 +44,12 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 		created <- answer
 	}
 	go create("First create")
-	waitingOn(t, database.Pool, "the first create to wait at the rank lock", `%hashtext('issue-rank:'%`)
+	waitingOn(t, database.Pool, "the first create to wait at the project's owner lock, holding the rank lock", `%public.owner_lock(%`)
 	go create("Second create")
-	waitingOn(t, database.Pool, "the second create to wait at the project's owner lock", `%public.owner_lock(%`)
-	testwait.Span(t, 1200*time.Millisecond, "the waits and the hold this test reads are spans the server's lock timers measure on the wall clock; the holder's commit ends both waits, so it keeps the rank lock past one second before letting go")
+	waitingOn(t, database.Pool, "the second create to wait at the rank lock", `%hashtext('issue-rank:'%`)
+	testwait.Span(t, 1200*time.Millisecond, "the waits and the hold this test reads are spans the server's lock timers measure on the wall clock; the holder's commit ends both waits, so it keeps the project's owner lock past one second before letting go")
 	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the rank lock: %v", err)
+		t.Fatalf("release the owner lock: %v", err)
 	}
 	for range 2 {
 		if answer := <-created; answer.status != http.StatusCreated {
@@ -67,7 +67,7 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 	}{
 		{"envoy_dispatch_advisory_lock_wait_seconds", "owner-lock/project"},
 		{"envoy_dispatch_advisory_lock_wait_seconds", "issue-rank"},
-		{"envoy_dispatch_advisory_lock_hold_seconds", "owner-lock/project"},
+		{"envoy_dispatch_advisory_lock_hold_seconds", "issue-rank"},
 	} {
 		if got := series.aboveOneSecond(want.metric, want.lock); got != 1 {
 			t.Errorf("%s{lock=%q} counts %d observations above 1 s, want 1:\n%s", want.metric, want.lock, got, series.lines(want.metric, want.lock))
