@@ -255,13 +255,13 @@ var askScopeScenarios = map[string]askScopeScenario{
 		block, _, _ := f.shapeBlock(t)
 		return map[byte]scopedAsk{scopeShapeBlock: block}
 	}},
-	"an issue's ask route": {producer: "usecases/open.go Open", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"an issue's ask route": {producer: "usecases/asking/open.go Open", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		return map[byte]scopedAsk{scopeShapeAnchored: f.shapeAnchored(t, "quiet harbor"), scopeShapeIssueOnly: f.shapeIssueOnly(t)}
 	}},
-	"a project document's ask route": {producer: "usecases/open.go Open, by /artifacts/{id}/asks", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"a project document's ask route": {producer: "usecases/asking/open.go Open, by /artifacts/{id}/asks", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		return map[byte]scopedAsk{scopeShapeProjectDoc: f.shapeProjectDoc(t)}
 	}},
-	"the edit route": {producer: "usecases/reword.go Reword", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the edit route": {producer: "usecases/asking/reword.go Reword", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			edited := sessionRequest(t, f.handler, http.MethodPatch, "/api/v1/asks/"+asks[shape].id, map[string]any{
@@ -294,14 +294,14 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return map[byte]scopedAsk{scopeShapeBlock: block, scopeShapeBoth: both}
 	}},
-	"the answer route": {producer: "usecases/endings.go Answer", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the answer route": {producer: "usecases/asking/endings.go Answer", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			f.answer(t, asks[shape].id)
 		}
 		return asks
 	}},
-	"the resolve route": {producer: "usecases/endings.go Resolve", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the resolve route": {producer: "usecases/asking/endings.go Resolve", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			resolved := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+asks[shape].id+"/resolve", map[string]any{
@@ -365,14 +365,14 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return map[byte]scopedAsk{scopeShapeBlock: block, scopeShapeBoth: both}
 	}},
-	"the hand-on route": {producer: "usecases/followers.go HandTo", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the hand-on route": {producer: "usecases/asking/followers.go HandTo", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			handAskOn(t, f.handler, asks[shape].id, "bob", "alice")
 		}
 		return asks
 	}},
-	"the follower routes": {producer: "usecases/followers.go Follow", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the follower routes": {producer: "usecases/asking/followers.go Follow", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			target := "/api/v1/asks/" + asks[shape].id + "/followers/session-scope-follower"
@@ -385,7 +385,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return asks
 	}},
-	"the rewrite route": {producer: "api/ask_rewrite.go startAskRewrite, writeAskRewriteFailure", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the rewrite route": {producer: "usecases/asking/run.go RequestRun, FailRun", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
 			pressed := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+asks[shape].id+"/rewrites", nil, "alice")

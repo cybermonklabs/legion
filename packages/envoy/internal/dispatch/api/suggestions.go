@@ -99,18 +99,10 @@ func notMadeSuggestions(text string) *displaymodel.Suggestions {
 	return &displaymodel.Suggestions{Outcome: relatedNotMade, Related: []displaymodel.WriteSuggestion{}, Missing: text}
 }
 
-func withSuggestions(payload any, advice *writeAdvice, suggestions *displaymodel.Suggestions) any {
-	if advice != nil {
-		advice.Suggestions = suggestions
-		return withAdvice(payload, advice)
-	}
-	return withRawAdvice(payload, suggestionsOnlyAdvice{Suggestions: suggestions})
-}
-
 func (s *server) decisionBlockChecks(
 	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
 	viewer func(context.Context) (model.Viewer, error),
-) []decisionBlockCheck {
+) []displaymodel.DecisionBlockCheck {
 	if len(blocks) == 0 {
 		return nil
 	}
@@ -123,7 +115,7 @@ func (s *server) decisionBlockChecks(
 		}
 		return viewer(viewerCtx)
 	})
-	checks := make([]decisionBlockCheck, len(blocks))
+	checks := make([]displaymodel.DecisionBlockCheck, len(blocks))
 	var overflow []relatedCheckRecord
 	var running sync.WaitGroup
 	for index, block := range blocks {
@@ -138,7 +130,7 @@ func (s *server) decisionBlockChecks(
 			source: source, question: true, record: true,
 			viewer: func(context.Context) (model.Viewer, error) { return resolveViewer() },
 		}
-		checks[index] = decisionBlockCheck{BlockID: block.ID, Question: block.Question}
+		checks[index] = displaymodel.DecisionBlockCheck{BlockID: block.ID, Question: block.Question}
 		if index >= decisionBlockCheckLimit {
 			suggestions := notMadeSuggestions("more than five new ask blocks in one edit")
 			checks[index].Suggestions = suggestions
@@ -716,23 +708,7 @@ func relatedAskStates(ctx context.Context, q queryer, items []displaymodel.Searc
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := q.Query(ctx, `select a.id::text, `+asks.NodeStateOf("a")+` from asks a where a.id = any($1::uuid[])`, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	states := make(map[string]string, len(ids))
-	for rows.Next() {
-		var id, state string
-		if err := rows.Scan(&id, &state); err != nil {
-			return nil, err
-		}
-		states[id] = state
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return states, nil
+	return asks.StatesUnchecked(ctx, q, ids)
 }
 
 func suggestionFromResult(result displaymodel.SearchResult, state string) displaymodel.WriteSuggestion {

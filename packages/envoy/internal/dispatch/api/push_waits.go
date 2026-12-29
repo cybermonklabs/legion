@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -24,13 +23,18 @@ type WaitingPair struct {
 	AsOf                       time.Time
 }
 
-var pushWaitsScope = `
-	left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = viewer.login
-	where ` + access.OpenClause("viewer.visibility") + ` and ` + inboxsql.InboxListedAsks("$1", "viewer.visibility")
+var pushWaits = `
+	from viewers viewer
+	join lateral ` + askrows.Seen("viewer.visibility", askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.ProjectKey, askrows.Question,
+	askrows.Open, askrows.IssueOpen, askrows.Turn, askrows.Person) + ` a on a.person = viewer.login
+	left join ` + askrows.Snoozed + ` sn on sn.ask_id = a.id and sn.login = viewer.login
+	left join issues i on i.key = a.issue_key
+	left join artifacts ar on ar.id = a.artifact_id
+	where a.open and a.issue_open and ` + access.OpenClause("viewer.visibility")
 
 var pushViewerScope = `viewers as materialized (
 	select arg->>'person' as login, ` + access.ResolveArgumentSQL("arg") + ` as visibility
-	from unnest($2::jsonb[]) as credentials(arg)
+	from unnest($1::jsonb[]) as credentials(arg)
 )`
 
 func pushCredentialArgument(login string) (json.RawMessage, error) {
@@ -60,10 +64,8 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `with `+pushViewerScope+`
-		select a.id::text, viewer.login, coalesce(p.key, ''), i.key, i.title, ar.slug, ar.name,
-		       a.question, statement_timestamp(), `+inboxsql.WaitingOnExpression+`, sn.snoozed_until
-		`+inboxsql.AskReadFrom+`
-		join viewers viewer on viewer.login = `+askrows.AskedOfPersonExpression+pushWaitsScope, "", credentials)
+		select a.id::text, viewer.login, coalesce(a.project_key, ''), i.key, i.title, ar.slug, ar.name,
+		       a.question, statement_timestamp(), a.turn, sn.snoozed_until`+pushWaits, credentials)
 	if err != nil {
 		return nil, err
 	}
@@ -97,10 +99,8 @@ func AskWaitsOn(ctx context.Context, q store.Queryer, askID, login string, now t
 	}
 	count := inboxCountRow{WaitingOnPerson: login}
 	err = q.QueryRow(ctx, `with `+pushViewerScope+`
-		select `+inboxsql.WaitingOnExpression+`, sn.snoozed_until
-		`+inboxsql.AskReadFrom+`
-		join viewers viewer on viewer.login = `+askrows.AskedOfPersonExpression+pushWaitsScope+`
-		  and a.id = $3`, "", []json.RawMessage{credential}, askID).
+		select a.turn, sn.snoozed_until`+pushWaits+`
+		  and a.id = $2`, []json.RawMessage{credential}, askID).
 		Scan(&count.WaitingOn, &count.SnoozedUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

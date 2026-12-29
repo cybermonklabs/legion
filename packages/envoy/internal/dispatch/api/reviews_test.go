@@ -82,8 +82,6 @@ func askEventCounts(t *testing.T, handler http.Handler, issueKey, askID string) 
 	return counts
 }
 
-// requestedVersions returns, for each event of an approval request, the version that the event says
-// is asked about: the request's own, then each document's.
 func requestedVersions(t *testing.T, handler http.Handler, issueKey, askID string) []string {
 	t.Helper()
 	var stated []string
@@ -349,12 +347,12 @@ func TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion(t *testing.T) {
 			}
 			for boundary := 9; boundary < maxApprovalVersion; boundary = boundary*10 + 9 {
 				moved := asks.ApprovalQuestion(approvalOf(name, boundary+1), summary)
-				if units := docs.AskWordingUnits(moved, asking.ApprovalOptions); units > contracts.DispatchEventBodyMax {
+				if units := asks.WordingUnits(moved, asking.ApprovalOptions); units > contracts.DispatchEventBodyMax {
 					t.Fatalf("%s requested at version %d, moved to %d: question and options are %d units, past the %d bound", name, requested, boundary+1, units, contracts.DispatchEventBodyMax)
 				}
 			}
 			longest := asks.ApprovalQuestion(approvalOf(name, maxApprovalVersion), summary)
-			if units := docs.AskWordingUnits(longest, asking.ApprovalOptions); units != contracts.DispatchEventBodyMax {
+			if units := asks.WordingUnits(longest, asking.ApprovalOptions); units != contracts.DispatchEventBodyMax {
 				t.Fatalf("%s requested at version %d, moved to the longest version: question and options are %d units, want exactly the %d bound", name, requested, units, contracts.DispatchEventBodyMax)
 			}
 		}
@@ -404,7 +402,7 @@ func TestAVersionMoveKeepsTheLongestAcceptedSummaryWithinTheAskBound(t *testing.
 	if moved.Question != "Approve spec.md (version 10)? "+summary {
 		t.Fatalf("moved question = %q, want version 10 with the summary unchanged", moved.Question)
 	}
-	if units := docs.AskWordingUnits(moved.Question, asking.ApprovalOptions); units > contracts.DispatchEventBodyMax {
+	if units := asks.WordingUnits(moved.Question, asking.ApprovalOptions); units > contracts.DispatchEventBodyMax {
 		t.Fatalf("the moved question and its options are %d units, past the %d-unit ask bound", units, contracts.DispatchEventBodyMax)
 	}
 }

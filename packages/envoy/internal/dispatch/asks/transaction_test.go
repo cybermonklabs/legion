@@ -3,11 +3,11 @@ package asks
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -125,7 +125,7 @@ func storedAsk(t *testing.T, database *store.Store, id string) Ask {
 	t.Helper()
 	x := begin(t, database)
 	defer x.tx.Rollback(context.Background())
-	stored, err := Read(context.Background(), x.unsent, x.lock, id)
+	stored, err := Locked(context.Background(), x.unsent, x.lock, id)
 	if err != nil {
 		t.Fatalf("read ask %s: %v", id, err)
 	}
@@ -163,22 +163,18 @@ func eventTypes(t *testing.T, database *store.Store, id string) []string {
 
 func statedAnswer(t *testing.T, database *store.Store, id string) []string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), NodeAnswerTuples(`$1`), id)
-	if err != nil {
+	var facts []struct {
+		Kind string `json:"kind"`
+		To   string `json:"to_id"`
+	}
+	if err := database.Pool.QueryRow(context.Background(), `select `+askrows.NodeAnswerColumn("a")+` from asks a where a.id = $1`, id).Scan(&facts); err != nil {
 		t.Fatalf("read the node of ask %s: %v", id, err)
 	}
-	stated, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-		var kind, toKind, to string
-		var asserted bool
-		if err := row.Scan(&kind, &toKind, &to, &asserted); err != nil || !asserted {
-			return "", err
-		}
-		return kind + "=" + to, nil
-	})
-	if err != nil {
-		t.Fatalf("read the node of ask %s: %v", id, err)
+	stated := make([]string, len(facts))
+	for index, fact := range facts {
+		stated[index] = fact.Kind + "=" + fact.To
 	}
-	return slices.DeleteFunc(stated, func(fact string) bool { return fact == "" })
+	return stated
 }
 
 func written(t *testing.T, database *store.Store) string {

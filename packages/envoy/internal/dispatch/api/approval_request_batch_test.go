@@ -155,7 +155,7 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     document's issue, the question map its events name (requestApproval);
 //  15. the open approval ask naming this document, which there is none of
 //     (asks.OpenRequest);
-//  16. the person this request reaches, which the answer names (askWaitingOnPerson, the one rule
+//  16. the person this request reaches, which the answer names (asks.Reads.WaitsOn, the one rule
 //     every read of that person shares), read over the owner before the ask's row is queued;
 //  17. the latest approved review the request carries (docs.LatestApprovedReview); the new ask's
 //     id is drawn in the process (asks.Open) and its time was read in 14, so neither costs

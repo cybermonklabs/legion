@@ -813,7 +813,7 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 
 func (r *storeWriterRig) askFollow() storeWriter {
 	return storeWriter{
-		name: "changeAskFollower",
+		name: "the ask follow route",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			followNodeStep("the follower's node"),
@@ -836,7 +836,7 @@ func (r *storeWriterRig) askFollow() storeWriter {
 
 func (r *storeWriterRig) askCreate() storeWriter {
 	return storeWriter{
-		name: "createAskFor",
+		name: "the ask create",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{

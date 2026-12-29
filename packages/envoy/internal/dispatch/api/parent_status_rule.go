@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 )
 
 type group string
@@ -634,7 +636,7 @@ func (s *server) queueReopenAboveEvents(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", parentStatusRuleActor, payload, events.IssueLoginsOf(key))
+		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", parentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 		if err != nil {
 			return nil, nil, nil, err
 		}

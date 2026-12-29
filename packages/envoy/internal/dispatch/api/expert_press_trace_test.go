@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,8 +52,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 
 	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
+		"cookie-get-ask":             15 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             13 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         35 + 4*timeoutBookkeepingStatements,
@@ -67,8 +68,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		meInboxCookieCountsNoTrees:   4,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             8,
+		"bearer-get-ask":             6,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         12,
@@ -378,7 +379,7 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 	} else {
 		request.AddCookie(rig.cookie)
 		if !tc.withoutTrees {
-			request.Header.Set(displayTreesHeader, "1")
+			request.Header.Set(texttrees.Header, "1")
 		}
 		if tc.method == http.MethodPost {
 			request.Header.Set(contracts.DispatchLoginHeader, signedInLogin)

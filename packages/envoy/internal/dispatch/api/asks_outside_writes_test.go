@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -372,5 +373,31 @@ func TestARewriteTestsOpenByTheRowAndItsRefineByTheNodeAndThenTheRow(t *testing.
 				t.Errorf("the ask asks %q, want its rewrite %q", asked, rewriteBody)
 			}
 		})
+	}
+}
+
+// A read of an ask tells of its last rewording by a model. The answer to a write that ends the ask
+// does not.
+func TestTheAnswerToTheEndOfAnAskTellsOfNoRewording(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "aside", "steer"}, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t)}})
+	writer := outsideSession(askWriter)
+	for _, write := range []struct {
+		method, target string
+		body           map[string]any
+	}{
+		{http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "resolved", "reason": "Settled in the call."}},
+		{http.MethodPut, "/api/v2/asks/%s/state", map[string]any{"state": "resolved", "reason": "Settled in the call."}},
+	} {
+		id := rig.ask(rewriteQuestion)
+		rig.rewrite(id)
+		rig.waitRewrite(id, model.RewriteRewritten)
+		answered := writer.must(t, rig.handler, write.method, fmt.Sprintf(write.target, id), write.body, http.StatusOK)
+		if strings.Contains(answered.Body.String(), `"rewrite"`) {
+			t.Errorf("%s %s answers with the rewording: %s", write.method, write.target, answered.Body.String())
+		}
+		if rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id) == nil {
+			t.Errorf("the read of the ask after %s %s tells of no rewording", write.method, write.target)
+		}
 	}
 }

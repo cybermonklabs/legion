@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -94,13 +94,13 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 	return &since, unrepaired
 }
 
-const closedIssueHoldingOpenAsk = `i.closed_at is not null
-	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open')`
+var closedIssueHoldingOpenAsk = `i.closed_at is not null
+	and exists (select 1 from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a where a.issue_key = i.key and a.row_open)`
 
-const openIssueHoldingWithdrawnAsk = `i.closed_at is null
-	and exists (select 1 from asks a where a.issue_key = i.key and ` + asks.Restorable + `)`
+var openIssueHoldingWithdrawnAsk = `i.closed_at is null
+	and exists (select 1 from ` + askrows.Unchecked(askrows.IssueKey, askrows.Restorable) + ` a where a.issue_key = i.key and a.restorable)`
 
-const issueAskRepairCandidates = `
+var issueAskRepairCandidates = `
 	select statement_timestamp(), array(
 		select key from (
 			select i.key, 0 as pass from issues i
@@ -123,7 +123,7 @@ const issueAskRepairCandidates = `
 	)
 `
 
-const issueAsksOwed = `
+var issueAsksOwed = `
 	select (select count(*) from issues i where ` + closedIssueHoldingOpenAsk + `),
 	       (select count(*) from issues i where ` + openIssueHoldingWithdrawnAsk + `)
 `
@@ -188,14 +188,14 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	}
 	if err := tx.QueryRow(ctx, `
 		select
-			count(*) filter (where a.state = 'open'),
-			count(*) filter (where `+asks.Restorable+`),
+			count(*) filter (where a.row_open),
+			count(*) filter (where a.restorable),
 			exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
 				where d.issue_key = $1 and d.kind = 'doc'
 					and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
 			)
-		from asks a where a.issue_key = $1
+		from `+askrows.Unchecked(askrows.IssueKey, askrows.RowOpen, askrows.Restorable)+` a where a.issue_key = $1
 	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
 		return repair, fmt.Errorf("read the issue's asks: %w", err)
 	}
@@ -214,7 +214,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
 			return repair, nil
 		}
-		ended, err := s.readEndedAsks(documentCtx, tx, issueKey, nil)
+		ended, err := s.askReads().In(tx).EndedUnchecked(documentCtx, issueKey, nil)
 		if err != nil {
 			return repair, err
 		}

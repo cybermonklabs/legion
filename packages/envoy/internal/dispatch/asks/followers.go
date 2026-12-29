@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -265,43 +266,76 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 	return true, nil
 }
 
-func Followers(ctx context.Context, db store.Queryer, askID string) ([]model.AskFollower, error) {
-	rows, err := db.Query(ctx, followersStatement, askID)
+// FollowersUnchecked are the sessions that follow the ask, the first to follow first.
+func FollowersUnchecked(ctx context.Context, db store.Queryer, askID string) ([]model.AskFollower, error) {
+	found, err := db.Query(ctx, followersOfEachStatement, []string{askID})
 	if err != nil {
-		return nil, fmt.Errorf("load followers of ask %q: %w", askID, err)
+		return nil, fmt.Errorf("load ask followers: %w", err)
 	}
-	return scanFollowers(rows, askID)
+	return collectFollowers(found)
 }
 
-func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) {
-	b.Queue(followersStatement, askID).Query(func(rows pgx.Rows) error {
-		read, err := scanFollowers(rows, askID)
-		if err != nil {
-			return err
-		}
-		*followers = read
-		return nil
+func collectFollowers(found pgx.Rows) ([]model.AskFollower, error) {
+	followers, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (model.AskFollower, error) {
+		_, follower, err := ScanFollower(row)
+		return follower, err
 	})
-}
-
-const followersStatement = `
-		select session_id, since from ask_followers
-		where ask_id = $1
-		order by since, session_id
-	`
-
-func scanFollowers(rows pgx.Rows, askID string) ([]model.AskFollower, error) {
-	defer rows.Close()
-	followers := []model.AskFollower{}
-	for rows.Next() {
-		var follower model.AskFollower
-		if err := rows.Scan(&follower.SessionID, &follower.Since); err != nil {
-			return nil, fmt.Errorf("scan follower of ask %q: %w", askID, err)
-		}
-		followers = append(followers, follower)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate followers of ask %q: %w", askID, err)
+	if err != nil {
+		return nil, fmt.Errorf("load ask followers: %w", err)
 	}
 	return followers, nil
 }
+
+// FollowersUnchecked is the function of that name on what the reads run on.
+func (r *Reads) FollowersUnchecked(ctx context.Context, askID string) ([]model.AskFollower, error) {
+	return FollowersUnchecked(ctx, r.db, askID)
+}
+
+// FollowersOfHeldUnchecked is FollowersUnchecked for an ask that may not be there. It fails with
+// ErrNone then.
+func (r *Reads) FollowersOfHeldUnchecked(ctx context.Context, askID string) ([]model.AskFollower, error) {
+	if _, err := FactsUnchecked(ctx, r.db, askID); err != nil {
+		return nil, err
+	}
+	return r.FollowersUnchecked(ctx, askID)
+}
+
+// QueueFollowersUnchecked is FollowersUnchecked in a batch.
+func QueueFollowersUnchecked(b *pgx.Batch, askID string, followers *[]model.AskFollower) {
+	b.Queue(followersOfEachStatement, []string{askID}).Query(func(found pgx.Rows) (err error) {
+		*followers, err = collectFollowers(found)
+		return err
+	})
+}
+
+// FollowsUnchecked says whether the session follows the ask.
+func FollowsUnchecked(ctx context.Context, q store.Queryer, askID, session string) (follows bool, err error) {
+	err = q.QueryRow(ctx, `select exists(select from ask_followers where ask_id = $1::uuid and session_id = $2)`, askID, session).Scan(&follows)
+	return follows, err
+}
+
+// ScanFollower reads the id of an ask and a session that follows it.
+func ScanFollower(row pgx.Row) (string, model.AskFollower, error) {
+	var askID string
+	var follower model.AskFollower
+	if err := row.Scan(&askID, &follower.SessionID, &follower.Since); err != nil {
+		return "", model.AskFollower{}, fmt.Errorf("scan ask follower: %w", err)
+	}
+	return askID, follower, nil
+}
+
+// FollowersOfEachUnchecked are the sessions that follow each of the asks, the first to follow first.
+func FollowersOfEachUnchecked(ctx context.Context, q store.Queryer, ids []string) (map[string][]model.AskFollower, error) {
+	followers := make(map[string][]model.AskFollower, len(ids))
+	if len(ids) == 0 {
+		return followers, nil
+	}
+	found, err := q.Query(ctx, followersOfEachStatement, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load ask followers: %w", err)
+	}
+	defer found.Close()
+	return followers, giveEach(found, "ask followers", ScanFollower, followers)
+}
+
+var followersOfEachStatement = rows.FollowersOfUnchecked(`$1::text[]::uuid[]`)

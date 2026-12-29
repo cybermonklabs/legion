@@ -7,21 +7,25 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Asks are the use cases on asks. Each returns the events that its caller publishes.
 type Asks struct {
-	Docs    docs.API
-	Events  *events.Broker
-	Origins text.Origins
-	Server  Server
+	Docs      docs.API
+	Reads     *asks.Reads
+	Questions refs.QuestionSources
+	Events    *events.Broker
+	Origins   text.Origins
+	Server    Server
 }
 
 // Server is what the use cases take from the web server: the bound of its transactions, what
@@ -57,6 +61,16 @@ type Server interface {
 	// RestoreRefusal returns why a request to approve the documents may not open again with its
 	// issue, or "".
 	RestoreRefusal(ctx context.Context, tx store.Tx, askID string, documents []model.AskApprovalDocument) (string, error)
+
+	// Advise is what the session who should know before it opens an ask on an issue in a status, or
+	// nil where that could not be read.
+	Advise(ctx context.Context, tx store.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice
+
+	// Replies reads the replies to asks, the oldest first, as who may see them. tx may be nil.
+	Replies(ctx context.Context, tx store.Tx, who model.Actor, of ThreadsOf) (map[string][]model.Comment, error)
+
+	// Reach returns what says of a role, by its route, who holds it now.
+	Reach(ctx context.Context) func(reach *displaymodel.AskReach)
 }
 
 // AskWrite is what a use case holds an ask for.
@@ -79,14 +93,14 @@ type Owner struct {
 	IssueKey, ArtifactID *string
 }
 
-// ReadBack reads the written ask in the transaction, before the commit.
-type ReadBack func(ctx context.Context, tx store.Tx, askID string) error
+// ReadBack reads the written ask in the transaction that wrote it, before the commit.
+type ReadBack func(ctx context.Context, written *asks.Reads, askID string) error
 
-func (read ReadBack) of(askID *string) func(context.Context, store.Tx) error {
+func (a *Asks) readingBack(read ReadBack, askID *string) func(context.Context, store.Tx) error {
 	if read == nil {
 		return nil
 	}
-	return func(ctx context.Context, tx store.Tx) error { return read(ctx, tx, *askID) }
+	return func(ctx context.Context, tx store.Tx) error { return read(ctx, a.Reads.In(tx), *askID) }
 }
 
 // Written is an ask that a use case wrote, with the events to publish. People are those whom its
@@ -95,6 +109,8 @@ type Written struct {
 	Ask    asks.Ask
 	Events []model.Event
 	People []string
+	// Advice is Server.Advise's, for an ask that a session opened on an issue.
+	Advice *displaymodel.WriteAdvice
 }
 
 func (a *Asks) withDocuments(
@@ -135,16 +151,21 @@ func (a *Asks) withoutDocuments(
 	return writes.CommitReading(ctx, back)
 }
 
-func (a *Asks) holdAsk(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, write AskWrite) (store.OwnerLock, asks.Stored, error) {
+func (a *Asks) holdStored(ctx context.Context, tx store.Tx, unsent *asks.Unsent, askID string, write AskWrite) (store.OwnerLock, asks.Stored, error) {
 	lock, err := a.Server.HoldAsk(ctx, tx, askID, write)
 	if err != nil {
 		return store.OwnerLock{}, asks.Stored{}, err
 	}
-	stored, err := asks.Read(ctx, ledger.Asks, lock, askID)
+	stored, err := asks.Locked(ctx, unsent, lock, askID)
 	if err != nil {
 		return store.OwnerLock{}, asks.Stored{}, err
 	}
-	if err := a.Server.RefuseDeleted(stored.Document); err != nil {
+	return lock, stored, a.Server.RefuseDeleted(stored.Document)
+}
+
+func (a *Asks) holdAsk(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, write AskWrite) (store.OwnerLock, asks.Stored, error) {
+	lock, stored, err := a.holdStored(ctx, tx, ledger.Asks, askID, write)
+	if err != nil {
 		return store.OwnerLock{}, asks.Stored{}, err
 	}
 	if block := stored.Ask.BlockArtifact; block != nil && stored.Document.Name != nil {

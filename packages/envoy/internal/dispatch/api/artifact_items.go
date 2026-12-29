@@ -1,5 +1,9 @@
 package api
 
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+)
+
 import "net/http"
 
 func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request, deleted deletedDocument) (owner, bool) {
@@ -9,44 +13,6 @@ func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request,
 		return owner{}, false
 	}
 	return documentOwner, true
-}
-
-func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
-	owner, ok := s.documentOwnerForHandler(w, r, readsDeleted)
-	if !ok {
-		return
-	}
-	state, err := parseAskListState(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	asks, _, err := s.readOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	trees := wantsDisplayTrees(r)
-	if _, err := s.askFieldsAtTheCut(r.Context(), asks, elementsOf(""), trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader := s.readDisplayTrees(r.Context(), trees)
-	reads := shapedAsks(asks, reader)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, reads)
-}
-
-func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
-	if !ok {
-		return
-	}
-	s.createAskFor(w, r, owner)
 }
 
 func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
@@ -92,9 +58,9 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	attachEventTrees(events, reader)
-	reader.resolve()
+	reader.Resolve()
 	if _, limited := restrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}

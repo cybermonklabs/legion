@@ -71,7 +71,7 @@ func TestMovingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing.T)
 		t.Fatalf("begin the transaction no ledger joined: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	ask, err := OpenApprovalAsk(ctx, tx, artifactID)
+	ask, err := asks.OpenRequestUnchecked(ctx, tx, artifactID)
 	if err != nil || ask == nil {
 		t.Fatalf("read the open approval request = %v, %v", ask, err)
 	}

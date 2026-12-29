@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,66 +42,19 @@ func (s *server) restoreAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger
 }
 
 func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
-	if err := s.sweepClosedIssueAsksTx(ctx, issueKey, withdrawn, actor); err != nil {
+	if err := s.askUses().SweepClosed(ctx, asking.ClosedIssue{Key: issueKey, Withdrawn: withdrawn, Hold: holdClosedIssue(issueKey)}, actor); err != nil {
 		s.log().Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
 
-func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return err
+func holdClosedIssue(issueKey string) func(context.Context, store.Tx) (bool, error) {
+	return func(ctx context.Context, tx store.Tx) (bool, error) {
+		var closed bool
+		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
+			select closed_at is not null from issues where key = $1
+		`, []any{issueKey}, &closed); err != nil {
+			return false, fmt.Errorf("lock the closed issue: %w", err)
+		}
+		return closed, nil
 	}
-	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	var closed bool
-	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
-		select closed_at is not null from issues where key = $1
-	`, []any{issueKey}, &closed); err != nil {
-		return fmt.Errorf("lock the closed issue: %w", err)
-	}
-	if !closed {
-		return nil
-	}
-	ids := make([]string, len(withdrawn))
-	for index, ask := range withdrawn {
-		ids[index] = ask.ID
-	}
-	ended, err := s.readEndedAsks(documentCtx, tx, issueKey, ids)
-	if err != nil {
-		return err
-	}
-	if _, err := s.deps.Docs.WriteIssueAskStates(documentCtx, issueKey, ended, actor, true); err != nil {
-		return err
-	}
-	return ledger.Commit(ctx)
-}
-
-func (s *server) readEndedAsks(ctx context.Context, tx pgx.Tx, issueKey string, withdrawnIDs []string) ([]model.Ask, error) {
-	return s.readIssueAsks(ctx, tx, `
-		where a.issue_key = $1 and (a.id = any($2::uuid[]) or (a.state in ('resolved', 'answered') and a.block_id is not null))
-		order by a.id
-	`, issueKey, withdrawnIDs)
-}
-
-func (s *server) readIssueAsks(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]model.Ask, error) {
-	rows, err := tx.Query(ctx, `select `+asks.RowColumns+` `+asks.RowFrom+where, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read the issue's asks: %w", err)
-	}
-	asks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Ask, error) {
-		return asks.ScanRow(row)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the issue's asks: %w", err)
-	}
-	pointers := make([]*model.Ask, len(asks))
-	for index := range asks {
-		pointers[index] = &asks[index]
-	}
-	if err := s.attachOpenedEventIDs(ctx, tx, pointers); err != nil {
-		return nil, err
-	}
-	return asks, nil
 }

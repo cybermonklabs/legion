@@ -1,35 +1,42 @@
 package asks
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Ask is a stored ask, with the documents that ScanRow reads beside it.
+// Ask is a stored ask, with the documents that scanPlaced reads beside it.
 type Ask = model.Ask
 
+// IDOf returns the id of an ask that a request names, spelled as every other place spells it, or
+// false for a text that is no id. PostgreSQL finds a row by an id in capitals too, but the graph and
+// a map of Go compare the text. uuid.Parse alone takes any two characters for the braces around an id.
+func IDOf(named string) (string, bool) {
+	if uuid.Validate(named) != nil {
+		return "", false
+	}
+	return uuid.MustParse(named).String(), true
+}
+
 // Columns are the columns of the ask aliased a that Scan reads.
-const Columns = `a.id::text, a.issue_key, a.artifact_id::text, a.block_id, a.block_artifact_id::text, a.author, a.question, a.options, a.multiple, a.urgency,
-		a.anchor, a.state, a.answer, a.resolution, a.created_at, a.edited_at, a.kind, a.approval, a.asked_of, a.asked_of_by, a.asked_of_at`
+var Columns, _ = rows.OfTable(rows.Bare)
 
-// RowColumns are Columns and the documents that hold the ask's block, its anchor and its approval
-// request, which ScanRow reads. A statement that selects them reads from RowFrom.
-const RowColumns = Columns + `, ba.id::text, ba.slug, ba.is_primary,
-	aa.project_key, aa.slug, aa.name, aa.is_primary,
-	pa.project_key, pa.slug, pa.name, pa.is_primary`
-
-// RowFrom joins the documents that RowColumns names. An anchor whose artifact_id is no uuid joins
-// none.
-var RowFrom = `from asks a
-	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
-	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
+// placedColumns are Columns and the documents that hold the ask's block, its anchor and its approval
+// request, which scanPlaced reads. A statement that selects them reads from placedFrom.
+var (
+	placedColumns, placedJoins = rows.OfTable(rows.Placed)
+	placedFrom                 = `from asks a` + placedJoins
+)
 
 // UndecodableError answers a stored ask with a value that cannot be read.
 type UndecodableError struct {
@@ -104,8 +111,8 @@ func (d *namedDocument) artifact() *model.AskAnchorArtifact {
 	return &model.AskAnchorArtifact{Project: *d.project, Slug: *d.slug, Name: *d.name, Primary: *d.primary}
 }
 
-// ScanRow reads RowColumns, and into extra the columns that follow them.
-func ScanRow(row pgx.Row, extra ...any) (Ask, error) {
+// scanPlaced reads placedColumns, and into extra the columns that follow them.
+func scanPlaced(row pgx.Row, extra ...any) (Ask, error) {
 	var blockID, blockSlug *string
 	var blockPrimary *bool
 	var anchor, approval namedDocument
@@ -126,4 +133,51 @@ func timestamp(value *time.Time) *string {
 		return nil
 	}
 	return new(value.UTC().Format(time.RFC3339Nano))
+}
+
+// Named are the documents that an ask names: the one of its anchor and the one of its approval
+// request. Each is nil where the ask names none that is stored.
+type Named struct{ Anchor, Request *model.AskAnchorArtifact }
+
+// NamedDocumentsUnchecked are the documents that each of the asks names.
+func NamedDocumentsUnchecked(ctx context.Context, q store.Queryer, ids []string) (map[string]Named, error) {
+	found, err := q.Query(ctx, `
+		select a.id::text, a.anchor_document_project, a.anchor_document_slug, a.anchor_document_name, a.anchor_document_primary,
+			a.request_document_project, a.request_document_slug, a.request_document_name, a.request_document_primary
+		from `+rows.Judged(rows.ID,
+		rows.AnchorDocumentProject, rows.AnchorDocumentSlug, rows.AnchorDocumentName, rows.AnchorDocumentPrimary,
+		rows.RequestDocumentProject, rows.RequestDocumentSlug, rows.RequestDocumentName, rows.RequestDocumentPrimary)+` a
+		where a.id::text = any($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the documents that asks name: %w", err)
+	}
+	named := make(map[string]Named, len(ids))
+	var id string
+	var anchor, request namedDocument
+	if _, err := pgx.ForEachRow(found, append(append([]any{&id}, anchor.targets()...), request.targets()...), func() error {
+		named[id] = Named{Anchor: anchor.artifact(), Request: request.artifact()}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the documents that asks name: %w", err)
+	}
+	return named, nil
+}
+
+// WordingUnits is how much of its bound the wording of an ask spends: its question and the label and
+// description of each option, in UTF-16 units, with nothing counted between them.
+func WordingUnits(question string, options []model.AskOption) int {
+	units := text.Units16(question)
+	for _, option := range options {
+		units += text.Units16(option.Label) + text.Units16(option.Description)
+	}
+	return units
+}
+
+// WordingOf is the words of an ask, as a rewording of it keeps them.
+func WordingOf(ask Ask) model.TextWording {
+	options := make([]model.AskOption, len(ask.Options))
+	for index, option := range ask.Options {
+		options[index] = model.AskOption{Label: option.Label, Description: option.Description}
+	}
+	return model.TextWording{Body: ask.Question, Options: options, Multiple: ask.Multiple}
 }

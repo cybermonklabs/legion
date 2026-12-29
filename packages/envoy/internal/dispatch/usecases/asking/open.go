@@ -18,11 +18,6 @@ type NewAsk struct {
 	Multiple                bool
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
-	// People are those whom the question names.
-	People []string
-	// Before, where set, reads for the caller's answer before the first write. status is the
-	// status of the issue that the ask belongs to.
-	Before func(ctx context.Context, tx store.Tx, askID string, status *string) error
 }
 
 // Quoted is the anchor of a new ask, or nothing where the ask quotes nothing. VersionEvent
@@ -32,11 +27,14 @@ type Quoted struct {
 	VersionEvent func() (*model.Event, error)
 }
 
-// Open opens an ask of an issue or a document.
+// Open opens an ask of an issue or a document. Without a read back, the ask that it returns says whom
+// it waits on.
 func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
+	var waitsOn string
 	var appended []*model.Event
-	if err := a.withDocuments(ctx, read.of(&written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	named := threads.PeopleIn(ask.Question, a.Origins)
+	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		lock, status, err := a.Server.HoldOwner(ctx, tx, ask.Owner)
 		if err != nil {
 			return err
@@ -45,10 +43,14 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if err != nil {
 			return err
 		}
-		if ask.Before != nil {
-			if err := ask.Before(ctx, tx, opening.ID, status); err != nil {
+		if read == nil {
+			waiting := asks.Ask{IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf}
+			if waitsOn, err = asks.WaitsOn(ctx, tx, waiting); err != nil {
 				return err
 			}
+		}
+		if ask.Owner.IssueKey != nil && status != nil {
+			written.Advice = a.Server.Advise(ctx, tx, *ask.Owner.IssueKey, who, opening.ID, *status)
 		}
 		quoted, err := a.Server.Quote(joined, tx, ledger, ask.Owner, ask.Quote, opening.ID, who)
 		if err != nil {
@@ -61,7 +63,7 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			return a.Server.Mention(ctx, tx, ledger, threads.Write{
 				ThreadID: opened.ID, Kind: "ask", ItemKind: "ask", IssueKey: opened.IssueKey, ArtifactID: opened.ArtifactID,
 				ID: opened.ID, At: opened.CreatedAt, Author: who, Question: true,
-			}, ask.People, &written.People)
+			}, named, &written.People)
 		}
 		opened, event, err := asks.Open(joined, ledger.Asks, lock, opening)
 		if err != nil {
@@ -83,5 +85,6 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	}
 	written.Events = stored(appended)
 	written.Ask.OpenedEventID = &written.Events[len(written.Events)-1].ID
+	written.Ask.WaitingOnPerson = waitsOn
 	return written, nil
 }

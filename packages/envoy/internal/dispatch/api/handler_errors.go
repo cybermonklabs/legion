@@ -23,20 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func documentErrorCode(err error) (apicode.Code, bool) {
-	switch {
-	case errors.Is(err, docs.ErrServiceUnavailable):
-		return apicode.DocServiceUnavailable, true
-	case errors.Is(err, docs.ErrDocumentUnloadable):
-		return apicode.DocumentUnloadable, true
-	case errors.Is(err, docs.ErrDocNewerContent):
-		return apicode.DocNewerContent, true
-	case errors.Is(err, docs.ErrDocSchema):
-		return apicode.DocSchema, true
-	}
-	return apicode.InternalError, false
-}
-
 type editPreconditionCurrent struct {
 	Blocks   []model.EditBlockPrecondition `json:"blocks"`
 	Document string                        `json:"document"`
@@ -103,7 +89,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
 		return &filtered
 	}
-	if project == "" || !viewerReads(viewer, project) {
+	if project == "" || !viewer.Reads(project) {
 		return &filtered
 	}
 	candidates := make([]string, 0, len(original.Participants))
@@ -189,7 +175,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, open.body(code))
 		return
 	}
-	documentCode, documentError := documentErrorCode(err)
+	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
 		writeError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
@@ -429,6 +415,7 @@ func init() {
 		(*server).refuseStatusChangeKey,
 		(*server).refuseKeyed,
 		(*server).refusePriorityWrite,
+		askKit.Refuse,
 	} {
 		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
 	}

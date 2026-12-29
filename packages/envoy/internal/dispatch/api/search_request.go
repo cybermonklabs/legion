@@ -93,7 +93,7 @@ func (p searchParameters) readableProjects() []string {
 	if p.viewer.All {
 		return named
 	}
-	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !viewerReads(p.viewer, project) })
+	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !p.viewer.Reads(project) })
 }
 
 func (p searchParameters) numberScope() string {

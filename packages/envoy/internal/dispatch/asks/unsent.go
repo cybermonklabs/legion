@@ -1,6 +1,7 @@
 package asks
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -35,8 +36,8 @@ type known struct {
 	blockHeld bool
 	opened    *int64
 	changed   bool
-	// followed is whether the transaction moved this approval request to other versions of its
-	// documents, or answered it.
+	// followed is whether the transaction renewed this approval request, with other versions of its
+	// documents or another summary, or answered it.
 	followed bool
 }
 
@@ -192,44 +193,43 @@ func (u *Unsent) Approval(artifactID string) *Ask {
 	if !u.held() {
 		return nil
 	}
-	var newest *Ask
+	var followed []Ask
 	for _, kept := range u.known {
-		if !kept.followed || kept.ask.Approval.Document(artifactID) == nil {
-			continue
-		}
-		if ask := kept.ask; newest == nil || isNewerRequest(ask, *newest) {
-			newest = &ask
+		if kept.followed && kept.ask.Approval.Document(artifactID) != nil {
+			followed = append(followed, kept.ask)
 		}
 	}
-	return newest
+	return newestRequest(followed)
 }
 
-// changedRequests returns the ids of the approval requests that name one of the documents and that
-// the queue changes, and the newest of those that it leaves open, or nil.
-func (u *Unsent) changedRequests(artifactIDs []string) (newest *Ask, changed []string) {
-	changed = []string{}
-	for id, kept := range u.known {
-		if !kept.changed || kept.ask.Approval == nil || !slices.ContainsFunc(artifactIDs, func(artifactID string) bool {
+// openRequests returns the approval requests that name one of the documents and that the queue
+// opens, changes and leaves open.
+func (u *Unsent) openRequests(artifactIDs []string) []Ask {
+	var open []Ask
+	for _, kept := range u.known {
+		if kept.changed && kept.ask.State == StateOpen && kept.ask.Approval != nil && slices.ContainsFunc(artifactIDs, func(artifactID string) bool {
 			return kept.ask.Approval.Document(artifactID) != nil
 		}) {
-			continue
-		}
-		changed = append(changed, id)
-		if ask := kept.ask; ask.State == StateOpen && (newest == nil || isNewerRequest(ask, *newest)) {
-			newest = &ask
+			open = append(open, kept.ask)
 		}
 	}
-	return newest, changed
+	return open
 }
 
-func isNewerRequest(ask, than Ask) bool {
-	if open := ask.State == StateOpen; open != (than.State == StateOpen) {
-		return open
+func newestRequest(requests []Ask) *Ask {
+	if len(requests) == 0 {
+		return nil
 	}
-	if !ask.CreatedAt.Equal(than.CreatedAt) {
-		return ask.CreatedAt.After(than.CreatedAt)
-	}
-	return ask.ID > than.ID
+	newest := slices.MaxFunc(requests, func(a, b Ask) int {
+		if open := a.State == StateOpen; open != (b.State == StateOpen) {
+			if open {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return &newest
 }
 
 func (u *Unsent) partsOf(ctx context.Context, askID string) (refs.ItemIndex, error) {

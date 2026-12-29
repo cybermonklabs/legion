@@ -159,21 +159,6 @@ func (r *itemReads) heldTargets(ctx context.Context, tx pgx.Tx, fromKind, fromID
 	return refs.HeldTargets(ctx, tx, fromKind, fromID)
 }
 
-func queueReplacement(queue writeQueue, replacement refs.Replacement) error {
-	return queue.Queue(func(b *store.WriteBatch) error {
-		replacement.Queue(b)
-		return nil
-	})
-}
-
-func planFoundReferences(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
-	held, err := refs.HeldTargets(ctx, tx, fromKind, fromID)
-	if err != nil {
-		return refs.Replacement{}, model.ReferenceChanges{}, err
-	}
-	return planHeldReferences(ctx, tx, held, fromKind, fromID, found, moved)
-}
-
 func planHeldReferences(ctx context.Context, tx pgx.Tx, held []refs.Target, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
 	replacement := refs.PlanReplaceFrom(held, fromKind, fromID, found, nil)
 	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))

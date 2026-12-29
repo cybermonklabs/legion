@@ -129,3 +129,62 @@ func (r Rewriting) Fail(ctx context.Context, tx pgx.Tx, reason string) (model.Te
 	}
 	return original, finishedAt, nil
 }
+
+// RunningUnchecked is the run of the ask that goes on, as the page shows it.
+func RunningUnchecked(ctx context.Context, q store.Queryer, askID string) (model.TextRewrite, error) {
+	var original []byte
+	var startedAt time.Time
+	rewrite := model.TextRewrite{State: model.RewriteRewriting, By: model.RewriteByPerson}
+	if err := q.QueryRow(ctx, `select original, started_at, coalesce(instructions, '') from ask_rewrites where ask_id = $1`, askID).Scan(
+		&original, &startedAt, &rewrite.Instructions); err != nil {
+		return model.TextRewrite{}, err
+	}
+	rewrite.At = startedAt.UTC()
+	if err := json.Unmarshal(original, &rewrite.Original); err != nil {
+		return model.TextRewrite{}, fmt.Errorf("read the original of ask %s's rewrite: %w", askID, err)
+	}
+	return rewrite, nil
+}
+
+// SideQuestion is what a run asked the ask's author.
+type SideQuestion struct {
+	Message, Question string
+	// Until is when the run stops waiting for the answer, by the clock of the server.
+	Until time.Time
+}
+
+// WaitingQuestionUnchecked is the question of the ask's newest run that its author can still answer,
+// or nil.
+func (r *Reads) WaitingQuestionUnchecked(ctx context.Context, askID string) (*SideQuestion, error) {
+	var asked SideQuestion
+	var left float64
+	wait := rows.Interval(r.QuestionWait)
+	err := r.db.QueryRow(ctx, `
+		select m.id::text, m.body, extract(epoch from m.created_at + `+wait+` - now())::float8
+		from ask_rewrites r join messages m on m.id = r.question_message
+		where r.ask_id = $1 and m.created_at > now() - `+wait+`
+			and not exists (select 1 from messages reply where reply.in_reply_to = m.id and reply.author->>'kind' = 'session')
+			and not coalesce((select bool_and(state = 'failed') from message_deliveries where message_id = m.id), false)`,
+		askID).Scan(&asked.Message, &asked.Question, &left)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	asked.Until = r.Now().Add(time.Duration(left * float64(time.Second)))
+	return &asked, nil
+}
+
+// DraftFor is the text that the ask's newest run wrote so far, for the person who asked for the run
+// and nil for anybody else, and whether the run still goes on.
+func (r *Reads) DraftFor(ctx context.Context, askID, login string) (draft *string, running bool, err error) {
+	err = r.db.QueryRow(ctx, `
+		select case when running and r.asked_by->>'kind' = 'user' and r.asked_by->>'id' = $2 then r.draft end, running
+		from ask_rewrites r, lateral (select r.state = 'rewriting' and not `+rows.StoppedRewrite("r", rows.Interval(r.RewriteBound))+` as running) l
+		where r.ask_id = $1`, askID, login).Scan(&draft, &running)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	return draft, running, err
+}

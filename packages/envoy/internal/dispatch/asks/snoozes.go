@@ -6,8 +6,30 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// SnoozeTarget is what a change of a snooze must know first: whether the time that it names is still
+// to come, and the project of the ask, or nil where there is no such ask or it was hidden
+// (access.Hide).
+type SnoozeTarget struct {
+	Future  bool
+	Project *string
+}
+
+// SnoozeTargetUnchecked reads the target of a snooze of the ask until a time, or of its end where until is
+// nil.
+func SnoozeTargetUnchecked(ctx context.Context, q store.Queryer, askID string, until *time.Time) (SnoozeTarget, error) {
+	var target SnoozeTarget
+	err := q.QueryRow(ctx, `select coalesce($2::timestamptz > now(), false), (
+		select a.project_key from `+rows.Judged(rows.ID, rows.ProjectKey)+` a where a.id = $1)`, askID, until).Scan(&target.Future, &target.Project)
+	if access.HidesID(ctx, askID) {
+		target.Project = nil
+	}
+	return target, err
+}
 
 // Snooze hides the ask from the person's Inbox until a time. lock is the lock of the ask's
 // project. It returns the time that was stored before, or nil, and pgx.ErrNoRows for no ask.

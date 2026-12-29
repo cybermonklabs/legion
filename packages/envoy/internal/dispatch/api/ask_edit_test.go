@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -149,6 +150,48 @@ func TestEditOpenAskByAuthorPersistsUpdatedAskAndEditEvent(t *testing.T) {
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice"))
 	if len(versions.Edits) != 2 || versions.Edits[0].Previous.Question != "Which implementation?" || len(versions.Edits[0].Previous.Options) != 2 || versions.Edits[1].Previous.Question != "Which transport should we implement?" || versions.Edits[1].Previous.Options[0].Label != "REST" || versions.Edits[0].EditedBy.Kind != "session" || versions.Edits[0].At == "" {
 		t.Fatalf("ask edits = %#v, want both previous versions oldest first", versions.Edits)
+	}
+}
+
+func TestOnlyTheNewestEditOfAnAskHasToBeReadable(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
+	issue := createInteractionIssue(t, handler, "TEST", "Damaged edit", "A spec")
+	ask := createEditableAsk(t, handler, issue.Key)
+	for _, words := range []string{"Which transport?", "Which transport first?"} {
+		if edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{"question": words, "actor": sessionActor()}); edited.Code != http.StatusOK {
+			t.Fatalf("edit the ask: status=%d body=%s", edited.Code, edited.Body.String())
+		}
+	}
+	var event int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		update events set payload = payload || '{"rewrite": "no record"}'
+		where id = (select min(id) from events where type = 'ask.edited' and payload->>'id' = $1) returning id`, ask.ID).Scan(&event); err != nil {
+		t.Fatalf("damage the older edit: %v", err)
+	}
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the ask: status=%d body=%s", read.Code, read.Body.String())
+	}
+	if edits := decodeBody[struct {
+		Edits []json.RawMessage `json:"edits"`
+	}](t, read).Edits; len(edits) != 2 {
+		t.Errorf("the ask shows %d edits, want 2", len(edits))
+	}
+	if lines := logged.String(); !strings.Contains(lines, "ask="+ask.ID) || !strings.Contains(lines, fmt.Sprintf("event_id=%d", event)) {
+		t.Errorf("the log names neither the ask %s nor the event %d:\n%s", ask.ID, event, lines)
+	}
+
+	if _, err := database.Pool.Exec(t.Context(), `
+		update events set payload = payload || '{"rewrite": "no record"}' where type = 'ask.edited' and payload->>'id' = $1`, ask.ID); err != nil {
+		t.Fatalf("damage the newest edit: %v", err)
+	}
+	if failed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice"); failed.Code != http.StatusInternalServerError {
+		t.Errorf("read the ask whose newest edit is damaged: status=%d, want 500", failed.Code)
+	}
+	if lines := logged.String(); !strings.Contains(lines, "site=routes.(*Routes).Get:") {
+		t.Errorf("the log does not name the route that failed:\n%s", lines)
 	}
 }
 

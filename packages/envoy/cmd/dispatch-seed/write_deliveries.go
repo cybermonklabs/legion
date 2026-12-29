@@ -363,7 +363,7 @@ func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers
 			Scan(&payload.AskQuestion, &payload.AskState); err != nil {
 			return model.CommentEventPayload{}, fmt.Errorf("read the ask comment %s replies to: %w", id, err)
 		}
-		followers, err := asks.Followers(ctx, tx, *comment.AskID)
+		followers, err := asks.FollowersUnchecked(ctx, tx, *comment.AskID)
 		if err != nil {
 			return model.CommentEventPayload{}, err
 		}

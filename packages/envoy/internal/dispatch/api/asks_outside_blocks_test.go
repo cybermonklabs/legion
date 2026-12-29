@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func outsideAskOfBlock(t *testing.T, asks []outsideAsk, block string) outsideAsk {
-	t.Helper()
-	for _, ask := range asks {
-		if ask.BlockID == block {
-			return ask
-		}
-	}
-	t.Fatalf("no ask of the question block %s among %s", block, asJSON(t, asks))
-	return outsideAsk{}
-}
-
 func TestNewQuestionBlocksOpenTheirAsksAfterTheVersionInTheDocumentsOrder(t *testing.T) {
 	t.Parallel()
 	const blocks = ":::ask{#zebra}\nFirst in the text?\n:::\n\nBetween.\n\n:::ask{#apple}\nSecond in the text?\n:::\n\n:::ask{#mango}\nThird in the text?\n:::\n"
@@ -519,5 +508,30 @@ func TestAReopenedIssueOpensItsRequestInTurnWithItsQuestions(t *testing.T) {
 	}
 	if !slices.Equal(opened, asks) {
 		t.Errorf("the reopening opened %v, want %v: the request %s between the questions", opened, asks, request)
+	}
+}
+
+// While an older build serves, the close of an issue shows in its documents how each question ended.
+// It takes that from the question's row, which an older build reads too, and not from the graph.
+func TestACloseShowsHowEachQuestionEndedByItsRow(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	alice := outsidePerson("alice")
+	issue := createOutsideIssue(t, rig.handler, "SWEEP", "Closed beside an older build",
+		"A spec.\n\n"+outsideAskBlock("way", "Which way?")+"\n\n"+outsideAskBlock("day", "Which day?"))
+	rig.settle(t, issue.Spec)
+	asks := outsideAsksOf(t, rig.handler, issue.Key, "all")
+	answered, open := outsideAskOfBlock(t, asks, "way").ID, outsideAskOfBlock(t, asks, "day").ID
+	alice.must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+answered+"/state",
+		map[string]any{"state": "answered", "text": "North.", "expected_edited_at": nil}, http.StatusOK)
+	putAsksAtOdds(t, rig.database, answered, open)
+	registerTwoBuilds(t, rig.database)
+
+	alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)
+
+	for block, state := range map[string]string{"way": `state="answered"`, "day": `state="resolved"`} {
+		if shown := askDirective(t, liveTree(t, rig.documents, issue.Spec), block); !strings.Contains(shown, state) {
+			t.Errorf("the closed issue's document shows %s, want %s in it, as the question's row says", shown, state)
+		}
 	}
 }

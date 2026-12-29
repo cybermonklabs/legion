@@ -20,11 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -254,9 +256,9 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := artifactReviewReads(reviews, reader)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
 
@@ -456,7 +458,7 @@ type approvalRequestInput struct {
 }
 
 type approvalRequestResponse struct {
-	Ask            *shapedAsk                            `json:"ask"`
+	Ask            *displaymodel.ShapedAsk               `json:"ask"`
 	ArtifactID     string                                `json:"artifact_id"`
 	Version        int                                   `json:"version"`
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
@@ -475,7 +477,7 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
+func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack asking.ReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
 	summary, err := approvalSummaryOf(input.Summary)
@@ -521,20 +523,22 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 				}
 			}
 			if open == nil {
-				waitingOnPerson, err = askWaitingOnPerson(ctx, tx, ownerForArtifact(artifact), nil)
+				on := ownerForArtifact(artifact)
+				waitingOnPerson, err = asks.WaitsOn(ctx, tx, asks.Ask{IssueKey: on.IssueKey, ArtifactID: on.ArtifactID})
 				return "", err
 			}
-			if waitingOnPerson, err = askWaitingOnPerson(ctx, tx, ownerOf(open.IssueKey, open.ArtifactID), open.AskedOf); err != nil {
+			if waitingOnPerson, err = asks.WaitsOn(ctx, tx, *open); err != nil {
 				return "", err
 			}
-			return askWaitingOn(ctx, tx, open.ID)
+			facts, err := asks.FactsUnchecked(ctx, tx, open.ID)
+			return facts.Turn, err
 		},
-	}, actor, readBack.inUse())
+	}, actor, readBack)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	answer = approvalRequestResponse{ArtifactID: artifact.ID, Version: version, Coverage: coverage, CoverageUnread: coverageUnread, SpecForm: formSummary}
 	if requesting.Ask == nil {
 		answer.Approval = newArtifactApprovalRead(*artifact.Approval, trees)
@@ -548,7 +552,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
 		status = http.StatusCreated
 	}
-	read := newShapedAsk(ask, trees)
+	read := texttrees.NewShapedAsk(ask, trees)
 	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
 	return status, answer, true
 }
@@ -600,7 +604,7 @@ func approvalSummaryOf(sent *string) (string, error) {
 	if sent == nil {
 		return "", nil
 	}
-	if err := validateAskInputLength(*sent, "summary"); err != nil {
+	if err := asking.RefuseOverlong(*sent, "summary"); err != nil {
 		return "", err
 	}
 	summary := strings.TrimSpace(pmdoc.LineFeeds(*sent))
@@ -666,10 +670,10 @@ func refuseLongSummary(documents []model.AskApprovalDocument, summary string) er
 	for index := range longest {
 		longest[index].Version = maxApprovalVersion
 	}
-	fixed := docs.AskWordingUnits(asks.ApprovalQuestion(longest, ""), asking.ApprovalOptions)
+	fixed := asks.WordingUnits(asks.ApprovalQuestion(longest, ""), asking.ApprovalOptions)
 	left := max(0, contracts.DispatchEventBodyMax-fixed-1)
 	if length := text.Units16(summary); length > left {
-		return capExceededError("summary", length, left)
+		return apiform.CapExceeded("summary", length, left)
 	}
 	return nil
 }

@@ -8,8 +8,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -19,7 +20,9 @@ import (
 )
 
 func (s *server) askUses() *asking.Asks {
-	return &asking.Asks{Docs: s.deps.Docs, Events: s.deps.Events, Origins: s.deps.Origins, Server: askServer{s}}
+	return &asking.Asks{
+		Docs: s.deps.Docs, Reads: s.askReads(), Questions: s.questionSources(), Events: s.deps.Events, Origins: s.deps.Origins, Server: askServer{s},
+	}
 }
 
 type askServer struct{ *server }
@@ -30,34 +33,24 @@ func (s askServer) HoldOwner(ctx context.Context, tx pgx.Tx, owner asking.Owner)
 	return holdOwnerForWrite(ctx, tx, ownerOf(owner.IssueKey, owner.ArtifactID), refusedWhenClosed)
 }
 
-const askToHoldRead = `
-	select a.id::text, a.issue_key, a.artifact_id::text, case when a.block_id is not null then a.block_artifact_id::text end,
-		` + events.AskOpenedEventExistsSQL + `
-	from asks a where a.id = $1`
-
 func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write asking.AskWrite) (store.OwnerLock, error) {
-	if hidesID(ctx, askID) {
-		return store.OwnerLock{}, pgx.ErrNoRows
-	}
-	var id string
-	var issueKey, artifactID, blockArtifact *string
-	var opened bool
-	if err := tx.QueryRow(ctx, askToHoldRead, askID).Scan(&id, &issueKey, &artifactID, &blockArtifact, &opened); err != nil {
+	facts, err := asks.FactsUnchecked(ctx, tx, askID)
+	if err != nil {
 		return store.OwnerLock{}, err
 	}
-	owner := ownerOf(issueKey, artifactID)
 	if write == asking.ToFollow {
-		return store.HoldOwner(ctx, tx, *store.OwnerOf(issueKey, artifactID))
+		return store.HoldOwner(ctx, tx, facts.Owner())
 	}
-	if !opened {
-		return store.OwnerLock{}, missingAskOpenedEvent(id)
+	owner := ownerOf(facts.IssueKey, facts.ArtifactID)
+	if !facts.Opened {
+		return store.OwnerLock{}, fmt.Errorf("ask %q has no event", facts.ID)
 	}
 	if write == asking.ToRewordInRun {
 		lock, _, _, err := holdOwner(ctx, tx, owner, refusesDeleted)
 		return lock, err
 	}
-	if write == asking.ToReword && blockArtifact != nil {
-		s.pauseContentWrite(ctx, *blockArtifact)
+	if write == asking.ToReword && facts.BlockArtifactID != nil {
+		s.pauseContentWrite(ctx, *facts.BlockArtifactID)
 	}
 	lock, _, err := holdOwnerForWrite(ctx, tx, owner, refusedWhenClosed)
 	return lock, err
@@ -138,9 +131,31 @@ func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, 
 	return told.Error(), nil
 }
 
-func (readBack askReadBack) inUse() asking.ReadBack {
-	if readBack == nil {
-		return nil
+func (s askServer) Advise(ctx context.Context, tx pgx.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice {
+	return s.writeAdvice(ctx, tx, routeName(ctx), issue, who, adviceAsks{excluded: []string{askID}}, status, "ask.opened", true)
+}
+
+func (s askServer) Replies(ctx context.Context, tx pgx.Tx, who model.Actor, of asking.ThreadsOf) (map[string][]model.Comment, error) {
+	var q queryer = s.deps.Store.Pool
+	if tx != nil {
+		q = tx
 	}
-	return func(ctx context.Context, tx pgx.Tx, id string) error { return readBack(ctx, tx, id) }
+	replies, err := s.loadInboxAskReplyChains(ctx, q, who, of.IDs)
+	if err != nil || of.Places == nil {
+		return replies, err
+	}
+	var listed []model.Comment
+	var at []string
+	for _, id := range of.IDs {
+		place := asof.ElementsOf(of.Places[id] + "/replies")
+		for index, reply := range replies[id] {
+			listed, at = append(listed, reply), append(at, place(index))
+		}
+	}
+	_, err = s.commentsAtTheCut(ctx, listed, func(index int) string { return at[index] }, of.Trees)
+	return replies, err
+}
+
+func (s askServer) Reach(ctx context.Context) func(*displaymodel.AskReach) {
+	return s.askRouteReachReader(ctx)
 }

@@ -1,5 +1,5 @@
 // Package threads records what puts a person into a thread of the Inbox, or a thread out of it:
-// the people whom a write names, and the writer's own Reply thread.
+// whom a text names, the people whom a write names, and the writer's own Reply thread.
 package threads
 
 import (

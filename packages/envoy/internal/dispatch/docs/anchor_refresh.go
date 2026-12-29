@@ -31,7 +31,7 @@ func openAnchoredMarksQuery(target anchorTarget) string {
 			from %s
 			where %s and %s
 			order by created_at, id
-		`, commentMarkType(target.table), target.table, target.anchoredOn(), target.open)
+		`, commentMarkType(target.table), target.from, target.anchoredOn(), target.open)
 }
 
 func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) ([]anchoredMark, error) {

@@ -3,64 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"net/http"
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
-
-const draftStreamPoll = 200 * time.Millisecond
-
-func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return
-	}
-	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
-		return
-	}
-	id := r.PathValue("id")
-	if !s.readsProjectOf(w, r, s.projectOfAsk, errorf(apicode.NotFound, "no ask has the id %s", id)) {
-		return
-	}
-	person, _ := personLogin(actor)
-	options := draftstream.Options{Poll: draftStreamPoll, Bound: askRewriteBound(), Clock: s.clock()}
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
-		return s.askRewriteDraft(ctx, id, person)
-	})
-}
-
-var askRewriteDraftStatement = `
-	select case when running and r.asked_by->>'kind' = 'user' and r.asked_by->>'id' = $2 then r.draft end, running
-	from ask_rewrites r, lateral (select r.state = 'rewriting' and not ` + stoppedRun("r", askRewriteBound()) + ` as running) l
-	where r.ask_id = $1`
-
-func (s *server) askRewriteDraft(ctx context.Context, id, person string) (json.RawMessage, bool, error) {
-	var (
-		draft   *string
-		running bool
-	)
-	err := s.deps.Store.Pool.QueryRow(ctx, askRewriteDraftStatement, id, person).Scan(&draft, &running)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, true, nil
-	case err != nil:
-		return nil, false, err
-	case draft == nil:
-		return nil, !running, nil
-	}
-	encoded, err := json.Marshal(struct {
-		Body string `json:"body"`
-	}{*draft})
-	return encoded, false, err
-}
 
 const rewriteDraftPeriod = 150 * time.Millisecond
 
@@ -78,7 +26,7 @@ func (s *server) newAskRewriteDrafts(run askRewriteRun) *askRewriteDrafts {
 		if err := json.Unmarshal(draft, &body); err != nil {
 			return err
 		}
-		firstText, err := run.stored().Draft(ctx, s.deps.Store.Pool, body, first)
+		firstText, err := run.Rewriting.Draft(ctx, s.deps.Store.Pool, body, first)
 		if err != nil {
 			return err
 		}

@@ -10,6 +10,6 @@ type serverQuestionsState struct {
 	questionMapSeal     questionMapETagSeal
 	questionBlocksCache *refs.QuestionBlocksCache
 	owedVersionTexts    refs.VersionTexts
-	questionMapHooks    *questionMapReadHooks
+	questionMapHooks    *refs.QuestionHooks
 	graphExcerptLogs    *slog.Logger
 }

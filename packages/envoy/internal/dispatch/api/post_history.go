@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type postHistoryEntry struct {
@@ -221,11 +222,11 @@ func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range read.Entries {
-		reader.body(&read.Entries[index].BodyTree, read.Entries[index].Body)
+		reader.Body(&read.Entries[index].BodyTree, read.Entries[index].Body)
 	}
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, read)
 }
 

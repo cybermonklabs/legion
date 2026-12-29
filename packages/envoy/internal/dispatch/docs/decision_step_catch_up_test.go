@@ -148,7 +148,7 @@ func retractAsThisBuild(t *testing.T, database *store.Store, issue, ask string) 
 	if _, err := tx.Exec(ctx, `select 1 from issues where key = $1 for no key update`, issue); err != nil {
 		t.Fatalf("take issue %s's row: %v", issue, err)
 	}
-	resolution := model.AskResolution{Kind: "retracted", Reason: SettlementRetractionReason + " 2", Actor: SettlementActor, At: time.Now().UTC()}
+	resolution := model.AskResolution{Kind: "retracted", Reason: asks.SettlementRetractionReason + " 2", Actor: SettlementActor, At: time.Now().UTC()}
 	var held graphstore.Uncaused
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
 	change.Who, change.At, change.Held = SettlementActor, resolution.At, &held

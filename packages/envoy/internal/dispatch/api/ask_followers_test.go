@@ -3,9 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -264,7 +265,7 @@ func readAskFollowers(t *testing.T, handler http.Handler, askID string) []string
 	if response.Code != http.StatusOK {
 		t.Fatalf("get ask: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return followerSessions(decodeBody[askFollowersRead](t, response).Followers)
+	return followerSessions(decodeBody[askroutes.AskFollowersRead](t, response).Followers)
 }
 
 func openAskAs(t *testing.T, handler http.Handler, issueKey, sessionID, question string) string {
@@ -323,7 +324,7 @@ func TestEveryoneWhoWritesToAnAskFollowsIt(t *testing.T) {
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list followers: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	if got := followerSessions(decodeBody[askFollowersRead](t, listed).Followers); strings.Join(got, ",") != "s1,s2" {
+	if got := followerSessions(decodeBody[askroutes.AskFollowersRead](t, listed).Followers); strings.Join(got, ",") != "s1,s2" {
 		t.Fatalf("listed followers = %v, want [s1 s2]", got)
 	}
 }
@@ -412,6 +413,29 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	}
 	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || strings.Join(got, ",") != "s1,s3,s2" {
 		t.Fatalf("alice's /api/v2 reply ask_sessions = %v (present %v), want [s1 s3 s2]", got, present)
+	}
+
+	if replied := dispatchRequest(t, handler, http.MethodPost, comments, map[string]any{
+		"body": "Hold for a month.", "ask_id": strings.ToUpper(askID),
+	}, "alice"); replied.Code != http.StatusCreated {
+		t.Fatalf("alice's reply to the ask's id in capitals: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || strings.Join(got, ",") != "s1,s3,s2" {
+		t.Fatalf("the reply to the ask's id in capitals ask_sessions = %v (present %v), want [s1 s3 s2]", got, present)
+	}
+	replyToAskAs(t, handler, issue.Key, strings.ToUpper(askID), "s4", "I would hold too.")
+	replyToAskAs(t, handler, issue.Key, "urn:uuid:"+askID, "s5", "So would I.")
+	if refused := sessionRequest(t, handler, http.MethodPost, comments, map[string]any{
+		"body": "To no ask.", "ask_id": "x" + askID + "y", "actor": map[string]any{"kind": "session", "id": "s6"},
+	}); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"ASK_ID_INPUT"`) {
+		t.Fatalf("a reply to an ask's id between two letters: status=%d body=%s, want 400 ASK_ID_INPUT", refused.Code, refused.Body.String())
+	}
+	var followers []string
+	for _, edge := range graphEdges(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/ask/" + askID}, "kind": {"followed_by"}}).Edges {
+		followers = append(followers, edge.Node.ID)
+	}
+	if slices.Sort(followers); !slices.Equal(followers, []string{"s2", "s3", "s4", "s5"}) {
+		t.Fatalf("the ask's node is followed by %v, want s2 and s3, and s4 and s5, which spelled the ask's id in other ways", followers)
 	}
 
 	asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -645,36 +669,32 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 // TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault: a follower write whose caller
 // holds no person scope and acts as a session other than the path's, which the follower rule
 // refuses before the handler runs (gatePathSession), is answered 500 by the handler's own read of
-// who writes (askFollowerActor), as a subscriber's removal answers its own, and is never recorded
-// as that other session. A caller that acts as the path's session is recorded as it.
+// who writes, as a subscriber's removal answers its own, and is never recorded as that other session. A caller that acts as the path's session is recorded as it.
 func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing.T) {
 	t.Parallel()
-	served := &server{deps: Deps{Logger: slog.New(slog.DiscardHandler)}}
+	handler, _, deps := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "TEST", "Past the router", "A spec")
+	askID := openAskAs(t, handler, issue.Key, "s-0", "Ship it?")
+	served := directServer(deps)
 	for _, c := range []struct {
 		why    string
 		caller model.Actor
-		named  *model.Actor
-		acts   string
+		body   string
+		status int
 	}{
-		{"the shared token naming another session", model.Actor{}, &model.Actor{Kind: "session", ID: "s-1"}, ""},
-		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, nil, ""},
-		{"the shared token naming the path's session", model.Actor{}, &model.Actor{Kind: "session", ID: "s-2"}, "s-2"},
+		{"the shared token naming another session", model.Actor{}, `{"actor":{"kind":"session","id":"s-1"}}`, http.StatusInternalServerError},
+		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, `{}`, http.StatusInternalServerError},
+		{"the shared token naming the path's session", model.Actor{}, `{"actor":{"kind":"session","id":"s-2"}}`, http.StatusNoContent},
 	} {
-		t.Run(c.why, func(t *testing.T) {
-			t.Parallel()
-			response := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPut, "/api/v1/asks/a1/followers/s-2", nil)
-			actor, ok := served.askFollowerActor(response, request, c.caller, false, "s-2", c.named)
-			if c.acts == "" {
-				if ok || response.Code != http.StatusInternalServerError {
-					t.Fatalf("recorded %+v (ok %t), answered %d %s; want 500 and nothing recorded", actor, ok, response.Code, response.Body.String())
-				}
-				return
-			}
-			if !ok || actor.ID != c.acts {
-				t.Fatalf("recorded %+v (ok %t), answered %d %s; want the session %s", actor, ok, response.Code, response.Body.String(), c.acts)
-			}
-		})
+		request := httptest.NewRequest(http.MethodPut, "/api/v1/asks/"+askID+"/followers/s-2", strings.NewReader(c.body))
+		request.Header.Set("Content-Type", "application/json")
+		request.SetPathValue("id", askID)
+		request.SetPathValue("session_id", "s-2")
+		response := httptest.NewRecorder()
+		served.askRoutes().Follow(response, request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: c.caller})))
+		if response.Code != c.status {
+			t.Errorf("%s: answered %d %s, want %d", c.why, response.Code, response.Body.String(), c.status)
+		}
 	}
 }
 
@@ -776,7 +796,7 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 	if fresh.Code != http.StatusOK {
 		t.Fatalf("read the followers: %d %s", fresh.Code, fresh.Body.String())
 	}
-	for _, follower := range decodeBody[askFollowersRead](t, fresh).Followers {
+	for _, follower := range decodeBody[askroutes.AskFollowersRead](t, fresh).Followers {
 		if follower.SessionID == "session-follower" {
 			if !follower.Since.Equal(answered.Since) {
 				t.Fatalf("the follow answered since %v, and a fresh read holds %v", answered.Since, follower.Since)
@@ -809,7 +829,7 @@ func TestAFollowApprovedInAPlanIsRefusedOnceTheFollowingMoved(t *testing.T) {
 				}}
 			request := newDispatchRequest(t, row.method, "/api/v2/asks/"+askID+"/followers/"+row.session, nil, "alice")
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), goingMutationKey{}, approved)))
+			handler.ServeHTTP(response, request.WithContext(withGoingMutation(request.Context(), approved)))
 			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CHANGED"`) || kept {
 				t.Errorf("the approved row answered %d %s and was recorded as applied: %t, want 409 ISSUE_CHANGED and no record", response.Code, response.Body.String(), kept)
 			}

@@ -294,8 +294,8 @@ func TestEachEndingComesFromItsStateAloneAndMarksTheLinksItWrites(t *testing.T) 
 				wrong = NowReanswered(replacement, alice, nil, Given{User: "bob", At: left.Answer.At})
 			}
 			x = begin(t, database)
-			if _, _, err := Settle(ctx, x.unsent, x.lock, id, wrong); !errors.Is(err, ErrStateMoved) {
-				t.Errorf("an ending that comes from another state or answer: %v, want ErrStateMoved", err)
+			if _, _, err := Settle(ctx, x.unsent, x.lock, id, wrong); !errors.Is(err, errStateMoved) {
+				t.Errorf("an ending that comes from another state or answer: %v, want errStateMoved", err)
 			}
 		})
 	}
@@ -314,8 +314,8 @@ func TestAWriteOfAnOpenAskFailsOnceItClosed(t *testing.T) {
 	} {
 		x := begin(t, database)
 		x.wrote(write(ctx, x.unsent, x.lock, id))
-		if err := x.writes.Commit(ctx); !errors.Is(err, ErrStateMoved) {
-			t.Errorf("%s of a closed ask: %v, want ErrStateMoved", name, err)
+		if err := x.writes.Commit(ctx); !errors.Is(err, errStateMoved) {
+			t.Errorf("%s of a closed ask: %v, want errStateMoved", name, err)
 		}
 		if after := written(t, database); after != before {
 			t.Errorf("%s of a closed ask left\n%s\nwant\n%s", name, after, before)
@@ -335,8 +335,61 @@ func TestAnEndingFailsWhereTheRowLeftItsState(t *testing.T) {
 		where id = $1`, id); err != nil {
 		t.Fatalf("resolve the ask past its writer: %v", err)
 	}
-	if err := x.writes.Commit(ctx); !errors.Is(err, ErrStateMoved) {
-		t.Fatalf("commit: %v, want ErrStateMoved", err)
+	if err := x.writes.Commit(ctx); !errors.Is(err, errStateMoved) {
+		t.Fatalf("commit: %v, want errStateMoved", err)
+	}
+}
+
+func TestAnAnswerIsReplacedOnlyWhereItIsTheOneNamed(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	id := seedAsk(t, database, question("Who follows?"))
+	settleAsk(t, database, id, answered("The crew."))
+	before := storedAsk(t, database, id)
+	for name, replaced := range map[string]Given{
+		"an earlier answer of the same person": {User: "alice", At: followLockAt.Add(-time.Minute)},
+		"an answer of another person":          {User: "bob", At: followLockAt},
+	} {
+		x := begin(t, database)
+		answer := model.AskAnswer{User: replaced.User, At: followLockAt.Add(time.Minute)}
+		if _, _, err := Settle(ctx, x.unsent, x.lock, id, NowReanswered(answer, alice, nil, replaced)); !errors.Is(err, errStateMoved) {
+			t.Errorf("replace %s: %v, want errStateMoved", name, err)
+		}
+		if err := x.tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireStored(t, database, before)
+}
+
+func TestASnoozeNeedsTheLockOfItsAsksProject(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	id := seedAsk(t, database, question("Who follows?"))
+	snooze := func(tx pgx.Tx, lock store.OwnerLock) error {
+		_, _, err := Snooze(ctx, tx, lock, "FLOCK", "alice", id, followLockAt)
+		return err
+	}
+	unsnooze := func(tx pgx.Tx, lock store.OwnerLock) error {
+		_, err := Unsnooze(ctx, tx, lock, "FLOCK", "alice", id)
+		return err
+	}
+	for name, write := range map[string]func(pgx.Tx, store.OwnerLock) error{"Snooze": snooze, "Unsnooze": unsnooze} {
+		tx := beginLocked(t, database)
+		ofIssue := holdOwner(t, tx, store.IssueOwner("FLOCK-1"))
+		for held, lock := range map[string]store.OwnerLock{"no lock": {}, "the lock of the ask's issue": ofIssue} {
+			if err := write(tx, lock); !errors.Is(err, store.ErrOwnerNotLocked) {
+				t.Errorf("%s with %s: %v, want ErrOwnerNotLocked", name, held, err)
+			}
+		}
+		if err := write(tx, holdOwner(t, tx, store.ProjectOwner("FLOCK"))); err != nil {
+			t.Errorf("%s with the lock of the ask's project: %v", name, err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -404,7 +457,7 @@ func TestAWriteNeedsTheLockOfItsAsksOwner(t *testing.T) {
 			return eventOf(Unfollow(ctx, u, lock, id, worker.ID, alice, followLockAt))
 		},
 		"Read": func(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Ask, *Event, error) {
-			_, err := Read(ctx, u, lock, id)
+			_, err := Locked(ctx, u, lock, id)
 			return Ask{}, nil, err
 		},
 	} {
@@ -413,7 +466,7 @@ func TestAWriteNeedsTheLockOfItsAsksOwner(t *testing.T) {
 			t.Run("no lock for an ask that was read under one", func(t *testing.T) {
 				x := begin(t, database)
 				defer x.tx.Rollback(ctx)
-				if _, err := Read(ctx, x.unsent, x.lock, id); err != nil {
+				if _, err := Locked(ctx, x.unsent, x.lock, id); err != nil {
 					t.Fatal(err)
 				}
 				if _, _, err := write(ctx, x.unsent, store.OwnerLock{}, id); !errors.Is(err, store.ErrOwnerNotLocked) {
@@ -442,7 +495,7 @@ func TestAWriteAfterARefusedReadReadsTheAskAgain(t *testing.T) {
 	seedIssues(t, database)
 	id := seedAsk(t, database, question("Who follows?"))
 	x := beginWithoutLock(t, database)
-	if _, err := Read(ctx, x.unsent, holdOwner(t, x.tx, store.IssueOwner("FLOCK-2")), id); !errors.Is(err, store.ErrOwnerNotLocked) {
+	if _, err := Locked(ctx, x.unsent, holdOwner(t, x.tx, store.IssueOwner("FLOCK-2")), id); !errors.Is(err, store.ErrOwnerNotLocked) {
 		t.Fatalf("a read under the lock of another owner: %v, want ErrOwnerNotLocked", err)
 	}
 	settleAsk(t, database, id, withdrawn())

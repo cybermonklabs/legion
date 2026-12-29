@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,14 +30,14 @@ func inboxRowsOf(rows []inboxAsk, askID string) int {
 	return listed
 }
 
-func authorOpenAsks(t *testing.T, handler http.Handler, sessionID string) map[string]openAsk {
+func authorOpenAsks(t *testing.T, handler http.Handler, sessionID string) map[string]askroutes.OpenAsk {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodGet, "/api/v1/asks/open?author_session="+sessionID, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the author's open asks: status=%d body=%s", response.Code, response.Body.String())
 	}
-	rows := map[string]openAsk{}
-	for _, ask := range decodeBody[openAsksResponse](t, response).Asks {
+	rows := map[string]askroutes.OpenAsk{}
+	for _, ask := range decodeBody[askroutes.OpenAsksResponse](t, response).Asks {
 		rows[ask.ID] = ask
 	}
 	return rows

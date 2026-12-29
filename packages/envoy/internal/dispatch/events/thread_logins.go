@@ -21,14 +21,6 @@ func threadLoginsQuery(param string) string {
 	return `select coalesce(array_agg(login order by login), '{}') from user_threads where thread_id = ` + param + `::uuid`
 }
 
-func issueLoginsQuery(param string) string {
-	return `
-		select coalesce(array_agg(distinct u.login order by u.login), '{}')
-		from user_threads u
-		where u.thread_id in (select a.id from asks a where a.issue_key = ` + param + ` and a.state = 'open')
-	`
-}
-
 type Logins struct {
 	query func(param string) string
 	key   string
@@ -51,8 +43,16 @@ func ThreadLoginsOf(threadID string) *Logins {
 	return &Logins{query: threadLoginsQuery, key: threadID}
 }
 
-func IssueLoginsOf(issueKey string, also ...string) *Logins {
-	return &Logins{query: issueLoginsQuery, key: issueKey, also: also}
+// IssueLoginsOf are the people in the threads of the open asks of an issue. openAsks is a select,
+// to stand in a FROM, of the id and the issue_key of each open ask.
+func IssueLoginsOf(openAsks, issueKey string, also ...string) *Logins {
+	return &Logins{key: issueKey, also: also, query: func(param string) string {
+		return `
+		select coalesce(array_agg(distinct u.login order by u.login), '{}')
+		from user_threads u
+		where u.thread_id in (select a.id from ` + openAsks + ` a where a.issue_key = ` + param + `)
+	`
+	}}
 }
 
 func withThreadLogins(payload any, logins []string) (any, error) {

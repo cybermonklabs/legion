@@ -14,6 +14,7 @@ import (
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func carriesVersionOf(t *testing.T, where string, object map[string]json.RawMessage) string {
@@ -373,7 +374,7 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 		{name: "explicit integer", change: func(approved map[string]any) { approved["carries_version"] = 42 }, stored: "42", read: "42"},
 		{name: "explicit null", change: func(approved map[string]any) { approved["carries_version"] = nil }, stored: "null", read: "null"},
 		{name: "another review", change: func(approved map[string]any) {
-			approved["version"], approved["at"], approved["by"] = original.Version, timestampValue(original.CreatedAt), original.Actor
+			approved["version"], approved["at"], approved["by"] = original.Version, apiform.Timestamp(original.CreatedAt), original.Actor
 		}, stored: "null", read: "null"},
 		{name: "unmatched", change: func(approved map[string]any) { approved["at"] = "2000-01-01T00:00:00Z" }, read: "null"},
 	} {

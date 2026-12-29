@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -385,10 +386,10 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	wantsTrees := wantsDisplayTrees(r)
+	wantsTrees := texttrees.Wanted(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
-	shapeBuilt(wantsTrees, func(trees *displayTreeReader) {
+	texttrees.ShapeBuilt(wantsTrees, func(trees *texttrees.Reader) {
 		for _, target := range targets {
 			if node, found := resolved[target]; found {
 				proposed := proposedNode{Node: node.Node}

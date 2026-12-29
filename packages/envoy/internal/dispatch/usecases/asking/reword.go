@@ -39,13 +39,13 @@ type Reworded struct {
 	Previous model.AskEditPrevious
 }
 
-// Reword sets the words of an open ask, in its document's block too. check judges the words.
+// Reword sets the words of an open ask, in its document's block too.
 func (a *Asks) Reword(
-	ctx context.Context, askID string, edit Edit, editor Editor, check func(question string, options []model.AskOption) error, read ReadBack,
+	ctx context.Context, askID string, edit Edit, editor Editor, read ReadBack,
 ) (Reworded, error) {
 	var reworded Reworded
 	var event *model.Event
-	if err := a.withDocuments(ctx, read.of(&reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	if err := a.withDocuments(ctx, a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToReword)
 		if err != nil {
 			return err
@@ -63,7 +63,7 @@ func (a *Asks) Reword(
 			who = *editor.AsPerson
 		}
 		wording := edit.of(current.Ask)
-		if err := check(wording.Question, wording.Options); err != nil {
+		if err := RefuseLongWording(wording.Question, wording.Options); err != nil {
 			return err
 		}
 		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who)

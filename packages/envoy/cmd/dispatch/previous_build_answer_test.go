@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
@@ -137,7 +138,7 @@ func TestAnAnswerThePreviousBuildWroteReachesTheNode(t *testing.T) {
 				from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = any($2)
 				order by kind, case when to_kind = 'value' then '' else to_id end, seq desc) newest
 			where asserted
-		`, ask.ID, asks.AnswerKinds())
+		`, ask.ID, askrows.AnswerKinds())
 		if err != nil {
 			t.Fatalf("read the ask's node: %v", err)
 		}

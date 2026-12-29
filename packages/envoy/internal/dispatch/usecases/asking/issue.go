@@ -2,6 +2,7 @@ package asking
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -87,6 +88,46 @@ func (w *Withdrawal) Write(ctx context.Context, ledger *docs.Ledger) ([]asks.Ask
 		}
 	}
 	return withdrawn, appended, nil
+}
+
+// ClosedIssue is an issue that closed, for the sweep of its documents.
+type ClosedIssue struct {
+	Key string
+	// Withdrawn are the asks that the close closed.
+	Withdrawn []asks.Ask
+	// Hold takes the issue's lock and returns whether the issue is still closed.
+	Hold func(ctx context.Context, tx store.Tx) (closed bool, err error)
+}
+
+var errOpenAgain = errors.New("usecases: the issue opened again before its documents were swept")
+
+// SweepClosed shows in the documents of an issue how its asks ended, once its close committed: a
+// page that had not heard of the close can have written a block in between. An issue that opened
+// again stays as it is.
+func (a *Asks) SweepClosed(ctx context.Context, issue ClosedIssue, who model.Actor) error {
+	err := a.withDocuments(ctx, nil, func(joined context.Context, tx store.Tx, _ *docs.Ledger) error {
+		closed, err := issue.Hold(joined, tx)
+		if err != nil {
+			return err
+		}
+		if !closed {
+			return errOpenAgain
+		}
+		withdrawn := make([]string, len(issue.Withdrawn))
+		for index, ask := range issue.Withdrawn {
+			withdrawn[index] = ask.ID
+		}
+		ended, err := a.Reads.In(tx).EndedUnchecked(joined, issue.Key, withdrawn)
+		if err != nil {
+			return err
+		}
+		_, err = a.Docs.WriteIssueAskStates(joined, issue.Key, ended, who, true)
+		return err
+	})
+	if errors.Is(err, errOpenAgain) {
+		return nil
+	}
+	return err
 }
 
 // Restoration is what a reopen of an issue did to the asks that its close closed.

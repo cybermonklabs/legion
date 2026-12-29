@@ -242,7 +242,7 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 			if err != nil {
 				return "", false, err
 			}
-			if !viewerReads(projects, c.state.ProjectKey) {
+			if !projects.Reads(c.state.ProjectKey) {
 				continue
 			}
 		}
@@ -290,10 +290,4 @@ func copySourceDocsToTag(docs []refs.CopySourceDoc) []questionMapCopyDoc {
 		out[i] = questionMapCopyDoc{ID: d.ArtifactID, Rev: d.Rev}
 	}
 	return out
-}
-
-type questionMapReadHooks struct {
-	afterScope         func()
-	beforeCopy         func()
-	beforeCopySnapshot func()
 }

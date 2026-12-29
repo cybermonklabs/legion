@@ -109,7 +109,7 @@ func (u *Unsent) queueOpen(ctx context.Context, what, id, sql string, args ...an
 	return u.queue(ctx, func(b *store.WriteBatch) error {
 		b.Queue(what+" ask "+id, sql, append([]any{id}, args...)...).Exec(func(tag pgconn.CommandTag) error {
 			if tag.RowsAffected() != 1 {
-				return fmt.Errorf("%s ask %s: %w", what, id, ErrStateMoved)
+				return fmt.Errorf("%s ask %s: %w", what, id, errStateMoved)
 			}
 			return nil
 		})

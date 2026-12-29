@@ -4,8 +4,7 @@ package rows
 
 // NewestReply selects the newest comment in the thread of the ask aliased a: the one that
 // committed last, since a comment's created_at is when its insert ran (migration 0065) and every
-// comment insert first takes the owner's lock. LastReplyJoin reads it for every ask read, and a
-// hand-back records its id, so both agree on which reply is newest.
+// comment insert first takes the owner's lock. A hand-back records its id.
 const NewestReply = `select c.id, c.author, c.created_at, c.turn from comments c
 			where c.ask_id = a.id
 			order by c.created_at desc, c.id desc
@@ -28,7 +27,18 @@ const NewestReply = `select c.id, c.author, c.created_at, c.turn from comments c
 // issues.assignee and projects.default_assignee all hold what model.CanonicalLogin returns, so
 // the sides match as they are stored. The expression spans three tables, so no index on
 // issues.assignee (store/migrations/0034_issue_assignee.up.sql:6) serves a filter on it.
-const AskedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assignee)`
+var AskedOfPersonExpression = askedOfPerson(`p.default_assignee`)
+
+func askedOfPerson(defaultAssignee string) string {
+	return `coalesce(a.asked_of, i.assignee, ` + defaultAssignee + `)`
+}
+
+// WaitsOn is the test that the ask a waits on the login, for a select with AskedOf and Person. An ask
+// that names its recipient names them in its own row, so the test of the recipient comes first and
+// spares an ask of somebody else the look-up of its issue and its document.
+func WaitsOn(login string) string {
+	return `coalesce(a.asked_of, ` + login + `) = ` + login + ` and a.person = ` + login
+}
 
 // OwnerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both AskedOfPersonJoins and projectOfComment (api/project_scope.go) append

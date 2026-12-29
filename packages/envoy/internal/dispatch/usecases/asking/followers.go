@@ -16,14 +16,19 @@ import (
 type Follow struct {
 	AskID, Session string
 	Follows        bool
-	// Undo, where set, joins a change that takes back an earlier one to its record.
-	Undo *Undo
 }
 
-// Undo is what the undo of an earlier change adds to its transaction: a check before the first
-// write, and a record after the last one.
+// Undo is what the undo of an earlier change of a follower adds to its transaction: a check before
+// the first write, and a record after the last one.
 type Undo struct {
-	Check, Keep func(ctx context.Context, tx store.Tx) error
+	Check, Keep func(ctx context.Context, tx store.Tx, follow Follow) error
+}
+
+type undoKey struct{}
+
+// WithUndo makes a change of a follower that ctx makes the undo of an earlier one.
+func WithUndo(ctx context.Context, undo Undo) context.Context {
+	return context.WithValue(ctx, undoKey{}, undo)
 }
 
 var errFollowsAlready = errors.New("usecases: the session follows the ask already")
@@ -35,21 +40,22 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 		if read == nil {
 			return nil
 		}
-		return read(ctx, tx, follow.AskID)
+		return read(ctx, a.Reads.In(tx), follow.AskID)
 	}
+	undo, undoes := ctx.Value(undoKey{}).(Undo)
 	var appended []*model.Event
 	err := a.withoutDocuments(ctx, func(ctx context.Context, tx store.Tx) error {
-		if err := readBack(ctx, tx); err != nil || follow.Undo == nil {
+		if err := readBack(ctx, tx); err != nil || !undoes {
 			return err
 		}
-		return follow.Undo.Keep(ctx, tx)
+		return undo.Keep(ctx, tx, follow)
 	}, func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
 		lock, err := a.Server.HoldAsk(ctx, tx, follow.AskID, ToFollow)
 		if err != nil {
 			return err
 		}
-		if follow.Undo != nil {
-			if err := follow.Undo.Check(ctx, tx); err != nil {
+		if undoes {
+			if err := undo.Check(ctx, tx, follow); err != nil {
 				return err
 			}
 		}
@@ -67,7 +73,7 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 			return err
 		case !follow.Follows:
 			return apicode.Refuse(apicode.FollowerNotFound, "session does not follow this ask")
-		case follow.Undo != nil:
+		case undoes:
 			return nil
 		}
 		if err := readBack(ctx, tx); err != nil {
@@ -88,12 +94,12 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 func (a *Asks) HandTo(ctx context.Context, askID, login string, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var event *model.Event
-	if err := a.withoutDocuments(ctx, read.of(&written.Ask.ID), func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
+	if err := a.withoutDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
 		lock, err := a.Server.HoldAsk(ctx, tx, askID, ToChange)
 		if err != nil {
 			return err
 		}
-		current, err := asks.Read(ctx, unsent, lock, askID)
+		current, err := asks.Locked(ctx, unsent, lock, askID)
 		if err != nil {
 			return err
 		}

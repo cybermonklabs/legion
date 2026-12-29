@@ -38,7 +38,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",

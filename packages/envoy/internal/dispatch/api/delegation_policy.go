@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -175,9 +176,9 @@ func delegationMembers(operation delegationWrite) []string {
 }
 
 func bodyNamesDeliveredParty(body []text.Located) bool {
-	var parties commentParties
-	_, unroutable := readBodyParties(&parties, map[string]struct{}{}, body)
-	return unroutable || len(parties.targets) > 0
+	var parties threads.Parties
+	_, unroutable := threads.ReadParties(&parties, map[string]struct{}{}, body)
+	return unroutable || len(parties.Targets) > 0
 }
 
 func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, data []byte) error {

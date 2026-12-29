@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -213,24 +214,17 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 	return `d.issue_key is null and d.session_id is null and d.project_key = $3`, owner.Project
 }
 
-func asksOfDocuments(ctx context.Context, documents, issue string) string {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return `asks a`
-	}
-	return `((` + asof.BlockAskCandidates(documents, issue) + `) candidate
-			cross join lateral (select one.* from asks one where one.id = candidate.id offset 0) a)`
-}
-
 func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
+	asks := askrows.Judged(append(slices.Clone(askrows.Bare), askrows.Named)...)
 	return `
-		select ` + asks.Columns + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
+		select ` + askrows.BareOf("a") + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
 		       coalesce(place.kind, ''), coalesce(place.is_primary, false)
 		from artifacts d
-		join ` + asksOfDocuments(ctx, documents, "$3") + ` on a.block_artifact_id = d.id
+		join ` + asof.AsksOfDocuments(ctx, asks, documents, "$3") + ` on a.block_artifact_id = d.id
 			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
 			and a.block_id = any($1)
-		left join artifacts place on place.id = case when a.node_kind is null then d.id else (
+		left join artifacts place on place.id = case when not a.named then d.id else (
 			select part_of.id from artifacts part_of
 			where part_of.ref_key = (
 				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
@@ -255,7 +249,7 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 			and exists (
 				select 1 from unnest($1::text[], $4::text[]) as copied(block_id, pattern)
 				where latest.text like copied.pattern and (
-					select 1 from asks a
+					select 1 from ` + askrows.Unchecked(askrows.BlockArtifactID, askrows.BlockID) + ` a
 					where a.block_artifact_id = d.id and block_id_key(a.block_id) = block_id_key(copied.block_id)
 						and a.block_id = copied.block_id
 					limit 1

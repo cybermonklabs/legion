@@ -66,7 +66,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	var ask asks.Ask
 	var appended []*model.Event
 	var opened bool
-	err := a.withDocuments(ctx, read.of(&ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	err := a.withDocuments(ctx, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		requested, err := request.Hold(ctx, tx)
 		if err != nil {
 			return err

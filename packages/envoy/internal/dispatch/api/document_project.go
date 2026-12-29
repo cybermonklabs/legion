@@ -6,12 +6,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func documentRowOf(route apiRoute) projectPath {
@@ -82,7 +82,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
 			if !s.refusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
@@ -142,17 +142,12 @@ func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	return false
 }
 
-func canonicalUUID(value string) bool {
-	id, err := uuid.Parse(value)
-	return err == nil && id.String() == value
-}
-
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
 	viewer, err := s.viewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
-	return viewerReads(viewer, project), nil
+	return viewer.Reads(project), nil
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
@@ -195,7 +190,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	}
 	hidden := map[string]bool{}
 	for _, object := range projects {
-		if !viewerReads(reads, object.Project) {
+		if !reads.Reads(object.Project) {
 			hidden[object.Key] = true
 		}
 	}

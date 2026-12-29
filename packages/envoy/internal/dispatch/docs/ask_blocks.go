@@ -439,7 +439,7 @@ func (r *settlementReconciliation) nameVersion(
 	}
 	for _, ask := range r.retracted {
 		_, removed, err := asks.Settle(ctx, unsentAsks(ctx, tx), lock, ask.ID, asks.NowRemoved(
-			asks.Resolution("retracted", fmt.Sprintf("%s %d", SettlementRetractionReason, version), SettlementActor, time.Now()),
+			asks.Resolution("retracted", fmt.Sprintf("%s %d", asks.SettlementRetractionReason, version), SettlementActor, time.Now()),
 		))
 		if err != nil {
 			return fmt.Errorf("retract deleted ask block: %w", err)
@@ -459,15 +459,13 @@ func (e *ErrInvalidAskBlock) Unwrap() error { return e.Reason }
 
 var SettlementActor = model.Actor{Kind: "system", ID: "document-settlement"}
 
-const SettlementRetractionReason = "removed from the document in version"
-
 func settlementRetracted(ask model.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && settlementRetraction(*ask.Resolution)
 }
 
 func settlementRetraction(resolution model.AskResolution) bool {
 	return resolution.Kind == "retracted" &&
-		(resolution.Actor.SameAs(SettlementActor) || strings.HasPrefix(resolution.Reason, SettlementRetractionReason))
+		(resolution.Actor.SameAs(SettlementActor) || strings.HasPrefix(resolution.Reason, asks.SettlementRetractionReason))
 }
 
 func closeWithdrawn(ask model.Ask) bool {
@@ -949,21 +947,9 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 }
 
 func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]model.Ask, error) {
-	source := asksOfDocuments(ctx, `d.id = $1`, `(select d.issue_key from public.artifacts d where d.id = $1)`)
-	rows, err := tx.Query(ctx, `
-		select `+asks.Columns+`
-		from `+source+` where a.block_artifact_id = $1 and a.block_id is not null
-	`, artifactID)
+	blocks, err := asks.InBlocksUnchecked(ctx, tx, artifactID, nil)
 	if err != nil {
-		return nil, fmt.Errorf("load ask blocks: %w", err)
-	}
-	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Ask, error) { return asks.Scan(row) })
-	if err != nil {
-		return nil, fmt.Errorf("load ask blocks: %w", err)
-	}
-	blocks := make(map[string]model.Ask, len(read))
-	for _, ask := range read {
-		blocks[*ask.BlockID] = ask
+		return nil, err
 	}
 	maps.Copy(blocks, unsentAsks(ctx, tx).Blocks(artifactID))
 	return blocks, nil

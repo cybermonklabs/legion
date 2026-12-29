@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -352,7 +353,7 @@ func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID 
 	return tree, indexed, nil
 }
 
-func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, version int, blockID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, version int, blockID string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	tree, indexed, err := storedCheckVersionTree(ctx, q, artifactID, version, false)
 	if err != nil {
 		return nil, err
@@ -410,7 +411,7 @@ func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckB
 	return fmt.Errorf("no rendered text for %d check blocks", len(byID))
 }
 
-func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
 		return nil, err
@@ -428,7 +429,7 @@ func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact 
 	return checks, nil
 }
 
-func liveCheckBlocks(ctx context.Context, q queryer, documents docs.API, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+func liveCheckBlocks(ctx context.Context, q queryer, documents docs.API, artifactID string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	markdown, texts, err := typedBlockMarkdown(ctx, documents, artifactID, "check", trees != nil)
 	if err != nil {
 		return nil, err

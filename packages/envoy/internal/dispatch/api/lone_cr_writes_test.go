@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -373,7 +374,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		reasonRead := func() string {
 			t.Helper()
 			return storedText(t, database, "the reason of ask "+askID+"'s resolution",
-				`select (`+asks.NodeResolutionOf("a")+`)->>'reason' from asks a where a.id = $1`, askID)
+				`select (`+askrows.NodeResolutionOf("a")+`)->>'reason' from asks a where a.id = $1`, askID)
 		}
 		put("close the ask " + state)
 		resolution := storedAskResolution(t, database, askID)

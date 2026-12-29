@@ -58,7 +58,7 @@ func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
 	for _, writer := range []storeWriter{
-		rig.objectCreate("createAskFor on an issue", "the ask", "asks", "insert into asks (",
+		rig.objectCreate("the ask create on an issue", "the ask", "asks", "insert into asks (",
 			[]storeStep{ownerLockStep(store.IssueOwner(rig.issue))},
 			"/api/v1/issues/"+rig.issue+"/asks", map[string]any{"question": "Does the lock order hold?"}),
 		rig.objectCreate("createStoredMessage on an issue", "the message", "messages", "insert into messages (",

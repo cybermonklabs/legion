@@ -22,38 +22,25 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type pageQuery struct {
-	Limit  int `query:"limit"`
-	Offset int `query:"offset"`
-}
+type pageQuery = routing.PageQuery
 
 const (
 	DefaultListLimit = 50
 	MaxListLimit     = 200
 )
 
-type QueryFilter[T any] struct {
-	Set   bool
-	None  bool
-	Value T
-}
+type QueryFilter[T any] = routing.QueryFilter[T]
 
 const QueryNone = "none"
-
-func (filter *QueryFilter[T]) FilterParts() (set, none *bool, value reflect.Value) {
-	return &filter.Set, &filter.None, reflect.ValueOf(&filter.Value).Elem()
-}
 
 type queryFilterParts interface {
 	FilterParts() (set, none *bool, value reflect.Value)
 }
 
-type QuerySort struct {
-	Field      string
-	Descending bool
-}
+type QuerySort = routing.QuerySort
 
 const uploadFilePart = "file"
 

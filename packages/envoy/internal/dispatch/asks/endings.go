@@ -124,7 +124,7 @@ func by(change Change, who model.Actor, at time.Time) Change {
 	return change
 }
 
-// Settle changes the state of an ask. It fails with ErrStateMoved where the ask is not in the
+// Settle changes the state of an ask. It fails with errStateMoved where the ask is not in the
 // state that the ending comes from.
 func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, ending Ending) (Ask, *Event, error) {
 	current, err := u.take(ctx, lock, id, ending.routeEvent)
@@ -132,12 +132,12 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 		return Ask{}, nil, err
 	}
 	if current.ask.State != ending.from {
-		return Ask{}, nil, fmt.Errorf("settle ask %s from %s: it is %s: %w", id, ending.from, current.ask.State, ErrStateMoved)
+		return Ask{}, nil, fmt.Errorf("settle ask %s from %s: it is %s: %w", id, ending.from, current.ask.State, errStateMoved)
 	}
 	previous := current.ask.Answer
 	if ending.given != nil && (previous == nil || !previous.At.Equal(ending.given.At) ||
 		model.CanonicalLogin(previous.User) != model.CanonicalLogin(ending.given.User)) {
-		return Ask{}, nil, fmt.Errorf("replace the answer of ask %s: another answer stands there: %w", id, ErrStateMoved)
+		return Ask{}, nil, fmt.Errorf("replace the answer of ask %s: another answer stands there: %w", id, errStateMoved)
 	}
 	if ending.restores {
 		if ending, err = u.restoring(ctx, id, ending); err != nil {
@@ -199,7 +199,7 @@ func (e Ending) payload(ask Ask, changes model.ReferenceChanges, scope string, p
 }
 
 func (u *Unsent) restoring(ctx context.Context, id string, ending Ending) (Ending, error) {
-	prior, err := BeforeRemoval(ctx, u.writes.Tx(), id)
+	prior, err := BeforeRemovalUnchecked(ctx, u.writes.Tx(), id)
 	if err != nil {
 		return Ending{}, err
 	}
@@ -211,9 +211,9 @@ func (u *Unsent) restoring(ctx context.Context, id string, ending Ending) (Endin
 	return ending, nil
 }
 
-// BeforeRemoval reads the ask as its last event before a removal of its block left it: open or
+// BeforeRemovalUnchecked reads the ask as its last event before a removal of its block left it: open or
 // answered.
-func BeforeRemoval(ctx context.Context, q store.Queryer, id string) (Ask, error) {
+func BeforeRemovalUnchecked(ctx context.Context, q store.Queryer, id string) (Ask, error) {
 	var payload []byte
 	if err := q.QueryRow(ctx, `
 		select payload from events
@@ -231,6 +231,10 @@ func BeforeRemoval(ctx context.Context, q store.Queryer, id string) (Ask, error)
 	}
 	return prior, nil
 }
+
+// SettlementRetractionReason begins the reason of a retraction that a document's settlement writes,
+// for a question whose block left the document.
+const SettlementRetractionReason = "removed from the document in version"
 
 // Resolution is a resolution of the kind, with the words that Dispatch adds to a decline.
 func Resolution(kind, reason string, who model.Actor, at time.Time) model.AskResolution {

@@ -3,33 +3,16 @@ package api
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-type askMentionResponse struct {
-	shapedAsk
-	People []string `json:"people,omitempty"`
-}
 
 type issueMessageResponse struct {
 	shapedMessage
 	People []string `json:"people,omitempty"`
-}
-
-func bodyPersonMentions(body string, origins text.Origins) []string {
-	if !strings.Contains(body, "dispatch://person/") {
-		return nil
-	}
-	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyReferences(body, origins))
-	return parties.people
 }
 
 func mentionedPeople(out *[]string) func([]string, *string) error {

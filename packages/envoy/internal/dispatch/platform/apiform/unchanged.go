@@ -1,22 +1,32 @@
-package api
+package apiform
 
 import (
 	"reflect"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type putSetter struct {
+type Setter struct {
 	who    string
 	anyone bool
 }
 
-func setBy(who string) putSetter {
-	return putSetter{who: who}
+// IdentityOf is the name of an actor that SetBy and ChangesNothing compare.
+func IdentityOf(actor model.Actor) string {
+	if actor.Kind == "user" {
+		return "user:" + model.CanonicalLogin(actor.ID)
+	}
+	return actor.Kind + ":" + actor.ID
 }
 
-var noSetterRecorded = putSetter{anyone: true}
+func SetBy(who string) Setter {
+	return Setter{who: who}
+}
 
-func putChangesNothing[T any](sent, current T, setter putSetter, caller string) bool {
+var NoSetterRecorded = Setter{anyone: true}
+
+func ChangesNothing[T any](sent, current T, setter Setter, caller string) bool {
 	if !setter.anyone && (setter.who == "" || setter.who != caller) {
 		return false
 	}
@@ -24,7 +34,7 @@ func putChangesNothing[T any](sent, current T, setter putSetter, caller string) 
 }
 
 func sameMembers(sent, current reflect.Value) bool {
-	if sent.Type() == TimeType() {
+	if sent.Type() == reflect.TypeFor[time.Time]() {
 		return sent.Interface().(time.Time).Equal(current.Interface().(time.Time))
 	}
 	switch sent.Kind() {

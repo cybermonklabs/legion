@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -40,17 +40,8 @@ func (d *Document) targets() []any {
 }
 
 const (
-	// Withdrawn is the condition for the ask aliased a that the close of its issue closed.
-	Withdrawn = `a.state = '` + StateResolved + `' and a.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
-
-	// Restorable is the condition for the ask aliased a that a reopen of its issue opens again: a
-	// withdrawn one whose document was not deleted.
-	Restorable = Withdrawn + ` and not exists (
-		select from artifact_deletions d
-		where d.deleted_at is not null and d.artifact_id = coalesce(a.block_artifact_id,
-			case when a.kind = 'approval' then (a.approval->>'artifact_id')::uuid end))`
-
-	approvalDocuments = `jsonb_path_query_array(a.approval, '$.documents[*].artifact_id')`
+	// openRequestOf is the test of an open approval request that names one of the documents of $1.
+	openRequestOf = `a.kind = 'approval' and a.state = 'open' and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ?| $1::text[]`
 
 	documentColumns = `, ba.id is not null, ba.issue_key, coalesce(ba.project_key, ''), ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
 		pa.id is not null, pa.issue_key, coalesce(pa.project_key, ''), pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by, now()`
@@ -64,8 +55,8 @@ func knownStatement(ctx context.Context, opened bool, columns, joins, where stri
 	if opened {
 		event = events.AskOpenedEventIDSQL(ctx)
 	}
-	return `select ` + RowColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + columns + `
-		` + RowFrom + `
+	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + columns + `
+		` + placedFrom + `
 		` + refs.AskScopeJoin("a", "sp") + joins + `
 		where ` + where
 }
@@ -74,16 +65,16 @@ func scanKnown(row pgx.Row, extra ...any) (known, error) {
 	var ask known
 	var scope *string
 	var err error
-	ask.ask, err = ScanRow(row, append([]any{&scope, &ask.blockHeld, &ask.opened}, extra...)...)
+	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened}, extra...)...)
 	if scope != nil {
 		ask.scope = *scope
 	}
 	return ask, err
 }
 
-// Read reads the ask for a write under the lock of its owner, and in the same round trip what
+// Locked reads the ask for a write under the lock of its owner, and in the same round trip what
 // Settle reads of it. It fails with pgx.ErrNoRows where no ask has the id.
-func Read(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Stored, error) {
+func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Stored, error) {
 	if err := u.refusal(); err != nil {
 		return Stored{}, err
 	}
@@ -133,7 +124,7 @@ func OpenOfIssue(ctx context.Context, u *Unsent, lock store.OwnerLock, issue str
 // WithdrawnOfIssue reads the asks that a reopen of the issue opens again, in the order of their
 // ids.
 func WithdrawnOfIssue(ctx context.Context, u *Unsent, lock store.OwnerLock, issue string) ([]Stored, error) {
-	return u.readOfIssue(ctx, lock, `a.issue_key = $1 and `+Restorable+` order by a.id`, issue)
+	return u.readOfIssue(ctx, lock, `a.issue_key = $1 and `+rows.RestorableOf(`a`)+` order by a.id`, issue)
 }
 
 func (u *Unsent) readOfIssue(ctx context.Context, lock store.OwnerLock, where, issue string) ([]Stored, error) {
@@ -182,20 +173,17 @@ func OpenRequest(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactI
 			return ask, nil
 		}
 	}
-	newest, changed := u.changedRequests(artifactIDs)
-	read, err := u.read(ctx, lock, false, `a.kind = 'approval' and a.state = 'open' and `+approvalDocuments+` ?| $1::text[]
-		and a.id <> all($2::uuid[])
-		order by a.created_at desc, a.id desc limit 1`, artifactIDs, changed)
+	read, err := u.read(ctx, lock, false, openRequestOf, artifactIDs)
 	if err != nil {
 		return nil, fmt.Errorf("read open approval ask: %w", err)
 	}
-	if len(read) == 0 {
-		return newest, nil
+	open := u.openRequests(artifactIDs)
+	for _, request := range read {
+		if request.ask.State == StateOpen {
+			open = append(open, request.bare())
+		}
 	}
-	if ask := read[0].bare(); newest == nil || isNewerRequest(ask, *newest) {
-		return &ask, nil
-	}
-	return newest, nil
+	return newestRequest(open), nil
 }
 
 func (u *Unsent) read(ctx context.Context, lock store.OwnerLock, opened bool, where string, args ...any) ([]known, error) {

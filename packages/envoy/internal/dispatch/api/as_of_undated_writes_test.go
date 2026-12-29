@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func memberOf(doc any, path ...string) (any, bool) {
@@ -195,7 +196,7 @@ func (w *asOfThreadWorld) readTreesAt(t *testing.T, target string, cut asof.Cut)
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, withAsOf(t, target, cut), nil)
 	request.Header.Set("X-Dispatch-User", "alice")
-	request.Header.Set(displayTreesHeader, "1")
+	request.Header.Set(texttrees.Header, "1")
 	response := httptest.NewRecorder()
 	w.handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -432,7 +433,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			"question": "Is this passage right?", "anchor": map[string]any{"artifact": "spec", "quote": askQuote},
 		}))
 		for _, anchor := range []*model.Anchor{comment.Anchor, ask.Anchor} {
-			if anchor == nil || anchorNamesNoBlock(anchor) {
+			if anchor == nil || anchor.NamesNoBlock() {
 				t.Fatalf("a create pinned no block of the anchor %+v, so the backfill would have nothing to write", anchor)
 			}
 		}

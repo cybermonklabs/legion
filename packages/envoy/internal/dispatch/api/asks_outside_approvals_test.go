@@ -13,27 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
-type outsideApprovalAnswer struct {
-	Ask        *outsideAsk `json:"ask"`
-	ArtifactID string      `json:"artifact_id"`
-	Version    int         `json:"version"`
-	Approval   struct {
-		State         string        `json:"state"`
-		LatestVersion int           `json:"latest_version"`
-		AskID         string        `json:"ask_id"`
-		WaitingOn     string        `json:"waiting_on"`
-		RequestedBy   *outsideActor `json:"requested_by"`
-	} `json:"approval"`
-	Coverage []string `json:"coverage"`
-}
-
 var outsideApprovalOptions = []outsideOption{
 	{Label: "Approve", Description: "Approve this version of the document."},
 	{Label: "Request changes", Description: "Say what must change before it can be approved."},
-}
-
-func approvalRequestsAt(version, document string) string {
-	return "/api/" + version + "/artifacts/" + document + "/approval-requests"
 }
 
 func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
@@ -385,5 +367,73 @@ func requireV2ApprovalRefusal(
 	}
 	if appended := len(outsideEventsOf(t, handler, issue)) - events; appended != 0 {
 		t.Fatalf("the refusal appended %d events, want none", appended)
+	}
+}
+
+func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	alice := outsidePerson("alice")
+	issue := createOutsideIssue(t, rig.handler, "SHOWN", "An answered question", "A spec.\n\n"+outsideAskBlock("way", "Which way?"))
+	rig.settle(t, issue.Spec)
+	ask := outsideAskOfBlock(t, outsideAsksOf(t, rig.handler, issue.Key, "open"), "way").ID
+	copied := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", documentMarkdown(t, rig.handler, issue.Spec)).Artifact.ID
+	alice.must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
+		map[string]any{"state": "answered", "text": "West.", "expected_edited_at": nil}, http.StatusOK)
+	documents := map[string]string{"the document of the question": issue.Spec, "a copy of it": copied}
+	approved := map[string]int{}
+	for name, document := range documents {
+		rig.settle(t, document)
+		approved[name] = reviewDocument(t, rig.handler, document, "alice", "approved", "").Version
+	}
+	seedExec(t, rig.database, "the question open in its row alone", `update asks set state = 'open', answer = null where id = $1`, ask)
+
+	for name, document := range documents {
+		t.Run(name, func(t *testing.T) {
+			before := approved[name]
+			reviseDocument(t, rig.handler, document, "A spec.", "Another spec.", before+1)
+			reviseDocument(t, rig.handler, document, "Another spec.", "A spec.", before+2)
+
+			if text := versionMarkdown(t, rig.handler, document, before+2); !strings.Contains(text, `answered_by="alice"`) {
+				t.Fatalf("version %d reads\n%s\nwant it to show alice's answer, which the graph alone still holds", before+2, text)
+			}
+			requireCarriedTo(t, rig.handler, document, before, before+2, "with the approved text back")
+		})
+	}
+}
+
+func TestACarryOverACopiedQuestionIsJudgedForWhoAnsweredItInTheGraph(t *testing.T) {
+	t.Parallel()
+	const statement = "Dispatch reads UNSEEN-1."
+	rig := newOutsideRig(t, func(options *testServerOptions) { options.specRoots = "ACME-1" })
+	tree := seedSpecFormTree(t, rig.handler, rig.database, rig.deps)
+	seedMember(t, rig.database, rig.deps, accessRestricted, "restricted", "ACME")
+	alice := outsidePerson("alice")
+	alice.must(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "UNSEEN", "name": "Unseen"}, http.StatusCreated)
+	seedExec(t, rig.database, "the project only its members see", `update projects set visibility = 'private' where key = 'UNSEEN'`)
+
+	for _, answer := range []struct{ node, row, state string }{
+		{node: accessRestricted, row: "alice", state: "approved"},
+		{node: "alice", row: accessRestricted, state: "stale"},
+	} {
+		t.Run("answered by "+answer.node, func(t *testing.T) {
+			issue := createFormIssue(t, rig.handler, tree.outside, "A question for "+answer.node, carrySpec("Dispatch keeps each message.")+"\n"+carryBlock(statement))
+			rig.settle(t, issue.PrimaryArtifactID)
+			ask := outsideAskOfBlock(t, outsideAsksOf(t, rig.handler, issue.Key, "open"), "which").ID
+			copied := uploadFormDocument(t, rig.handler, issue.Key, "verification.md",
+				"# Verification\n\n:::check{#person}\n"+statement+"\n:::\n\n"+documentMarkdown(t, rig.handler, issue.PrimaryArtifactID)).ID
+			rig.settle(t, copied)
+			reviewDocument(t, rig.handler, copied, "alice", "approved", "")
+			reparentFormIssue(t, rig.handler, issue.Key, tree.root)
+			outsidePerson(answer.node).must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
+				map[string]any{"state": "answered", "selected": []string{"Keep it"}, "expected_edited_at": nil}, http.StatusOK)
+			seedExec(t, rig.database, "another person's answer in the row", `update asks set answer = jsonb_set(answer, '{user}', to_jsonb($2::text)) where id = $1`, ask, answer.row)
+
+			rig.settle(t, copied)
+
+			if approval := readApproval(t, rig.handler, copied).Approval; approval == nil || approval.State != answer.state {
+				t.Errorf("the approval of the copy is %+v, want %s: the graph says that %s answered", approval, answer.state, answer.node)
+			}
+		})
 	}
 }

@@ -1419,7 +1419,7 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 			return err
 		}
 		resolution := model.AskResolution{
-			Kind: "retracted", Reason: fmt.Sprintf("%s %d", SettlementRetractionReason, version), Actor: SettlementActor, At: time.Now().UTC(),
+			Kind: "retracted", Reason: fmt.Sprintf("%s %d", asks.SettlementRetractionReason, version), Actor: SettlementActor, At: time.Now().UTC(),
 		}
 		var held graphstore.Uncaused
 		change := asks.Recorded(asks.StateResolved, nil, &resolution)

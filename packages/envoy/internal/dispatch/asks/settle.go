@@ -7,26 +7,26 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	StateOpen     = "open"
-	StateAnswered = "answered"
-	StateResolved = "resolved"
+	StateOpen     = rows.StateOpen
+	StateAnswered = rows.StateAnswered
+	StateResolved = rows.StateResolved
 )
 
 var States = []string{StateOpen, StateAnswered, StateResolved}
 
-var ErrStateMoved = errors.New("the ask is no longer in the state this write answers from")
+var errStateMoved = errors.New("the ask is no longer in the state this write answers from")
 
 type Change struct {
 	State          string
@@ -72,7 +72,7 @@ func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (
 		return model.Ask{}, err
 	}
 	if change.From != "" && held.state != change.From {
-		return model.Ask{}, fmt.Errorf("settle ask %s from %s: it is %s: %w", askID, change.From, held.state, ErrStateMoved)
+		return model.Ask{}, fmt.Errorf("settle ask %s from %s: it is %s: %w", askID, change.From, held.state, errStateMoved)
 	}
 	settled, err := planSettle(askID, change, held)
 	if err != nil {
@@ -211,7 +211,7 @@ func (s settlement) queue(b *store.WriteBatch) error {
 			return nil
 		}
 		if s.change.From != "" {
-			return fmt.Errorf("settle ask %s from %s: %w", s.askID, s.change.From, ErrStateMoved)
+			return fmt.Errorf("settle ask %s from %s: %w", s.askID, s.change.From, errStateMoved)
 		}
 		return fmt.Errorf("settle ask %s: no such ask", s.askID)
 	})
@@ -270,7 +270,7 @@ func heldAnswerStatement(lock bool) string {
 }
 
 func heldAnswerArguments(askID string) []any {
-	return []any{askID, graphstore.KindAsk, graphstore.KindValue, answerValueKinds[:], answerRelationKinds[:]}
+	return []any{askID, graphstore.KindAsk, graphstore.KindValue, rows.AnswerValueKinds(), rows.AnswerRelationKinds()}
 }
 
 func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
@@ -307,14 +307,6 @@ func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
 	}
 	return held, nil
 }
-
-var (
-	answerValueKinds = [...]string{
-		graphstore.TupleAnswerState, graphstore.TupleAnswer, graphstore.TupleSelected,
-		graphstore.TupleAnsweredAt, graphstore.TupleResolution,
-	}
-	answerRelationKinds = [...]string{graphstore.TupleAnsweredBy, graphstore.TupleDecidedBy}
-)
 
 func AnswerFacts(askID, state string, answer *model.AskAnswer, resolution *model.AskResolution, who model.Actor, at time.Time, event int64) ([]graphstore.Node, []graphstore.Tuple, error) {
 	change := Recorded(state, answer, resolution)
@@ -413,25 +405,6 @@ func AnswererOf(answer model.AskAnswer) string {
 	}
 	return login
 }
-
-func AnswerKinds() []string {
-	kinds := append(slices.Clone(answerValueKinds[:]), answerRelationKinds[:]...)
-	slices.Sort(kinds)
-	return kinds
-}
-
-func NodeAnswerTuples(id string) string {
-	return nodeAnswerTuplesIn(`graph_tuples`, id)
-}
-
-func nodeAnswerTuplesIn(table, id string) string {
-	return graphstore.CurrentTupleReadIn(table,
-		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
-		`t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+id+` and t.kind in (`+answerKindsList+`)`)
-}
-
-var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`
 
 type NodeAnswer struct {
 	Named      bool

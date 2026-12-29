@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func replyBlockOwner(nodeID string) refs.ItemKind {
-	if kind, _, _, ok := refs.ParseItemBlockNode(nodeID); ok {
-		return kind
-	}
-	return refs.ItemComment
-}
-
-func itemBodyBlock(kind refs.ItemKind) bool {
-	return kind == refs.ItemComment || kind == refs.ItemMessage
-}
-
 type namedBlock struct {
 	kind       refs.ItemKind
 	node       string
@@ -137,7 +126,7 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 }
 
 func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) error {
-	if itemBodyBlock(block.kind) {
+	if refs.ItemBodyBlock(block.kind) {
 		text = pmdoc.PieceMarkdown(text)
 	}
 	doc, err := pmdoc.Parse(text)
@@ -190,7 +179,7 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 	ids := map[refs.ItemKind][]string{}
 	for _, comment := range comments {
 		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
-			owner := replyBlockOwner(*comment.RepliesToBlock)
+			owner := refs.ReplyBlockOwner(*comment.RepliesToBlock)
 			ids[owner] = append(ids[owner], comment.ID)
 		}
 	}

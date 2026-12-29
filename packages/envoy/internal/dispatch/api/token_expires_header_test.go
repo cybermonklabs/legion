@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -41,7 +42,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	mint := func(name string, scopes []string, expiresAt time.Time) agentTokenResponse {
 		t.Helper()
 		minted := asPerson(http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
-			"name": name, "scopes": scopes, "expires_at": timestampValue(expiresAt),
+			"name": name, "scopes": scopes, "expires_at": apiform.Timestamp(expiresAt),
 		})
 		if minted.Code != http.StatusCreated {
 			t.Fatalf("mint %q: status=%d body=%s", name, minted.Code, minted.Body.String())
@@ -76,8 +77,8 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	expired := mint("expired", []string{model.ScopePerson}, expiry)
 	setTokenExpiry(t, database, tokenKinds[0], expired.ID, databaseNow(t, database.Pool).Add(-time.Minute))
 	writingExpiry, otherExpiry, readOnlyExpiry := listedExpiry(writing.ID), listedExpiry(other.ID), listedExpiry(readOnly.ID)
-	if writingExpiry != timestampValue(expiry) {
-		t.Fatalf("the list answers expires_at %s for the token minted to expire at %s", writingExpiry, timestampValue(expiry))
+	if writingExpiry != apiform.Timestamp(expiry) {
+		t.Fatalf("the list answers expires_at %s for the token minted to expire at %s", writingExpiry, apiform.Timestamp(expiry))
 	}
 
 	server := httptest.NewServer(handler)

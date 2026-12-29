@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -111,7 +112,7 @@ func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, run fun
 		return
 	}
 	ctx := r.Context()
-	if hidesIssue(ctx, target.issue) {
+	if access.HidesIssue(ctx, target.issue) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
@@ -503,7 +504,7 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, replayID 
 		return
 	}
 	ctx := r.Context()
-	if hidesIssue(ctx, target.issue) {
+	if access.HidesIssue(ctx, target.issue) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}

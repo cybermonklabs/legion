@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -24,8 +25,6 @@ type Answer struct {
 	Replaces *time.Time
 	// ApproveOnly says that the person's credential answers approval requests alone.
 	ApproveOnly bool
-	// People and Targets are those whom the text names.
-	People, Targets []string
 }
 
 // Answer answers an open ask, or replaces the person's own answer. The answer to an approval
@@ -33,7 +32,11 @@ type Answer struct {
 func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var appended []*model.Event
-	if err := a.withDocuments(ctx, read.of(&written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	var named threads.Parties
+	if answer.Text != nil && !answer.ApproveOnly {
+		threads.ReadParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*answer.Text, a.Origins))
+	}
+	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToChange)
 		if err != nil {
 			return err
@@ -53,15 +56,15 @@ func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who mode
 		if err := a.keepBlock(joined, current.Ask, answered, who); err != nil {
 			return err
 		}
-		ending := asks.NowAnswered(given, who, answer.Targets)
+		ending := asks.NowAnswered(given, who, named.Targets)
 		if current.Ask.State == asks.StateAnswered {
-			ending = asks.NowReanswered(given, who, answer.Targets, asks.Given{User: current.Ask.Answer.User, At: *answer.Replaces})
+			ending = asks.NowReanswered(given, who, named.Targets, asks.Given{User: current.Ask.Answer.User, At: *answer.Replaces})
 		}
 		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, func(ask asks.Ask) error {
 			return a.Server.Mention(joined, tx, ledger, threads.Write{
 				ThreadID: ask.ID, Kind: "ask", ItemKind: "ask", IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 				ID: ask.ID, At: given.At, Author: who,
-			}, answer.People, &written.People)
+			}, named.People, &written.People)
 		})
 		if err != nil {
 			return err
@@ -140,7 +143,7 @@ func (a *Asks) close(
 ) (Written, error) {
 	var written Written
 	var event *model.Event
-	if err := a.withDocuments(ctx, read.of(&written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToChange)
 		if err != nil {
 			return err

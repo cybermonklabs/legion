@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -75,8 +76,8 @@ func (report *PremortemReport) texts(visit textVisit) {
 	}
 }
 
-func (report *PremortemReport) shape(reader *displayTreeReader) {
-	report.texts(reader.text)
+func (report *PremortemReport) shape(reader *texttrees.Reader) {
+	report.texts(reader.Text)
 }
 
 type PremortemMapError struct {
@@ -778,7 +779,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publish(ctx, events...)
 	s.deps.Docs.CountRoomSyncSends(report.sends)
-	shapeBuilt(wantsDisplayTrees(r), report.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
 	if !report.DryRun {
 		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)
 	}
