@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { callerHeader, createHandler } from "../../http";
 import { openModel, surfacePreparation } from "../../model";
 import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
@@ -11,7 +12,9 @@ import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
+import { experimentSchema } from "./contract";
 import { gradeMigrations } from "./grades";
+import { routes as experimentRoutes } from "./index";
 import { readExperiment, readExperimentList } from "./read";
 import { migrations, refresh } from "./storage";
 
@@ -88,12 +91,14 @@ async function firstGeneration(
     transcriptSpans,
     linkedIssueHost,
     experimentStore,
+    catalogState,
   }: {
     omitHosts?: boolean;
     range?: typeof cut;
     transcriptSpans?: Sources["transcriptSpans"];
     linkedIssueHost?: string;
     experimentStore?: StoreReader;
+    catalogState?: "before migration" | "rolled-back writer";
   } = {}
 ) {
   const reads: string[] = [];
@@ -136,6 +141,13 @@ async function firstGeneration(
           }
         : step,
     ]);
+    if (catalogState === "before migration") {
+      model.db.run("DROP TABLE experiment_cut_notes");
+      model.db.run("ALTER TABLE generation DROP COLUMN experiment_cut_notes_generation_id");
+      model.db.run("DELETE FROM schema_migrations WHERE id = 'core.033'");
+    } else if (catalogState === "rolled-back writer") {
+      model.db.run("UPDATE generation SET experiment_cut_notes_generation_id = 'prior-writer'");
+    }
     return {
       generation: generation.id,
       reads,
@@ -216,6 +228,114 @@ test("the first Experiment page gives the tools and cost of its new member host"
     usd: 2.75,
   });
 });
+
+test.each(["before", "after", "after, then committed"] as const)(
+  "Experiment withholds a previously read tool and cost total if a host has an open load (%s)",
+  async (fence) => {
+    let phase: "baseline" | "open" | "closed" = "baseline";
+    let toolReads = 0;
+    const store: StoreReader = async function* <T>(
+      sql: string,
+      params: Params,
+      decode: (row: unknown) => T
+    ) {
+      if (sql === cutHostsSql) {
+        expect(params.hosts).toContain(call.host);
+        yield decode({
+          host: call.host,
+          state: "committed",
+          loads: 1,
+          batch: 1,
+          at: 1,
+          block: 1,
+          hash: "1",
+        });
+        if (phase === "open" && (fence === "before" || toolReads > 1))
+          yield decode({
+            host: call.host,
+            state: "open",
+            loads: 1,
+            batch: 2,
+            at: 2,
+            block: 0,
+            hash: "",
+          });
+      } else if (sql.startsWith("/* experiment:tools */")) {
+        toolReads += 1;
+        yield decode(phase === "baseline" ? tool : { ...tool, ms: 3000 });
+      } else if (sql.startsWith("/* experiment:cost */")) {
+        yield decode(phase === "baseline" ? cost : { ...cost, usd: 5.5 });
+      } else {
+        throw new Error(`Unexpected Experiment read: ${sql}`);
+      }
+    };
+    const sources = sourcesFor([member]);
+    const model = openModel(":memory:", [...migrations, ...gradeMigrations, ...pullsMigrations]);
+    const handle = createHandler(experimentRoutes({ model, store, sources }));
+    const selection = new URLSearchParams({
+      experiment: member.experimentId,
+      from: new Date(cut.from).toISOString(),
+      to: new Date(cut.to).toISOString(),
+    });
+    const read = async () => {
+      const result = await handle(
+        new Request(`http://localhost/api/experiment?${selection}`, {
+          headers: { [callerHeader]: "fixture@example.test" },
+        })
+      );
+      expect(result.status).toBe(200);
+      return experimentSchema.parse(await result.json());
+    };
+    const steps = refresh(store, {
+      openLoadWait:
+        fence === "after, then committed"
+          ? {
+              waits: 1,
+              intervalMs: 1000,
+              cutAgeMs: 5000,
+              now: () => cut.observedAt + 2,
+              sleep: async () => {
+                phase = "closed";
+              },
+              log: () => undefined,
+            }
+          : null,
+    });
+    const warm = () => ({
+      tools: model.db.query("SELECT ms FROM experiment_tool_hours").all(),
+      costs: model.db.query("SELECT usd FROM experiment_cost_hours").all(),
+    });
+    const signal = new AbortController().signal;
+    try {
+      const generation = await model.refresh(sources, cut, signal, steps);
+      const good = await read();
+      expect(good.tools?.classes).toContainEqual({
+        class: "git",
+        ms: 1500,
+        calls: 1,
+        byRole: { unknown: 1500 },
+      });
+      expect(good.cost?.usd).toBe(2.75);
+      const older = { ...cut, from: cut.from - 3_600_000, observedAt: cut.observedAt + 1 };
+      phase = "open";
+      await model.refresh(sources, older, signal, steps);
+      expect(toolReads).toBe(fence === "before" ? 1 : 2);
+      expect(warm()).toEqual({ tools: [{ ms: 1500 }], costs: [{ usd: 2.75 }] });
+      expect(surfacePreparation(model.db, "experiment")?.generation).toBe(generation.id);
+      const held = await read();
+      expect(held.tools).toBeNull();
+      expect(held.cost).toBeNull();
+      expect(held.notes.join(" ")).toContain("a load has not committed");
+      phase = "closed";
+      await model.refresh(sources, { ...older, observedAt: older.observedAt + 1 }, signal, steps);
+      const recovered = await read();
+      expect(recovered.tools?.classes[0]?.ms).toBe(3000);
+      expect(recovered.cost?.usd).toBe(5.5);
+    } finally {
+      model.close();
+    }
+  }
+);
 
 test("the first Experiment response names the host when its member's committed rows are gone", async () => {
   const { page } = await firstGeneration([member], {
@@ -314,6 +434,29 @@ test("a missing transcript span on the Experiment host does not make membership 
   expect(list.experiments).toEqual([{ id: member.experimentId, sessions: 1, repository: false }]);
   expect(list.receipt.coverage.map(({ state }) => state)).not.toContain("unknown");
 });
+
+test.each(["before migration", "rolled-back writer"] as const)(
+  "the Experiment list preserves known choices and does not diagnose a legacy span refusal as a candidate (%s)",
+  async (catalogState) => {
+    const { page, list } = await firstGeneration([member], {
+      catalogState,
+      transcriptSpans(_cut, _signal, onSessionRow) {
+        onSessionRow?.({ host: member.host, sessionId: member.sessionId, state: "rowless" });
+        return (async function* () {})();
+      },
+    });
+    expect(page.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        state: "unknown",
+        detail: expect.stringContaining(member.sessionId),
+      })
+    );
+    expect(list.experiments).toEqual([{ id: member.experimentId, sessions: 1, repository: false }]);
+    expect(list.receipt.coverage).not.toContainEqual(
+      expect.objectContaining({ source: "sessions unknown at the cut", host: member.host })
+    );
+  }
+);
 
 test.each(["dispatch-host", member.host])(
   "the Experiment list has no membership warning for a link-only session on %s",

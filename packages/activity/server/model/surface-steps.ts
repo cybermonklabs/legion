@@ -1,7 +1,12 @@
 import { type Database, SQLiteError } from "bun:sqlite";
 import { replicaStatusUnavailable } from "../../shared/contract";
 import { ReplicaCutError } from "../sources/replica";
-import { StoreResponseError, StoreUnavailableError } from "../sources/store";
+import {
+  HostCoverageError,
+  openLoadReason,
+  StoreResponseError,
+  StoreUnavailableError,
+} from "../sources/store";
 import type { ReadCut } from "../sources/types";
 
 export type WriteGeneration = (db: Database, generation: string) => undefined;
@@ -152,6 +157,11 @@ export function keepUnknownReplicaCoverage(db: Database, sources: readonly strin
 /** Plain words for why a read failed. */
 export function readFailureCause(error: unknown) {
   if (error instanceof ReplicaCutError) return `${replicaFailurePrefix}${error.reason}`;
+  if (
+    error instanceof HostCoverageError &&
+    error.hosts.some(({ status }) => status === "open_load")
+  )
+    return openLoadReason;
   if (error instanceof StoreUnavailableError) return "the store did not answer";
   if (error instanceof StoreResponseError) {
     if (error.clickHouseCode === 241)
@@ -183,11 +193,11 @@ export function surfacePreparation(db: Database, surface: string): SurfacePrepar
   if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'surface_history_status'").get())
     return preparation;
   const failure = db
-    .query<{ reason: string }, [string, string]>(
+    .query<{ reason: string }, [string, string, string]>(
       `SELECT reason FROM surface_history_status WHERE surface = ?
-       AND (failed_waits >= 3 OR reason LIKE ?) AND reason IS NOT NULL`
+       AND (failed_waits >= 3 OR reason LIKE ? OR reason = ?) AND reason IS NOT NULL`
     )
-    .get(surface, `${replicaFailurePrefix}%`);
+    .get(surface, `${replicaFailurePrefix}%`, openLoadReason);
   return failure ? { ...preparation, historyError: failure.reason } : preparation;
 }
 

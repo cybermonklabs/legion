@@ -16,6 +16,7 @@ import {
 } from "../../../../server/surfaces/experiment/contract";
 import {
   type Coverage,
+  replicaStatusUnavailable,
   type Selection,
   selectionParams,
   sessionCutCoverageSources,
@@ -164,6 +165,10 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
   const sessionCoverage = receipt.coverage.filter(({ source }) =>
     sessionCutCoverageSources.includes(source)
   );
+  const gradeCoverage = receipt.coverage.filter(({ source }) => source === "events.graded_runs");
+  const gradeUnavailable = gradeCoverage.some(
+    ({ state, detail }) => state === "unknown" && detail === replicaStatusUnavailable
+  );
   const toolCoverage = receipt.coverage.find(({ source }) => source === toolDaySource);
   const toolLimit = toolCoverage ? toolDayCutLimit : null;
   const unknownCount =
@@ -193,11 +198,13 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   : "Unknown"
             }
             detail={
-              graded.reason !== null
-                ? "See the notes below"
-                : graded.coversWindow
-                  ? "By the CI grades of main, over the window"
-                  : `Since the first grade in the window, ${clock.format(new Date(graded.repositories[0]?.added?.from ?? receipt.window.from))} UTC`
+              gradeUnavailable
+                ? "Grade data may be incomplete"
+                : graded.reason !== null
+                  ? "See the notes below"
+                  : graded.coversWindow
+                    ? "By the CI grades of main, over the window"
+                    : `Since the first grade in the window, ${clock.format(new Date(graded.repositories[0]?.added?.from ?? receipt.window.from))} UTC`
             }
           />
           <Stat
@@ -229,6 +236,7 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
               .join(" ")}
           />
         </dl>
+        <ReplicaStatusNotice coverage={receipt.coverage} />
         <SessionCoverage coverage={sessionCoverage} />
       </section>
 
@@ -373,12 +381,15 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
             points. The push time is when the graded commit reached main; the grade time is when its
             grade ended.
           </p>
+          <ReplicaStatusNotice coverage={gradeCoverage} />
           {graded.repositories.map((repository) => (
             <div key={repository.repo} className="mb-4 overflow-x-auto">
               <p className="mb-1 text-sm font-medium">
                 {repository.repo}
                 {repository.added === null
-                  ? ": no grade pushed in the window"
+                  ? gradeUnavailable
+                    ? ": grades in this window are unknown"
+                    : ": no grade pushed in the window"
                   : `: ${[
                       repository.added.functions === null
                         ? null
@@ -529,6 +540,12 @@ function ExperimentChooser({
   const unknownSessionCoverage = receipt.coverage.filter(
     ({ source, state }) => state === "unknown" && sessionCutCoverageSources.includes(source)
   );
+  const hasReplicaWarning = receipt.coverage.some(
+    ({ detail, state }) => state === "unknown" && detail === replicaStatusUnavailable
+  );
+  const emptyMessage = hasReplicaWarning
+    ? "No confirmed experiment has sessions in this window."
+    : "No experiment has sessions in this window.";
   return (
     <section className={`@container ${panel}`} aria-labelledby="experiment-choose">
       <h3 id="experiment-choose" className={heading}>
@@ -538,7 +555,7 @@ function ExperimentChooser({
         <p className={textSecondaryOnSurface}>
           {unknownSessionCoverage.length > 0
             ? "Experiment membership is unknown in this window."
-            : "No experiment has sessions in this window."}
+            : emptyMessage}
         </p>
       ) : (
         <ul className="grid gap-1">
@@ -565,6 +582,7 @@ function ExperimentChooser({
         </ul>
       )}
       <SessionCoverage coverage={unknownSessionCoverage} />
+      <ReplicaStatusNotice coverage={receipt.coverage} />
     </section>
   );
 }

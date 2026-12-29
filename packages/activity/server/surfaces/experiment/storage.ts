@@ -372,7 +372,7 @@ async function atCut<T>(
   });
   refuseCut(await guard.hosts(hosts, signal));
   const result = await read();
-  refuseCut(await guard.after(signal));
+  refuseCut(await guard.after(signal, { waitForOpenLoads: false }));
   return result;
 }
 const floorDay = (ms: number) => Math.floor(ms / dayMs) * dayMs;

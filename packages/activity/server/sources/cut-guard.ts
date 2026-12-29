@@ -231,9 +231,10 @@ export interface CutGuard {
   hosts(hosts: readonly string[], signal: AbortSignal): Promise<CutVerdict>;
   /**
    * After the read's last statement: every host again at the same cut, then each part of the kept
-   * keys. A refusal of `before` stays.
+   * keys. A refusal of `before` stays. A reader that cannot use a buffered answer after seeing
+   * an open load can refuse at once with `waitForOpenLoads: false`.
    */
-  after(signal: AbortSignal): Promise<CutVerdict>;
+  after(signal: AbortSignal, options?: { waitForOpenLoads?: boolean }): Promise<CutVerdict>;
 }
 
 /**
@@ -342,7 +343,7 @@ export function cutGuard(
       );
     },
     hosts: checkHosts,
-    async after(signal) {
+    async after(signal, { waitForOpenLoads = true } = {}) {
       if (refused.length > 0) return verdict([...refused]);
       if (checked.size === 0) return verdict([]);
       let states: ReadonlyMap<string, HostState> = await readHosts(
@@ -352,7 +353,7 @@ export function cutGuard(
         signal
       );
       let hosts = hostRefusals(states, checked);
-      while (onlyOpen(hosts)) {
+      while (waitForOpenLoads && onlyOpen(hosts)) {
         const polled = await awaitCommits(states, signal);
         if (polled === null) break;
         states = polled;

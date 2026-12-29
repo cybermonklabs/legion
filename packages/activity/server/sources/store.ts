@@ -70,6 +70,9 @@ export class UnreadIssuesError extends StoreResponseError {
  */
 export type HostCoverageStatus = "no_baseline" | "generation_changed" | "open_load";
 
+/** The saved coverage reason for a host load that is still open. */
+export const openLoadReason = "a load has not committed";
+
 /**
  * A read at a cut that a required host makes unproven as a whole (`server/sources/cut-guard.ts`).
  * Its caller keeps nothing of the read: no partial total, no cursor advance. `waitedMs` is how long

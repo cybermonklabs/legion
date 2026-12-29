@@ -14,6 +14,7 @@ import {
   HostCoverageError,
   type HostCoverageStatus,
   isRecoveryReadFailure,
+  openLoadReason,
   operatorCause,
   recoveryFailureSummary,
   SessionCoverageError,
@@ -271,7 +272,7 @@ const receiptError = `CASE WHEN refresh_error IS NULL THEN NULL
 const hostRefusalWords: Record<HostCoverageStatus, string> = {
   no_baseline: "no committed load before the cut",
   generation_changed: "its loads before the cut changed during the read",
-  open_load: "a load has not committed",
+  open_load: openLoadReason,
 };
 
 function hostRefusalReason(error: HostCoverageError) {

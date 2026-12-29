@@ -102,6 +102,115 @@ test("Experiment shows merge counts with the replica status limit", () => {
   expect(markup).toContain("/demo/repo/pull/17");
 });
 
+test.each(["events.graded_runs", "transcripts.usage", "events.github_deliveries", null])(
+  "Experiment summary names unavailable replicas and grade details name grade replicas (%s)",
+  (source) => {
+    const notice = "Replica status unavailable. Results may be incomplete.";
+    const beforeWindow = "2024-12-31T23:45:00.000Z";
+    const gradedAt = "2025-01-01T00:30:00.000Z";
+    const markup = page({
+      ...emptyPage,
+      receipt: {
+        ...emptyPage.receipt,
+        coverage: source
+          ? [
+              ...emptyPage.receipt.coverage,
+              { source, host: null, through: null, state: "unknown", detail: notice },
+            ]
+          : emptyPage.receipt.coverage,
+      },
+      graded: {
+        repositories: [
+          {
+            repo: "demo/repo",
+            before: {
+              commit: "before",
+              pushedAt: beforeWindow,
+              gradedAt: beforeWindow,
+              functions: 5,
+              proofs: 5,
+              links: 5,
+              points: 0,
+            },
+            grades: [
+              {
+                commit: "current",
+                pushedAt: gradedAt,
+                gradedAt,
+                functions: 8,
+                proofs: 8,
+                links: 8,
+                points: 0,
+              },
+            ],
+            added: {
+              functions: 3,
+              points: 0,
+              from: beforeWindow,
+              through: gradedAt,
+              coversWindow: true,
+            },
+          },
+        ],
+        functionsAdded: 3,
+        pointsAdded: 0,
+        coversWindow: true,
+        reason: null,
+      },
+      delivered: { ...emptyPage.delivered, repositories: ["demo/repo"] },
+      workPerFunctionMs: 3_600_000,
+      cost: { usd: 6, perFunctionUsd: 2, unpriced: 0, uncosted: 0 },
+    });
+    const summary = markup.match(/<section[^>]+aria-label="Summary".*?<\/section>/s)?.[0] ?? "";
+    const grades =
+      markup.match(/<section[^>]+aria-labelledby="experiment-graded".*?<\/section>/s)?.[0] ?? "";
+    expect(summary).toMatch(/Graded functions added<\/dt><dd[^>]*>3<\/dd>/);
+    expect(summary).toMatch(/Work per graded function<\/dt><dd[^>]*>1 h<\/dd>/);
+    expect(summary).toContain("$2 per graded function");
+    expect(grades).toContain("+3 functions");
+    if (source) expect(summary).toContain(`${source}. ${notice}`);
+    else expect(summary).not.toContain(notice);
+    if (source === "events.graded_runs") expect(grades).toContain(`${source}. ${notice}`);
+    else expect(grades).not.toContain(notice);
+    if (source === "events.github_deliveries") {
+      const merges =
+        markup.match(/<section[^>]+aria-labelledby="experiment-delivered".*?<\/section>/s)?.[0] ??
+        "";
+      expect(merges).toContain(`${source}. ${notice}`);
+    }
+  }
+);
+
+test("Experiment distinguishes an unchecked empty grade window from confirmed absence", () => {
+  const response: Experiment = {
+    ...emptyPage,
+    graded: {
+      ...emptyPage.graded,
+      repositories: [{ repo: "demo/repo", before: null, grades: [], added: null }],
+    },
+  };
+  const noGrade = "no grade pushed in the window";
+  expect(page(response)).toContain(noGrade);
+  const unchecked = page({
+    ...response,
+    receipt: {
+      ...response.receipt,
+      coverage: [
+        ...response.receipt.coverage,
+        {
+          source: "events.graded_runs",
+          host: null,
+          through: null,
+          state: "unknown",
+          detail: "Replica status unavailable. Results may be incomplete.",
+        },
+      ],
+    },
+  });
+  expect(unchecked).toContain("demo/repo: grades in this window are unknown");
+  expect(unchecked).not.toContain(noGrade);
+});
+
 test("Experiment shows the store cutoff limit beside tool totals, session tools, and tool-derived cost", () => {
   const markup = page({
     ...emptyPage,
@@ -317,6 +426,29 @@ test("the Experiment chooser shows an unverified candidate beside confirmed choi
 test("the Experiment chooser reports no sessions for a complete empty list", async () => {
   const view = await chooser(emptyList);
   expect(view.getByText(emptyMessage)).toBeDefined();
+});
+
+test("the Experiment chooser labels an empty result with an unavailable session replica", async () => {
+  const notice = "Replica status unavailable. Results may be incomplete.";
+  const view = await chooser({
+    ...emptyList,
+    receipt: {
+      ...emptyList.receipt,
+      coverage: [
+        ...emptyList.receipt.coverage,
+        {
+          source: "transcripts.sessions",
+          host: null,
+          through: null,
+          state: "unknown",
+          detail: notice,
+        },
+      ],
+    },
+  });
+  expect(view.queryByText(emptyMessage)?.textContent).toBeUndefined();
+  expect(view.getByText("No confirmed experiment has sessions in this window.")).toBeDefined();
+  expect(view.getByText(`transcripts.sessions. ${notice}`)).toBeDefined();
 });
 
 test("the Experiment chooser can report an empty list when legacy trials are not configured", async () => {

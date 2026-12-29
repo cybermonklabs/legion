@@ -9,6 +9,7 @@ import {
 } from "../../model";
 import { readWork } from "../../model/work-sums";
 import { type Bindings, experimentScopeSql, iso, type SelectionRead } from "../../selection";
+import { openLoadReason } from "../../sources/store";
 import {
   type DeliveredKind,
   type Experiment,
@@ -125,6 +126,11 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   }
   // Tool time and model cost count whole UTC hours inside the window, as far as the step read them.
   const preparation = surfacePreparation(db, experimentSurface);
+  const openToolLoad = [
+    read.receipt.refreshError,
+    preparation?.reason,
+    preparation?.historyError,
+  ].some((reason) => reason?.includes(openLoadReason));
   const firstHour = Math.ceil(read.from / hourMs) * hourMs;
   const toolFrom =
     preparation?.completeFrom == null
@@ -139,7 +145,8 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   const unknownCount =
     totalSessions === 0 &&
     read.receipt.coverage.some(({ source }) => source === unknownSessionsSource);
-  const toolsRead = !unknownCount && toolThrough !== null && toolFrom < toolThrough;
+  const toolsRead =
+    !openToolLoad && !unknownCount && toolThrough !== null && toolFrom < toolThrough;
   const ids = `${sessions}, ids AS (
       SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
     )`;
@@ -362,7 +369,9 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     notes.push(
       "“Outside its records” is time a session was open before its first or after its last classified entry; it is not work. A Legion session's record ends at the newest entry of its source, which comes 7 minutes after its last message, so most of this time is that tail."
     );
-  if (!toolsRead) notes.push("Tool time and model cost have not been read for this window yet.");
+  if (openToolLoad) notes.push(`Tool time and model cost are unknown because ${openLoadReason}.`);
+  else if (!toolsRead)
+    notes.push("Tool time and model cost have not been read for this window yet.");
   else {
     if (!wholeWindow)
       notes.push(
@@ -454,23 +463,29 @@ export function readExperimentList(db: Database, read: SelectionRead): Experimen
   if (hasCandidateNotes || coverage.length !== read.receipt.coverage.length) {
     const notes = hasCandidateNotes
       ? "SELECT host, reason, session_id FROM experiment_cut_notes"
-      : `SELECT host, reason, session_id FROM session_cut_notes
+      : `SELECT host, reason, session_id FROM session_cut_notes note
          WHERE generation_id = ? AND state = 'unknown' AND reason NOT GLOB 'linked_*' AND (
-           reason = 'unknown_membership' OR host IN (
-             SELECT host FROM coverage
-             WHERE source IN ('experiment membership', 'legacy trial membership')
+           reason = 'unknown_membership' OR (
+             host IN (
+               SELECT host FROM coverage
+               WHERE source IN ('experiment membership', 'legacy trial membership')
+             ) AND NOT EXISTS (
+               SELECT 1 FROM experiment_memberships member
+               WHERE member.host = note.host AND member.session_id = note.session_id
+                 AND member.started_at < ? AND coalesce(member.ended_at, member.started_at) >= ?
+             )
            )
          )`;
     const unknown = db
       .query<
         { host: string; reason: Parameters<typeof sessionRowsDetail>[0]; sessions: string },
-        string[]
+        (string | number)[]
       >(
         `SELECT host, reason, json_group_array(session_id ORDER BY session_id) AS sessions
          FROM (${notes})
          GROUP BY host, reason ORDER BY host, reason`
       )
-      .all(...(hasCandidateNotes ? [] : [read.receipt.generation]));
+      .all(...(hasCandidateNotes ? [] : [read.receipt.generation, read.to, read.from]));
     for (const { host, reason, sessions } of unknown)
       coverage.push({
         source: unknownSessionsSource,
