@@ -61,8 +61,9 @@ var callerValueChecks = []callerValueCheck{
 		},
 		unvaried: func(t *testing.T, v callerVary) string {
 			session := v.credentialActor(t, v.built).ID
-			if _, err := model.ParseRoute("session:" + session); v.mount.acceptsAttempt() && err != nil {
-				return "no message is sent to a session whose id no route reads, a Legion daemon's, so none is its own to accept"
+			direct := v.mount.acceptsAttempt() || strings.HasSuffix(v.mount.pattern, "/direct-replies")
+			if _, err := model.ParseRoute("session:" + session); direct && err != nil {
+				return "no message is sent to a session whose id no route reads, a Legion daemon's, so none is its own to accept or to answer"
 			}
 			return ""
 		}},
