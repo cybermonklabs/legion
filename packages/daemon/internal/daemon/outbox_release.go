@@ -161,16 +161,6 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
 		return time.Time{}, waits, err
 	}
-	if r.taskBootStarts != nil {
-		// On the task path only the issue's task reconcile starts the claim again (bootLeaves). A read that
-		// fails does not say no start is coming: the delivery waits and reads again.
-		starts, err := r.taskBootStarts(ctx, issue.Key)
-		if err != nil {
-			return time.Time{}, false, wait.Routine(wait.Errorf("%s's %s waits for a read of whether the boot's task reconcile starts it again after the project release: %v",
-				held.Issue, held.Role, err))
-		}
-		return time.Time{}, starts[held.Token], nil
-	}
 	runs, err := r.inRunningTree(ctx, issue)
 	if err != nil || !runs {
 		return time.Time{}, false, err
