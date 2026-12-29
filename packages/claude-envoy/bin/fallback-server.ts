@@ -43,11 +43,6 @@ if (socketPath === undefined || socketPath === "") {
 }
 
 const warn = (text: string) => process.stderr.write(`fallback-server: ${text}\n`)
-// Exclusive reader guard. On Linux, bind an abstract Unix socket keyed by
-// the canonical launcher path. The kernel releases it on process death
-// (including SIGKILL); no stale cleanup. On Darwin, abstract sockets are
-// unsupported: use flock(LOCK_EX|LOCK_NB) on a lockfile via Bun FFI.
-// flock is also kernel-managed (released on fd close or process death).
 const resolvedSocketPath = (() => {
   try {
     return realpathSync(socketPath)
@@ -63,7 +58,6 @@ let guardFd: number | undefined
 
 async function acquireGuard(): Promise<void> {
   if (isLinux) {
-    // Abstract socket: kernel-managed, no filesystem path
     const guardName = `\0fg:${pathHash}`
     const server = createNetServer()
     const code = await new Promise<string | undefined>((resolve) => {
@@ -84,9 +78,6 @@ async function acquireGuard(): Promise<void> {
     throw new Error(`guard bind failed: ${code}`)
   }
 
-  // Darwin (or any non-Linux): flock on a lockfile.
-  // O_CREAT|O_RDWR creates the file if absent; O_NOFOLLOW refuses symlinks.
-  // No O_TRUNC: the file is an empty lock marker, never read.
   const libName = isLinux ? "libc.so.6" : "libSystem.B.dylib"
   const errnoFn = isLinux ? "__errno_location" : "__error"
   const lib = dlopen(libName, {
@@ -113,17 +104,18 @@ async function acquireGuard(): Promise<void> {
     const result = lib.symbols.flock(fd, LOCK_EX | LOCK_NB)
     if (result === 0) {
       guardFd = fd
-      fd = undefined // hand off — finally must not close it
+      fd = undefined
       return
     }
-    // flock failed — read errno immediately while it is still valid
     const errnoPtr = getErrno()
     errnoVal = new Int32Array(toArrayBuffer(errnoPtr, 0, 4))[0]
   } finally {
-    if (fd !== undefined) closeSync(fd)
-    lib.close()
+    try {
+      if (fd !== undefined) closeSync(fd)
+    } finally {
+      lib.close()
+    }
   }
-  // Reached only after flock failure — lib and fd already cleaned up
   if (errnoVal === EWOULDBLOCK) {
     process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
     process.exit(5)
@@ -228,10 +220,12 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 })
 
+let stopping = false
+let cancelRetry: (() => void) | undefined
+
 const stop = (): void => {
-  // Shut down the server and relay BEFORE releasing the guard.
-  // If we release the guard first, another process can acquire it
-  // while this one is still serving requests.
+  stopping = true
+  cancelRetry?.()
   server.shutdown()
   relay?.close().catch(() => {})
   void mcpServer.close()
@@ -254,9 +248,10 @@ try {
   await server.whenReady()
   warn(relay ? "conversation open, relay subscribed" : "conversation open")
 
-  if (envoyClient && identity) {
+  if (envoyClient && identity && !stopping) {
     let registered = false
     for (let attempt = 0; attempt <= REGISTRATION_RETRIES; attempt++) {
+      if (stopping) break
       try {
         await envoyClient.subscribe({
           sessionID: identity.id,
@@ -276,23 +271,27 @@ try {
           const delay = REGISTRATION_BASE_DELAY_MS * 2 ** attempt
           warn(`registration attempt ${attempt + 1} failed: ${message}; retrying in ${delay}ms`)
           const { promise: wait, resolve: go } = Promise.withResolvers<void>()
+          cancelRetry = go
           setTimeout(go, delay)
           await wait
+          cancelRetry = undefined
+          if (stopping) break
         } else {
           warn(`registration failed after ${REGISTRATION_RETRIES + 1} attempts: ${message}`)
         }
       }
     }
-    if (!registered) {
+    if (!registered && !stopping) {
       process.stderr.write(
         `fallback-server: Envoy registration failed after retries.\n` +
           `  The sole reader cannot route consumer deliveries without registration.\n`,
       )
       process.exit(4)
     }
-    warn("registered with Envoy")
+    if (registered) warn("registered with Envoy")
   }
 
+  if (stopping) return
   warn("ready")
   await mcpServer.connect(new StdioServerTransport())
 } catch (error) {

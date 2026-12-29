@@ -268,14 +268,10 @@ export function createFallbackReader(
 
           if (result.outcome === "refused" && result.code === "not-open") {
             warn(`message ${messageId} refused: not-open; waiting for conversation to open`)
-            // If no conversation change occurred during the RPC, wait for one.
             if (conversationGeneration === generationBefore) {
               await waitForConversationChange()
               if (shuttingDown) throw new Error("the fallback reader shut down while waiting")
             }
-            // If the conversation closed (gap between close and reopen), wait
-            // for the next open. This bridges the gap without throwing, unlike
-            // the busy-close case which correctly rejects at line 228.
             while (reader.conversation === undefined) {
               await waitForConversationChange()
               if (shuttingDown) throw new Error("the fallback reader shut down while waiting")
@@ -452,8 +448,6 @@ export async function executeFallbackTool(
     }
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
-      // Speculatively add topics to compute the full list for the subscribe call,
-      // but roll back if the call fails so a retry finds them still untracked.
       const added = topicTracker.add(args.topics)
       const allTopics = topicTracker.topics() as string[]
       try {
@@ -475,8 +469,6 @@ export async function executeFallbackTool(
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      // Determine which topics would be removed, but keep them in the tracker
-      // until the network call succeeds so a retry finds them still present.
       const toRemove = (args.topics as string[] | undefined)?.filter((t: string) =>
         (topicTracker.topics() as string[]).includes(t),
       ) ?? [...topicTracker.topics()]
@@ -487,7 +479,6 @@ export async function executeFallbackTool(
           exactTopics: true,
         })
       }
-      // Success: now commit the removal
       const removed = topicTracker.remove(toRemove)
       const remaining = topicTracker.topics() as string[]
       return { removed, kept: remaining }
