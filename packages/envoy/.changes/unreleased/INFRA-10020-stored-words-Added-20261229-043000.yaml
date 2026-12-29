@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch now reads the title, branch, body and commits of every stored pull request from GitHub, once, and of each pull request that only an issue's link or a merge batch names. Nothing answers from them yet, and no answer changes.
+  The worker job `unread pull request words` does it after the new heads, 20 pull requests to a GraphQL request. It starts by itself and goes on after a restart. An account with less than a quarter of its hourly GraphQL requests left is left alone until the reset.
+  A pull request with more than 100 commits is read over REST, at one request for each 100 commits and at most 2,000 an hour for an account in each worker process, and one with more than 10,000 counts as refused.
+  Three metrics show how far it is: `envoy_dispatch_unread_pull_requests`, `envoy_dispatch_unread_pull_requests_refused` and `envoy_dispatch_unread_pull_requests_oldest_seconds`. The read is done when the first two are equal.
+time: 2026-12-29T04:30:00Z
+custom:
+  Issue: INFRA-10020

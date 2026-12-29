@@ -34,7 +34,11 @@ A `test` handoff does not wait for that settler, because Dispatch stores a `503 
 The handoff stores no serial of the check states either, because results that the tester just recorded can still change those states.
 The deploy fan-out also scans on a timer, because a pass that failed, or a deploy whose notification reached no process, would otherwise wait for the next deploy, restart or listener reconnect.
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
-The reader of a new pull request's words takes no lease either: it claims each pull request before it reads it, and the claim runs out after five minutes, so a stopped process holds none back.
+The reader of a pull request's words takes no lease either: it claims each pull request before it reads it, and the claim runs out after five minutes, so a stopped process holds none back.
+New heads come first.
+After them it reads the pull requests that were stored before, 20 to a GraphQL request, four requests at once and at most one round every ten seconds, and each of them once.
+One with more than 100 commits takes several REST requests, so those are spread over time, at most 2,000 requests an hour for an account in each process.
+It leaves an account a quarter of its hourly REST and of its GraphQL requests.
 It leaves alone an account that has less than a quarter of its hourly GitHub requests left, because the merge window, the CI repair and the results reads spend the same budget and somebody waits for them.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.

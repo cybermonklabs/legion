@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +29,7 @@ const (
 	unreadWordsGap   = 10 * time.Second
 	unreadWordsMore  = time.Minute
 	unreadWordsScan  = 5 * time.Minute
+	unreadWordsLimit = unreadWordsScan - unreadWordsMore
 	unreadWordsShare = 4
 )
 
@@ -38,18 +38,23 @@ type unreadWords struct {
 	quota     func() githubrate.QuotaSnapshot
 	readLimit time.Duration
 	mu        sync.Mutex
-	held      map[string]time.Time
+	held      map[heldAccount]time.Time
+	later     map[string]time.Time
 }
+
+type heldAccount struct{ resource, account string }
 
 // RunUnreadWords reads from GitHub the words that new heads still owe, after the write that stored them: at start, on each
 // wake, and every five minutes for the retries and for the heads that a server of the release before stored. An account with
 // less than a quarter of its hourly requests left, or whose rate limit stands, waits for its reset while the others go on.
 // It takes no lease: each pull request is claimed before it is read, so the workers share them.
 //
-// It takes each head whose newest event is less than a day old, each pull request that is due a retry or that
-// QueueObservedPullRequest queued, and each whose unread head was removed. The others were stored before their words were
-// read after their events, and the search passes over them without a look at their heads. A parent's pull request (read_via)
-// is left out, because the App of its own repository cannot read it.
+// First comes each head whose newest event is less than a day old, each pull request that is due a retry or that
+// QueueObservedPullRequest queued, each whose unread head was removed, and each of a parent (read_via), which the App of the
+// fork reads. After them it reads the others, which were stored before their words were read after their events, or which only
+// a link or a merge batch names: many to a GraphQL request, and once each. One with more than 100 commits takes several REST
+// requests, so each of those gets a time of its own, and they take at most 2,000 requests an hour from an account in each
+// process. What is unread, and that time, are the only record, so a restart goes on. A pull request that Dispatch stores no head of gets none from this read, since a head row would show it in lists.
 func (r *Reconcile) RunUnreadWords(ctx context.Context, wake <-chan struct{}, quota func() githubrate.QuotaSnapshot) {
 	if !r.HasApp() {
 		return
@@ -61,21 +66,21 @@ func (r *Reconcile) RunUnreadWords(ctx context.Context, wake <-chan struct{}, qu
 }
 
 func (r *Reconcile) unreadWords(quota func() githubrate.QuotaSnapshot) *unreadWords {
-	return &unreadWords{Reconcile: r, quota: quota, readLimit: time.Minute, held: map[string]time.Time{}}
+	return &unreadWords{Reconcile: r, quota: quota, readLimit: unreadWordsLimit, held: map[heldAccount]time.Time{}, later: map[string]time.Time{}}
 }
 
 func (u *unreadWords) pass(ctx context.Context, now time.Time) time.Time {
 	ctx = githubrate.WithCaller(ctx, UnreadWordsCaller)
-	maps.DeleteFunc(u.held, func(_ string, until time.Time) bool { return !until.After(now) })
+	maps.DeleteFunc(u.held, func(_ heldAccount, until time.Time) bool { return !until.After(now) })
 	next := now.Add(unreadWordsScan)
 	budget := newCallBudget(unreadWordsCalls)
 	for {
 		limit := budget.left / observedItemReadCalls
-		if limit == 0 {
+		if limit <= 0 {
 			next = now.Add(unreadWordsMore)
 			break
 		}
-		claimed, err := claimUnreadPullRequests(ctx, u.pool, limit, now, slices.Collect(maps.Keys(u.held)))
+		claimed, err := claimUnreadPullRequests(ctx, u.pool, limit, now, u.heldAccounts(githubrate.Core))
 		if err != nil {
 			if ctx.Err() == nil {
 				u.logger().Error("dispatch delivery: claim the pull requests whose words are unread", "error", err)
@@ -88,6 +93,9 @@ func (u *unreadWords) pass(ctx context.Context, now time.Time) time.Time {
 			return next
 		}
 		if len(claimed) < limit {
+			if u.readStored(ctx, now, budget) {
+				next = now
+			}
 			break
 		}
 	}
@@ -106,7 +114,7 @@ const unreadPullRequests = `
 		and (i.item_claims_retry_after <= $2::timestamptz
 			or i.item_claims_retry_after is null and (i.own_claims_unread or (i.repo, i.number) in (
 				select regexp_replace(lower(h.repo), '\.git$', ''), h.number from pull_request_heads h
-				where h.read_via is null and h.event_at > $2::timestamptz - interval '1 day')))
+				where h.read_via is not null or h.event_at > $2::timestamptz - interval '1 day')))
 		and split_part(i.repo, '/', 1) <> all($3::text[])
 	order by i.item_claims_retry_after nulls first, i.repo collate "C", i.number
 	limit $1`
@@ -116,7 +124,7 @@ func claimUnreadPullRequests(ctx context.Context, q store.Queryer, limit int, no
 		with due as (`+unreadPullRequests+` for no key update of i skip locked)
 		update pull_request_items claimed set item_claims_retry_after = $4
 		from due where claimed.repo = due.repo and claimed.number = due.number
-		returning claimed.repo, claimed.number`, limit, now, append([]string{}, held...), now.Add(unreadWordsScan))
+		returning claimed.repo, claimed.number`, limit, now, nonNil(held), now.Add(unreadWordsScan))
 	if err != nil {
 		return nil, fmt.Errorf("claim the unread pull requests: %w", err)
 	}
@@ -125,7 +133,7 @@ func claimUnreadPullRequests(ctx context.Context, q store.Queryer, limit int, no
 
 func (u *unreadWords) read(ctx context.Context, pull PullRequestKey, now time.Time, budget *callBudget) error {
 	account, name, _ := strings.Cut(pull.Repo, "/")
-	if u.waits(ctx, account, name, now) {
+	if u.waits(ctx, githubrate.Core, account, name, now) {
 		return nil
 	}
 	bounded, cancel := context.WithTimeout(ctx, u.readLimit)
@@ -135,7 +143,7 @@ func (u *unreadWords) read(ctx context.Context, pull PullRequestKey, now time.Ti
 		return ctx.Err()
 	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
-		u.hold(account, now.Add(max(limited.Wait, unreadWordsMore)))
+		u.hold(heldAccount{githubrate.Core, account}, now.Add(max(limited.Wait, unreadWordsMore)))
 		return nil
 	}
 	if errors.Is(err, errHeadOvertookRead) {
@@ -164,9 +172,10 @@ func (u *unreadWords) readAgain(ctx context.Context, pull PullRequestKey, now ti
 	return tag.RowsAffected() == 1, err
 }
 
-func (u *unreadWords) waits(ctx context.Context, account, name string, now time.Time) bool {
+func (u *unreadWords) waits(ctx context.Context, resource, account, name string, now time.Time) bool {
+	at := heldAccount{resource, account}
 	u.mu.Lock()
-	_, held := u.held[account]
+	_, held := u.held[at]
 	u.mu.Unlock()
 	if held {
 		return true
@@ -176,20 +185,33 @@ func (u *unreadWords) waits(ctx context.Context, account, name string, now time.
 		return false
 	}
 	for _, window := range u.quota().Windows {
-		if window.Installation == strconv.FormatInt(id, 10) && window.Resource == githubrate.Core &&
+		if window.Installation == strconv.FormatInt(id, 10) && window.Resource == resource &&
 			window.Reset.After(now) && window.Remaining < window.Limit/unreadWordsShare {
-			u.hold(account, window.Reset)
+			u.hold(at, window.Reset)
 			return true
 		}
 	}
 	return false
 }
 
-func (u *unreadWords) hold(account string, until time.Time) {
+func (u *unreadWords) hold(at heldAccount, until time.Time) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if _, held := u.held[account]; !held {
-		u.logger().Info("dispatch delivery: the read of unread words leaves an account its GitHub requests", "account", account, "until", until)
+	if _, held := u.held[at]; !held {
+		u.logger().Info("dispatch delivery: the read of unread words leaves an account its GitHub requests",
+			"account", at.account, "resource", at.resource, "until", until)
 	}
-	u.held[account] = until
+	u.held[at] = until
+}
+
+func (u *unreadWords) heldAccounts(resource string) []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	accounts := []string{}
+	for at := range u.held {
+		if at.resource == resource {
+			accounts = append(accounts, at.account)
+		}
+	}
+	return accounts
 }

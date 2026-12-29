@@ -242,6 +242,10 @@ The three share one module, which pins their dependency versions, and one image;
   The keys of its delivery row claim it too, but don't prove that every word was read.
   Only a list of every commit does, and `commitHead.whole` decides that for each reader: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
   The write of a head reads its commits only where attribution needs them, and wakes a reader (`delivery/unread_words.go`) that reads the rest after the commit.
+  The same reader then takes the pull requests that were stored before, 20 to a GraphQL request (`delivery/stored_words.go`), and makes the item of each that has none.
+  Where the stored head is the one that GitHub shows, it stores the words alone, so no head changes and no issue moves.
+  A link to `/pull/<number>` or a merge batch that names a pull request without a head leaves a mark with an empty commit (`mark_unknown_pull_requests`), from which the settlement makes an unread item.
+  The read of such a pull request stores no head, because every list of pull requests reads the heads.
   Where GitHub refuses, the item holds since when (`item_claims_gone_since`) and why (`item_refusal`).
   The reason counts only where `item_refused_at` is not earlier than that time, because the settlement and a server of the release before change the time alone.
   An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each address that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.

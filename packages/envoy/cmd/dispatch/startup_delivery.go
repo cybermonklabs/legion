@@ -64,6 +64,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
+	delivery.RegisterUnreadPullRequestMetrics(state.met, database.Pool)
 	runner.startJob(jobUnreadWords, func() {
 		delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
 			RunUnreadWords(ctx, wakes.unreadWords, state.gitHubCalls.EnableQuotaObservation().Snapshot)

@@ -815,6 +815,15 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
+`envoy_dispatch_unread_pull_requests` is the number of stored pull requests whose title, body, branch or commits
+Dispatch has not read, those that GitHub refuses included, and `envoy_dispatch_unread_pull_requests_refused` is how many
+of them GitHub refuses. Once both are equal, every stored pull request was read or refused.
+A refused one stays hidden from whoever may not see every project, where a hidden project uses its repository, and Dispatch
+asks for it again up to once a day. `item_refusal` in `pull_request_items` says why: `not_installed` and `refused` end once
+the App is installed on the repository and may read its pull requests and contents.
+`envoy_dispatch_unread_pull_requests_oldest_seconds` is how long the oldest of them has waited. Each server process counts
+at most every 30 s, and none of the three has a value where the database gives no count.
+
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
 each request and each socket upgrade spends resolving its credential and in the limited-token and

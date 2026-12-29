@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -192,10 +193,10 @@ func TestReconcileCompletesObservedInputsOnlyFromAWholeCommitList(t *testing.T) 
 		{"a merged pull request whose list holds 250 commits", true, 250, 250, true},
 		{"a merged pull request with one commit more than its list holds", true, 251, 0, true},
 		{"a merged pull request with one commit more than its list holds, one of them in its base", true, 251, 1, false},
-		{"a merged pull request with one commit more than its comparison pages", true, 501, 0, false},
-		{"an open pull request whose comparison fills its last page", false, 500, 0, true},
+		{"a merged pull request with one commit more than five pages", true, 501, 0, true},
 		{"an open pull request with one of its commits in its base", false, 101, 1, false},
-		{"an open pull request with one commit more than its comparison pages", false, 501, 0, false},
+		{"an open pull request with one commit more than five pages", false, 501, 0, true},
+		{"an open pull request with more commits than Dispatch reads", false, 100*comparedCommitPages + 1, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -383,8 +384,8 @@ func TestAPassThatLostItsLeaseStoresNoWordsThatItRead(t *testing.T) {
 				where h.repo = $1 and h.number = $2`, gadgetsRepo, number).Scan(&unread, &absentInputs); err != nil {
 				t.Fatal(err)
 			}
-			if unread != tc.fenced || absentInputs != tc.fenced {
-				t.Errorf("after the late write the head is unread: %t, and its words are not stored: %t; want both %t", unread, absentInputs, tc.fenced)
+			if !unread || absentInputs != tc.fenced {
+				t.Errorf("after the late write the head is unread: %t, and its words are not stored: %t; want the head as the other process left it and %t", unread, absentInputs, tc.fenced)
 			}
 		})
 	}
@@ -579,7 +580,7 @@ func TestReconcileObservedUnreadRateLimitDoesNotDeferItem(t *testing.T) {
 	r := NewReconcile(rig.pool, fake.newTestClient(), nil, NewAttributor())
 	words := r.unreadWords(anyQuota)
 	words.pass(rig.ctx, now)
-	if until := words.held["acme"]; !until.Equal(now.Add(10 * time.Minute)) {
+	if until := words.held[heldAccount{githubrate.Core, "acme"}]; !until.Equal(now.Add(10 * time.Minute)) {
 		t.Fatalf("the limited account is held until %s, want GitHub's ten minutes", until)
 	}
 	key := PullRequestKey{Repo: gadgetsRepo, Number: unreadRemovalNumber}

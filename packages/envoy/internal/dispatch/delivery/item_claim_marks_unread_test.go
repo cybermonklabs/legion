@@ -123,22 +123,21 @@ func TestAnUnreadRemovalHidesUntilACompletePresentRead(t *testing.T) {
 	t.Parallel()
 	const cited = "https://github.com/acme/gadgets/issues/60"
 	for _, tc := range []struct {
-		name         string
-		pull         firstSourcePull
-		keptOwn      bool
-		keptHidden   bool
-		hiddenLink   string
-		hiddenAtHead bool
-		targets      []string
+		name       string
+		pull       firstSourcePull
+		keptOwn    bool
+		keptHidden bool
+		hiddenLink string
+		targets    []string
 	}{
 		{name: "nothing claims it"},
 		{name: "its commit names a hidden issue", pull: firstSourcePull{commits: []string{"feat: work\n\nDispatch: HIDE-1"}},
-			hiddenAtHead: true, targets: []string{"HIDE"}},
+			targets: []string{"HIDE"}},
 		{name: "a hidden issue is kept", keptHidden: true, targets: []string{"HIDE"}},
 		{name: "a visible issue is kept beside a hidden link", keptOwn: true, hiddenLink: firstSourceURL(unreadRemovalNumber) + "/files",
-			hiddenAtHead: true, targets: []string{"GDGT", "HIDE"}},
+			targets: []string{"GDGT", "HIDE"}},
 		{name: "a hidden issue links a GitHub issue it cites", pull: firstSourcePull{body: "Closes " + cited + "."}, hiddenLink: cited,
-			hiddenAtHead: true, targets: []string{"HIDE"}},
+			targets: []string{"HIDE"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -188,14 +187,11 @@ func TestAnUnreadRemovalHidesUntilACompletePresentRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			rig.requireUnread(t, "after the complete read", false)
-			rig.requireHidden(t, "while the read head decides", tc.hiddenAtHead)
-
-			rig.removeHead(t)
-			hidden := slices.Contains(tc.targets, "HIDE")
-			rig.requireLiveHidden(t, "with the read head removed", hidden)
-			rig.drain(t)
-			rig.requireHidden(t, "with the read head's removal settled", hidden)
-			rig.requireUnread(t, "with the read head's removal settled", false)
+			rig.requireHidden(t, "after the complete read", slices.Contains(tc.targets, "HIDE"))
+			var heads int
+			if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber).Scan(&heads); err != nil || heads != 0 {
+				t.Errorf("the read stored the removed head again: %d, %v; want none", heads, err)
+			}
 			requireAnswerItemUse(t, readAnswerItemUse(t, rig.itemProtectionRig, unreadRemovalNumber, HeadAnswers{},
 				[]string{deliveryProject, "GDGT", "HIDE"}, false), PullRequestItemUse{TargetProjectKeys: tc.targets})
 		})

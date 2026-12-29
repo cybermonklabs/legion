@@ -486,7 +486,7 @@ func TestStoredCommitKeysProveNothingThatTheItemHasNotRead(t *testing.T) {
 	p.requireHidden(t, "after an event that took the keys of the whole read", false)
 }
 
-func TestAPassStoresAnObservedPullRequestThatStaysHidden(t *testing.T) {
+func TestAPassReadsAnObservedPullRequestAndStoresNoHeadOfIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, branch   string
@@ -519,8 +519,8 @@ func TestAPassStoresAnObservedPullRequestThatStaysHidden(t *testing.T) {
 			}
 			var stored bool
 			if err := p.pool.QueryRow(p.ctx, `select exists (select from pull_request_heads where repo = $1 and number = $2)`,
-				p.key.Repo, p.key.Number).Scan(&stored); err != nil || stored == tc.missing {
-				t.Errorf("a pass stored the head: %t, %v; want %t", stored, err, !tc.missing)
+				p.key.Repo, p.key.Number).Scan(&stored); err != nil || stored {
+				t.Errorf("a pass stored the head: %t, %v; want none, since a list would show it", stored, err)
 			}
 			use := readAnswerItemUse(t, p.itemProtectionRig, p.key.Number, HeadAnswers{}, []string{deliveryProject, "GDGT"}, false)
 			if !use.Hidden {

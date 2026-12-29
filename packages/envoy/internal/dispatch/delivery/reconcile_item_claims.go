@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 const (
 	observedItemReadCalls   = 1 + 2*maxCommitPages
 	pullRequestCommitsLimit = 250
+	comparedCommitPages     = 100
 )
 
 type itemOwnInputs struct {
@@ -36,6 +38,7 @@ type itemOwnInputs struct {
 var (
 	errCommitListCutOff = errors.New("GitHub gives not every commit of the pull request")
 	errHeadOvertookRead = errors.New("the stored head overtook the read of its words")
+	errParentHeadMoved  = errors.New("the stored head of a parent's pull request is not GitHub's")
 )
 
 type itemRefusal string
@@ -153,7 +156,17 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 	}
 	used := 0
 	defer func() { budget.settle(observedItemReadCalls, used) }()
-	tokenSource := func() (string, error) { return r.github.RepositoryToken(ctx, owner, name) }
+	readVia, _, err := pullRequestReadVia(ctx, r.pool, pull.Repo, pull.Number)
+	if err != nil {
+		return err
+	}
+	tokenOwner, tokenName := owner, name
+	if readVia != "" {
+		if tokenOwner, tokenName, err = refs.SplitGitHubRepo(readVia); err != nil {
+			return err
+		}
+	}
+	tokenSource := func() (string, error) { return r.github.RepositoryToken(ctx, tokenOwner, tokenName) }
 	token, err := tokenSource()
 	if err != nil {
 		return err
@@ -180,15 +193,19 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 	if payload.Number != pull.Number || payload.Head.SHA == "" || payload.Base.Ref == "" || payload.UpdatedAt == nil {
 		return fmt.Errorf("the read of %s#%d names no complete head and base", pull.Repo, pull.Number)
 	}
-	list, err := fetchCommitList(ctx, r.clock, r.github, tokenSource, owner, name, pull.Number)
-	used += list.Pages
-	if err != nil {
-		return err
-	}
 	at := payloadCommitHead(payload)
-	whole := at.whole(list, false)
-	if !whole {
-		list, err = r.github.CompareCommits(ctx, owner, name, payload.Base.Ref, payload.Head.SHA, maxCommitPages, commitPageLimit, tokenSource, pageRetry(r.clock))
+	var list githubapp.CommitList
+	var whole bool
+	if payload.Commits <= pullRequestCommitsLimit {
+		list, err = fetchCommitList(ctx, r.clock, r.github, tokenSource, owner, name, pull.Number)
+		used += list.Pages
+		if err != nil {
+			return err
+		}
+		whole = at.whole(list, false)
+	}
+	if pages := max(maxCommitPages, (payload.Commits+99)/100); !whole && pages <= comparedCommitPages {
+		list, err = r.github.CompareCommits(ctx, owner, name, payload.Base.Ref, payload.Head.SHA, pages, commitPageLimit, tokenSource, pageRetry(r.clock))
 		used += list.Pages
 		if err != nil {
 			return err
@@ -198,10 +215,21 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 	if !whole {
 		return fmt.Errorf("read the commits of %s#%d: %w", pull.Repo, pull.Number, errCommitListCutOff)
 	}
-	facts := payloadFacts(pull.Repo, payload)
-	facts.CommitMessages = nonNil(list.Messages)
+	err = r.storeItemRead(ctx, pull, itemBefore, payload, list.Messages, now)
+	if errors.Is(err, errParentHeadMoved) {
+		_, err = r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, pull.Repo, pull.Number, now, false)
+		if err == nil {
+			err = fmt.Errorf("%w: %s#%d", errHeadOvertookRead, pull.Repo, pull.Number)
+		}
+	}
+	return err
+}
+
+func itemReadWords(repo string, payload pullRequestPayload, messages []string) (attributionFacts, itemOwnInputs) {
+	facts := payloadFacts(repo, payload)
+	facts.CommitMessages = nonNil(messages)
 	inputs := attributionInputsFrom(facts)
-	headRepo := headRepositoryOf(payload, pull.Repo)
+	headRepo := headRepositoryOf(payload, repo)
 	inputs.HeadRepo = &headRepo
 	inputs.TitleOnlyKeys = nonNil(inputs.TitleOnlyKeys)
 	inputs.TitleKeys = nonNil(inputs.TitleKeys)
@@ -210,11 +238,16 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 	inputs.CommitKeys = nonNil(inputs.CommitKeys)
 	inputs.BodyTrailerKeys = nonNil(inputs.BodyTrailerKeys)
 	inputs.CommitTrailerKeys = nonNil(inputs.CommitTrailerKeys)
-	words := itemOwnInputs{
+	return facts, itemOwnInputs{
 		Version: attributiontext.Version, Head: payload.Head.SHA, Base: payload.Base.Ref,
 		Branch: payload.Head.Ref, Title: payload.Title, EventAt: payload.UpdatedAt,
 		URL: payload.HTMLURL, Inputs: inputs,
 	}
+}
+
+func (r *Reconcile) storeItemRead(ctx context.Context, pull PullRequestKey, itemBefore string, payload pullRequestPayload, messages []string, now time.Time) error {
+	item := refs.RepoKey(pull.Repo)
+	facts, words := itemReadWords(pull.Repo, payload, messages)
 	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
@@ -225,17 +258,33 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 		if err := LockPullRequestHead(ctx, tx, pull.Repo, pull.Number); err != nil {
 			return err
 		}
-		var overtaken bool
-		if err := tx.QueryRow(ctx, `
-			select exists (select from pull_request_heads
-				where lower(repo) = lower($1) and number = $2
-					and (event_at > $3::timestamptz
-						or (event_at = $3::timestamptz and
-							(head_sha, base_ref, head_ref, title) is distinct from ($4::text, $5::text, $6::text, $7::text))))`,
-			pull.Repo, pull.Number, payload.UpdatedAt, payload.Head.SHA, payload.Base.Ref, payload.Head.Ref, payload.Title).Scan(&overtaken); err != nil {
+		rows, err := tx.Query(ctx, `
+			select repo, event_at, coalesce(read_via, '') <> '',
+				(head_sha, base_ref, head_ref, title) is not distinct from ($3::text, $4::text, $5::text, $6::text)
+			from pull_request_heads where regexp_replace(lower(repo), '\.git$', '') = $1 and number = $2 order by repo`,
+			item, pull.Number, payload.Head.SHA, payload.Base.Ref, payload.Head.Ref, payload.Title)
+		if err != nil {
 			return err
 		}
-		if overtaken {
+		type storedHead struct {
+			Repo           string
+			EventAt        *time.Time
+			OfParent, Same bool
+		}
+		heads, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedHead])
+		if err != nil {
+			return err
+		}
+		same := !slices.ContainsFunc(heads, func(head storedHead) bool { return !head.Same })
+		if slices.ContainsFunc(heads, func(head storedHead) bool {
+			switch {
+			case head.EventAt == nil:
+				return false
+			case head.Same:
+				return head.EventAt.After(*payload.UpdatedAt) && head.EventAt.After(now.Add(-unreadWordsMore))
+			}
+			return !head.EventAt.Before(*payload.UpdatedAt)
+		}) {
 			return fmt.Errorf("%w: %s#%d", errHeadOvertookRead, pull.Repo, pull.Number)
 		}
 		if _, err := tx.Exec(ctx, `
@@ -243,18 +292,29 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 			where repo = $1 and number = $2 and (own_claims_unread or own_words_unread is distinct from false) and xmin::text = $3`, item, pull.Number, itemBefore); err != nil {
 			return err
 		}
-		attributed, err := r.attributor.headAttribution(ctx, silentLog, tx, facts, headRepo)
-		if err != nil {
-			return err
+		if len(heads) == 0 {
+			return storeUnknownItemWords(ctx, tx, item, pull.Number, words)
 		}
-		attributed.messages = facts.CommitMessages
-		head := headRow(pull.Repo, "", payload, attributed, &now)
-		head.attributionCheck = &headAttributionCheck{attributor: r.attributor, facts: facts, headRepo: headRepo}
-		written, err = upsertPullRequestHeadInTx(ctx, tx, r.events, head)
-		if err != nil {
-			return err
+		at := heads[0].Repo
+		if same {
+			words.EventAt = heads[0].EventAt
+		} else {
+			if heads[0].OfParent {
+				return fmt.Errorf("%w: %s#%d", errParentHeadMoved, pull.Repo, pull.Number)
+			}
+			attributed, err := r.attributor.headAttribution(ctx, silentLog, tx, facts, *words.Inputs.HeadRepo)
+			if err != nil {
+				return err
+			}
+			attributed.messages = facts.CommitMessages
+			head := headRow(pull.Repo, "", payload, attributed, &now)
+			head.attributionCheck = &headAttributionCheck{attributor: r.attributor, facts: facts, headRepo: *words.Inputs.HeadRepo}
+			if written, err = upsertPullRequestHeadInTx(ctx, tx, r.events, head); err != nil {
+				return err
+			}
+			at = written.repo
 		}
-		stored, err := storeItemWords(ctx, tx, written.repo, pull.Number, words)
+		stored, err := storeItemWords(ctx, tx, at, pull.Number, words)
 		if err != nil {
 			return err
 		}
@@ -274,4 +334,19 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 		r.events.Publish(event)
 	}
 	return nil
+}
+
+func storeUnknownItemWords(ctx context.Context, tx pgx.Tx, item string, number int, words itemOwnInputs) error {
+	encoded, err := json.Marshal(words)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_items set own_inputs = $3::jsonb, own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null
+		where repo = $1 and number = $2`, item, number, encoded); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `select settle_pull_request_item_claim_marks($1, $2, jsonb_build_array(jsonb_build_object('head_sha', $3::text, 'head_ref', $4::text)))`,
+		item, number, words.Head, words.Branch)
+	return err
 }
