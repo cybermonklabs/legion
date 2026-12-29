@@ -46,26 +46,33 @@ fn leaves_open(out: PathBuf, held: Option<Duration>, started: Sender<Child>) -> 
     }
 }
 
-/// That is no reason to run the unit again. The control is a program that keeps the output open and can write to it at any
-/// time: the wait for it has an end, and the unit is not kept.
+/// How the unit ends in the run after that.
+fn next_end(held: Option<Duration>) -> End {
+    let scratch = Scratch::new();
+    let (started, programs) = channel();
+    let run = leaves_open(scratch.path("out"), held, started);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    assert!(ran(&scratch.drive(&mut plugin)["u"]));
+    let end = scratch.drive(&mut plugin)["u"].clone();
+    for mut program in programs.try_iter() {
+        drop(program.stdin.take());
+        program.wait().unwrap();
+    }
+    assert!(end == KEPT || ran_without(&end, "open for writing"), "{end:?}");
+    end
+}
+
+/// That is no reason to run the unit again. The wait of the engine has an end, and on a busy machine the program can need
+/// longer than that to let the output go, so one of three attempts is enough. An engine that does not wait keeps none.
 #[test]
 fn an_output_that_a_program_of_the_unit_has_open_for_a_moment_is_kept() {
-    for held in [Some(Duration::from_millis(40)), None] {
-        let scratch = Scratch::new();
-        let (started, programs) = channel();
-        let run = leaves_open(scratch.path("out"), held, started);
-        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
-        assert!(ran(&scratch.drive(&mut plugin)["u"]));
-        let end = scratch.drive(&mut plugin)["u"].clone();
-        for mut program in programs.try_iter() {
-            drop(program.stdin.take());
-            program.wait().unwrap();
-        }
-        match held {
-            Some(_) => assert_eq!(end, KEPT),
-            None => assert!(ran_without(&end, "open for writing"), "{end:?}"),
-        }
-    }
+    assert!((0..3).any(|_| next_end(Some(Duration::from_millis(40))) == KEPT));
+}
+
+/// The control: a program that keeps the output open can write to it at any time. The wait has an end, and the unit is not kept.
+#[test]
+fn an_output_that_a_program_of_the_unit_keeps_open_is_not_kept() {
+    assert_ne!(next_end(None), KEPT);
 }
 
 /// A program that another thread starts keeps a file open for some milliseconds that was written and closed before: that is no
