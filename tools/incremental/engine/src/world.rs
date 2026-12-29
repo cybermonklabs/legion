@@ -622,7 +622,7 @@ impl World {
                 Err(error) if error.kind() == ErrorKind::NotFound && !self.place(path).is_symlink() => Ok(digest(&[])),
                 found => found,
             },
-            Question::Tree(path) => content(&self.place(path), &mut |object| object.digest()),
+            Question::Tree(path) => content(&self.place(path), &mut |object| self.object(object)),
             Question::Variable(name) => {
                 return Some(self.hide(question, self.variable(name)).unwrap_or(Answer::Unknown));
             }
@@ -1011,6 +1011,19 @@ impl World {
             self.learned.set(true);
         }
         Ok(content)
+    }
+
+    /// The digest of one object of a directory: a file's as for a question about that file alone, from what was seen of it
+    /// where its stamp is the same, so that a look without a run keeps the digests of a directory's files too. Whether the
+    /// file is a program the directory's digest says itself.
+    fn object(&self, object: Object) -> io::Result<String> {
+        match object {
+            Object::File(path) => {
+                let found = self.file(path)?;
+                Ok(found.strip_suffix(" x").map(str::to_owned).unwrap_or(found))
+            }
+            list @ Object::List(_) => list.digest(),
+        }
     }
 
     /// A variable as the plug-in has it: `PWD` names the root by its real path ([`environment`]).
