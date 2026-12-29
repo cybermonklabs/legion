@@ -1,5 +1,5 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package outbox
 
 import (
@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -449,11 +450,12 @@ func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, 
 func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType string, routed bool, err error) {
 	err = tx.QueryRow(ctx, `
 		select type,
-			$2 = any(published_destinations) or exists (
-				select 1 from comment_fallback_copies where event_id = $1 and destination = $2
-			)
+			exists (select 1 from unnest(published_destinations) as d(topic) where `+subjectnames.RoleClaimSQL("d.topic")+` = $2)
+			or exists (select 1 from comment_fallback_copies f
+				where f.comment_id = `+store.CastableUUID("payload ->> 'id'")+`
+					and f.event_id = $1 and `+subjectnames.RoleClaimSQL("f.destination")+` = $2)
 		from events where id = $1
-	`, eventID, contracts.RoleTopicPrefix+role).Scan(&eventType, &routed)
+	`, eventID, role).Scan(&eventType, &routed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}

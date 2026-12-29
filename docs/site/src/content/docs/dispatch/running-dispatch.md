@@ -795,9 +795,11 @@ or, for a mention of a role, that role: such a mention waits behind an earlier e
 still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
 mention for a role no live session holds, the first session that holds the role live takes the
 role's kept copies in the order they were kept. The wait ends a day after the mention was written
-at the latest: the mention then ends `failed`. The cause of a long wait is the earlier event's
-failed publish, which logs `dispatch outbox: publish event` at ERROR at each attempt and counts in
-`envoy_dispatch_outbox_publish_failures_total`.
+at the latest: the mention then ends `failed`. The cause of a long wait is what keeps the earlier
+event unpublished: a failed publish, which logs `dispatch outbox: publish event` at ERROR at each
+attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a wait for its role's
+holder, which logs at INFO (above), or a mention of the earlier comment that is still being sent,
+which no log line shows.
 
 A server process with the role `worker` looks at its start for copies of comments that a build
 without delivery intents still owes. Where it finds any, it logs one ERROR with two counts and goes
@@ -860,6 +862,11 @@ Its 26 buckets run from 5 milliseconds to 60 seconds and hold each response-time
 judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact.
 A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
 app's pages and files write no request line, so they are not timed.
+
+`envoy_dispatch_priorities_request_duration_seconds` times each priorities read in the same way,
+labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
+`code`. A read that fails counts under the form that it tried, and one refused before a form was
+chosen is not counted.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -1148,7 +1155,7 @@ Dispatch runs as more than one server against one database, so a new version rol
 taking Dispatch away from everyone. Run the new image's `migrate` step while the old version
 serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`. With the step off, the
 new version does the release work at boot, and its `/readyz` also waits for the optional indexes
-that a process whose roles include `worker` builds after it starts serving. An optional index's migration that `/readyz` still names after
+that a process whose roles include `worker` builds in the background from its start. An optional index's migration that `/readyz` still names after
 a `worker` process logged `dispatch: apply deferred index migrations` as an error means its build failed;
 `envoy-dispatch migrate` or a restart builds it. Wait for `/readyz` to return `200` on the new
 processes before sending them traffic or stopping the old version. Three things have to be true
@@ -1220,7 +1227,6 @@ What a reader sees while two servers are serving:
   stored history holds all of them.
 - Notifications are published by one worker at a time, so a second worker does not reorder an issue's notifications.
   When the publisher stops, is killed or loses its connection to NATS, another worker takes over within ten seconds; the health check's `outbox_publisher` says which worker publishes.
-  A publishing worker whose NATS goes silent without the connection dropping, while it has nothing to send, is found out only by its next send, which waits five seconds for NATS to answer and then two for a probe of the connection: another worker then takes over within ten seconds of the next notification, not of the moment NATS went silent.
 - Two people on one document see each other's typing, cursors and presence, whichever server each
   one is on. Each server tells the others through Postgres, so this works while the message bus
   is down. A read never returns text older than what is stored. An agent's edit sees what a

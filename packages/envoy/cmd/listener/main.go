@@ -801,26 +801,23 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 }
 
 var (
-	promptReconnectBuild       string
+	publishBusCallLinesBuild   string
 	silentCutPingIntervalBuild string
 )
 
 func listenerDialOptions() []bus.ConnectOption {
+	return append(listenerBuildDialOptions(), bus.WithPromptReconnect())
+}
+
+func listenerBuildDialOptions() []bus.ConnectOption {
 	var options []bus.ConnectOption
-	switch promptReconnectBuild {
-	case "":
-	case "1":
-		options = append(options, bus.WithPromptReconnect())
-	default:
-		panic("main.promptReconnectBuild is " + strconv.Quote(promptReconnectBuild) + ", want 1")
-	}
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}
 	return append(options, listenerRequestWaitOptions()...)
 }
 
-func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
+func reportsPublishBusCalls() bool { return publishBusCallLinesBuild == "1" }
 
 var listenerSilentCutPingInterval = listenerBuildDuration("silentCutPingIntervalBuild", silentCutPingIntervalBuild, 0)
 
@@ -1492,8 +1489,7 @@ func main() {
 	relays.setLog(relayLog)
 	var sockets *relaySockets
 	if edge != nil {
-		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())
-		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
+		socketsClient, err := connectRelaySockets(cfg, edge, dialOptions)
 		if err != nil {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))
 			relays.stop(context.Background())
