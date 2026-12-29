@@ -1,6 +1,7 @@
 package redeliver_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -8,9 +9,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,14 +44,10 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	}
 	t.Cleanup(publisher.Close)
 	handler := webhooktest.GitHubHandler(redeliverySecret, "@legion", "", publisher, refusingRecorder{t})
-	var started, refusing atomic.Bool
+	var started atomic.Bool
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !started.Load() {
 			http.Error(w, `{"error":"service starting"}`, http.StatusServiceUnavailable)
-			return
-		}
-		if refusing.Load() {
-			http.Error(w, `{"error":"unreadable body"}`, http.StatusBadRequest)
 			return
 		}
 		handler.ServeHTTP(w, r)
@@ -91,13 +91,15 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	}
 	late := github.Record(tooLate, "submitted", 7, http.StatusGatewayTimeout, time.Now().Add(-2*time.Minute))
 
-	refusing.Store(true)
-	unreadable := githubtest.Attempt{GUID: "delivery-refused", Event: "pull_request_review", Payload: review}
-	if code := send(unreadable); code != http.StatusBadRequest {
-		t.Fatalf("delivery to the refusing build answered %d, want 400", code)
+	// GitHub's connection ends after half the body: the listener's read of it is cut short, which
+	// it answers as a failure GitHub lists and the sweep asks for again, and the redelivery, read
+	// whole, is accepted. A listener that answered it 400 would have the sweep close it as refused.
+	cutShort := githubtest.Attempt{GUID: "delivery-cut-short", Event: "pull_request_review", Payload: review}
+	code := sendCutShort(t, listener.URL, cutShort)
+	if code < http.StatusBadRequest || code > 499 {
+		t.Fatalf("delivery whose body the listener read cut short answered %d, want a 4xx GitHub lists as failed", code)
 	}
-	rejected := github.Record(unreadable, "submitted", 7, http.StatusBadRequest, time.Now().Add(-time.Minute))
-	refusing.Store(false)
+	rejected := github.Record(cutShort, "submitted", 7, code, time.Now().Add(-time.Minute))
 
 	stateConn := testnats.Connect(t, uri)
 	t.Cleanup(stateConn.Close)
@@ -123,7 +125,7 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 		t.Fatalf("redelivery requests %v, want every failed delivery %v", got, want)
 	}
 	got := slices.Sorted(slices.Values(streamDedupeKeys(t, publisher, "notifications.github.acme.widgets.pr.7.review")))
-	if want := []string{"github.delivery-refused", "github.delivery-too-late", "github.delivery-while-starting"}; !slices.Equal(got, want) {
+	if want := []string{"github.delivery-cut-short", "github.delivery-too-late", "github.delivery-while-starting"}; !slices.Equal(got, want) {
 		t.Fatalf("stream holds %v on the review topic, want %v", got, want)
 	}
 	for _, row := range github.Log() {
@@ -135,9 +137,46 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	if _, err := sweeper.Sweep(context.Background()); err != nil {
 		t.Fatalf("second sweep: %v", err)
 	}
-	if !strings.Contains(logs.String(), `msg="webhook delivery recovered" guid=delivery-refused`) || !strings.Contains(logs.String(), "requests=1") {
-		t.Fatalf("no recovery line for the delivery refused 400:\n%s", logs.String())
+	if !strings.Contains(logs.String(), `msg="webhook delivery recovered" guid=delivery-cut-short`) || !strings.Contains(logs.String(), "requests=1") {
+		t.Fatalf("no recovery line for the delivery whose body the listener read cut short, answered %d:\n%s", code, logs.String())
 	}
+}
+
+// sendCutShort sends attempt to the listener at base as GitHub's webhook does, with a
+// Content-Length of the whole payload, then closes its side of the connection after half the
+// payload, and answers the status the listener sends back.
+func sendCutShort(t *testing.T, base string, attempt githubtest.Attempt) int {
+	t.Helper()
+	target, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse the listener's address: %v", err)
+	}
+	conn, err := net.Dial("tcp", target.Host)
+	if err != nil {
+		t.Fatalf("dial the listener: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var request bytes.Buffer
+	request.WriteString("POST /webhook/github HTTP/1.1\r\nHost: " + target.Host + "\r\n")
+	request.WriteString("Content-Type: application/json\r\nContent-Length: " + strconv.Itoa(len(attempt.Payload)) + "\r\n")
+	request.WriteString("X-GitHub-Delivery: " + attempt.GUID + "\r\nX-GitHub-Event: " + attempt.Event + "\r\n")
+	request.WriteString("X-Hub-Signature-256: sha256=" + hmacHex(redeliverySecret, string(attempt.Payload)) + "\r\n\r\n")
+	request.Write(attempt.Payload[:len(attempt.Payload)/2])
+	if _, err := conn.Write(request.Bytes()); err != nil {
+		t.Fatalf("send half the delivery: %v", err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatalf("close the sending side: %v", err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read the listener's answer to the delivery cut short: %v", err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
 }
 
 const redeliverySecret = "redelivery-secret"

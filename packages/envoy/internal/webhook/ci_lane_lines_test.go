@@ -131,8 +131,8 @@ func TestACILaneDeliveryIDThatIsNoGUIDLogsTheLineTheRefusedAlarmCounts(t *testin
 	logged := captureDatedLog(t)
 	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		WithCILane(answeringLane{}, metrics.New().NewCounter(ciLaneCounter, "test")))
-	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, "not-a-guid", recordedJob(t, "completed")); rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("answered %d %q, want 422", rec.Code, rec.Body.String())
+	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, "not-a-guid", recordedJob(t, "completed")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("answered %d %q, want 400", rec.Code, rec.Body.String())
 	}
 	want := fmt.Sprintf("github publish refused: %v delivery=%q event=%q", errCILaneNoGUID, "not-a-guid", contracts.GithubWorkflowJob)
 	var counted []string
@@ -143,6 +143,30 @@ func TestACILaneDeliveryIDThatIsNoGUIDLogsTheLineTheRefusedAlarmCounts(t *testin
 	}
 	if !slices.Equal(counted, []string{want}) {
 		t.Fatalf("logged %q as the lines the webhook-refused filter counts, want only %q:\n%s", counted, want, logged.String())
+	}
+}
+
+// The listener answers 400 to a CI lane delivery it refuses as sent, which every redelivery of it
+// meets again, so the listener's redelivery sweep does not ask for it; and 422 to a message the stream
+// refuses, which can pass once a setting or a state changes, so the sweep asks for it again slowly.
+func TestACILaneRefusalOfTheDeliveryAsSentIsAnswered400AndARefusedMessage422(t *testing.T) {
+	captureDatedLog(t)
+	for _, row := range []struct {
+		name     string
+		lane     answeringLane
+		delivery string
+		want     int
+	}{
+		{"a delivery id that is no GUID", answeringLane{}, "not-a-guid", http.StatusBadRequest},
+		{"a message the stream refuses", answeringLane{err: fmt.Errorf("%w: the stream takes no message this large", bus.ErrRefused)}, uuid.NewString(), http.StatusUnprocessableEntity},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				WithCILane(row.lane, metrics.New().NewCounter(ciLaneCounter, "test")))
+			if rec := postToLane(t, handler, contracts.GithubWorkflowJob, row.delivery, recordedJob(t, "completed")); rec.Code != row.want {
+				t.Fatalf("answered %d %q, want %d", rec.Code, rec.Body.String(), row.want)
+			}
+		})
 	}
 }
 

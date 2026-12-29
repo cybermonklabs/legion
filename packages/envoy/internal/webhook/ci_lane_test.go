@@ -363,8 +363,8 @@ func TestTheMarkerThresholdIsTheConnectedHubsMaxPayload(t *testing.T) {
 func TestADeliveryIDThatIsNoGUIDIsRefusedAndNotStored(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, smallStream)
-	if rec := rig.post(t, contracts.GithubWorkflowJob, "not-a-guid", recordedJob(t, "completed")); rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d %q, want 422", rec.Code, rec.Body.String())
+	if rec := rig.post(t, contracts.GithubWorkflowJob, "not-a-guid", recordedJob(t, "completed")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d %q, want 400", rec.Code, rec.Body.String())
 	}
 	if held := rig.messages(t); len(held) != 0 {
 		t.Fatalf("%s holds %d messages, want none", topology.CIEventsStream, len(held))
@@ -509,8 +509,8 @@ func TestACILaneBodyThatHoldsNoObjectOfItsEventIsRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newCILaneRig(t, smallStream)
-			if rec := rig.post(t, row.named, uuid.NewString(), row.body); rec.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("sent as %s: status = %d %q, want 422", row.named, rec.Code, rec.Body.String())
+			if rec := rig.post(t, row.named, uuid.NewString(), row.body); rec.Code != http.StatusBadRequest {
+				t.Fatalf("sent as %s: status = %d %q, want 400", row.named, rec.Code, rec.Body.String())
 			}
 			if got := rig.counted(row.named, "completed", "refused"); got != 1 {
 				t.Errorf("counted %d refused under %s, want 1:\n%s", got, row.named, rig.registry.Text(ciLaneCounter))

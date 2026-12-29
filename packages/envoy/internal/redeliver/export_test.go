@@ -52,6 +52,27 @@ var Backoff = backoff
 // test that reads that line.
 func (s *Sweeper) SweepAndReport(ctx context.Context) { s.sweepAndReport(ctx) }
 
+// StampBucketBy makes now the clock of the bucket's server for s: the sweep reads it in place of
+// the stamp the server puts on a write of the call allowance (bucketStamp), so a test's bucket
+// keeps the test's clock, which the real server's stamps do not.
+func (s *Sweeper) StampBucketBy(now func() time.Time) { s.bucketStamped = now }
+
+// CallsFreeAfter is how long after a minute of the bucket's clock begins the calls charged to it
+// stop counting against the hook's hourly allowance (callMinute.frees).
+const CallsFreeAfter = callsLive
+
+// LastCallsWithin is how near its expiry a due delivery is for its calls to be last calls, which
+// may take the floors of the other calls and the reserve of the hook's hourly allowance
+// (expiringWithin).
+const LastCallsWithin = expiringWithin
+
+// CallSend is the longest a GitHub call of a sweep may take from before its permit to its last
+// send, and CallsRead the longest a sweep may take to read the bucket's clock (calls.go).
+const (
+	CallSend  = callSend
+	CallsRead = callsRead
+)
+
 // HoldUntilRacing writes a hold until until as the budget floor does (updateHold with holdUntil),
 // running racer once, after updateHold's first read of the hold and before its write, as another
 // sweep that writes between them does.

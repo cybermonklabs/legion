@@ -121,6 +121,7 @@ type Report struct {
 	AppCalls           int
 	AppRate            githubapp.RateHeaders
 	BudgetStop         bool
+	AllowanceStop      string // stub for the tests
 	IndexEntries       int
 	Widened            bool
 	Late               int
@@ -188,11 +189,13 @@ type Sweeper struct {
 	MaxRequests     int
 	MaxDecisions    int
 	MaxListingPages int
+	HourlyCalls     int // stub for the tests
 
 	state             bus.KeyValue
 	budgetUnknownSaid atomic.Bool
 	gatedSince        time.Time
 	leaseSaid         string
+	bucketStamped     func() time.Time // stub for the tests
 }
 
 const gateWarnAfter = 5 * time.Minute
@@ -722,3 +725,18 @@ func (s *Sweeper) clock() clock.Clock {
 	}
 	return clock.Real()
 }
+
+// Stubs for the tests.
+const (
+	AllowanceSpent    = "spent"
+	AllowanceUnread   = "unread"
+	AllowanceReadBack = "read_back"
+	AllowanceListing  = "listing"
+	callsCount        = time.Hour
+	callsSlack        = 10 * time.Second
+	callsLive         = 2*time.Minute + callsCount + callsSlack
+	AllowanceRequests = "requests"
+	expiringWithin    = callsLive + Interval
+	callSend          = 30 * time.Second
+	callsRead         = 5 * time.Second
+)

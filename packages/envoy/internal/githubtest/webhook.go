@@ -77,6 +77,10 @@ type Webhook struct {
 	budget    int
 	spent     int
 	now       func() time.Time
+	served    []time.Time
+	redirects int
+	dropAt    int
+	arrived   func()
 }
 
 func NewWebhook(t testing.TB, publicKey *rsa.PublicKey, clientID string, redeliver func(Attempt) int) *Webhook {
@@ -97,13 +101,83 @@ func NewWebhook(t testing.TB, publicKey *rsa.PublicKey, clientID string, redeliv
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app/hook/deliveries", w.list)
 	mux.HandleFunc("POST /app/hook/deliveries/{id}/attempts", w.attempt)
-	w.server = httptest.NewUnstartedServer(mux)
+	w.server = httptest.NewUnstartedServer(w.serve(mux))
 	w.server.Start()
 	t.Cleanup(w.server.Close)
 	return w
 }
 
 func (w *Webhook) URL() string { return w.server.URL }
+
+// serve records the time of each request the server receives, by its clock (SetClock), after
+// the function OnArrival names runs; it closes the connection of the one DropNth names without an
+// answer, and answers the next ones RedirectNext names with a redirect, before mux sees them.
+func (w *Webhook) serve(mux http.Handler) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		arrived := w.arrived
+		w.mu.Unlock()
+		if arrived != nil {
+			arrived()
+		}
+		w.mu.Lock()
+		w.served = append(w.served, w.now())
+		drop := len(w.served) == w.dropAt
+		redirect := !drop && w.redirects > 0
+		if redirect {
+			w.redirects--
+		}
+		w.mu.Unlock()
+		if drop {
+			conn, _, err := http.NewResponseController(rw).Hijack()
+			if err != nil {
+				w.t.Errorf("take the connection of the request to drop: %v", err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		if redirect {
+			http.Redirect(rw, r, r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			return
+		}
+		mux.ServeHTTP(rw, r)
+	}
+}
+
+// RedirectNext answers the next n requests with a 307 Temporary Redirect to the URL each asked for,
+// on this server, so a client that follows it sends the request again.
+func (w *Webhook) RedirectNext(n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.redirects = n
+}
+
+// DropNth closes the connection of the n-th request from now, 1 the next one, once the server has
+// read it, and answers nothing, as a server that closes a kept-alive connection as a request comes
+// in does: a client may send the request again on a new connection. Served counts the dropped
+// request.
+func (w *Webhook) DropNth(n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.dropAt = len(w.served) + n
+}
+
+// OnArrival runs arrived as each request reaches the server, before the server reads its clock
+// for Served, as for a test that moves its clock by the time a request takes to arrive; nil runs
+// nothing.
+func (w *Webhook) OnArrival(arrived func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.arrived = arrived
+}
+
+// Served is the time, by the server's clock, of every request it received, a redirected one too.
+func (w *Webhook) Served() []time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.served)
+}
 
 func (w *Webhook) Record(attempt Attempt, action string, repositoryID int64, statusCode int, at time.Time) Delivery {
 	w.mu.Lock()

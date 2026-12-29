@@ -287,7 +287,7 @@ func TestADeliveryThatEndsEarlyGivesBackWhatItCharged(t *testing.T) {
 				req: func() *http.Request {
 					return r.request("", &testBody{remaining: 4 * budget, stallAfter: 2 * budget, stall: failed}, 4*budget)
 				},
-				want: http.StatusBadRequest,
+				want: http.StatusRequestTimeout,
 			},
 			{
 				name: "an undeclared body over the route's cap",

@@ -299,8 +299,8 @@ func TestAGitHubDeliveryWaitingForRoomEndsAtItsOwnDeadline(t *testing.T) {
 		if elapsed := time.Since(start); elapsed != githubBodyDeadline {
 			t.Fatalf("answered after %s of the bubble's clock, want at its deadline of %s", elapsed, githubBodyDeadline)
 		}
-		if rr.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", rr.Code)
+		if rr.Code != http.StatusRequestTimeout {
+			t.Fatalf("status = %d, want 408: a body not read by its deadline is one the sender sends again", rr.Code)
 		}
 	})
 }

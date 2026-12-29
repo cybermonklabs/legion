@@ -121,14 +121,19 @@ func openStateOn(tb testing.TB) (bus.KeyValue, *natsgo.Conn) {
 }
 
 func (h *harness) sweeper() *redeliver.Sweeper {
-	return &redeliver.Sweeper{
+	sweeper := &redeliver.Sweeper{
 		GitHub:   h.client,
 		Open:     func(context.Context) (bus.KeyValue, error) { return h.state, nil },
 		Logger:   slog.New(slog.NewTextHandler(h.logs, nil)),
 		Requests: h.counted,
 		Sweeps:   h.swept,
 		Clock:    h.clock,
+		// The hook's hourly call allowance is tested on its own (calls_test.go): every other test
+		// reads past it, so each stops at the cap it names.
+		HourlyCalls: 1 << 30,
 	}
+	sweeper.StampBucketBy(h.clock.Now)
+	return sweeper
 }
 
 func (h *harness) fail(guid string, code int, ago time.Duration) githubtest.Delivery {
@@ -392,12 +397,16 @@ func TestSweepRedeliversAServerFailureOnce(t *testing.T) {
 	}
 }
 
+// A delivery the listener answered with a 4xx other than 400 and 422, or a 5xx, is asked for again
+// on the doubling backoff until GitHub records an OK attempt for it. (A 400 closes it and a 422 is
+// asked for slowly: TestTheSweepClosesADeliveryTheListenerRefusedAsSent,
+// TestADeliveryTheListenerRefused422IsAskedForAnHourAfterItsAttemptThenOnADoublingWait.)
 func TestSweepAsksAgainForEveryFailedDeliveryUntilGitHubRecordsItOK(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	answers := []int{
-		http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusUnauthorized,
-		http.StatusBadRequest, http.StatusServiceUnavailable, http.StatusUnprocessableEntity, http.StatusOK,
+		http.StatusForbidden, http.StatusConflict, http.StatusUnauthorized,
+		http.StatusForbidden, http.StatusServiceUnavailable, http.StatusConflict, http.StatusOK,
 	}
 	var redeliveries atomic.Int64
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
@@ -572,7 +581,7 @@ func TestSweepAsksAgainForALegacyTerminalOrExhaustedRecord(t *testing.T) {
 		status int
 		record func(failed githubtest.Delivery, lastRequest time.Time) string
 	}{
-		{"terminal", http.StatusBadRequest, func(githubtest.Delivery, time.Time) string {
+		{"terminal", http.StatusUnauthorized, func(githubtest.Delivery, time.Time) string {
 			return `{"attempts":0,"refusals":0,"terminal":true,"delivery":{"id":0,"guid":"","delivered_at":"0001-01-01T00:00:00Z","redelivery":false,"status":"","status_code":0,"event":"","action":"","repository_id":0}}`
 		}},
 		{"exhausted", http.StatusServiceUnavailable, func(failed githubtest.Delivery, lastRequest time.Time) string {
@@ -1121,27 +1130,24 @@ func TestADeliveryWhoseSweeperDiedAfterGitHubAcceptedItsRequestIsNotRequestedAga
 	}
 }
 
-type heldRedeliver struct {
-	redeliver.GitHub
-	entered, release chan struct{}
-}
-
-func (h heldRedeliver) Redeliver(ctx context.Context, deliveryID int64) error {
-	close(h.entered)
-	<-h.release
-	return h.GitHub.Redeliver(ctx, deliveryID)
-}
-
+// A claimant whose request went out and that GitHub is slow to answer keeps its claim: inside the
+// claim deadline another sweep finds the delivery claimed elsewhere and asks GitHub nothing. Here
+// GitHub holds its answer to the claimant's request until the other sweep is done. The hold is
+// GitHub's, after the hook's hourly allowance granted the request: a request held before its
+// permit for longer than a call may take does not go out at all.
 func TestALiveClaimantsDeliveryIsClaimedElsewhereInsideTheDeadline(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	failed := h.fail("guid-in-flight", http.StatusServiceUnavailable, time.Minute)
-	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusServiceUnavailable })
-	held := heldRedeliver{GitHub: h.client, entered: make(chan struct{}), release: make(chan struct{})}
-	release := sync.OnceFunc(func() { close(held.release) })
+	entered, held := make(chan struct{}), make(chan struct{})
+	enter, release := sync.OnceFunc(func() { close(entered) }), sync.OnceFunc(func() { close(held) })
 	defer release()
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
+		enter()
+		<-held
+		return http.StatusServiceUnavailable
+	})
 	claimant := h.sweeper()
-	claimant.GitHub = held
 	reports := make(chan redeliver.Report, 1)
 	go func() {
 		report, err := claimant.Sweep(context.Background())
@@ -1150,16 +1156,15 @@ func TestALiveClaimantsDeliveryIsClaimedElsewhereInsideTheDeadline(t *testing.T)
 		}
 		reports <- report
 	}()
-	testwait.Receive(t, "the claimant to reach its held redelivery request", held.entered)
+	testwait.Receive(t, "GitHub to hold the claimant's redelivery request", entered)
 
 	h.clock.Advance(claimDeadline - time.Second)
 	if got := outcome(h.sweep(), "guid-in-flight"); got != redeliver.ClaimedElsewhere {
 		t.Fatalf("inside the claim deadline: outcome %q, want %q", got, redeliver.ClaimedElsewhere)
 	}
-	if got := h.requests(); len(got) != 0 {
-		t.Fatalf("a sweep asked GitHub for a delivery another sweeper holds: %v", got)
+	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
+		t.Fatalf("redelivery requests %v while the claimant's is held, want only the claimant's %v: a sweep asked GitHub for a delivery another sweeper holds", got, want)
 	}
-
 	release()
 	report := testwait.Receive(t, "the claimant's report after its request was released", reports)
 	if got := outcome(report, "guid-in-flight"); got != redeliver.Redelivered {
@@ -1238,7 +1243,7 @@ func TestAFirstSweepWritesItsCursorTheMarkerTheRecordsAndTheOpenOnesEntries(t *t
 	h := newHarness(t)
 	h.fail("guid-expiring", http.StatusServiceUnavailable, 72*time.Hour)
 	h.fail("guid-backlog", http.StatusServiceUnavailable, 2*time.Hour)
-	h.fail("guid-refused", http.StatusBadRequest, 10*time.Minute)
+	h.fail("guid-refused", http.StatusUnauthorized, 10*time.Minute)
 
 	h.sweep()
 	if got := len(h.requests()); got != 2 {
@@ -1249,7 +1254,7 @@ func TestAFirstSweepWritesItsCursorTheMarkerTheRecordsAndTheOpenOnesEntries(t *t
 	}
 	due := h.clock.Now()
 	want := []string{
-		"cursor", "index",
+		"cursor", "index", "calls",
 		"guid.guid-expiring", "guid.guid-backlog", "guid.guid-refused",
 		redeliver.PendingKey(due, "guid-backlog"), redeliver.PendingKey(due, "guid-refused"),
 	}

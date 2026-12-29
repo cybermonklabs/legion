@@ -187,7 +187,7 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 				!strings.Contains(err.Error(), "read the redelivery hold from its stream's leader") {
 				t.Fatalf("the sweep whose progress write the drop lost answered %+v (%v), want the hold read to stop it after one page while disconnected", first, err)
 			}
-			if n := s.h.logs.count("webhook redelivery listing progress not written; the next sweep reads again what this one read", "level=WARN", lost); n != 1 {
+			if n := s.h.logs.count("webhook redelivery listing progress not written; this process lists on from it at its next sweep", "level=WARN", lost); n != 1 {
 				t.Fatalf("the sweep whose progress write the drop lost logged it %d times naming the loss, want once:\n%s", n, s.h.logs)
 			}
 			if report, err := s.sweep(); err != nil || !report.Complete || !report.Resumed {
@@ -208,7 +208,7 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 			if _, err := s.losing(t, stateWrite("listing")); err != nil {
 				t.Fatalf("the sweep whose progress delete the drop lost answered %v, want the sweep carried on", err)
 			}
-			if n := s.h.logs.count("webhook redelivery listing progress not written; the next sweep reads again what this one read", "level=WARN", lost); n != 1 {
+			if n := s.h.logs.count("webhook redelivery listing progress not written; this process lists on from it at its next sweep", "level=WARN", lost); n != 1 {
 				t.Fatalf("the sweep whose progress delete the drop lost logged it %d times naming the loss, want once:\n%s", n, s.h.logs)
 			}
 			completes(t, s)

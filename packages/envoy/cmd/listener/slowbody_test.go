@@ -149,8 +149,8 @@ func waitForSlackReadTimeout(t *testing.T, addr, secret string, now time.Time) {
 	if status == 0 && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
 		return
 	}
-	if err != nil || status != http.StatusBadRequest {
-		t.Fatalf("Slack partial body: status = %d, read error = %v; want 400 or a closed connection", status, err)
+	if err != nil || status != http.StatusRequestTimeout {
+		t.Fatalf("Slack partial body: status = %d, read error = %v; want 408 or a closed connection", status, err)
 	}
 }
 
