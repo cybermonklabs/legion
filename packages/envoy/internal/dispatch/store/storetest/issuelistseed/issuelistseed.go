@@ -15,8 +15,9 @@
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
 // progress as the boot's reconciliation leaves it (issueColumns). Scale and AccessTree fill
-// issue_resolved and priority_members through the functions their triggers call, in batches, and
-// session_titles in one statement, and the three hold the rows the triggers would write. The
+// issue_resolved and priority_members through the functions their triggers call, in batches,
+// session_titles in one statement, and the issues' embeddings, whose insert refreshes their search
+// coverage, in one statement; the four hold the rows the triggers would write. The
 // fixture freezes the SQL and JSON shapes shared with the base server, without importing its
 // domain packages, so the same corpus builds against both versions.
 //
@@ -297,13 +298,38 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 
 const derivedBatch = 500
 
+// derivedTriggers are the triggers a seed in batches turns off while it writes and then does the
+// work of for all its rows at once (layout.fillDerived). The issue_resolved and priority_members
+// ones run once for each row; issues_embeddings_enqueue writes one row of embeddings for each
+// issue with its own insert, whose statement trigger then refreshes that issue's row of
+// search_coverage_issues; search_coverage_issues_rows refreshes the issue's row of
+// search_coverage_issues again; meaning_vectors_issue_insert queues an owner repair only where the
+// issue's embedding is already made, which no seeded issue's is.
 var derivedTriggers = []struct{ table, name string }{
 	{"issues", "issues_issue_resolved_insert"},
 	{"issues", "issues_priority_members_insert"},
+	{"issues", "issues_embeddings_enqueue"},
+	{"issues", "meaning_vectors_issue_insert"},
+	{"issues", "search_coverage_issues_rows"},
 	{"issue_components", "issue_components_issue_resolved"},
 	{"priority_tuples", "priority_tuples_priority_members"},
 	{"events", "events_session_title"},
 }
+
+// embeddingsStatement writes the row of embeddings issues_embeddings_enqueue writes for each issue
+// of $1, in that order, in one insert, whose statement trigger refreshes the issues' rows of
+// search_coverage_issues, and wakes the embedder as the trigger does.
+const embeddingsStatement = `
+	with enqueued as (
+		insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+		select 'issue', i.key, t.text, encode(sha256(convert_to(t.text, 'UTF8')), 'hex'), embeddings_owner_project_key('issue', i.key)
+		from unnest($1::text[]) with ordinality as k(key, ord)
+		join issues i on i.key = k.key
+		cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as text) t
+		order by k.ord
+		returning 1
+	)
+	select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`
 
 const sessionTitlesStatement = `
 	insert into session_titles (session_id, title, titled_at)
@@ -357,6 +383,9 @@ func (l *layout) fillDerived(ctx context.Context, tx pgx.Tx) error {
 				return fmt.Errorf("%s from %s: %w", recompute, batch[0], err)
 			}
 		}
+	}
+	if _, err := tx.Exec(ctx, embeddingsStatement, keys); err != nil {
+		return fmt.Errorf("write the issues' embeddings and search coverage: %w", err)
 	}
 	return nil
 }

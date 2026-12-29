@@ -604,10 +604,11 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
-// Scale's seed fills issue_resolved, priority_members and session_titles in batches with their
-// triggers off (layout.fillDerived). It leaves every row of every table as the triggers do
-// (storetest.EveryRow, which reads a timestamp or a transaction id the seed left against the others
-// it left, and any other value as itself), and every trigger in the state it had.
+// Scale's seed fills issue_resolved, priority_members and session_titles in batches, and the
+// issues' embeddings and search coverage in one statement, with their triggers off
+// (layout.fillDerived). It leaves every row of every table as the triggers do (storetest.EveryRow,
+// which reads a timestamp or a transaction id the seed left against the others it left, and any
+// other value as itself), and every trigger in the state it had.
 func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const scaleIssues = 2*derivedBatch + derivedBatch/2
@@ -622,8 +623,8 @@ func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 
 func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newLayout func() *layout, issues int, titled bool) {
 	type written struct {
-		rows                      []string
-		resolved, members, titles int
+		rows                                            []string
+		resolved, members, titles, embeddings, coverage int
 	}
 	write := func(inBatches bool) written {
 		l := newLayout()
@@ -645,16 +646,18 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newL
 		}
 		t.Logf("seeded %s, in batches %t, in %s", profile, inBatches, time.Since(started).Round(time.Millisecond))
 		return written{
-			rows:     storetest.EveryRow(t, database, seeded),
-			resolved: number(t, database, "the rows of issue_resolved", `select count(*) from issue_resolved`),
-			members:  number(t, database, "the rows of priority_members", `select count(*) from priority_members`),
-			titles:   number(t, database, "the rows of session_titles", `select count(*) from session_titles`),
+			rows:       storetest.EveryRow(t, database, seeded),
+			resolved:   number(t, database, "the rows of issue_resolved", `select count(*) from issue_resolved`),
+			members:    number(t, database, "the rows of priority_members", `select count(*) from priority_members`),
+			titles:     number(t, database, "the rows of session_titles", `select count(*) from session_titles`),
+			embeddings: number(t, database, "the issues' rows of embeddings", `select count(*) from embeddings where kind = 'issue'`),
+			coverage:   number(t, database, "the rows of search_coverage_issues", `select count(*) from search_coverage_issues`),
 		}
 	}
 	batched, triggered := write(true), write(false)
-	if triggered.resolved != issues || triggered.members == 0 || (titled && triggered.titles == 0) {
-		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and, for %s, some",
-			triggered.resolved, triggered.members, triggered.titles, issues, profile)
+	if triggered.resolved != issues || triggered.members == 0 || (titled && triggered.titles == 0) || triggered.embeddings != issues || triggered.coverage == 0 {
+		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members, %d of session_titles, %d issues' rows of embeddings and %d of search_coverage_issues, want %d, some, for %s some, %d and some",
+			triggered.resolved, triggered.members, triggered.titles, triggered.embeddings, triggered.coverage, issues, profile, issues)
 	}
 	if !slices.Equal(batched.rows, triggered.rows) {
 		t.Errorf("the seed in batches and the seed through the triggers differ: %d lines and %d, first in batches alone %q, first through the triggers alone %q",
