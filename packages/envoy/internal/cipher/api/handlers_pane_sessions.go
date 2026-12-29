@@ -196,7 +196,7 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &held):
 		slog.Warn("broker: a pane's session registration was refused: the machine's person does not hold the session name",
 			"machine", machine.Principal, "session", body.Session, "holder", held.Holder, "holder_person", held.Person, "binding", held.Bound)
-		refusal := fmt.Sprintf("the session name %s belongs to another person, and only that person's machines register it", held.Session)
+		refusal := fmt.Sprintf("the session name %s belongs to another person, %s, and only that person's machines register it", held.Session, held.Person)
 		switch {
 		case held.Bound && held.Person == "":
 			refusal = fmt.Sprintf("the session name %s is held with no expiry by an identity whose person this broker cannot tell, so no pane registers it", held.Session)
