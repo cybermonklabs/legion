@@ -516,10 +516,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
   So Dispatch, the listener, the intake receiver and the daemon redial as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
-  The listener's first waits stop at half a second, because its delivery lease would otherwise end during a short loss of the link.
   `bus.WithConnectInBackground` sets that rule, and so do the listener on each of its connections, Dispatch's `ci-backfill`, and the daemon where it signs in with its service token.
   A connection with that rule stays open however often a server refuses it (`nats.IgnoreAuthErrorAbort`), because not everything opened on it moves to a new one: the listener's store of used broker tokens would refuse every token until a restart.
   The daemon's login by seed keeps nats.go's own wait, because nats.go closes such a connection for good once a server refuses it twice in a row for the same reason.
+  The listener's first waits stop at half a second, because its delivery lease would otherwise end during a short loss of the link.
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
   The Legion daemon and the auth service each compile the table of the daemon's consumers (`natsgrant.DaemonConsumers`) and deploy apart, so a release of the auth service with a new row comes before the daemon that opens it.
