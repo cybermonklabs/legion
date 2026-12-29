@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -585,19 +586,23 @@ func TestAStartRecordedBelowTheStreamsFirstMessageOrAtItsNextOneStaysAndOnlyOneP
 }
 
 // gitHubReadingPushes stands for the architecture importer, which reads from GitHub the sources of
-// each branch it is handed: each hand-off reads GitHub once, the installation of the push's
-// repository, and is then recorded.
+// each branch it is handed: each hand-off is recorded, and the start it answers reads GitHub once,
+// the installation of the push's repository, as the import does.
 type gitHubReadingPushes struct {
 	recordingPushes
 	github *githubapp.Client
 }
 
-func (p *gitHubReadingPushes) Pushed(ctx context.Context, repo, branch string) error {
-	owner, name, _ := strings.Cut(repo, "/")
-	if _, err := p.github.Installation(ctx, owner, name); err != nil {
-		return err
+func (p *gitHubReadingPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
+	recorded, err := p.recordingPushes.Pushed(ctx, tx, repo, branch)
+	if err != nil {
+		return nil, err
 	}
-	return p.recordingPushes.Pushed(ctx, repo, branch)
+	return func() {
+		owner, name, _ := strings.Cut(repo, "/")
+		_, _ = p.github.Installation(ctx, owner, name)
+		recorded()
+	}, nil
 }
 
 // A take-over of a durable whose floor lies past the end of the one read of the stream it takes, as
