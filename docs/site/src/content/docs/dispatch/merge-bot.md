@@ -214,6 +214,23 @@ may be skipped. A stop at the limit may show the failed step that reached its li
 it, skipped steps that have no `if:`. The bot judges the workflow before it reads the stop's
 annotations and artifact.
 
+The run must also have built, where the rules copy holds a step that runs the build: Build and
+test, on the runner, or `Build and test on the build service` in its place. A passed job that lists
+Build and test as a success built on the runner. The rules copy may hold both, each under a
+condition, so neither must run, and a run may then skip both: such a run ran no build, though every
+step it lists is a success or skipped, and it does not pass (`no_build`). The bot checks this after
+the run's listing (`required_step`) and before the other rules. A run whose step
+`Build and test on the build service` ran, with any conclusion, has the service's result, which
+only the service's receipt tells. The bot takes it only from a receipt it can check: one bound to
+the run, its attempt and job, the submitted CREATE request by its digest and repository, the
+command mode, and the binding the producer wrote, under the producer's custody apart from the
+attempt that collected the result. The released receipt names no manifest digest and no command
+mode, and no route carries the producer's custody to the bot yet, so such a run is unread
+(`service_receipt`), a failure of the service's build included. A service run that a checked
+receipt says stopped before its command started, or cut off while it ran, does not pass
+(`service_not_run`, `service_timed_out`) and is never read as a stop at the limit, whose terms stay
+those of Build and test.
+
 A run that breaks the default branch's rules is judged again against the copy at the head's merge
 base with the default branch, and passes where it keeps that copy's rules. This serves a branch
 that forked before the default branch's copy changed, such as a layer of a stack on an older base:

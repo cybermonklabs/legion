@@ -23,7 +23,12 @@ body: |-
   `id:`, `if:`, `shell:`, `working-directory:` or `continue-on-error:` lines between steps, or
   adding a `container:`, cannot skip, tolerate or empty a step's work. Otherwise the fact is
   `not_passed` with the reason `required_step`, `tolerated_step`, `tolerated_job` or
-  `workflow_job`. A run that breaks these rules is judged again against the copy at the head's
+  `workflow_job`. Where the rules copy holds a step that runs the build, a passed job must also
+  have built: Build and test a success on the runner gives that, and a run that skipped both Build
+  and test and the build service's path is `not_passed` with the reason `no_build`. A run whose step `Build and test on the build service` ran is
+  unread (`service_receipt`) until a receipt the bot can check, bound to the run, its CREATE
+  request and its command mode under the producer's custody, reaches it; a native timeout never
+  reads as stopped at the limit. A run that breaks these rules is judged again against the copy at the head's
   merge base with the default branch, so a branch that forked before the default branch's copy
   changed, such as a layer of a stack on an older base, still passes. Where the head's copy is the
   merge base's copy, the branch left the file alone, and only the run's listing is judged. A copy

@@ -18,7 +18,10 @@ const (
 	// jobs:, env: and concurrency:, job ci's id and every other key of it, and every other key of
 	// each of its steps, in the same order and parallel: groups, stand as in that copy, also a key
 	// GitHub adds later. A head step that does
-	// the work of a step that must run runs as one such step runs.
+	// the work of a step that must run runs as one such step runs. Where that copy holds a step
+	// that runs the build, the build ran: the job lists Build and test as a success, or, on the
+	// build service's path, the service's receipt passes the run, which no receipt the reader can
+	// check does yet.
 	OwnCIPassed OwnCIState = "passed"
 	// OwnCIStoppedAtLimit is that run's job ci, of one attempt, failed only because its step Build
 	// and test reached its limit, as the run's own records show, with the record of the event that
@@ -27,11 +30,16 @@ const (
 	// aside.
 	OwnCIStoppedAtLimit OwnCIState = "stopped_at_limit"
 	// OwnCINotPassed is any other state of that ci: another failure, a cancelled or unfinished run,
-	// no run, or a run that breaks those workflow rules (Why required_step, tolerated_step,
-	// tolerated_job or workflow_job).
+	// no run, a run that breaks those workflow rules (Why required_step, tolerated_step,
+	// tolerated_job or workflow_job), a passed job that ran no build where that copy holds a step
+	// that runs it, as Build and test and the build service's path both skipped (no_build), or a run
+	// the service's checked receipt says it stopped
+	// before its command started (service_not_run) or cut off while it ran (service_timed_out),
+	// which never reads as OwnCIStoppedAtLimit.
 	OwnCINotPassed OwnCIState = "not_passed"
 	// OwnCIUnread is a result that could not be read, or a timeout that could not be tied to this
-	// pull request. It never passes.
+	// pull request, or a run on the build service's path whose receipt the reader cannot check
+	// (Why service_<fault>). It never passes.
 	OwnCIUnread OwnCIState = "unread"
 )
 

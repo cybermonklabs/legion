@@ -275,6 +275,21 @@ func draftSkippedRun(run delivery.FetchedRun, jobs []delivery.FetchedJob) bool {
 	})
 }
 
+// ownCIBuildStep is whether name is the name of a step that runs the build: Build and test on the
+// runner, or the build service's step in its place.
+func ownCIBuildStep(name string) bool {
+	return name == runner.BazelBuildStep || name == ownCIServiceBuildStep
+}
+
+// ownCIBuilt is whether the run's listing shows that the build ran: Build and test a success, or the
+// build service's step run with any conclusion, whose result only the service's receipt gives.
+func ownCIBuilt(steps []delivery.FetchedStep) bool {
+	return slices.ContainsFunc(steps, func(step delivery.FetchedStep) bool {
+		return step.Conclusion != nil && (step.Name == runner.BazelBuildStep && *step.Conclusion == "success" ||
+			step.Name == ownCIServiceBuildStep && *step.Conclusion != "skipped")
+	})
+}
+
 func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.FetchedRun, jobs []delivery.FetchedJob, number int, head, baseRef string) (mergebot.OwnCI, error) {
 	attempt := *run.RunAttempt
 	fact := func(state mergebot.OwnCIState, why string) mergebot.OwnCI { return ownCIFact(state, run.RunID, why) }
@@ -297,31 +312,55 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if !passed && !failedExactly(job.Conclusion) {
 		return fact(mergebot.OwnCINotPassed, *job.Conclusion), nil
 	}
-	buildFailed := false
+	buildFailed, onService := "", false
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).Ended() {
 			return fact(mergebot.OwnCIUnread, "steps"), errors.New("the completed ci job has an unfinished step")
 		}
+		onService = onService || step.Name == ownCIServiceBuildStep && *step.Conclusion != "skipped"
 		if *step.Conclusion == "success" || *step.Conclusion == "skipped" {
 			continue
 		}
 		if passed {
 			return fact(mergebot.OwnCIUnread, "steps"), errors.New("a step contradicts the ci job's success")
 		}
-		if buildFailed || step.Name != runner.BazelBuildStep || !failedExactly(step.Conclusion) {
+		if buildFailed != "" || step.Name != runner.BazelBuildStep && step.Name != ownCIServiceBuildStep || !failedExactly(step.Conclusion) {
 			return fact(mergebot.OwnCINotPassed, "other_step"), nil
 		}
-		buildFailed = true
+		buildFailed = step.Name
+	}
+	// A run that took the build service's path has the service's result, which only a receipt the
+	// reader can check gives. No such receipt reaches the reader yet: the jobs listing gives no job
+	// id, the released receipt names no submitted manifest digest and no command mode, and no
+	// transport carries the producer's custody. So such a run is unread, a timeout included, and
+	// never the hosted timeout below.
+	verdict := func() (mergebot.OwnCIState, string) {
+		return ownCIReceiptVerdict(ownCIReceiptRun{repository: owner + "/" + name, run: run.RunID, attempt: attempt}, ownCIReceiptEvidence{})
 	}
 	if passed {
 		token, err := r.client.RepositoryToken(ctx, owner, name)
 		if err != nil {
 			return fact(mergebot.OwnCIUnread, "workflow"), err
 		}
-		return r.ownCIWorkflowFact(ctx, token, owner, name, run, job, "", fact(mergebot.OwnCIPassed, ""))
+		kept, err := r.ownCIWorkflowFact(ctx, token, owner, name, run, job, "", fact(mergebot.OwnCIPassed, ""))
+		switch {
+		case err != nil || kept.State != mergebot.OwnCIPassed:
+			return kept, err
+		case onService:
+			state, why := verdict()
+			return fact(state, why), nil
+		}
+		return kept, nil
 	}
-	if !buildFailed {
+	if buildFailed == "" {
 		return fact(mergebot.OwnCIUnread, "steps"), errors.New("the failed ci job has no unsuccessful step")
+	}
+	if buildFailed == ownCIServiceBuildStep {
+		state, why := verdict()
+		if state == mergebot.OwnCIPassed {
+			return fact(mergebot.OwnCIUnread, "service_result"), errors.New("the service's receipt passes a run GitHub failed")
+		}
+		return fact(state, why), nil
 	}
 	token, err := r.client.RepositoryToken(ctx, owner, name)
 	if err != nil {

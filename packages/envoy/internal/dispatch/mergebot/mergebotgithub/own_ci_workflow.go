@@ -117,11 +117,14 @@ var ownCIJobFree = []string{"steps", "env"}
 var ownCIWorkflowFree = []string{"jobs", "env", "concurrency"}
 
 // ownCIWorkflowBroken is the first rule of the rules copy that the run breaks, in this order, or ""
-// where it breaks none: the run's listing (required_step); a job of the head's copy that may be
-// named ci (workflow_job); such a job's continue-on-error (tolerated_job); a tolerance under its
-// steps (tolerated_step); then the workflow's keys (ownCIWorkflowFree), the job's id, which
-// github.job reads, its keys and its steps (required_step). With head nil, only the listing is
-// judged.
+// where it breaks none: the run's listing (required_step); where the rules copy holds a step that
+// runs the build (ownCIBuildStep), under any condition, and the run passed, a listing in which the
+// build ran (no_build); a job of the head's copy that may be named ci (workflow_job); such a job's
+// continue-on-error (tolerated_job); a tolerance under its steps (tolerated_step); then the
+// workflow's keys (ownCIWorkflowFree), the job's id, which github.job reads, its keys and its steps
+// (required_step). With head nil, only the listing is judged. The rules copy may hold the build
+// both on the runner and on the build service, each under a condition, which no step that must run
+// covers: a run that skipped both lists every step a success or skipped and ran no build.
 func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps []delivery.FetchedStep, failed string) (string, error) {
 	var keys []string
 	for key, job := range rules.Jobs {
@@ -134,7 +137,7 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 	}
 	rulesKey := keys[0]
 	rulesCI := rules.Jobs[rulesKey]
-	required, mustRun := map[string][]ownCIRequired{}, map[string]bool{}
+	required, mustRun, builds := map[string][]ownCIRequired{}, map[string]bool{}, false
 	for _, step := range ownCIFlatSteps(rulesCI.Steps) {
 		name, named := strings.CutPrefix(step.key(), "name:")
 		if !named {
@@ -143,6 +146,7 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 		must := ownCIAlways(step.If)
 		mustRun[name] = mustRun[name] || must
 		required[name] = append(required[name], ownCIRequired{optional: !must, always: step.If.Kind != 0})
+		builds = builds || ownCIBuildStep(name)
 	}
 	for name := range required {
 		if !mustRun[name] {
@@ -151,6 +155,9 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 	}
 	if !ownCIRequiredListed(steps, required, failed) {
 		return "required_step", nil
+	}
+	if failed == "" && builds && !ownCIBuilt(steps) {
+		return "no_build", nil
 	}
 	if head == nil {
 		return "", nil
