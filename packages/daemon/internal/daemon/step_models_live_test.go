@@ -798,6 +798,8 @@ var (
 	stepModelsSlots    = make(chan struct{}, stepModelsControlsAtOnce)
 )
 
+var stepModelsFaultArmed, stepModelsFaultOrdered atomic.Bool
+
 func (r *stepModelsLive) runControls(controls ...stepModelsControl) {
 	r.t.Run("controls", func(t *testing.T) {
 		for _, control := range controls {
@@ -1885,6 +1887,10 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 	}
 	r.watches[stop.issue.name] = watch
 	r.watching = true
+	faultFirst := len(r.watches) == 1
+	if !faultFirst {
+		stepModelsFaultArmed.Store(true)
+	}
 	deadline := stop.asked.Add(stepModelsWait)
 	go func() {
 		defer close(watch.done)
@@ -1904,6 +1910,23 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 			if err != nil {
 				watch.failed, watch.why = "the stopped launch's read", err.Error()
 				return
+			}
+			if stepModelsFaultArmed.Load() {
+				if faultFirst {
+					watch.failed, watch.why = "the stopped launch's read", "probe: an injected read failure on the first stop, before the second stop's ordering violation"
+					return
+				}
+				if asked.Sub(stop.asked) > 500*time.Millisecond {
+					for i := range snapshot.Attempts {
+						if snapshot.Attempts[i].ID != stop.attempt {
+							continue
+						}
+						for j := range snapshot.Attempts[i].Launches {
+							snapshot.Attempts[i].Launches[j].EndedAt = nil
+							snapshot.Attempts[i].Launches[j].Retired = true
+						}
+					}
+				}
 			}
 			watch.last, watch.counted = asked.Sub(stop.asked), true
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
