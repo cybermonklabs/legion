@@ -34,6 +34,8 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=ch
 
 `e2e/going-bar-phone.e2e.ts` is what a finger can reach: one tap on the Search of the compact header and of the issue page's own header, a tap 13 px beside a tick, the hit height around a tick's label against the height the box is drawn, and the Close a narrow page draws. Its target is `e2e_going_bar_phone`, and it runs on chromium as well, where the Close must be absent.
 
+`e2e/going-stop-id.e2e.ts` is Stop pressed on a correction the server has not named yet: with the browser's network held at a second of latency, the run has no id when the press lands, so the card must stay, Continue must be offered, and the plan the correction was changing must still be there when it is taken up again. Its target is `e2e_going_stop_id`, and it runs on a phone as well, where the same press is a tap.
+
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 
 Run the local harness with its isolated database available:
