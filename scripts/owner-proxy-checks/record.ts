@@ -30,6 +30,7 @@ import {
   required,
   type Source,
   SourceError,
+  time,
 } from "./record-model.ts";
 
 const pollMs = 5_000;
@@ -406,20 +407,21 @@ class Recorder {
   }
 
   async finish(authorized: { dispatch: boolean; github: boolean }): Promise<number> {
-    if (this.end === null) {
-      this.end = recordTime();
-      this.journal.append({ type: "window", phase: "end", observed_at: this.end });
-    }
     if (!this.snapshotEnd) {
       const snapshots = await this.snapshots("end", "end", authorized);
       this.snapshotEnd = snapshots.length === this.snapshotCount;
+      if (!this.snapshotEnd) {
+        this.journal.append(...snapshots.map((snapshot) => ({ ...snapshot, phase: "attempt" })));
+        return 1;
+      }
+      this.end ??= recordTime();
       this.journal.append(
         ...snapshots,
-        ...(this.snapshotEnd
-          ? [{ type: "window", phase: "end-snapshots", observed_at: recordTime() }]
-          : [])
+        { type: "window", phase: "end", observed_at: this.end },
+        { type: "window", phase: "end-snapshots", observed_at: this.end }
       );
     }
+    const end = required(this.end, "end of evidence window");
     const readable = await this.poll(authorized);
     const populations = [
       ...dispatchKinds.map((kind) => ({
@@ -437,7 +439,6 @@ class Recorder {
         horizon: this.cursor.github_through,
       })),
     ];
-    const end = this.end;
     const coverage = populations.map((population) => {
       const events = this.events.filter(
         (row) => row.kind === population.kind && row.scope === population.scope
@@ -449,17 +450,40 @@ class Recorder {
         if (event.action === "arrival") arrivals.add(key);
         else if (arrivals.delete(key)) controls += 1;
       }
+      const snapshots = this.journal.rows.filter(
+        (row) =>
+          row.type === "snapshot" && row.kind === population.kind && row.scope === population.scope
+      );
+      const first = snapshots.find((row) => row.phase === "start");
+      const last = snapshots.filter((row) => row.phase === "end").at(-1);
+      const waiting = new Set((first?.items as EvidenceItem[] | undefined)?.map(itemKey));
+      const observedAt = last ? time(last.observed_at, "end baseline time") : end;
+      for (const event of events) {
+        if (compareTime(event.source_at, observedAt) > 0) continue;
+        const key = itemKey(event);
+        if (event.action === "arrival") waiting.add(key);
+        else waiting.delete(key);
+      }
+      const observedWaiting = new Set((last?.items as EvidenceItem[] | undefined)?.map(itemKey));
+      const missingFromHistory = [...observedWaiting].filter((item) => !waiting.has(item));
+      const missingFromSnapshot = [...waiting].filter((item) => !observedWaiting.has(item));
       const reasons = [];
       if (events.length === 0) reasons.push("no eligible source events");
       if (controls === 0) reasons.push("no matched arrival and close in the window");
       if (population.horizon === null || compareTime(population.horizon, end) <= 0)
         reasons.push("source horizon has not passed the end of the window");
-      if (!this.snapshotEnd) reasons.push("incomplete end baseline");
+      if (!first || !last) reasons.push("incomplete source baselines");
+      if (missingFromHistory.length > 0)
+        reasons.push("end snapshot contains items missing from source history");
+      if (missingFromSnapshot.length > 0)
+        reasons.push("source history has open items missing from the end snapshot");
       return {
         type: "coverage",
         ...population,
         count: events.length,
         controls,
+        missing_from_history: missingFromHistory,
+        missing_from_snapshot: missingFromSnapshot,
         status: reasons.length === 0 ? "ok" : "unknown",
         reasons,
         observed_at: recordTime(),
@@ -508,15 +532,18 @@ async function main(): Promise<number> {
   const github = object(settings.github, "GitHub configuration");
   const repositories = stringList(github.repositories, "GitHub repositories");
   if (repositories.length === 0) throw new SourceError("GitHub repositories must not be empty");
+  const deployRepositories = stringList(
+    github.deploy_repositories,
+    "GitHub deployment repositories"
+  );
+  if (deployRepositories.length === 0)
+    throw new SourceError("GitHub deployment repositories must not be empty");
   const gh = parseReadConfig(github);
   const config: GitHubConfig = {
     ...gh,
     owner: gh.owner.toLowerCase(),
     repositories,
-    deploy_repositories: stringList(
-      github.deploy_repositories ?? [],
-      "GitHub deployment repositories"
-    ),
+    deploy_repositories: deployRepositories,
     teams: stringList(github.teams ?? [], "GitHub teams"),
     events_file:
       github.events_file == null
@@ -538,7 +565,14 @@ async function main(): Promise<number> {
         authorized
       );
       journal.append(...snapshots);
-      return snapshots.length === recorder.snapshotCount ? 0 : 1;
+      if (snapshots.length !== recorder.snapshotCount) return 1;
+      const empty = snapshots.filter((snapshot) => snapshot.count === 0);
+      for (const snapshot of empty) {
+        console.error(
+          `${snapshot.transport} ${snapshot.scope} ${snapshot.kind}: zero waiting items`
+        );
+      }
+      return empty.length > 0 ? 2 : 0;
     }
     if (!(await recorder.open(authorized))) return 1;
     if (values.finish) return await recorder.finish(authorized);

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { BrokerSecret, EvidenceNames, Service } from "./request-evidence";
+import type { EvidenceNames, Service } from "./request-evidence";
 
 export const services = ["dispatch", "github", "broker"] as const;
 
@@ -137,17 +137,12 @@ export function loadRequestConfig(path: string): RequestConfig {
     mapped.set(value, label(credential.id, "credential.id"));
   }
 
-  const brokerSecrets = new Map<string, BrokerSecret>();
+  const brokerSecrets = new Map<string, string>();
   for (const entry of list(config.brokerSecrets ?? [], "brokerSecrets")) {
     const secret = record(entry, "broker secret");
-    if (secret.permission !== "read" && secret.permission !== "write")
-      throw new ConfigError("Invalid broker secret permission");
     const name = label(secret.name, "broker secret name");
-    if (brokerSecrets.has(name)) throw new ConfigError("Each broker secret needs one mapping");
-    brokerSecrets.set(name, {
-      id: label(secret.id, "broker secret identity"),
-      permission: secret.permission,
-    });
+    if (brokerSecrets.has(name)) throw new ConfigError("Each broker secret needs one identity");
+    brokerSecrets.set(name, label(secret.id, "broker secret identity"));
   }
   return {
     log: text(config.log, "log"),

@@ -1,6 +1,7 @@
 import { appendFileSync, closeSync, constants, fstatSync, openSync } from "node:fs";
 import { loadRequestConfig, type RequestConfig, services, startupMessage } from "./request-config";
 import {
+  judgeSessionId,
   projectReply,
   queryFor,
   recordsBody,
@@ -10,6 +11,7 @@ import {
 } from "./request-evidence";
 
 const ingressHeader = "x-request-log-key";
+const judgeHeader = "x-owner-proxy-judge-session";
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 const hopHeaders = [
   "connection",
@@ -28,6 +30,7 @@ function forwardedHeaders(input: Headers): Headers {
   for (const name of headers.get("connection")?.split(",") ?? []) headers.delete(name.trim());
   for (const name of hopHeaders) headers.delete(name);
   headers.delete(ingressHeader);
+  headers.delete(judgeHeader);
   return headers;
 }
 
@@ -87,6 +90,7 @@ function serverFor(config: RequestConfig, fd: number) {
         version: 1,
         id: crypto.randomUUID(),
         ...worker,
+        judge_session: judgeSessionId(request.headers.get(judgeHeader)),
         service,
         credential,
         method: methods.includes(request.method) ? request.method : "other",

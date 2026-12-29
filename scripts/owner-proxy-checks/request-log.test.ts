@@ -5,7 +5,7 @@ import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { requestLogFetch } from "./request-log";
 
 const keyA = "fixture-private-ingress-a";
@@ -19,6 +19,8 @@ const approvalId = "93e57aef-a0e2-4579-975a-18f948164a6a";
 const questionId = "f85127b2-dfc0-4764-af10-62d153dfd4da";
 const brokerId = "b1c022ea-e936-44d6-9384-d33c17b5b704";
 const grantId = "d1536560-84ac-4428-a3e2-db068c82d27e";
+const firstJudge = "93e57aef-a0e2-7579-975a-18f948164a6a";
+const secondJudge = "f85127b2-dfc0-7764-af10-62d153dfd4da";
 const credentials = [{ id: "shared-credential", service: "dispatch", env: "FIXTURE_BEARER" }];
 const workers = [
   { worker: "worker-a", session: "session-a", ingressKeyEnv: "FIXTURE_INGRESS_A" },
@@ -86,7 +88,10 @@ function through(url: string, key: string, path: string, init: RequestInit = {})
   return fetch(`${url}${path}`, { ...init, headers });
 }
 
-test("CLI keeps concurrent same-credential calls joined to their sending sessions and source replies", async () => {
+test.each([
+  ["swapped judge IDs", true],
+  ["correct judge IDs", false],
+])("CLI joins concurrent writes under one credential: %s", async (_label, swapped) => {
   const firstReached = Promise.withResolvers<void>();
   const secondReached = Promise.withResolvers<void>();
   const upstream = Bun.serve({
@@ -99,6 +104,7 @@ test("CLI keeps concurrent same-credential calls joined to their sending session
         request.headers.get("authorization") !== authorization ||
         request.headers.get("dpop") !== proof ||
         request.headers.has("x-request-log-key") ||
+        request.headers.has("X-Owner-Proxy-Judge-Session") ||
         (await request.text()) !== requestPayload
       )
         return new Response(null, { status: 400 });
@@ -118,25 +124,30 @@ test("CLI keeps concurrent same-credential calls joined to their sending session
   try {
     run = await launch({ dispatch: { origin: upstream.url.origin } });
     const { url } = run;
-    const send = (key: string, id: string) =>
+    const send = (id: string, judge: string) =>
       requestLogFetch({
         url,
-        key,
+        key: keyA,
         origins: { dispatch: upstream.url.origin },
       })(`${upstream.url.origin}/api/v1/asks/${id}/answer?token=${queryToken}&keep=%2F%2b+%20`, {
         method: "POST",
         body: requestPayload,
-        headers: { authorization, dpop: proof, "x-envoy-session": "fixture-untrusted-session" },
+        headers: {
+          authorization,
+          dpop: proof,
+          "x-envoy-session": "fixture-untrusted-session",
+          "X-Owner-Proxy-Judge-Session": judge,
+        },
         signal: AbortSignal.timeout(2000),
       });
-    const first = send(keyA, approvalId);
+    const first = send(approvalId, swapped ? secondJudge : firstJudge);
     await Promise.race([
       firstReached.promise,
       first.then(() => {
         throw new Error("first call missed upstream");
       }),
     ]);
-    const second = send(keyB, questionId);
+    const second = send(questionId, swapped ? firstJudge : secondJudge);
     const replies = await Promise.all([first, second]);
     expect(replies.map((reply) => reply.status)).toEqual([201, 200]);
     expect(await replies[0]?.json()).toEqual({ id: approvalId, text: responsePayload });
@@ -152,8 +163,8 @@ test("CLI keeps concurrent same-credential calls joined to their sending session
     for (const [index, itemId] of [approvalId, questionId].entries()) {
       const attempt = attempts.find((row) => row.item === itemId);
       expect(attempt).toMatchObject({
-        worker: index === 0 ? "worker-a" : "worker-b",
-        session: index === 0 ? "session-a" : "session-b",
+        worker: "worker-a",
+        session: "session-a",
         credential: "shared-credential",
         route: "/api/v1/asks/{id}/answer",
         method: "POST",
@@ -164,6 +175,33 @@ test("CLI keeps concurrent same-credential calls joined to their sending session
       );
       expect(replies[index]?.headers.get("x-request-log-id")).toBe(attempt.id);
     }
+    const expected = join(dirname(run.log), "expected-judges.json");
+    await writeFile(
+      expected,
+      JSON.stringify([
+        {
+          service: "dispatch",
+          route: "/api/v1/asks/{id}/answer",
+          item: approvalId,
+          credential: "shared-credential",
+          judge_session: firstJudge,
+        },
+        {
+          service: "dispatch",
+          route: "/api/v1/asks/{id}/answer",
+          item: questionId,
+          credential: "shared-credential",
+          judge_session: secondJudge,
+        },
+      ])
+    );
+    const check = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "request-judge-check.ts"), expected, run.log],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    const [status, stdout] = await Promise.all([check.exited, new Response(check.stdout).text()]);
+    expect(status).toBe(swapped ? 1 : 0);
+    expect(JSON.parse(stdout)).toMatchObject({ checked: 2, mismatches: swapped ? 2 : 0 });
     expect((await stat(run.log)).mode & 0o777).toBe(0o600);
     for (const secret of [
       keyA,
@@ -238,7 +276,7 @@ test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty 
   try {
     run = await launch(origins, {
       projects: ["SAMPLE", "SECOND", "THIRD"],
-      brokerSecrets: [{ name: "EXAMPLE_READ", id: "source-secret", permission: "read" }],
+      brokerSecrets: [{ name: "EXAMPLE_READ", id: "source-secret" }],
     });
     const { url } = run;
     const send = (path: string, init?: RequestInit) => through(url, keyA, path, init);
@@ -299,7 +337,7 @@ test("CLI distinguishes Inbox kinds, event body shapes, failed reads, and empty 
         requestId: brokerId,
         grantId,
         state: "granted",
-        secrets: [{ id: "source-secret", permission: "read" }],
+        secrets: [{ id: "source-secret", decision: "automatic" }],
       },
       { schema: "uninspected" },
     ]);

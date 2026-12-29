@@ -1,19 +1,18 @@
 export type Service = "dispatch" | "github" | "broker";
 
-export interface BrokerSecret {
-  id: string;
-  permission: "read" | "write";
-}
-
 export interface EvidenceNames {
   projects: ReadonlySet<string>;
   repositories: ReadonlySet<string>;
-  brokerSecrets: ReadonlyMap<string, BrokerSecret>;
+  brokerSecrets: ReadonlyMap<string, string>;
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const decimal = /^(?:0|[1-9][0-9]{0,19})$/;
 const githubRequestId = /^(?:[0-9a-f]{1,16}:){3,5}[0-9a-f]{1,16}$/i;
+
+export function judgeSessionId(value: unknown) {
+  return typeof value === "string" && uuid.test(value) ? value : null;
+}
 const eventTypes = new Set([
   "ask.opened",
   "ask.edited",
@@ -233,8 +232,14 @@ export function projectReply(service: Service, path: string, value: unknown, nam
         : "unknown";
     const secrets = Array.isArray(root.secrets)
       ? root.secrets.map((secret) => {
-          const name = object(secret)?.name;
-          return typeof name === "string" ? (names.brokerSecrets.get(name) ?? null) : null;
+          const { name, decision } = object(secret) ?? {};
+          return {
+            id: typeof name === "string" ? (names.brokerSecrets.get(name) ?? null) : null,
+            decision:
+              decision === "automatic" || decision === "approval" || decision === "deny"
+                ? decision
+                : "unknown",
+          };
         })
       : undefined;
     return {

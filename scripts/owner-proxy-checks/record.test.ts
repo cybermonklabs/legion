@@ -17,6 +17,7 @@ function fixture() {
   let dispatchOwner = owner;
   let failLog = false;
   let timeline: object[] = [];
+  let pulls: object[] = [];
   const historical = new Map<string, object>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -53,7 +54,7 @@ function fixture() {
         case "/user":
           return Response.json({ login: "owner" });
         case `/repos/${repo}/pulls`:
-          return Response.json([]);
+          return Response.json(pulls);
         case `/repos/${repo}/actions/runs`:
           return Response.json({ total_count: 0, workflow_runs: [] });
         case `/repos/${repo}/issues/7/timeline`:
@@ -152,6 +153,13 @@ function fixture() {
     stream,
     read,
     dispatch,
+    setPulls: (rows: object[]) => {
+      pulls = rows;
+    },
+    setDeploymentRepositories: (repositories: string[]) => {
+      config.github.deploy_repositories = repositories;
+      writeFileSync(configPath, JSON.stringify(config));
+    },
     opened,
     closed,
     stop: () => server.stop(true),
@@ -172,7 +180,10 @@ function fixture() {
   };
 }
 
-test("cursor replay preserves short-lived asks, original review requests and deployment reviews across process restarts", async () => {
+test.each([
+  ["matching end snapshot", false],
+  ["waiting pull request missing from history", true],
+])("cursor replay and window coverage: %s", async (_label, unseenWaitingPull) => {
   const f = fixture();
   try {
     f.dispatch(8, "issue.created", {});
@@ -288,12 +299,22 @@ test("cursor replay preserves short-lived asks, original review requests and dep
     expect(await f.run("--snapshot", "--label", "restart")).toMatchObject({ code: 1 });
     expect(
       await f.run("--snapshot", "--label", "restart", "--out", `${f.output}.restart`)
-    ).toMatchObject({ code: 0 });
+    ).toMatchObject({ code: 2, stderr: expect.stringContaining("questions") });
     expect(readFileSync(`${f.output}.restart`, "utf8")).not.toContain('"type":"window"');
+    if (unseenWaitingPull) {
+      f.setPulls([
+        {
+          number: 78,
+          head: { sha: "beef123" },
+          requested_reviewers: [{ login: "owner" }],
+          requested_teams: [],
+        },
+      ]);
+    }
     expect(await f.run("--finish")).toMatchObject({ code: 2 });
     f.dispatch(29, "issue.created", {});
     f.stream({ type: "horizon", seq: 6, through: new Date().toISOString() });
-    expect(await f.run("--finish")).toMatchObject({ code: 0 });
+    expect(await f.run("--finish")).toMatchObject({ code: unseenWaitingPull ? 2 : 0 });
     expect(f.read().filter((row) => row.type === "snapshot" && row.phase === "end")).toHaveLength(
       4
     );
@@ -302,13 +323,26 @@ test("cursor replay preserves short-lived asks, original review requests and dep
         .read()
         .filter((row) => row.type === "coverage")
         .slice(-4)
-        .map((row) => [row.status, row.count, row.controls])
+        .map((row) => [row.status, row.count, row.controls, row.missing_from_history])
     ).toEqual([
-      ["ok", 2, 1],
-      ["ok", 2, 1],
-      ["ok", 2, 1],
-      ["ok", 2, 1],
+      ["ok", 2, 1, []],
+      ["ok", 2, 1, []],
+      unseenWaitingPull ? ["unknown", 2, 1, [`${repo}#78`]] : ["ok", 2, 1, []],
+      ["ok", 2, 1, []],
     ]);
+  } finally {
+    f.stop();
+  }
+});
+
+test("a full recording requires a source for the deployment population", async () => {
+  const f = fixture();
+  try {
+    f.setDeploymentRepositories([]);
+    expect(await f.run("--poll")).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("GitHub deployment repositories must not be empty"),
+    });
   } finally {
     f.stop();
   }
