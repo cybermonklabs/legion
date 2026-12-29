@@ -152,6 +152,10 @@ type Service struct {
 	buildCommit                 string
 	markingRule                 int
 	blockIndexBound             int
+	blockBatchSize              int
+	blockPassRun                time.Duration
+	lockedReadBound             time.Duration
+	blockPasses                 blockPasses
 	horizonOnce                 sync.Once
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
@@ -187,7 +191,8 @@ type Service struct {
 	afterSettleReconcile        func(room string)
 	afterSettleVersionRead      func(room string)
 	afterSettleVersionWrite     func(room string) error
-	afterBlockIndexWrite        func(artifactID string) error
+	afterBlockIndexWrite        func(artifactID string, writes int) error
+	afterBlockBatch             func(artifactID string, last bool) error
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
 	taskProgressTest            *taskProgressTest
@@ -619,6 +624,9 @@ func New(deps Deps) *Service {
 		identity:          deps.Identity,
 		origins:           deps.Origins,
 		settle:            settle,
+		blockBatchSize:    defaultBlockBatchSize,
+		blockPassRun:      defaultBlockPassRun,
+		lockedReadBound:   defaultLockedReadBound,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
 		now:               time.Now,
