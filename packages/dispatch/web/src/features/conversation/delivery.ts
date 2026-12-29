@@ -127,8 +127,6 @@ interface TargetAttempt {
   readonly target?: string;
 }
 
-/** Whether the listener took a later attempt to the same target, which leaves this one nothing to
- *  retry. */
 export function takenLater(row: TargetAttempt, rows: readonly TargetAttempt[]): boolean {
   return rows.some(
     (later) =>
