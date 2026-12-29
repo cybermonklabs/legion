@@ -138,7 +138,8 @@ WITH
          SELECT (toString(project), repository_id, sha, fact_id, content, version, ref, toString(kind), toString(boundary), first_parent, pr,
                     merged_at, committed_at, source_run_at, toString(evidence), SHA256(toJSONString((first_parent, proof_rule, evidence, files))),
                     arrayResize(files, if((toString(project), fact_id) IN (
-                        SELECT project, arrayJoin(arrayMap(fact -> fact.1, facts)) FROM newest), length(files), 0))) AS fact_row
+                        SELECT stream.1, arrayJoin(arrayMap(fact -> fact.1, tupleElement(stream.7, 7)))
+                        FROM (SELECT arrayJoin(streams) AS stream)), length(files), 0))) AS fact_row
          FROM events.git_merge_fact_versions) AS f) AS stored_facts,
     registrations AS (
         SELECT entry.1 AS version, entry.2 AS project, entry.3 AS repository, entry.4 AS former_names
@@ -284,7 +285,7 @@ SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest
            newest.last_seq > newest.seq, 'newer_receipt_unresolved',
            '') AS fault,
        fault = '' AS served, newest.segments AS segments, held.changes AS changes,
-       arrayExists(entry -> entry.1 > newest.registration_version, registry) AS registry_newer
+       newest.registration_version < ifNull((SELECT max(registrations.version) FROM registrations), 0) AS registry_newer
 FROM newest
 LEFT ANY JOIN histories ON histories.project = newest.project AND histories.repo = newest.repo
     AND histories.version = newest.version
