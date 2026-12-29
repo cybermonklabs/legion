@@ -12,7 +12,6 @@ import {
 } from "react";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
-  badgeLow,
   diffAddedBg,
   diffAddedText,
   diffRemovedBg,
@@ -32,8 +31,19 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import { issueKeyPattern } from "../../refs/page-routes";
-import { ReferenceLink } from "../../refs/ReferenceLink";
 import { Sparkle } from "./DoRow";
+import {
+  CHIP,
+  ChangeLine,
+  Chip,
+  IssueKey,
+  type MARK_PATHS,
+  MarkIcon,
+  Parts,
+  PartView,
+  QUIET_CHIP,
+  Spinner,
+} from "./plan-parts";
 import { approveHeld, approveWords, inReview, isTicked, type Ticks } from "./plan-review";
 import {
   type DiffLine,
@@ -110,150 +120,12 @@ const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was
 
 const ISSUE_KEY = new RegExp(`\\b(${issueKeyPattern})\\b`, "gu");
 
-const CHIP = "inline-flex max-w-full items-center gap-1 rounded-full px-2 text-xs";
-
-const QUIET_CHIP = `${CHIP} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
-
-const LEAD = "inline-flex h-9 shrink-0 items-center gap-2 md:h-7";
-
-function IssueKey({ issue, tone }: { readonly issue: string; readonly tone?: string }): ReactNode {
-  return (
-    <ReferenceLink
-      className={`dispatch-inline-link whitespace-nowrap font-mono text-xs underline ${tone ?? textMutedOnSurfaceMuted}`}
-      label={issue}
-      reference={`dispatch://${issue}`}
-    />
-  );
-}
-
-const MARK_PATHS = {
-  done: "m3 8 3 3 7-7",
-  failed: "m4 4 8 8m0-8-8 8",
-  undone: "M6 4 3 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H8",
-  waiting: "M8 3.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Z",
-} as const;
-
-function MarkIcon({ kind }: { readonly kind: keyof typeof MARK_PATHS }): ReactNode {
-  return (
-    <svg
-      aria-hidden="true"
-      className="size-3.5"
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={kind === "waiting" ? 1.5 : 2}
-      viewBox="0 0 16 16"
-    >
-      <path d={MARK_PATHS[kind]} />
-    </svg>
-  );
-}
-
-function Spinner(): ReactNode {
-  return (
-    <svg
-      aria-hidden="true"
-      className="size-3.5 motion-safe:animate-spin"
-      data-plan-spinner=""
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeWidth={2}
-      viewBox="0 0 16 16"
-    >
-      <path d="M8 2.5a5.5 5.5 0 1 0 5.5 5.5" />
-    </svg>
-  );
-}
-
 function StepLabel({ label }: { readonly label: string }): ReactNode {
   const pieces = label.split(ISSUE_KEY);
   return pieces.map((piece, at) => (at % 2 === 1 ? <IssueKey issue={piece} key={at} /> : piece));
 }
 
-function PartView({ part, tone }: { readonly part: Part; readonly tone?: string }): ReactNode {
-  switch (part.kind) {
-    case "text":
-    case "none":
-      return <span className={tone}>{part.text}</span>;
-    case "label":
-      return (
-        <span className={`${CHIP} font-medium ${badgeLow.bg} ${badgeLow.text}`}>{part.name}</span>
-      );
-    case "issue":
-      return (
-        <span className={tone}>
-          {part.title === undefined ? null : <>“{part.title}” </>}
-          <IssueKey issue={part.key} tone={tone} />
-        </span>
-      );
-    case "new":
-      return (
-        <span className={tone}>
-          “{part.title}”{" "}
-          {part.key === undefined ? (
-            <span className={tone ?? textMutedOnSurfaceMuted}>(new)</span>
-          ) : (
-            <IssueKey issue={part.key} tone={tone} />
-          )}
-        </span>
-      );
-  }
-}
-
-function Parts({
-  parts,
-  tone,
-}: {
-  readonly parts: readonly Part[];
-  readonly tone?: string;
-}): ReactNode {
-  return parts.map((part, at) => (
-    <span key={at}>
-      {at === 0 ? null : " "}
-      <PartView part={part} tone={tone} />
-    </span>
-  ));
-}
-
-function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
-  return (
-    <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-      <span className={textMutedOnSurfaceMuted}>{change.label}</span>
-      {change.before.length === 0 ? null : (
-        <span
-          className={`box-decoration-clone rounded-xs px-1 line-through ${diffRemovedBg} ${diffRemovedText}`}
-        >
-          <Parts parts={change.before} tone={diffRemovedText} />
-        </span>
-      )}
-      {change.before.length === 0 || change.after.length === 0 ? null : (
-        <span aria-hidden="true" className={textMutedOnSurfaceMuted}>
-          →
-        </span>
-      )}
-      {change.after.length === 0 ? null : (
-        <span className={`box-decoration-clone rounded-xs px-1 ${diffAddedBg} ${diffAddedText}`}>
-          <Parts parts={change.after} tone={diffAddedText} />
-        </span>
-      )}
-    </span>
-  );
-}
-
-const BARE_CHIPS: Readonly<Record<string, true>> = { assignee: true, priority: true };
-
-function Chip({ change }: { readonly change: ValueChange }): ReactNode {
-  if (change.field === "labels") return <Parts parts={change.after} />;
-  const bare = BARE_CHIPS[change.field] === true;
-  return (
-    <span className={QUIET_CHIP}>
-      <span className={bare ? "sr-only" : undefined}>{`${change.label}: `}</span>
-      <Parts parts={change.after} />
-    </span>
-  );
-}
+const LEAD = "inline-flex h-9 shrink-0 items-center gap-2 md:h-7";
 
 function ReadField({
   children,

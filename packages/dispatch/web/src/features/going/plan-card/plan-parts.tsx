@@ -31,7 +31,7 @@ export function IssueKey({
   );
 }
 
-const MARK_PATHS = {
+export const MARK_PATHS = {
   done: "m3 8 3 3 7-7",
   failed: "m4 4 8 8m0-8-8 8",
   undone: "M6 4 3 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H8",
@@ -129,7 +129,7 @@ export function ChangeLine({ change }: { readonly change: ValueChange }): ReactN
       <span className={textMutedOnSurfaceMuted}>{change.label}</span>
       {change.before.length === 0 ? null : (
         <span
-          className={`box-decoration-clone rounded-xs px-1 line-through decoration-2 ${diffRemovedBg} ${diffRemovedText}`}
+          className={`box-decoration-clone rounded-xs px-1 line-through ${diffRemovedBg} ${diffRemovedText}`}
         >
           <Parts parts={change.before} tone={diffRemovedText} />
         </span>
