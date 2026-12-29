@@ -20,6 +20,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -317,11 +318,15 @@ func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *ro
 		contract.hold(t, route, response)
 		return
 	}
-	if openAPIAt(operation, "responses", "default", "content", "application/json") == nil {
-		t.Fatalf("%s %s answered the refusal %s %s, and declares neither a response at %s nor a default JSON one",
-			route.Method, route.Pattern, status, code, status)
+	mediaType := "application/json"
+	if route.refusalForm() == apirefusal.V2Problem {
+		mediaType = apirefusal.ProblemContentType
 	}
-	schema, err := contract.compileAt("paths", route.Pattern, method, "responses", "default", "content", "application/json", "schema")
+	if openAPIAt(operation, "responses", "default", "content", mediaType) == nil {
+		t.Fatalf("%s %s answered the refusal %s %s, and declares neither a response at %s nor a default %s one",
+			route.Method, route.Pattern, status, code, status, mediaType)
+	}
+	schema, err := contract.compileAt("paths", route.Pattern, method, "responses", "default", "content", mediaType, "schema")
 	if err != nil {
 		t.Fatal(err)
 	}

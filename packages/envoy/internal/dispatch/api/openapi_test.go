@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
@@ -206,16 +207,17 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
 	}
-	plain := SchemaPrefix + "ErrorBody"
 	checked := 0
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		paths := documents[route.Version]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
+		mediaType, plain := "application/json", SchemaPrefix+"ErrorBody"
+		if route.refusalForm() == apirefusal.V2Problem {
+			mediaType, plain = apirefusal.ProblemContentType, SchemaPrefix+"Problem"
+		}
 		for _, refusal := range route.richRefusals(shape) {
 			status := fmt.Sprint(refusal.Status)
-			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
-			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)
-			schema, _ := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+			schema := openAPIAt(paths, pattern, strings.ToLower(method), "responses", status, "content", mediaType, "schema")
 			if _, plainOnly := refusal.Body.(errorBody); plainOnly {
 				if schema["$ref"] != plain && !slices.Contains(openAPIAnyOfRefs(schema), plain) {
 					t.Errorf("%s answers %s with %v, want %s", name, status, schema, plain)
@@ -224,7 +226,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 				continue
 			}
 			if _, isAnyOf := schema["anyOf"].([]any); !isAnyOf {
-				t.Errorf("%s answers %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, schema, plain)
+				t.Errorf("%s answers %s under %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, mediaType, schema, plain)
 				continue
 			}
 			refs := openAPIAnyOfRefs(schema)
@@ -243,7 +245,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{SchemaPrefix + "ForeignChildOpenError", plain} {
+	for _, want := range []string{SchemaPrefix + "ForeignChildOpenError", SchemaPrefix + "ErrorBody"} {
 		if !strings.Contains(string(encoded), `"`+want+`"`) {
 			t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %s, which does not name %s", encoded, want)
 		}
