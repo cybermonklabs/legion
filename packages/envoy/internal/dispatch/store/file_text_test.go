@@ -24,7 +24,7 @@ import (
 const (
 	fileTextTableVersion       = 20261224024523
 	fileTextTriggerVersion     = 20261224024627
-	fileTextSearchQueueVersion = 20261228085507
+	fileTextSearchQueueVersion = 20261229151922
 )
 
 // fileTextRow is a file's row of file_text as a test reads it.

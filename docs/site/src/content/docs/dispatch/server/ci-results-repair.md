@@ -12,19 +12,18 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 ## When it runs
 
 - Each pass of the delivery reconcile runs one pass of the repair, under the `delivery-reconcile` lease, after the pass refreshes the pull request heads and runs its close step, and before it reads the delivery settings, so it runs where no delivery is configured (`delivery.Reconcile.WithCIResults`).
-  The delivery reconcile runs every 5 minutes in a process whose roles include `worker` and that holds the GitHub App's private key, with or without NATS.
+  The delivery reconcile runs every 5 minutes in a `worker` process that holds the GitHub App's private key, with or without NATS.
   Where NATS is configured, the CI repair runs next in the same pass.
 
-- A pass's bound is the delivery reconcile's interval, 5 minutes in a deployment (`delivery.Reconcile.PassTimeout`), and the repair may spend one fifth of it from the pass's start (`delivery.CIResultsShare`), a minute.
+- The repair may spend one fifth of the delivery reconcile's interval from the pass's start (`delivery.CIResultsShare`), a minute: its pass's bound.
   At the end of that share the repair ends where it stands and leaves the runs it did not reach to the next pass.
   A test process replaces the share with the moment `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE` names, which only a process started with `DISPATCH_TEST_HOOKS=1` reads ([configuration reference](/legion/dispatch/reference/configuration/)).
 
 - A limit on the App's shared GitHub budget (`github_rate_limits`) that is in force when the pass starts ends it before its first request.
   A limit in force before a page of a listing or a read of a run, or one GitHub answers with, ends the pass at that listing or that run, and the runs it did not reach are the next pass's.
-  The pass leaves `delivery.CIResultsRequestPace` (500ms) between two requests.
 
 - Its calls to GitHub count under the caller kind `ci_results_repair` in the [GitHub rate reading](/legion/dispatch/running-dispatch/#github-rate-reading).
-  A listing or a read that fails, the hourly App check's findings (below) and a limit that ended the pass are noted on the delivery reconcile's attempt at reading GitHub, which `/healthz` reports as `delivery_reconcile` ([GitHub reads](/legion/dispatch/running-dispatch/#github-reads)).
+  A listing or a read that fails, the hourly App check's findings (below) and a limit that ended the pass are noted on the delivery reconcile's attempt at reading GitHub, which a `worker` process's `/healthz` reports as `delivery_reconcile` ([GitHub reads](/legion/dispatch/running-dispatch/#github-reads)).
 
 ## What it reads
 
@@ -40,9 +39,10 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 ## A CI-results workflow that is not active
 
-- Before a listing, a pass reads the workflow's state (`GET /repos/{owner}/{repo}/actions/workflows/{path}`) where no pass has read it in the last hour, one paced request under the shared rate limits.
+- Before a listing, a pass reads the workflow's state (`GET /repos/{owner}/{repo}/actions/workflows/{path}`) where this process has not read it in the last hour, one paced read of up to 3 requests under the shared rate limits.
   GitHub answers a workflow file the repository deleted, or a workflow a person or GitHub disabled, 200 with its `state` (`deleted`, `disabled_fork`, `disabled_inactivity` or `disabled_manually`), and still lists its runs a page at a time though no new run can come of it.
-  A workflow whose state is not `active`, or whose state read GitHub answered 404 or found no installation for, is listed by no pass for an hour (`delivery.CIResultsMissingWorkflowWait`), and is logged at INFO, `dispatch: CI-results repair lists no runs of a CI-results workflow GitHub names not active`, with `repository`, `path` and `state`; an answer that names no state counts as `active`.
+  A workflow whose state read found it not `active`, or was answered 404 or found no installation for it, is listed by no pass of the same process for the hour after that read (`delivery.CIResultsMissingWorkflowWait`).
+  One that GitHub names not active is logged at INFO, `dispatch: CI-results repair lists no runs of a CI-results workflow GitHub names not active`, with `repository`, `path` and `state`; an answer that names no state counts as `active`.
 
 - The read fails open: each read waits at most 5 seconds for GitHub (`delivery.CIResultsStateProbeTimeout`), and a pass spends at most 15 seconds on state reads in all (`delivery.CIResultsStateProbeBudget`).
   A read that does not finish in time, or that fails, lists the workflow as it would with no read of its state, under the pass's own bound, logs `dispatch: CI-results repair did not read the state of a CI-results workflow; it lists the workflow and the next pass reads the state again` at WARN with `repository`, `path` and `error`, and is made again by the next pass; once the 15 seconds are spent, the pass lists the workflows it has not read the state of as before.
@@ -71,7 +71,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - A sweep keeps a resume position of its own, which it moves on after each window it finished as the watermark moves: to the oldest run it saw and did not finish, or, where it finished every run, to the end of that window; the position is never before 72 days ago, so a sweep that saw a re-run still running past its run's 30 days goes on listing it until it completes.
   A sweep that the pass's bound, a rate limit or the cap cut short, or that left a run pending or unread after a failed read, goes on in the next pass from that position, before the runs from the watermark; the sweep is done only once its position reaches the watermark, and the next sweep is due a day after that.
-  A sweep keeps the pass's pace, its bound and its cap of 100 reads, and a run whose latest attempt has a read recorded costs no read.
+  A sweep's reads are spaced by `delivery.CIResultsRequestPace`, as the pass's are, and count in the pass's bound and its cap of 100 reads, and a run whose latest attempt has a read recorded costs no read.
 
 - The watermark, the sweep's position and the time of the last sweep are the process's memory alone, so a process's first pass sweeps the 72 days, also where the `delivery-reconcile` lease has just come to that process: a restart costs a listing of 72 days of runs, and no read of a run whose read is recorded.
 
@@ -80,7 +80,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 - At most once an hour (`delivery.AppCheckInterval`) a pass compares the repositories projects default to with the repositories the App's installations cover, reading the installation list and each installation's repositories from the client's cache where it is fresh.
   It names those the App is on nowhere in one WARN, `dispatch: CI-results repair skipped a repository it holds no token for`, with `repositories_without_app` and `count`.
 
-- GitHub sends Dispatch no event of such a repository and mints no token for it, so no pull request of it becomes a row, no CI-results run of it is read, and nothing else says so; a person mends it by installing the App or changing the default.
+- GitHub mints no token for such a repository, so no CI-results run of it is read; a person mends it by installing the App or changing the default.
 
 - A repository only an issue names is left out: it is any `owner/name` a person or an agent wrote, and one the App is not on refuses that issue no work.
 
@@ -104,7 +104,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
   A recent window in which the read cap left runs unread is listed again by the next pass, ahead of any sweep.
   The cap counts pages, not requests: a page GitHub answers 502 or 504, or does not answer in time, is asked up to 3 times.
   A pass the cap ended makes the next pass start at the repository the cap stopped at, which then has the whole cap, or at the one after it where it was already the first of its pass, so within as many capped passes as there are default repositories, each one is either listed whole or starts a pass.
-  A listing GitHub answered 404, because the repository has no such workflow or the App is not installed on it, and a workflow whose state read found it not active, is not asked again for an hour (`delivery.CIResultsMissingWorkflowWait`).
+  A listing GitHub answered 404, because the repository has no such workflow or the App is not installed on it, and a workflow whose state read found it not active, is not asked again by the same process for an hour (`delivery.CIResultsMissingWorkflowWait`).
 
 - Of the runs read, `ci_results_runs_recorded` counts those whose read recorded the run's results, `ci_results_runs_refused` those whose read refused the run, and `ci_results_runs_pending` those whose attempt GitHub had not completed; a run another reader recorded in between is none of the three.
 
@@ -112,4 +112,4 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - `ci_results_runs_abandoned` counts the runs the pass moved past unread because GitHub left them queued for more than a day with no job, and `ci_results_runs_not_found` those it moved past because GitHub answered 404 for the jobs of such a run, each time a listing lists one.
 
-- Each read is also recorded once, with its outcome, in `spec_check_run_reads`.
+- Each read that ends in results or a refusal is also recorded once, with its outcome, in `spec_check_run_reads`; a pending or failed read writes no row, so a later pass that still lists the run reads it again.

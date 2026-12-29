@@ -76,7 +76,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				var stopped sync.WaitGroup
 				if s.runner.allows(jobCIReconcile) {
 					stopped.Go(func() {
-						duty.RunLeased(runCtx, s.leases.jobs[jobCIReconcile], cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass)
+						duty.RunLeasedFenced(runCtx, s.leases.jobs[jobCIReconcile], cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass)
 					})
 				}
 				if s.runner.allows(jobCIVerify) {

@@ -24,7 +24,7 @@ With a long test name and a socket under it, or under a directory made from it (
   the sign-in secret directory of `internal/cipher/config`, the overlay directory of the exec rows' hooked `agent-secrets` build in `cmd/cipher` (`exec_wait_test.go`), the certificate directory of `infra/seed/main_test.go`, the counted build directory of `internal/dispatch/pmdoc/counted_work_test.go` and the untouched initdb data directory of `internal/cipher/store/storetest/main_test.go` in the envoy module) bind no socket, so they need no byte budget, and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a removal in that `TestMain`.
   A once-per-binary directory that does bind a socket comes from `testtmp.Place`, as above.
 
-- A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test that must unset one calls the module's `fixtureenv.Unset`, which goes through `t.Setenv`, never a bare `os.Setenv` or `os.Unsetenv`.
+- A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test that must unset one calls `packages/envoy/fixtureenv`'s `Unset`, which goes through `t.Setenv`, never a bare `os.Setenv` or `os.Unsetenv`.
   `t.Setenv` puts back what the process held when the test ends, and Go refuses it in a parallel test or under a parallel parent, while a parallel test runs only beside other parallel tests, so no test can read a value another test changed.
   A bare call has neither fence.
 

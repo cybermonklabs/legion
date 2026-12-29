@@ -27,8 +27,8 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 			return err
 		}
 		if _, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs,
-			merges, steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
-			values ($1, $2, $3, $4, $5, '{}', false, $6, 'waiting', '', '', 0, 0, '{}')`,
+			merges, steps_by_default, state, stopped_reason, running_kind, progress, pass, backward_moves)
+			values ($1, $2, $3, $4, $5, '{}', false, $6, 'waiting', '', '', row(0, '{}'::integer[], 0), 0, '{}')`,
 			key, int64(generation), task, version, text, stepsByDefault); err != nil {
 			return err
 		}
@@ -38,8 +38,8 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 				Type: record.BuiltinDeployment.Roles[step.Role].Type, AgentKey: step.Key}
 		}
 		for _, step := range record.NameAgents(nil, nil, nil, named) {
-			if _, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-				values ($1, $2, $3, $4, $5, $6, $7, $8)`, key, int64(generation), task, step.Position, step.Role, step.Type, step.AgentKey, step.Agent); err != nil {
+			if _, err := tx.Exec(t.Context(), `insert into retained_task_roles (issue, generation, task, member, role, type, agent_key, agent)
+				values ($1, $2, $3, row($4::integer, false), $5, $6, $7, $8)`, key, int64(generation), task, step.Position, step.Role, step.Type, step.AgentKey, step.Agent); err != nil {
 				return err
 			}
 		}

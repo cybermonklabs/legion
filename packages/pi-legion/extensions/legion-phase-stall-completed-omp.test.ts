@@ -343,6 +343,7 @@ test.skipIf(skip)(
         record,
         env: { ...FRESH_LIMITS, LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: SETTLED_WITH_NO_WAKE,
+        repliesAfterNotice: [1],
         answer: boot.answer,
         prompt: [() => boot.asked()],
       }

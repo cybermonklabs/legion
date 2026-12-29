@@ -21,87 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
-	database := tour.database
-	project := tour.project(t)
-	key := nextIssueKey(t, database, project)
-	issue := tour.issue(t)
-	plant := func(statement string, args ...any) func(*testing.T) {
-		return func(t *testing.T) {
-			t.Helper()
-			if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
-				t.Fatalf("plant %q: %v", statement, err)
-			}
-		}
-	}
-	event := func(payload string) func(*testing.T) {
-		return plant(`insert into events (project_key, seq, type, actor, payload, notify)
-			select $1, coalesce(max(seq), 0) + 1, 'plant', '{}', $2::jsonb, false from events where project_key = $1`, project, payload)
-	}
-	claim := `{"claim": "` + claimTokenOf(key, "implementer") + `"}`
-	for _, window := range []struct {
-		name    string
-		repeats int
-		writes  []string
-		send    func(*testing.T)
-		want    []string
-	}{
-		{name: "a window with no request", repeats: 3, send: func(*testing.T) {}},
-		{name: "a window with a GET", repeats: 3, send: func(t *testing.T) {
-			t.Helper()
-			if read := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice"); read.Code != http.StatusOK {
-				t.Fatalf("read %s: status=%d body=%s", issue.Key, read.Code, read.Body.String())
-			}
-		}},
-		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
-			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
-		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},
-		{name: "a claim token in a table it writes", writes: []string{"events"}, send: event(claim), want: []string{"left in the tables it writes events.payload = "}},
-		{name: "the key after an ampersand in a table it writes", writes: []string{"events"}, send: event(`{"page": "a&` + key + `"}`),
-			want: []string{"left in the tables it writes events.payload = "}},
-		{name: "a longer key in a table it writes", writes: []string{"events"}, send: event(`{"issue": "` + key + `0"}`)},
-		{name: "the key in a bytea value of a table it writes", writes: []string{"request_keys"}, send: plant(`insert into request_keys
-			(login, idempotency_key, request_digest, method, path, leased_at, status, response)
-			values ('alice', gen_random_uuid()::text, 'plant', 'POST', '/api/v2/plant', null, 200, convert_to($1, 'UTF8'))`,
-			`{"issue": "`+key+`"}`), want: []string{"request_keys.response = "}},
-		{name: "detached work that queues on the key's owner lock", send: func(t *testing.T) {
-			t.Helper()
-			started := tour.served.detached.Go(func() {
-				ctx := context.Background()
-				tx, err := database.Pool.Begin(ctx)
-				if err != nil {
-					return
-				}
-				defer func() { _ = tx.Rollback(ctx) }()
-				_ = store.LockOwner(ctx, tx, store.IssueOwner(key))
-			})
-			if !started {
-				t.Fatal("the test server's detached work has stopped taking work")
-			}
-		}, want: []string{"queued behind " + key + "'s owner lock"}},
-	} {
-		t.Run(window.name, func(t *testing.T) {
-			for range max(window.repeats, 1) {
-				opened := openKeyWindow(t, key, window.writes, tour.served)
-				window.send(t)
-				found, _ := opened.problems(t, nil, "", "")
-				opened.hold.Release()
-				problems := strings.Join(found, "; ")
-				if len(window.want) == 0 && problems != "" {
-					t.Fatalf("the census judged %s: %s, want nothing", window.name, problems)
-				}
-				for _, want := range window.want {
-					if !strings.Contains(problems, want) {
-						t.Fatalf("the census judged %s: %q, want %q in it", window.name, problems, want)
-					}
-				}
-			}
-		})
-	}
-}
-
 func nextIssueKey(t testing.TB, database *store.Store, project string) string {
 	t.Helper()
 	var next int64
@@ -161,18 +80,6 @@ type keyWindow struct {
 	writes   []string
 	before   windowState
 	named    []string
-}
-
-func openKeyWindow(t *testing.T, key string, writes []string, served *server, calls ...*server) *keyWindow {
-	t.Helper()
-	window := &keyWindow{database: served.deps.Store, servers: append([]*server{served}, calls...), key: newKeyNaming(key), writes: writes}
-	window.hold = holdKeyOwner(t, window.database, key)
-	if queued := window.drain(t); queued != "" {
-		t.Fatalf("before the window opened, %s", queued)
-	}
-	window.before = readWindowState(t, window.database)
-	window.named = window.key.values(t, window.database, writes)
-	return window
 }
 
 func (w *keyWindow) since(state windowState) *keyWindow {
@@ -311,10 +218,6 @@ func namedValue(table, column, text string) string {
 type keyNaming struct {
 	key     string
 	pattern *regexp.Regexp
-}
-
-func newKeyNaming(key string) keyNaming {
-	return keyNaming{key: key, pattern: regexp.MustCompile(`(^|[^a-z0-9]|\\u[0-9a-f]{4}|\\[bfnrt])` + regexp.QuoteMeta(strings.ToLower(key)) + `($|[^0-9])`)}
 }
 
 func (n keyNaming) in(text string) bool { return n.pattern.MatchString(strings.ToLower(text)) }

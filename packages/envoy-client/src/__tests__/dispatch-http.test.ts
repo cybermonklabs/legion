@@ -1,4 +1,5 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test";
+import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   type ArchitectureSource,
   CHECK_STATES_UNSETTLED,
@@ -12,13 +13,17 @@ import {
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled } from "@legion/test-fixtures/wait";
+import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
 import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
+import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
+  AirlockTunnelRefusedError,
   CREDENTIAL_ECHOED,
+  DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchCredentialEchoError,
@@ -26,6 +31,7 @@ import {
   DispatchGatewayError,
   DispatchNoRouteError,
   DispatchServiceError,
+  DispatchUnreachableError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
   type SearchOptions,
@@ -103,6 +109,160 @@ const actor = {
 
 describe("DispatchClient", () => {
   const issue = (key: string) => ({ key, title: key, status: "todo" }) as unknown as IssueSummary;
+
+  test("returns Dispatch's full receipt for a bound plan role report", async () => {
+    const run = "00000000-0000-4000-8000-000000000001";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+      verdict: "pass" as const,
+      commit: "c".repeat(40),
+    };
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000003",
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: "Checked the integration.",
+      verdict: "pass",
+      commit: "c".repeat(40),
+      body: "",
+      status: "accepted" as const,
+      write_recipients: { known: true, items: [], event_ids: [42] },
+    };
+    const mismatched = [
+      { ...receipt, issue: "DSP-2" },
+      { ...receipt, run: "00000000-0000-4000-8000-000000000004" },
+      { ...receipt, launch: 3 },
+      { ...receipt, status: "applied" },
+      { ...receipt, status: "returned" },
+    ];
+    const { fetchImpl, requests } = fakeFetch([
+      ...mismatched.map((answer) => jsonResponse(answer)),
+      jsonResponse(receipt),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    const key = "bound-report-attempt";
+    const report = () => client.reportWorkflowRun("DSP-1", run, input, undefined, key);
+
+    for (const _answer of mismatched) {
+      await expect(report()).rejects.toThrow(
+        "Dispatch did not return a receipt for this task report."
+      );
+    }
+    const answer = await report();
+    expect(requests).toHaveLength(6);
+    const sent = requests.at(-1);
+    expect(sent?.url).toBe(`http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports`);
+    expect(sent?.init.method).toBe("PUT");
+    expect(keysOf(requests)).toEqual(Array.from({ length: 6 }, () => key));
+    expect(sent && requestBody(sent)).toEqual(input);
+    expect(answer).toEqual(receipt);
+  });
+
+  test("only an authenticated exact report read can show a later disposition", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const id = "00000000-0000-4000-8000-000000000def";
+    const binding_id = "00000000-0000-4000-8000-000000000002";
+    const history = {
+      id,
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: "Checked the integration.",
+      body: "",
+      status: "historical" as const,
+    };
+    const returned = {
+      ...history,
+      status: "returned" as const,
+      reason: "Check the new head.",
+    };
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse(history),
+      jsonResponse(returned),
+      jsonResponse(history),
+      jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    await expect(
+      client.reportWorkflowRun(
+        "DSP-1",
+        run.toUpperCase(),
+        { launch: 2, binding_id, summary: history.summary },
+        undefined,
+        "bound-report-attempt"
+      )
+    ).resolves.toEqual(history);
+    const read = () =>
+      client.readWorkflowRunReportReceipt("DSP-1", run.toUpperCase(), {
+        launch: 2,
+        binding_id,
+        receiptId: id.toUpperCase(),
+      });
+    await expect(read()).resolves.toEqual(returned);
+    await expect(read()).resolves.toEqual(history);
+    await expect(read()).rejects.toThrow("Dispatch did not return a receipt for this task report.");
+    expect(
+      requests.slice(1).map(({ url, init }) => ({
+        url,
+        method: init.method,
+        authorization: new Headers(init.headers).get("Authorization"),
+        key: new Headers(init.headers).get("Idempotency-Key"),
+        body: init.body,
+      }))
+    ).toEqual(
+      Array.from({ length: 3 }, () => ({
+        url: `http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports/${id}`,
+        method: "GET",
+        authorization: "Bearer secret",
+        key: null,
+        body: undefined,
+      }))
+    );
+  });
+
+  test.each(["NO_ROUTE", "NOT_FOUND"])(
+    "a report refuses a %s plural route without falling back",
+    async (code) => {
+      const run = "00000000-0000-4000-8000-000000000001";
+      const path = `/api/v2/issues/DSP-1/runs/${run}/reports`;
+      const { fetchImpl, requests } = fakeFetch([
+        jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          retryNoRoute: false,
+        }
+      );
+      await expect(
+        client.reportWorkflowRun(
+          "DSP-1",
+          run,
+          { launch: 2, binding_id: "00000000-0000-4000-8000-000000000002", summary: "Checked." },
+          undefined,
+          "bound-report-attempt"
+        )
+      ).rejects.toThrow("Dispatch did not confirm its durable report capability.");
+      expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
+        ["PUT", path],
+      ]);
+    }
+  );
 
   test("asks for a page of the issue listing with the filters and the updated_since boundary", async () => {
     const { fetchImpl, requests } = fakeFetch([
@@ -2316,6 +2476,40 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
+  test("a task report answered 429 is sent again under its key after its Retry-After", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+    };
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000def",
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: input.summary,
+      body: "",
+      status: "accepted" as const,
+    };
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", "2"),
+      jsonResponse(receipt),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    await expect(
+      client.reportWorkflowRun("DSP-1", run, input, undefined, "bound-report-attempt")
+    ).resolves.toEqual(receipt);
+
+    expect(state.waits).toHaveLength(1);
+    expect(requests.map((request) => request.init.method)).toEqual(["PUT", "PUT"]);
+    expect(keysOf(requests)).toEqual(["bound-report-attempt", "bound-report-attempt"]);
+    expect(requests.map(requestBody)).toEqual([input, input]);
+  });
+
   test.each(["OVERLOADED", "EDIT_QUEUE_FULL"])(
     "a POST answered 429 %s is sent again under its key after its Retry-After",
     async (code) => {
@@ -2613,30 +2807,34 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   });
 
-  test("a write refused on every attempt asks five times under its key, then ends with the refusal", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(429, "EDIT_QUEUE_FULL"),
-      refusal(429, "EDIT_QUEUE_FULL", "soon"),
-      refusal(429, "EDIT_QUEUE_FULL"),
-      refusal(429, "EDIT_QUEUE_FULL", "soon"),
-      refusal(429, "EDIT_QUEUE_FULL"),
-    ]);
-    const { state, writeRetry } = fakeClock();
-    const client = retryClient(fetchImpl, writeRetry);
+  test.each([
+    ["OVERLOADED", [1_000, 2_000, 4_000, 8_000]],
+    ["EDIT_QUEUE_FULL", [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000, 8_000]],
+  ] as const)(
+    "a write refused %s on every attempt with no Retry-After it can read waits %j under one key, then ends with the refusal",
+    async (code, waits) => {
+      const { fetchImpl, requests } = fakeFetch(
+        Array.from({ length: waits.length + 1 }, (_, attempt) =>
+          refusal(429, code, attempt % 2 === 0 ? undefined : "soon")
+        )
+      );
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
 
-    await expect(
-      client.docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
-    ).rejects.toMatchObject({
-      name: "DispatchServiceError",
-      code: "EDIT_QUEUE_FULL",
-      status: 429,
-    });
-    const keys = keysOf(requests);
-    expect(keys).toHaveLength(5);
-    expect(keys[0]).toBeString();
-    expect(new Set(keys).size).toBe(1);
-    expect(state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
-  });
+      await expect(
+        client.docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
+      ).rejects.toMatchObject({
+        name: "DispatchServiceError",
+        code,
+        status: 429,
+      });
+      const keys = keysOf(requests);
+      expect(keys).toHaveLength(waits.length + 1);
+      expect(keys[0]).toBeString();
+      expect(new Set(keys).size).toBe(1);
+      expect(state.waits).toEqual([...waits]);
+    }
+  );
 
   test("repeats a write cut off for silence under the key its first attempt carried", async () => {
     const { fetchImpl, requests, probes } = keyedDispatch([
@@ -3496,5 +3694,562 @@ describe("write recipients negotiation", () => {
         'return=representation; include="dispatch-recipients"'
       );
     }
+  });
+});
+
+interface SilentAsk {
+  readonly socket: Socket;
+  readonly credential: string;
+  closed: boolean;
+}
+
+async function heldDispatch(
+  options: { readonly credential?: RequestCredential; readonly deadlineMs?: number } = {}
+) {
+  const asks: SilentAsk[] = [];
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    let head = "";
+    socket.on("error", () => {});
+    socket.on("close", () => {
+      sockets.delete(socket);
+      for (const ask of asks) if (ask.socket === socket) ask.closed = true;
+    });
+    socket.on("data", (data) => {
+      head += data.toString("latin1");
+      const end = head.indexOf("\r\n\r\n");
+      const length = Number(/^content-length: (.*)\r$/im.exec(head)?.[1] ?? 0);
+      if (end === -1 || head.length < end + 4 + length) return;
+      const credential = /^authorization: (.*)\r$/im.exec(head)?.[1] ?? "";
+      head = "";
+      asks.push({ socket, credential, closed: false });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const timers: { readonly ms: number; readonly fire: () => void; disarmed: boolean }[] = [];
+  const stop = new AbortController();
+  const client = new DispatchClient(
+    `http://127.0.0.1:${port}`,
+    options.credential ?? bearerCredential("secret"),
+    fetch,
+    {
+      deadlineMs: options.deadlineMs,
+      signal: stop.signal,
+      sleep: async () => {},
+      writeRetry: {
+        ...DISPATCH_WRITE_RETRY,
+        pause: async () => {},
+        armSilence: (ms, fire) => {
+          const timer = { ms, fire, disarmed: false };
+          timers.push(timer);
+          return () => {
+            timer.disarmed = true;
+          };
+        },
+      },
+    }
+  );
+  onTestFinished(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
+  const armed = () => timers.filter((timer) => !timer.disarmed);
+  return {
+    asks,
+    client,
+    stop,
+    armed,
+    asked: (count: number) => until(`${count} requests at Dispatch`, () => asks.length === count),
+    progressed: (times: number) =>
+      until(`${times} signs of progress`, () => timers.length === times + 1),
+    silence: () => {
+      expect(armed().map((timer) => timer.ms)).toEqual([10_000]);
+      armed()[0]?.fire();
+    },
+  };
+}
+
+function answerHead(length: number, status = "200 OK"): string {
+  return `HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${length}\r\n\r\n`;
+}
+
+function answerWith(ask: SilentAsk | undefined, answer: unknown, status = "200 OK"): void {
+  const text = JSON.stringify(answer);
+  ask?.socket.write(answerHead(text.length, status) + text);
+}
+
+describe("a read that gets no answer is asked once more", () => {
+  const FIRST = [{ key: "FIRST" }];
+  const SECOND = [{ key: "SECOND" }];
+  const BUSY = { code: "DATABASE_BUSY", error: "busy" };
+  const firstText = JSON.stringify(FIRST);
+
+  test("after 10 s without a first byte", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+    expect(dispatch.armed()).toEqual([]);
+    await until("the end of the first request", () => dispatch.asks[0]?.closed);
+  });
+
+  test("after 10 s without the rest of a body", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.asks[0]?.socket.write(answerHead(firstText.length) + firstText.slice(0, 5));
+    await dispatch.progressed(2);
+    dispatch.silence();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  for (const [when, sent] of [
+    ["before the answer", ""],
+    ["in the middle of the body", answerHead(firstText.length) + firstText.slice(0, 5)],
+  ] as const) {
+    test(`at once when its connection breaks ${when}`, async () => {
+      const dispatch = await heldDispatch();
+      const read = dispatch.client.listProjects();
+      await dispatch.asked(1);
+      dispatch.asks[0]?.socket.end(sent);
+      await dispatch.asked(2);
+      answerWith(dispatch.asks[1], SECOND);
+      expect(await settled("the read", read)).toEqual(SECOND as never);
+      expect(dispatch.asks).toHaveLength(2);
+    });
+  }
+
+  test("but not while its body keeps coming", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    const socket = dispatch.asks[0]?.socket;
+    socket?.write(answerHead(firstText.length));
+    for (const [index, byte] of [...firstText].entries()) {
+      await dispatch.progressed(index + 1);
+      expect(dispatch.armed().map((timer) => timer.ms)).toEqual([10_000]);
+      socket?.write(byte);
+    }
+    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(dispatch.asks).toHaveLength(1);
+    expect(dispatch.armed()).toEqual([]);
+  });
+
+  test("and takes the first answer when that one is whole first", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    dispatch.asks[1]?.socket.write(answerHead(firstText.length) + firstText.slice(0, 5));
+    answerWith(dispatch.asks[0], FIRST);
+    expect(await settled("the read", read)).toEqual(FIRST as never);
+    await until("the end of the second request", () => dispatch.asks[1]?.closed);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and waits for the first when the second one's connection breaks", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    dispatch.asks[1]?.socket.destroy();
+    await until("the end of the second request", () => dispatch.asks[1]?.closed);
+    answerWith(dispatch.asks[0], FIRST);
+    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test.each(["408 Request Timeout", "429 Too Many Requests", "503 Service Unavailable"])(
+    "and waits for the first when the second one is refused with %s",
+    async (status) => {
+      const dispatch = await heldDispatch();
+      const read = dispatch.client.listProjects();
+      await dispatch.asked(1);
+      dispatch.silence();
+      await dispatch.asked(2);
+      dispatch.asks[1]?.socket.end(`${answerHead(2, status)}{}`);
+      await until("the end of the second request", () => dispatch.asks[1]?.closed);
+      answerWith(dispatch.asks[0], FIRST);
+      expect(await settled("the read", read)).toEqual(FIRST as never);
+      expect(dispatch.asks).toHaveLength(2);
+    }
+  );
+
+  test("and takes the second's 404 while the first is still silent", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    const missing = { code: "PROJECT_NOT_FOUND", error: "no such project" };
+    answerWith(dispatch.asks[1], missing, "404 Not Found");
+    expect(await settled("the read", read)).toMatchObject({ code: missing.code, status: 404 });
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and waits for the second when the first one is refused", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    dispatch.asks[0]?.socket.end(`${answerHead(2, "503 Service Unavailable")}{}`);
+    await until("the end of the first request", () => dispatch.asks[0]?.closed);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("but not when it is refused", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    const missing = { code: "PROJECT_NOT_FOUND", error: "no such project" };
+    answerWith(dispatch.asks[0], missing, "404 Not Found");
+    expect(await settled("the read", read)).toMatchObject({ code: missing.code, status: 404 });
+    expect(dispatch.asks).toHaveLength(1);
+  });
+
+  test.each([
+    ["no connection reaches a server", "ECONNREFUSED", DispatchUnreachableError],
+    ["the airlock refuses the tunnel", "ERR_PROXY_TUNNEL", AirlockTunnelRefusedError],
+  ])("but not where %s", async (_when, code, failure) => {
+    let sent = 0;
+    const refused = async () => {
+      sent += 1;
+      throw Object.assign(new Error("Unable to connect"), { code });
+    };
+    const client = new DispatchClient(
+      "http://127.0.0.1",
+      bearerCredential("secret"),
+      refused as unknown as typeof fetch
+    );
+    const read = client.listProjects().catch((error: unknown) => error);
+    expect(await settled("the read", read)).toBeInstanceOf(failure);
+    expect(sent).toBe(1);
+  });
+
+  test("and not again when it is sent again after a refusal", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.asks[0]?.socket.destroy();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], BUSY, "503 Service Unavailable");
+    await dispatch.asked(3);
+    dispatch.asks[2]?.socket.destroy();
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchUnreachableError);
+    expect(dispatch.asks).toHaveLength(3);
+  });
+
+  test("and not again when it is sent again after an answer of no route", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.asks[0]?.socket.destroy();
+    await dispatch.asked(2);
+    const missing = { code: "NO_ROUTE", error: "no route for GET /api/v1/projects" };
+    answerWith(dispatch.asks[1], missing, "404 Not Found");
+    await dispatch.asked(3);
+    dispatch.asks[2]?.socket.destroy();
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchUnreachableError);
+    expect(dispatch.asks).toHaveLength(3);
+  });
+
+  test("also where it is a POST that only computes", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.deliveryRank("CORE", { items: [] } as never);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("also where it is a stored file, whose bytes come back as they are", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.fileVersion("artifact-1", 1);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    const bytes = Uint8Array.from({ length: 256 }, (_, index) => index);
+    dispatch.asks[1]?.socket.write(
+      `HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${bytes.length}\r\n\r\n`
+    );
+    dispatch.asks[1]?.socket.write(bytes);
+    expect(await settled("the read", read)).toEqual({ mime: "image/png", bytes });
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("but never where the POST reserves a session's move", async () => {
+    const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
+    onTestFinished(deadlines.restore);
+    const dispatch = await heldDispatch();
+    const move = dispatch.client
+      .sendRoute("POST", "/api/v2/session-moves", "{}")
+      .catch((error: unknown) => error);
+    await dispatch.asked(1);
+    expect(dispatch.armed()).toEqual([]);
+    deadlines.end();
+    expect(await settled("the move", move)).toHaveProperty(
+      "message",
+      "Dispatch session move reservation got no HTTP response; it may have taken effect"
+    );
+    expect(dispatch.asks).toHaveLength(1);
+  });
+
+  test("and fails when the second one's connection breaks too", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    for (const count of [1, 2]) {
+      await dispatch.asked(count);
+      dispatch.asks[count - 1]?.socket.destroy();
+    }
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchUnreachableError);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and fails at the client's limit when neither answers", async () => {
+    const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
+    onTestFinished(deadlines.restore);
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    expect(dispatch.armed()).toEqual([]);
+    deadlines.end();
+    expect(await settled("the read", read)).toHaveProperty("name", "TimeoutError");
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and ends both when the caller stops", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    const stopped = new Error("the caller stopped");
+    dispatch.stop.abort(stopped);
+    expect(await settled("the read", read)).toBe(stopped);
+    await until("the end of both requests", () => dispatch.asks.every((ask) => ask.closed));
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and gets the caller's reason when he stops after one request was refused", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    dispatch.asks[1]?.socket.end(`${answerHead(2, "500 Internal Server Error")}{}`);
+    await until("the end of the second request", () => dispatch.asks[1]?.closed);
+    const stopped = new Error("the caller stopped");
+    dispatch.stop.abort(stopped);
+    expect(await settled("the read", read)).toBe(stopped);
+  });
+
+  test("only when its connection breaks where the read may take no more than 10 s", async () => {
+    const dispatch = await heldDispatch({ deadlineMs: 10_000 });
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    expect(dispatch.armed()).toEqual([]);
+    dispatch.asks[0]?.socket.destroy();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  for (const [how, cut] of [
+    ["closes", (socket?: Socket) => socket?.destroy()],
+    ["resets", (socket?: Socket) => socket?.resetAndDestroy()],
+  ] as const) {
+    test(`with a connection and a credential of its own, also when Dispatch ${how} a kept connection`, async () => {
+      let made = 0;
+      const dispatch = await heldDispatch({
+        credential: {
+          scheme: "DPoP",
+          headers: () => ({ Authorization: `DPoP proof-${++made}` }),
+          secret: () => "secret",
+        },
+      });
+      const earlier = dispatch.client.listProjects();
+      await dispatch.asked(1);
+      answerWith(dispatch.asks[0], FIRST);
+      await settled("the read before", earlier);
+      const read = dispatch.client.listProjects();
+      await dispatch.asked(2);
+      cut(dispatch.asks[1]?.socket);
+      await dispatch.asked(3);
+      answerWith(dispatch.asks[2], SECOND);
+      expect(await settled("the read", read)).toEqual(SECOND as never);
+      expect(dispatch.asks.map((ask) => ask.credential)).toEqual([
+        "DPoP proof-1",
+        "DPoP proof-2",
+        "DPoP proof-3",
+      ]);
+      expect(new Set(dispatch.asks.map((ask) => ask.socket)).size).toBe(3);
+    });
+  }
+
+  test("and an echo of either request's proof is withheld", async () => {
+    let made = 0;
+    const dispatch = await heldDispatch({
+      credential: {
+        scheme: "DPoP",
+        headers: () => ({ Authorization: "DPoP token", DPoP: `single-use-proof-${++made}` }),
+        secret: () => "secret",
+      },
+    });
+    const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], { echoed: "single-use-proof-1" });
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
+  });
+
+  async function driveFiveSends(
+    dispatch: {
+      readonly asks: readonly SilentAsk[];
+      asked(count: number): Promise<unknown>;
+    },
+    before = 0
+  ): Promise<void> {
+    await dispatch.asked(before + 1);
+    dispatch.asks[before]?.socket.destroy();
+    await dispatch.asked(before + 2);
+    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
+    answerWith(dispatch.asks[before + 1], dead, "401 Unauthorized");
+    for (const count of [3, 4]) {
+      await dispatch.asked(before + count);
+      answerWith(dispatch.asks[before + count - 1], BUSY, "503 Service Unavailable");
+    }
+    await dispatch.asked(before + 5);
+  }
+
+  test.each([
+    ["its five tokens", false],
+    ["every token from listProjects after NO_ROUTE", true],
+  ] as const)("and an error that echoes %s shows none of them", async (_read, typed) => {
+    const tokens = Array.from({ length: typed ? 6 : 5 }, (_, index) => fixtureSecret(`t${index}`));
+    let made = 0;
+    const dispatch = await heldDispatch({
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
+        secret: () => "secret",
+        stale: () => {},
+      },
+    });
+    const read = (
+      typed ? dispatch.client.listProjects() : dispatch.client.readRoute("/api/v1/projects")
+    ).catch((error: unknown) => error);
+    if (typed) {
+      await dispatch.asked(1);
+      const missing = { code: "NO_ROUTE", error: "no route for GET /api/v1/projects" };
+      answerWith(dispatch.asks[0], missing, "404 Not Found");
+    }
+    await driveFiveSends(dispatch, typed ? 1 : 0);
+    answerWith(dispatch.asks[tokens.length - 1], { echoed: tokens }, "502 Bad Gateway");
+    const failure = await settled("the read", read);
+    expect(failure).toBeInstanceOf(DispatchGatewayError);
+    expect(dispatch.asks.map((ask) => ask.credential)).toEqual(
+      tokens.map((token) => `Bearer ${token}`)
+    );
+    const message = (failure as Error).message;
+    expect(message).toContain("echoed");
+    expect(message).toContain("[redacted]");
+    for (const token of tokens) {
+      expect(message).not.toContain(token);
+      expect(message).not.toContain(token.slice(-12));
+    }
+  });
+
+  test("and an echo of the first of its five tokens is withheld", async () => {
+    let made = 0;
+    const dispatch = await heldDispatch({
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer sent-token-${++made}` }),
+        secret: () => "secret",
+        stale: () => {},
+      },
+    });
+    const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
+    await driveFiveSends(dispatch);
+    answerWith(dispatch.asks[4], { echoed: "sent-token-1" });
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
+  });
+});
+
+describe("a write that Dispatch made just before its kept connection broke", () => {
+  const WARMED = { request: "DELETE /api/v1/comments/c-1", proof: "proof-1", outcome: "answered" };
+  const TAKEN = {
+    comment_id: "c-2",
+    attempt: 1,
+    body: "hello",
+    delivery: "steer",
+    session_id: null,
+  };
+
+  async function warmed() {
+    const dispatch = await spendsEachProof(2, TAKEN);
+    const client = new DispatchClient(dispatch.url, newProofEachTime(), fetch, {
+      writeRetry: { ...DISPATCH_WRITE_RETRY, pause: noWait },
+    });
+    await client.deleteComment("c-1", actor);
+    return { client, taken: dispatch.taken };
+  }
+
+  test.each([
+    ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
+    [
+      "PUT /api/v1/asks/ask-1/followers/session-1",
+      (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor),
+    ],
+  ] as const)(
+    "goes out once without a key, and its outcome is unknown: %s",
+    async (request, send) => {
+      const { client, taken } = await warmed();
+      const failure = await send(client).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect({ told: (failure as Error).message, taken }).toMatchObject({
+        told: expect.stringContaining(
+          "so it may or may not have taken effect: check whether it did before retrying it."
+        ),
+        taken: [WARMED, { request, proof: "proof-2", outcome: "cut" }],
+      });
+      expect(failure).toBeInstanceOf(DispatchWriteUnsettledError);
+    }
+  );
+
+  test("goes out again under its key with a new proof, and gets Dispatch's answer", async () => {
+    const { client, taken } = await warmed();
+    const request = "PUT /api/v2/comments/c-2/deliveries/1/state";
+    const answer = await client
+      .acceptCommentDelivery("c-2", 1, { actor }, undefined, undefined, "key-1")
+      .catch((error: unknown) => error);
+    expect(answer).toEqual(TAKEN);
+    expect(taken).toMatchObject([
+      WARMED,
+      { request, proof: "proof-2", key: "key-1", outcome: "cut" },
+      { request, proof: "proof-3", key: "key-1", outcome: "answered" },
+    ]);
   });
 });

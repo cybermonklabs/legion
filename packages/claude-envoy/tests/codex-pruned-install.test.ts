@@ -146,6 +146,41 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
     expect(readdirSync(join(cwd, "users"))).toEqual([String(server.pid)])
   })
 
+  test("puts the version back for the session's hooks when Codex deletes it for a newer one", async () => {
+    const { home, install } = await installed()
+    const server = await startedServer(home, install)
+    const files = (root: string) => readdirSync(root, { recursive: true }).sort()
+    const hooks = readFileSync(join(install, "hooks", "hooks.json"), "utf8")
+    await mkdir(join(install, "..", "10.10.0"))
+
+    await rm(install, { force: true, recursive: true })
+
+    await until("the deleted version, back at its path", () => existsSync(install))
+    expect(files(install)).toEqual(files(built))
+    expect(readFileSync(join(install, "hooks", "hooks.json"), "utf8")).toBe(hooks)
+    expect(server.stderr()).toBe("")
+  })
+
+  test("waits longer after each failure to put the version back", async () => {
+    const { home, install } = await installed()
+    const server = await startedServer(home, install)
+    await rm(install, { force: true, recursive: true })
+    writeFileSync(install, "a file where the directory goes")
+    const missed = performance.now()
+
+    await mkdir(join(install, "..", "10.10.0"))
+
+    await until("the third failure to put the version back", () =>
+      server.stderr().includes("trying again in 4 s"),
+    )
+    expect(performance.now() - missed).toBeGreaterThanOrEqual(3_000)
+    expect(server.stderr().match(/trying again in \d+ s/g)).toEqual([
+      "trying again in 1 s",
+      "trying again in 2 s",
+      "trying again in 4 s",
+    ])
+  })
+
   test("control: without its copy, its dispatch tool fails once the version is deleted", async () => {
     const { home, install, state } = await installed()
     await mkdir(state, { recursive: true })

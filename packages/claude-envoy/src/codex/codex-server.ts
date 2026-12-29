@@ -4,7 +4,11 @@ import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import {
+  DELIVERY_CAPABILITIES,
+  type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
@@ -41,7 +45,7 @@ import {
   ListToolsRequestSchema,
   type ToolAnnotations,
 } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
 import {
   name as CODEX_PACKAGE_NAME,
@@ -91,6 +95,7 @@ import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
+import { readKeptSourcesSync, statedSources } from "../transcript-sources"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
   askSideQuestion,
@@ -123,7 +128,12 @@ import {
   waitForOwnership,
 } from "./codex-owner"
 import { beginStop, onStop, processStarted, processStartedLater } from "./codex-process-reads"
-import { codexRuntime, codexRuntimesDirectory, holdCodexRuntime } from "./codex-runtime"
+import {
+  codexRuntime,
+  codexRuntimesDirectory,
+  holdCodexRuntime,
+  putBackInstall,
+} from "./codex-runtime"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -161,6 +171,7 @@ const CODEX_INSTRUCTIONS =
   "For Dispatch work, including asks, use the `dispatch` tool. Load the `using-dispatch` skill for the workflow."
 
 const RECORD_POLL_MS = 250
+const INSTALL_POLL_MS = 1_000
 
 const SHUTDOWN_STANDBY_START_MS = 5_000
 
@@ -653,6 +664,32 @@ async function codexRuntimeOptions(
   }
 }
 
+function keepInstall(build: CodexBuild, warn: (text: string) => void): void {
+  if (build.directory === build.installRoot) return
+  const { directory, installRoot } = build
+  const backoff = new ThreadStartBackoff()
+  let looking = false
+  const poll = setInterval(() => {
+    if (looking || !backoff.mayStart(installRoot)) return
+    looking = true
+    void putBackInstall(directory, installRoot)
+      .then(
+        () => backoff.ended(installRoot),
+        (error: unknown) => {
+          const wait = backoff.failed(installRoot, directory, performance.now())
+          warn(
+            `could not put back ${installRoot}, which Codex deleted, so this session's hooks fail: ${messageFor(error)}; trying again in ${Math.round(wait / 1000)} s`,
+          )
+        },
+      )
+      .finally(() => {
+        looking = false
+      })
+  }, INSTALL_POLL_MS)
+  poll.unref()
+  onStop(() => clearInterval(poll))
+}
+
 function waitForRecord(
   file: string,
   started: Promise<string | undefined>,
@@ -731,6 +768,7 @@ async function serveCodex(): Promise<void> {
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
   const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
   const { build, configFile, stateDirectory } = options
+  keepInstall(build, warn)
   const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
   let self: CodexServerEntry | undefined
@@ -1510,6 +1548,7 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
+    let followedRollout = bound.transcript_path
     const managedSession =
       marker === undefined ? undefined : (await readCodexThreadMarker(marker)).threadId
     const phaseRole =
@@ -1787,10 +1826,19 @@ function startCodexThreadRuntime(
     const deliver = codexDelivery.deliver
     if (recordEnded) codexDelivery.sessionEnded()
 
+    const transcriptSources = (session: string, held?: string): TranscriptSources => {
+      const ofThread = record.session_id === session ? record.transcript_path : null
+      const rollout = held ?? (podSession === undefined ? ofThread : followedRollout)
+      return rollout === null
+        ? UNKNOWN_TRANSCRIPT_SOURCES
+        : statedSources(readKeptSourcesSync(rollout), session)
+    }
+
     const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
       following = sessionId
+      followedRollout = path
       if (path === null) return
       follower = followRollout({
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
@@ -1868,6 +1916,7 @@ function startCodexThreadRuntime(
         liveView: dialled.liveView,
         sessionId: id.id,
         warn,
+        transcriptSources,
         ...(admission === undefined
           ? {}
           : { admitted: (next: string) => admission.admitted(next) }),
@@ -1968,6 +2017,7 @@ function startCodexThreadRuntime(
         startSignal: stopping.signal,
         stateDirectory,
         title,
+        transcriptSources,
         userAgent: CODEX_ENVOY_USER_AGENT,
         ...(dispatch.enabled ? { stampTitle } : {}),
       })

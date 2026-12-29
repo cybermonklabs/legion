@@ -372,11 +372,10 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 	for id, answer := range held {
 		answers[id] = *answer
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		for _, id := range ids {
-			if settled, planned := ledger.settledAsks[id]; planned {
-				answers[id] = plannedAskNodeAnswer(settled.Ask)
-			}
+	unsent := unsentAsks(ctx, tx)
+	for _, id := range ids {
+		if settled, planned := unsent.Settled(id); planned {
+			answers[id] = plannedAskNodeAnswer(settled.Ask)
 		}
 	}
 	return answers, nil

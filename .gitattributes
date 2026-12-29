@@ -88,6 +88,7 @@ Dockerfile     quality-class=dockerfile
 .sqlfluff      quality-class=config
 .sqruff        quality-class=config
 LICENSE        quality-class=text
+packages/envoy/internal/dispatch/api/artifact_upload_multipart_LICENSE quality-class=text
 README         quality-class=text
 VERSION        quality-class=text
 CODEOWNERS     quality-class=config
@@ -118,7 +119,6 @@ packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
 packages/envoy/internal/dispatch/telemetry/schema/*.sql quality-class=clickhouse-sql
 **/CHANGELOG.md                                    quality-class=generated
 
-docs/solutions/**                quality-class=history
 docs/research/**                 quality-class=research
 packages/dispatch/e2e/fonts/**   quality-class=vendored
 tools/moves/registry/**/diffs/*.diff                 quality-class=test-data

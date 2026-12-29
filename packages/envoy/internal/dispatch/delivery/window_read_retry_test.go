@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -164,9 +164,9 @@ func requireWindowReview(t *testing.T, r *WindowReconcile, reviewer string) {
 	}
 }
 
-type windowLegacyRead func() (cistore.State, bool, error)
+type windowLegacyRead func() (cirecord.State, bool, error)
 
-func (read windowLegacyRead) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
+func (read windowLegacyRead) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
 	return read()
 }
 
@@ -187,15 +187,15 @@ func TestWindowLegacyCIReadRetriesTimeouts(t *testing.T) {
 			if err := cievents.SetServing(t.Context(), r.pool, 0, false); err != nil {
 				t.Fatal(err)
 			}
-			r.WithLegacyCI(windowLegacyRead(func() (cistore.State, bool, error) {
+			r.WithLegacyCI(windowLegacyRead(func() (cirecord.State, bool, error) {
 				attempts++
 				if attempts == 2 {
-					return cistore.State{Checks: map[string]cistore.Check{"ci-ok": {
+					return cirecord.State{Checks: map[string]cirecord.Check{"ci-ok": {
 						Status: "completed", Conclusion: "success", CheckRunID: 1, AppID: "15368",
 						StartedAt: windowRunStart.Format(time.RFC3339),
 					}}}, true, nil
 				}
-				return cistore.State{}, false, row.failure
+				return cirecord.State{}, false, row.failure
 			}))
 			var waits []time.Duration
 			if row.want == 2 {
@@ -230,7 +230,7 @@ func TestALegacyCIObservationStaysWhereItsReasonsCannotBeCleared(t *testing.T) {
 		t.Fatal(err)
 	}
 	known := false
-	r.WithLegacyCI(windowLegacyRead(func() (cistore.State, bool, error) { return cistore.State{}, known, nil }))
+	r.WithLegacyCI(windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, known, nil }))
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}

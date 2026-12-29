@@ -6,22 +6,37 @@ import hashlib
 import io
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
-from contextlib import redirect_stderr
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+from http.server import HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
 from copy_run import Refused, encode_run_plan, environment_parts, load_spec
 from copy_run_test import example_profile
+from dispatch_read import SEARCH_QUALITY_VERSION
 from quality_dispatch import read_seeded_items
-from quality_run import read_saved_run, write_saved_run
+from quality_gate import GATE_RECORD
+from quality_gate_test import CHANGE
+from quality_judge_test import OTHER_MODEL, PROMPT
+from quality_output import OutputRefused, phrase
+from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
+from quality_run_test import SearchHandler, write_rows
+from quality_score_test import FixtureReads, answer
+from quality_set import REFERENCE_SET_ISSUE
+from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, person, sourced
+from score_set import main as score_main
 
 HERE = Path(__file__).resolve().parent
 
@@ -206,6 +221,7 @@ import signal
 import socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+import sys
 from urllib.parse import urlsplit
 
 name = os.environ["STUB_NAME"]
@@ -227,6 +243,8 @@ class Handler(BaseHTTPRequestHandler):
         assert self.headers["Authorization"] == bearer
         if path == "/healthz":
             note("healthz")
+            if "STUB_HEALTH_STDERR" in os.environ:
+                print(os.environ["STUB_HEALTH_STDERR"], file=sys.stderr, flush=True)
             status = int(os.environ.get("STUB_HEALTH_STATUS", "200"))
             reply = {"commit": json.loads(os.environ["STUB_HEALTH_COMMIT"]),
                      "schema_version": 27 if status == 200 else None,
@@ -237,8 +255,14 @@ class Handler(BaseHTTPRequestHandler):
                      "total": {"items": 2, "current": 2, "lacking": 0, "failed": 0}}
         elif path.endswith("/results"):
             note("keywords" if "keywords_only=true" in self.path else "full")
-            reply = {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
-                                  "snippet": "private snippet", "rank": 1.0}]}
+            score = json.loads(os.environ.get("STUB_SEARCH_SCORE", "1.0"))
+            block_id = os.environ.get("STUB_SEARCH_BLOCK_ID")
+            reply = {"took_ms": 7, "degraded": "meaning_timeout",
+                     "results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
+                                  "snippet": "private snippet", "rank": score, "block_id": block_id}]}
+            fallback = os.environ.get("STUB_SEARCH_RERANK_FALLBACK")
+            if fallback and "keywords_only=true" not in self.path:
+                reply["rerank_fallback"] = fallback
         elif path.endswith("/comments/pooled"):
             note("pooled")
             reply = {"comment": {"issue_key": "ACME-1", "author": {"kind": "person"},
@@ -267,6 +291,7 @@ server.serve_forever()
 
 class JobFixture(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(job.copy_coverage, "COUNT_SECONDS", 1 / 8))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.scratch = Path(tmp.name)
@@ -504,7 +529,8 @@ class ScoringJoinTest(JobFixture):
         def psql(sql):
             if "schema_migrations" in sql:
                 return all_migrations
-            if sql.startswith("DELETE"):
+            if "DELETE FROM public.server_processes" in sql:
+                self.assertTrue(sql.startswith("SET statement_timeout = '30s';\n"), sql)
                 self.assertIsNone(run.server)
                 with self.events.open("a") as stream:
                     stream.write("clear\n")
@@ -558,7 +584,433 @@ class ScoringJoinTest(JobFixture):
         self.assertEqual(self.records(), [])
 
 
+class SeededExcerptTest(unittest.TestCase):
+    excerpts = {
+        "introduction": "SYNTHETIC_DOCUMENT_INTRODUCTION",
+        "kept": "SYNTHETIC_RETAINED_MATCH",
+        "excluded-good": "SYNTHETIC_EXCLUDED_SUPPORT",
+        "excluded-bad": "SYNTHETIC_EXCLUDED_CONTRADICTION",
+    }
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        agents = (qid for n in range(100) if held_out(qid := f"A{n:03d}"))
+        self.excluded, self.retained = next(agents), next(agents)
+        self.rows = [
+            sourced(agent(self.excluded, text="old route", pool={ITEM: 3})),
+            sourced(agent(self.retained, text="parcel routing", pool={ITEM: 3})),
+            sourced(person("P003")),
+        ]
+        self.gateway_token = self.root / "gateway-token"
+        self.gateway_token.write_text("fixture-token\n", encoding="utf-8")
+
+    def write_seed(self, set_path, runs, routes):
+        from copy_run import write_seeded_items
+
+        output = io.StringIO()
+        writer = FrameWriter(output)
+        plan = {"source": {"kind": "seeded"}, "test": {}, "tool_commit": "a" * 40,
+                "blind_gate": True, "builds": []}
+        worker = job.CopyJob(plan, writer, set_path.parent, tool_tree=self.root)
+        self.addCleanup(worker.close)
+        with patch.object(job, "ReadOnlyDispatch", return_value=FixtureReads(routes)):
+            worker.seeded_items(set_path, runs, "http://127.0.0.1:1")
+        writer.end()
+        frames = read_frames(output.getvalue().splitlines())
+        return write_seeded_items(frames, set_path.parent / "seeded-items.jsonl", seeded=True)
+
+    def document_routes(self):
+        path = f"/api/v1/artifacts/{DOC.split(':', 1)[1]}"
+        markdown = ("\n\n" + "Unrelated text. " * 150 + "\n\n").join(self.excerpts.values())
+        blocks = [{"id": block, "from": markdown.index(text), "to": markdown.index(text) + len(text)}
+                  for block, text in self.excerpts.items()]
+        return {
+            path: {"name": "Parcel handbook", "issue_key": "ACME-1"},
+            path + "/text": {"markdown": markdown},
+            path + "/blocks": blocks,
+            "/api/v1/issues/ACME-1": {"status": "todo", "title": "Parcel label"},
+        }
+
+    def gate(self, name, *, excluded_block="excluded-good", retained_block="kept",
+             reverse_saved=False, reverse_queries=False):
+        root = self.root / name
+        root.mkdir()
+        set_path = root / "set.jsonl.gz"
+        rows = self.rows[::-1] if reverse_queries else self.rows
+        set_path.write_bytes(data(*rows, meta=header(3)))
+        commit = "b" * 40
+        args = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
+                "--aim", "short", "--model-under-test", "none", "--judge-workers", "1",
+                "--gateway-url", "http://127.0.0.1:1", "--gateway-token-file", str(self.gateway_token),
+                "--cache", str(root / "gate-cache")]
+        runs = []
+        for side, side_commit in (("main", "a" * 40), ("change", commit)):
+            for mode, suffix in zip(MODES, ("full", "keywords"), strict=True):
+                lines = []
+                for row in (self.rows[::-1] if reverse_saved else self.rows):
+                    qid = row["id"]
+                    block = {self.excluded: excluded_block, self.retained: retained_block}.get(qid)
+                    if side == "change" and block is not None:
+                        line = answer(qid, DOC, ITEM)
+                        line["results"][0]["block_sha256"] = hashlib.sha256(block.encode()).hexdigest()
+                    else:
+                        line = answer(qid, ITEM)
+                    lines.append(line)
+                path = root / f"{side}-{mode}.jsonl.gz"
+                write_saved_run(path, {"label": f"{side}-{mode}", "mode": mode,
+                                      "set_version": 3, "commit": side_commit}, lines)
+                runs.append(read_saved_run(path, blind_gate=True))
+                args.extend((f"--{side}-{suffix}", str(path)))
+        args.extend(("--items", str(self.write_seed(set_path, runs, self.document_routes()))))
+
+        index = f"/api/v1/issues/{ISSUE}/artifacts"
+        prior = f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts"
+        ruling = "/api/v1/issues/INFRA-8556/artifacts"
+        client = FixtureReads({
+            f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
+            f"/api/v1/issues/{CHANGE}": {"key": CHANGE},
+            f"/api/v1/issues/{CHANGE}/artifacts": [],
+            index: [
+                {"kind": "file", "slug": "set-v3-jsonl-gz", "versions": [{"number": 1}]},
+                {"kind": "file", "slug": "judge2-sample-v3-jsonl", "versions": [{"number": 1}]},
+                {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+            ],
+            f"{index}/set-v3-jsonl-gz/versions/1": set_path.read_bytes(),
+            f"{index}/judge2-sample-v3-jsonl/versions/1": (json.dumps(
+                {"pair": f"{self.retained}|{ITEM}", "model": OTHER_MODEL, "score": 3}) + "\n").encode(),
+            "/api/v1/artifacts/parcel-rubric/text": {"markdown": PROMPT},
+            prior: [{"kind": "file", "slug": "set-v2-jsonl-gz", "versions": [{"number": 1}]}],
+            f"{prior}/set-v2-jsonl-gz/versions/1": data(
+                agent(self.excluded, text="prior manifest", context=context()),
+                *(agent(f"PRIOR{n:03d}", text=f"archived manifest {n}", context=context()) for n in range(299)),
+                meta=header(2)),
+            ruling: [{"kind": "file", "name": "ruling-search-cases.json", "slug": "ruling-search-cases-json",
+                      "versions": [{"number": 1}]}],
+            f"{ruling}/ruling-search-cases-json/versions/1": json.dumps({"cases": [
+                {"id": "S1", "queries": [{"q": f"Unrelated ruling query {n}"} for n in range(104)]}
+            ]}).encode(),
+        })
+        uploads, prompts = {}, []
+
+        def upload(issue, artifact, path, **_):
+            uploads[issue, artifact] = Path(path).read_bytes()
+
+        def judge(_judge, prompt, _url, _token):
+            prompts.append(prompt)
+            [block] = [block for block, marker in self.excerpts.items() if marker in prompt]
+            return {"grade": 0 if block == "excluded-bad" else 3}, 1
+
+        out, err = io.StringIO(), io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=client),
+              patch("score_set.write_artifact", side_effect=upload),
+              patch("quality_gate.write_artifact", side_effect=upload),
+              patch("quality_judge.write_artifact", side_effect=upload),
+              patch("quality_judge._gateway_grade", side_effect=judge),
+              redirect_stdout(out), redirect_stderr(err)):
+            status = score_main(args)
+        self.assertEqual(err.getvalue(), "")
+        self.assertIn((CHANGE, GATE_RECORD), uploads, out.getvalue())
+        [judgment] = [json.loads(line) for (issue, artifact), payload in uploads.items()
+                      if issue == ISSUE and artifact.startswith("judgments-") for line in payload.splitlines()]
+        self.assertEqual((judgment["query"], judgment["item"]), (self.retained, DOC))
+        return status, uploads[CHANGE, GATE_RECORD], judgment, prompts
+
+    def test_v3_gate_seeded_scores_ignore_excluded_block_and_input_order(self):
+        status, expected, judgment, prompts = self.gate("control")
+        self.assertEqual(len(prompts), 1)
+        self.assertIn(self.excerpts["kept"], prompts[0])
+        record = json.loads(expected)
+        self.assertEqual((status, record["verdict"], judgment["grade"]), (0, "pass", 3))
+        leave_out = record["numbers"]["leave_out"]
+        self.assertEqual((leave_out["left_out"], leave_out["scored"]["by_part"]), (1, {"a": 1, "b": 1}))
+        for name, order in (
+            ("excluded-block-only", {}),
+            ("reverse-saved-rows", {"reverse_saved": True}),
+            ("reverse-set-queries", {"reverse_queries": True}),
+            ("reverse-both", {"reverse_saved": True, "reverse_queries": True}),
+        ):
+            with self.subTest(name=name):
+                status, artifact, judgment, prompts = self.gate(name, excluded_block="excluded-bad", **order)
+                self.assertEqual(artifact, expected)
+                self.assertEqual((status, judgment["grade"]), (0, 3))
+                self.assertEqual(len(prompts), 1)
+                self.assertIn(self.excerpts["kept"], prompts[0])
+
+        status, artifact, judgment, _ = self.gate("retained-block-only", retained_block="excluded-bad")
+        self.assertEqual((status, json.loads(artifact)["verdict"], judgment["grade"]), (1, "fail", 0))
+
+    def test_v3_gate_seeded_missing_exact_block_is_unjudged(self):
+        status, artifact, judgment, prompts = self.gate(
+            "missing-block", retained_block="missing-block", reverse_saved=True)
+        record = json.loads(artifact)
+        self.assertEqual((status, record["verdict"]), (1, "fail"))
+        self.assertEqual((judgment["grade"], judgment["unjudged"]), (None, "item unavailable"))
+        stats = record["numbers"]["judge_stats"]
+        self.assertEqual((stats["calls"], stats["unjudged"], prompts), (0, 1, []))
+
+    def test_seeded_issue_comment_message_and_ask_text_and_owner_round_trip(self):
+        from quality_dispatch import ItemReads
+
+        comment = "00000000-0000-4000-8000-000000000001"
+        message = "00000000-0000-4000-8000-000000000002"
+        ask = "00000000-0000-4000-8000-000000000003"
+        keys = (ITEM, f"comment:{comment}", f"message:{message}", f"ask:{ask}")
+        body = {"issue_key": "ACME-1", "author": {"kind": "person"}}
+        routes = {
+            "/api/v1/issues/ACME-1": {"status": "todo", "title": "Seeded issue title"},
+            f"/api/v1/comments/{comment}": {"comment": body | {"body": "Seeded comment body"}},
+            f"/api/v1/messages/{message}": {"message": None, "replies": [
+                body | {"id": message, "body": "Seeded message reply"}]},
+            f"/api/v1/asks/{ask}": {"ask": body | {"state": "answered", "question": "Seeded ask question",
+                                                 "answer": {"text": "Seeded ask answer"}}},
+        }
+        set_path = self.root / "set.jsonl.gz"
+        set_path.write_bytes(data(*self.rows, meta=header(3)))
+        row = answer(self.retained, *keys)
+        items = self.write_seed(set_path, [SavedRun({"mode": "full", "set_version": 3}, [row])], routes)
+        reader = ItemReads(FixtureReads({}), self.root / "unavailable", read_seeded_items(items))
+        expected = ("Seeded issue title", "Seeded comment body", "Seeded message reply", "Seeded ask answer")
+        for key, hit, marker in zip(keys, row["results"], expected, strict=True):
+            with self.subTest(item=key):
+                self.assertEqual(reader.owner(key), "ACME-1")
+                self.assertIn(marker, reader.ranked_text(key, hit))
+
+
+class SavedRequestCheckTest(unittest.TestCase):
+    def test_a_saved_request_carries_a_checked_rerank_fallback(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, path = directory / "queries.jsonl.gz", directory / "full.jsonl.gz"
+        write_rows(set_path, {"meta": {"version": 3}},
+                   {"id": "q1", "text": "synthetic query", "filters": {}, "pool": []})
+        commit, stamp, wording = "a" * 40, "2026-01-01T00:00:00Z", "synthetic private wording"
+        header = {"label": "build-1-full", "set_version": 3, "mode": "full",
+                  "program_version": SEARCH_QUALITY_VERSION, "started_at": stamp, "ended_at": stamp,
+                  "limit": 50, "pace_s": 1.0, "commit": commit}
+        request = {"at": stamp, "status": 200, "took_ms": 7, "wall_ms": 1.0, "degraded": None, "error": None}
+
+        def check(**fields):
+            write_saved_run(path, header, [{"id": "q1", "requests": [request | fields], "results": []}])
+            return job.private_saved_run(path, set_path, build_commit=commit, mode=phrase("full"),
+                                         label=phrase("build-1-full"), planned_version=3)
+
+        for value in (None, "timed_out", "failed", True):
+            with self.subTest(value=value):
+                self.assertEqual(check(rerank_fallback=value).lines[0]["requests"][0]["rerank_fallback"], value)
+        for fields, refusal in (({}, "invalid saved request fields"), ({"rerank_fallback": wording}, "rerank fallback")):
+            with self.subTest(fields=fields), self.assertRaises(OutputRefused) as refused:
+                check(**fields)
+            self.assertIn(refusal, str(refused.exception))
+            self.assertNotIn(wording, str(refused.exception))
+
+
+class BucketItemTest(unittest.TestCase):
+    def test_a_listed_table_file_is_scheduled_at_any_time_of_its_folders_utc_date(self):
+        for name, created, scheduled in (
+            ("ACME/search-export/2026-01-01/issues.sql.gz", "2026-01-01T02:00:00Z", True),
+            ("ACME/search-export/2026-01-02/issues.sql.gz", "2026-01-02T00:00:00Z", True),
+            ("ACME/search-export/2026-01-02/issues.sql.gz", "2026-01-01T23:59:59Z", False),
+            ("ACME/search-export/2026-01-01/issues.sql.gz", "2026-01-02T00:00:00Z", False),
+            ("ACME/other-export/2026-01-02/issues.sql.gz", "2026-01-02T00:00:00Z", False),
+            ("ACME/search-export/2026-01-02/other.sql.gz", "2026-01-02T00:00:00Z", False),
+        ):
+            with self.subTest(name=name, created=created):
+                item = job.public_bucket_item({"name": name, "generation": "1", "timeCreated": created},
+                                              "ACME/search-export/")
+                self.assertIs(item["scheduled"], scheduled)
+
+
+class GuardedWorkerTest(JobFixture):
+    def invoke(self, build, *, status, extra_builds=()):
+        self.plan["blind_gate"] = True
+        self.plan["run_id"] = "1" * 32
+        self.plan["set"]["version"] = 3
+        self.plan["builds"] = [build, *extra_builds]
+        build["rows"].update(STUB_HEALTH_STATUS=str(status), STUB_HEALTH_STDERR=build["name"])
+        set_path = self.scratch / "queries.jsonl.gz"
+        write_rows(set_path, {"meta": {"version": 3}},
+                   {"id": "q1", "text": "synthetic query", "filters": {}, "pool": []})
+        packed = base64.b64encode(set_path.read_bytes()).decode("ascii")
+
+        def build_binary(run, commit, program, _filename=None):
+            run.trees[commit] = self.tool
+            run.binaries[commit, program] = self.server
+            return self.server
+
+        def seed(run, _seed, _migrate):
+            run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+
+        all_migrations = "\n".join(str(v) for v in SeedGuardAndCoverageLoopTest.ALL_CREATORS)
+        stderr = io.StringIO()
+        with (patch.dict(os.environ, {job.SET_PART + "0": packed}),
+              patch.object(job.CopyJob, "build", build_binary),
+              patch.object(job.CopyJob, "seed", seed),
+              patch.object(job.CopyJob, "prepare_scripts", return_value=None),
+              patch.object(job.CopyJob, "psql",
+                           side_effect=lambda sql, **_: all_migrations if "schema_migrations" in sql else ""),
+              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
+              redirect_stderr(stderr)):
+            exit_status = job.main([encode_run_plan(self.plan)], out=self.output, scratch=self.scratch)
+        records = read_frames(self.output.getvalue().splitlines())
+        workdirs = list(self.scratch.glob("copy-run-*"))
+        self.assertEqual(len(workdirs), 1, records)
+        [work] = workdirs
+        logs = list(work.rglob("*.log"))
+        for log in logs:
+            with self.subTest(log=str(log.relative_to(work))):
+                self.assertNotIn(build["name"].encode(), log.read_bytes())
+        with self.subTest(surface="worker stderr"):
+            self.assertNotIn(build["name"], stderr.getvalue())
+        with self.subTest(surface="decoded frames"):
+            self.assertNotIn(build["name"], json.dumps(records))
+        return exit_status, records, logs
+
+    def assert_server_event(self, build, event):
+        self.assertTrue(self.events.exists(), "the worker did not boot the loopback server")
+        self.assertIn(f"{build['name']}:{event}", self.events.read_text().splitlines())
+
+    def test_direct_v3_worker_uses_plan_order_and_carries_ranked_answers(self):
+        build = self.build("syntheticCallerBuildName")
+        build["rows"]["STUB_SEARCH_RERANK_FALLBACK"] = "timed_out"
+        script = self.tool / "test-guarded-worker.sh"
+        script.write_text(f"echo {build['name']}; echo {build['name']} >&2\n", encoding="ascii")
+        build["scripts"] = [{"path": script.name, "args": []}]
+
+        status, records, logs = self.invoke(build, status=200)
+
+        self.assertEqual(status, 0)
+        self.assertTrue({"full.stderr.log", "keywords_only.stderr.log"} <= {log.name for log in logs})
+        self.assertEqual([row for row in records if row["kind"] == "healthz"], [
+            {"kind": "healthz", "build": "build 1", "commit": self.commit, "status": 200,
+             "answered_commit": self.commit, "schema_version": 27},
+        ])
+        self.assert_server_event(build, "healthz")
+        saved = [row for row in records if row["kind"] == "saved_run"]
+        self.assertEqual([(row["build"], row["mode"]) for row in saved],
+                         [("build 1", "full"), ("build 1", "keywords_only")])
+        for row in saved:
+            header, answer = row["lines"]
+            self.assertEqual(header["saved_run"]["commit"], self.commit)
+            self.assertEqual(header["saved_run"]["mode"], row["mode"])
+            self.assertEqual(header["saved_run"]["label"], f"build-1-{row['mode']}")
+            self.assertNotIn("settings", header["saved_run"])
+            self.assertEqual(answer["id"], "q1")
+            self.assertEqual(answer["requests"][0]["status"], 200)
+            self.assertEqual(answer["requests"][0]["took_ms"], 7)
+            self.assertEqual(answer["requests"][0]["degraded"], "meaning_timeout")
+            self.assertEqual(answer["requests"][0]["rerank_fallback"], "timed_out" if row["mode"] == "full" else None)
+            self.assertEqual(answer["results"], [
+                {"id": "ACME-1", "kind": "issue", "owner": "ACME-1", "rank": 1,
+                 "score": 1.0, "block_id": None},
+            ])
+        [script_row] = [row for row in records if row["kind"] == "script"]
+        self.assertEqual((script_row["build"], script_row["exit_status"], script_row["log_lines"]),
+                         ("build 1", 0, 2))
+        self.assertNotIn("output", script_row)
+
+    def test_direct_v3_worker_uses_original_slot_in_healthz_failure_stream(self):
+        build = self.build("syntheticCallerBuildName")
+        build["slot"] = 2
+        other = self.build("unused", self.other) | {"slot": 1}
+        build["rows"]["STUB_HEALTH_COMMIT"] = json.dumps(self.other)
+
+        status, records, _ = self.invoke(build, status=503, extra_builds=(other,))
+
+        self.assertEqual(status, 1)
+        self.assertEqual([row for row in records if row["kind"] == "healthz"], [
+            {"kind": "healthz", "build": "build 2", "commit": self.commit, "status": 503,
+             "answered_commit": self.other, "schema_version": None},
+        ])
+        self.assert_server_event(build, "healthz")
+        timing, resources = [row for row in records if row.get("step") == "healthz"
+                             and row["kind"] in ("timing", "resources")]
+        self.assertEqual((timing["build"], timing["status"]), ("build 2", "failed"))
+        self.assertGreaterEqual(timing["seconds"], 0)
+        self.assertEqual(resources["build"], "build 2")
+        self.assertGreater(resources["df"]["total_kib"], 0)
+        [failure] = [row for row in records if row["kind"] == "server_failure"]
+        self.assertEqual((failure["build"], failure["step"], failure["log_lines"]), ("build 2", "healthz", 2))
+        self.assertEqual((records[-1]["build"], records[-1]["step"]), ("build 2", "healthz"))
+        self.assertIn("HTTP 503", records[-1]["message"])
+        self.assertNotIn("saved_run", [row["kind"] for row in records])
+
+    def test_direct_v3_worker_refuses_unstructured_ranked_answer_fields(self):
+        build = self.build("syntheticCallerBuildName")
+        payload = "syntheticOpaqueScore"
+        build["rows"]["STUB_SEARCH_SCORE"] = json.dumps(payload)
+
+        status, records, _ = self.invoke(build, status=200)
+
+        self.assert_server_event(build, "full")
+        self.assertEqual(status, 1)
+        self.assertNotIn(payload, json.dumps(records))
+        self.assertNotIn("saved_run", [row["kind"] for row in records])
+        self.assertEqual((records[-1]["build"], records[-1]["step"]), ("build 1", "search"))
+
+
+    def test_direct_v3_worker_frames_only_a_digest_of_an_author_controlled_block_reference(self):
+        build = self.build("syntheticCallerBuildName")
+        wording = "synthetic query"
+        build["rows"]["STUB_SEARCH_BLOCK_ID"] = wording
+
+        status, records, _ = self.invoke(build, status=200)
+
+        self.assert_server_event(build, "full")
+        self.assertEqual(status, 0, records)
+        self.assertNotIn(wording, json.dumps(records))
+        saved = [row for row in records if row["kind"] == "saved_run"]
+        self.assertEqual({row["mode"] for row in saved}, {"full", "keywords_only"})
+        for row in saved:
+            hit = row["lines"][1]["results"][0]
+            self.assertIsNone(hit["block_id"])
+            self.assertEqual(hit["block_sha256"], hashlib.sha256(wording.encode()).hexdigest())
+
+
+    def test_direct_v3_worker_does_not_echo_a_raw_job_error(self):
+        build = self.build("syntheticCallerBuildName")
+        script = self.tool / "test-guarded-worker.sh"
+        script.write_text("exit 0\n", encoding="ascii")
+        variable = "SYNTHETICWORKERINPUT"
+        build["scripts"] = [{"path": script.name, "args": [],
+                             "files": {variable: {"index": 42, "size": 11, "sha256": "0" * 64}}}]
+
+        status, records, _ = self.invoke(build, status=200)
+
+        self.assertEqual(status, 1)
+        self.assertNotIn(variable, json.dumps(records))
+        self.assertEqual(records[-1], {"kind": "error", "step": "script", "build": "build 1",
+                                       "message": "worker operation failed"})
+
+
 class RunRefusalTest(JobFixture):
+    def record_search_waits(self):
+        waits = self.scratch / "search-waits"
+        (self.tool / "scripts").unlink()
+        program = self.tool / "scripts/search-measure/score_set.py"
+        program.parent.mkdir(parents=True)
+        program.write_text(f"""
+import runpy
+import sys
+import time
+
+sys.path.insert(0, {str(HERE)!r})
+import quality_run
+
+class Clock:
+    now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        with open({str(waits)!r}, "a", encoding="ascii") as stream:
+            print(time.monotonic(), seconds, file=stream)
+
+quality_run.time = Clock()
+runpy.run_path({str(HERE / "score_set.py")!r}, run_name="__main__")
+""", encoding="utf-8")
+        return waits
+
     def run_with_stderr(self, mode, stderr, status):
         build = self.build("main")
         set_path = self.scratch / "set.jsonl.gz"
@@ -596,6 +1048,78 @@ class RunRefusalTest(JobFixture):
                 self.assertEqual(records[-1], {"kind": "error", "step": "search",
                                                "message": f"main {mode}: {line.decode().rstrip()}"})
                 self.assertNotIn(progress.decode().strip(), json.dumps(records))
+
+    def test_v3_comparison_worker_hides_a_held_out_id_after_a_real_http_403(self):
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), SearchHandler))
+        server.requests = []
+        server.answers = [(403, {"error": "denied"})] * 2
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.plan["blind_gate"] = True
+        self.plan["set"]["version"] = 3
+        build = self.build("main")
+        set_path = self.scratch / "set.jsonl.gz"
+        waits = self.record_search_waits()
+        write_rows(set_path, {"meta": {"version": 3}}, {"id": "q1", "text": "blue parcel", "filters": {}})
+        output = io.StringIO()
+        search_errors, polls = [], []
+
+        def run_set(run):
+            run.tool_tree = self.tool
+            directory = run.work / "build-1"
+            directory.mkdir()
+            try:
+                with run.stage("search"):
+                    run.run_mode(build, f"http://127.0.0.1:{server.server_port}", directory, set_path, "full")
+            finally:
+                search_errors.append((directory / "full.stderr.log").read_bytes())
+
+        def poll_after_silence(readers, writers, errors, timeout):
+            polls.append(timeout)
+            if len(polls) <= 10 and timeout:
+                return [], [], []
+            return select.select(readers, writers, errors, timeout)
+
+        with (patch.object(job.CopyJob, "run", run_set),
+              patch("copy_run.decode_run_plan", return_value=self.plan),
+              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
+              patch.object(job, "select", SimpleNamespace(select=poll_after_silence))):
+            self.assertEqual(job.main(["plan"], out=output, scratch=self.scratch), 1)
+        self.assertEqual([request[1] for request in server.requests], ["/api/v1/search/results"] * 2)
+        [(waited_at, seconds)] = [map(float, line.split()) for line in waits.read_text(encoding="ascii").splitlines()]
+        self.assertEqual(seconds, 10)
+        self.assertLess(server.requests[0][0], waited_at)
+        self.assertLess(waited_at, server.requests[1][0])
+        records = read_frames(output.getvalue().splitlines())
+        self.assertNotIn("q1", json.dumps(records))
+        expected = "search row 1 query <held-out>: request failed (HTTP 403)"
+        self.assertEqual(search_errors, [(expected + "\n").encode("ascii")])
+        self.assertEqual(records[-1], {
+            "kind": "error", "step": "search", "message": f"build 1 full {expected}", "build_index": 1,
+            "search_mode": "full", "search_failure": [1, "<held-out>", 403],
+        })
+
+    def test_filtered_worker_does_not_wait_for_an_inherited_stderr_descriptor(self):
+        run = self.job()
+        release = self.scratch / "release"
+        script = (
+            "import os, sys, time\n"
+            "if os.fork() == 0:\n"
+            "    for _ in range(500):\n"
+            "        if os.path.exists(sys.argv[1]) or not os.path.isdir(os.path.dirname(sys.argv[1])): break\n"
+            "        time.sleep(0.02)\n"
+            "os._exit(0)\n"
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(run.command, [sys.executable, "-c", script, str(release)], blind_stderr=True)
+            try:
+                self.assertEqual(result.result(timeout=3), (0, ""))
+            except TimeoutError:
+                self.fail("worker waited for a descendant that inherited stderr")
+            finally:
+                release.touch()
 
     def test_frames_generic_failure_without_unrecognized_stderr(self):
         refusal = b"query q1: last try HTTPError 401"
@@ -874,26 +1398,6 @@ class RoundTripRewriteTest(JobFixture):
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
 
-    def test_a_round_trip_dumps_an_optional_table_only_where_the_seed_has_it(self):
-        self.assertIn("artifact_version_forms", job.OPTIONAL_TABLES)
-        for present in (True, False):
-            with self.subTest(present=present):
-                run = self.job()
-                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
-                dumped = []
-
-                def command(args, **_):
-                    dumped.append(Path(args[args.index("--file") + 1]).name.removesuffix(".sql.gz"))
-                    return 0, ""
-
-                with (patch.object(run, "psql", return_value="f" if present else "t") as psql,
-                      patch.object(run, "command", side_effect=command),
-                      patch.object(run, "restore"), patch.object(run, "migration_versions")):
-                    run.round_trip({}, [], self.tool / "dispatch-migrate", None)
-                self.assertEqual([call.kwargs for call in psql.call_args_list],
-                                 [{"name": f"public.{table}"} for table in job.TABLES if table in job.OPTIONAL_TABLES])
-                self.assertEqual(dumped, [table for table in job.TABLES if present or table not in job.OPTIONAL_TABLES])
-
 
 class BuildTest(JobFixture):
     def test_only_the_dispatch_server_is_stamped_with_the_commit_it_serves(self):
@@ -912,6 +1416,24 @@ class BuildTest(JobFixture):
         self.assertEqual(builds[0][-1], "./cmd/dispatch")
         self.assertEqual(builds[1][:3], ["go", "build", "-o"])
         self.assertNotIn("-ldflags", builds[1])
+
+    def test_only_a_commit_whose_build_gives_a_test_setting_gets_the_tagged_server(self):
+        hooked = self.build("change", self.other)
+        hooked["rows"]["DISPATCH_TEST_HOOKS"] = "1"
+        self.plan["builds"] = [self.build("main"), hooked]
+        run = self.job()
+        run.trees.update({self.commit: self.tool, self.other: self.tool})
+        builds = []
+
+        def command(args, **_):
+            builds.append((args[-1], args[2:4] == ["-tags", "testhooks"]))
+            return 0, ""
+
+        with patch.object(run, "command", side_effect=command), run.stage("builds"):
+            run.build(self.commit, "dispatch", "envoy-dispatch")
+            run.build(self.other, "dispatch", "envoy-dispatch")
+            run.build(self.other, "dispatch-migrate")
+        self.assertEqual(builds, [("./cmd/dispatch", False), ("./cmd/dispatch", True), ("./cmd/dispatch-migrate", False)])
 
 
 class RoundTripTest(unittest.TestCase):

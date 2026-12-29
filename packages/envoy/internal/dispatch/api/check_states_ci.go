@@ -336,9 +336,9 @@ func (g *ciGate) noteRecords(owner, repo string, numbers []int, sha string) {
 	}
 }
 
-func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (watches, gets int64)) {
+func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (listings, gets int64)) {
 	counted, count := cistore.WithReadCount(ctx)
-	return counted, func() (int64, int64) { return count.Watches(), count.Gets() }
+	return counted, func() (int64, int64) { return count.Listings(), count.Gets() }
 }
 
 type ciRecordRead struct {
@@ -402,6 +402,11 @@ func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 		}
 	}
 	slices.SortFunc(head.Runs, func(a, b cichecks.Run) int { return cmp.Compare(a.ID, b.ID) })
+	for key := range record.TrimmedSuites() {
+		if id, err := strconv.ParseInt(key, 10, 64); err == nil {
+			head.HeldSuites[id] = true
+		}
+	}
 	for key, facts := range record.SuiteFacts {
 		id, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {

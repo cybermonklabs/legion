@@ -79,40 +79,8 @@ func parseIssueComponentsValue(raw json.RawMessage) (*componentsInput, error) {
 }
 
 func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, input componentsInput) error {
-	if input.Mode == "explicit" {
-		rows, err := tx.Query(ctx, `select id, external from components where project_key = $1 and id = any($2)`, project, input.IDs)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		present := make(map[string]bool, len(input.IDs))
-		for rows.Next() {
-			var id string
-			var external bool
-			if err := rows.Scan(&id, &external); err != nil {
-				return err
-			}
-			present[id] = external
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		var unknown, external []string
-		for _, id := range input.IDs {
-			isExternal, ok := present[id]
-			switch {
-			case !ok:
-				unknown = append(unknown, id)
-			case isExternal:
-				external = append(external, id)
-			}
-		}
-		if len(unknown) > 0 {
-			return errorf(apicode.ComponentsInput, "%s has no component %s in its current architecture model", project, strings.Join(unknown, ", "))
-		}
-		if len(external) > 0 {
-			return errorf(apicode.ComponentsInput, "external components cannot be attached: %s", strings.Join(external, ", "))
-		}
+	if err := componentsInputRefusal(ctx, tx, project, input); err != nil {
+		return err
 	}
 	if input.Mode == "inherit" {
 		_, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, key)
@@ -141,11 +109,47 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 	return nil
 }
 
-var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk, false)
+func componentsInputRefusal(ctx context.Context, q queryer, project string, input componentsInput) error {
+	if input.Mode != "explicit" {
+		return nil
+	}
+	rows, err := q.Query(ctx, `select id, external from components where project_key = $1 and id = any($2)`, project, input.IDs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	present := make(map[string]bool, len(input.IDs))
+	for rows.Next() {
+		var id string
+		var external bool
+		if err := rows.Scan(&id, &external); err != nil {
+			return err
+		}
+		present[id] = external
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var unknown, external []string
+	for _, id := range input.IDs {
+		isExternal, ok := present[id]
+		switch {
+		case !ok:
+			unknown = append(unknown, id)
+		case isExternal:
+			external = append(external, id)
+		}
+	}
+	if len(unknown) > 0 {
+		return errorf(apicode.ComponentsInput, "%s has no component %s in its current architecture model", project, strings.Join(unknown, ", "))
+	}
+	if len(external) > 0 {
+		return errorf(apicode.ComponentsInput, "external components cannot be attached: %s", strings.Join(external, ", "))
+	}
+	return nil
+}
 
-func issueComponentsTermsWith(chain string, byteOrder bool) string {
-	if !byteOrder {
-		return refs.IssueComponentOwnerTerms(chain, false) + `, comp as (
+var issueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk, false) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
 		       ` + issueComponentsMemberArrays + `
 		from comp_owner o
@@ -153,27 +157,6 @@ func issueComponentsTermsWith(chain string, byteOrder bool) string {
 		` + issueComponentsModelJoin + `
 		group by o.key, o.owner_key, o.mode, o.reason
 	)`
-	}
-	return refs.IssueComponentOwnerTerms(chain, true) + issueComponentsMembersByOwner
-}
-
-const issueComponentsMembersByOwner = `, comp_members as (
-		select m.issue_key collate "C" as owner_key,
-		       ` + issueComponentsMemberArrays + `
-		from issue_component_members m
-		` + issueComponentsModelJoin + `
-		where m.issue_key in (select owner_key from comp_owner)
-		group by 1
-	), comp as (
-		select o.key, o.owner_key, o.mode, o.reason, coalesce(cm.ids, '{}'::text[]) as ids, coalesce(cm.unknown, '{}'::text[]) as unknown
-		from comp_owner o left join comp_members cm on cm.owner_key = o.owner_key
-	)`
-
-const issueComponentsTermsResolved = `comp_owner as (
-		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
-		from listed_resolved r
-		join issue_components ic on ic.issue_key = r.component_owner
-	)` + issueComponentsMembersByOwner
 
 const issueComponentsMemberArrays = `coalesce(array_agg(m.component_id order by m.component_id) filter (where x.id is not null), '{}'::text[]) as ids,
 		       coalesce(array_agg(m.component_id order by m.component_id) filter (where m.component_id is not null and x.id is null), '{}'::text[]) as unknown`
@@ -189,21 +172,17 @@ var issueComponentsWalk = `comp_chain as (
 		where c.depth < ` + parentDepthCapSQL + `
 	)`
 
-var issueComponentsTermsAtCut = issueComponentsTermsAtCutWith(issueComponentsWalk, false)
+var issueComponentsTermsAtCut = issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk, false))
 
-func issueComponentsTermsAtCutWith(chain string, byteOrder bool) string {
-	return refs.IssueComponentOwnerTerms(chain, byteOrder) + `, comp as (
+func issueComponentsTermsAtCutOver(owners string) string {
+	return owners + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason, '{}'::text[] as ids, '{}'::text[] as unknown
 		from comp_owner o
 	)`
 }
 
-func issueComponentsTermsOn(chain string) string {
-	return issueComponentsTermsWith(refs.IssueComponentChainOn(chain), true)
-}
-
 func issueComponentsTermsAtCutOn(chain string) string {
-	return issueComponentsTermsAtCutWith(refs.IssueComponentChainOn(chain), true)
+	return issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(chain), true))
 }
 
 const issueComponentsJoin = `left join comp on comp.key = i.key`

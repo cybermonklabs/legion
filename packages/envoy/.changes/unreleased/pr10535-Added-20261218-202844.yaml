@@ -10,7 +10,7 @@ body: |-
   A text that PostgreSQL's parser cannot read no longer stops the search worker: it waits at the
   queue's end, behind the other writes. The file text extractor no longer looks for work every
   second: the write that owes a file's text wakes it, and an event that owes it nothing costs each
-  of its two lanes one read. Migration `20261228085507` adds the trigger and two small tables.
+  of its two lanes one read. Migration `20261229151922` adds the trigger and two small tables.
 time: 2026-12-18T20:28:44.838636262Z
 custom:
     Issue: pr10535

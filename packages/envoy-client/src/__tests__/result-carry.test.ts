@@ -3,6 +3,7 @@ import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
+import { moveNoRouteWaits, withRetryWaits } from "../../test/retry-waits";
 import { runDispatchCli } from "../dispatch-cli";
 
 const makeDirectory = temporaryDirectories("result-carry");
@@ -97,7 +98,7 @@ beforeEach(() => {
   acknowledgedSource = source;
 });
 
-async function run(args: readonly string[]) {
+async function run(args: readonly string[], fetchImpl?: typeof fetch) {
   const stateDir = makeDirectory();
   let stdout = "";
   let stderr = "";
@@ -122,6 +123,7 @@ async function run(args: readonly string[]) {
       readText: () => {
         throw new Error("This command does not take file input.");
       },
+      fetchImpl,
     }
   );
   return { code, stdout, stderr };
@@ -210,7 +212,11 @@ for (const dryRun of [false, true]) {
 for (const dryRun of [false, true]) {
   test(`dispatch result never falls back to a fresh result if Dispatch does not offer carry${dryRun ? " preview" : ""}`, async () => {
     refusal = "not offered";
-    const { code, stdout, stderr } = await run(dryRun ? [...argv, "--dry-run"] : argv);
+    const { code, stdout, stderr } = await withRetryWaits(
+      fetch,
+      (fetchImpl) => run(dryRun ? [...argv, "--dry-run"] : argv, fetchImpl),
+      (waits) => moveNoRouteWaits(waits, () => requests.length)
+    );
     expect(code, stdout + stderr).toBe(1);
     expect(stdout + stderr).toContain("does not offer");
     expect(stdout).not.toContain("Result line:");

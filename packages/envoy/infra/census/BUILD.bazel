@@ -83,3 +83,10 @@ go_test(
         "@io_k8s_client_go//rest",
     ],
 )
+
+# keep
+filegroup(
+    name = "files_testdata_cli_envelopes_any",
+    srcs = glob(["testdata/cli-envelopes/*"]),
+    visibility = ["//packages/envoy/infra/census/integration:__pkg__"],
+)

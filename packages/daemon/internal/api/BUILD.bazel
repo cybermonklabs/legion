@@ -1,6 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# keep
+SETTINGS_TLS_TESTS = [
+    "TestSettingsOfLeavesOutTheTLSFiles",
+]
+
 go_library(
     name = "api",
     srcs = glob(
@@ -11,13 +16,11 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",
-        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
-        "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
@@ -25,7 +28,6 @@ go_library(
         "//packages/daemon/internal/dispatch/blockref",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fault",
-        "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
@@ -38,10 +40,12 @@ go_library(
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
@@ -49,6 +53,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "//packages/envoy/steprecord",
@@ -61,6 +66,10 @@ go_test(
     name = "api_test",
     size = "medium",
     srcs = glob(["*_test.go"]),  # keep
+    args = [
+        "-test.skip",
+        anchored(SETTINGS_TLS_TESTS),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
@@ -92,19 +101,14 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
-        "//packages/daemon/internal/core/daemon",
-        "//packages/daemon/internal/core/workflow",
-        "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/fixtureenv",
-        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
@@ -112,19 +116,16 @@ go_test(
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/platform/pg",
-        "//packages/daemon/internal/pods",
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
-        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
-        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testlog",
@@ -143,7 +144,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
-        "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
@@ -178,6 +179,23 @@ go_test_part(
     tags = ["x86_64"],
     tools = ["jj"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
+)
+
+# The settings' leaving out of the TLS file paths runs in a small part, since PR ci runs no medium
+# test.
+go_test_part(
+    name = "api_settings_tls_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(SETTINGS_TLS_TESTS),
+    ],
+    deadline = 60,
+    services = [],
+    tags = ["x86_64"],
+    tools = ["jj"],
 )
 
 # keep

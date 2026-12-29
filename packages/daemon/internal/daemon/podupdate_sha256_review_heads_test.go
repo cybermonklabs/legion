@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+func madeAt(contract int) sandbox.PodContract {
+	return sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(contract), Present: true}
+}
+
+var madeWithNoRecord = sandbox.PodContract{Pod: podUpdatePod}
 
 func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHeadsEntry(t *testing.T) {
 	t.Parallel()

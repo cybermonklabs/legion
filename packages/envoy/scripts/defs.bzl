@@ -1,10 +1,10 @@
 """The two-build scenarios of Dispatch's server tests, and the earlier builds they run beside this tree.
 
 dispatch_build_test: one scenario as a test of its own. A scenario runs some tests of one Go
-package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch: the
-previous release, a build dispatch-build-pins.txt pins by its commit (the first-rollout build, the
-base release, the keyed-write rollback build, the rank-first build) or this tree's own. Each build
-is a Bazel output the test reads from its runfiles.
+package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch (the
+previous release, the rollback floor or the base release, each at its commit in
+dispatch-build-pins.txt) or this tree's own. Each build is a Bazel output the test reads from its
+runfiles.
 
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which exports each build's
 runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner:
@@ -114,8 +114,8 @@ def dispatch_build_test(
       base: the label of a base release the target holds (dispatch_release_build), whose server
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
         baseRelease reads it.
-      tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
-        //tools/tagged-tests prints at test time.
+      tag: run the tests of the package's files constrained by `//go:build <tag>` alone or by
+        `//go:build <tag> && testhooks`, the names //tools/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds for service startup and the test run.
@@ -162,6 +162,7 @@ def dispatch_build_test(
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
+        files += native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True)
     else:
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)

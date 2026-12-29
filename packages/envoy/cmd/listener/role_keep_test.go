@@ -853,14 +853,11 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					t.Fatalf("the lapsed claim after the delivery = %q, %v; want %s still holding it", held, err, tc.holder)
 				}
 			}
-			ctx := testwait.Context(t)
-			info := testwait.Until(t, "the durable to have nothing pending and nothing unacknowledged once the copy is kept", func() (*natsgo.ConsumerInfo, bool) {
-				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
-				if err != nil {
-					t.Fatalf("read the durable: %v", err)
-				}
-				return info, info.NumPending == 0 && info.NumAckPending == 0
-			})
+			testnats.AwaitConsumed(t, harness.client.JS(), bus.Stream, consumer, "the durable to acknowledge every message on its subjects once the copy is kept")
+			info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the durable: %v", err)
+			}
 			select {
 			case back := <-delivered:
 				t.Fatalf("the durable delivered event %s on %s: a kept copy is on no consumer's filter (the durable's state: %+v)", back.EventID, back.Topic, info)
@@ -1231,16 +1228,24 @@ func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const role = "kept-lane-guard"
-	for _, subject := range []string{bus.KeptRoleSubject(role), bus.KeptRoleCursorSubject(role)} {
+	publish := func(subject string) *httptest.ResponseRecorder {
+		recorder, _ := publishThrough(d, `{"topic":"`+subject+`","source":"agent","message":"a copy of my own"}`)
+		return recorder
+	}
+	laneRefusal := publish(bus.KeptRoleSubject(role)).Body.String()
+	for _, subject := range []string{
+		bus.KeptRoleSubject(role),
+		bus.KeptRoleCursorSubject(role),
+		bus.KeptDaemonSubject("INFRA", role),
+	} {
 		t.Run(subject, func(t *testing.T) {
 			t.Parallel()
-			recorder, _ := publishThrough(d,
-				`{"topic":"`+subject+`","source":"agent","message":"a copy of my own"}`)
+			recorder := publish(subject)
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("publish to %s: status %d, body %s; want 400", subject, recorder.Code, recorder.Body.String())
 			}
-			if body := recorder.Body.String(); !strings.Contains(body, bus.KeptTopicPrefix) {
-				t.Fatalf("the refusal of %s is %q, want it to name %s", subject, body, bus.KeptTopicPrefix)
+			if body := recorder.Body.String(); !strings.Contains(body, bus.KeptTopicPrefix) || body != laneRefusal {
+				t.Fatalf("the refusal of %s is %q, want the kept lane's own refusal %q, which names %s", subject, body, laneRefusal, bus.KeptTopicPrefix)
 			}
 			if _, err := client.LastStoredMessage(testwait.Context(t), subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
 				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)

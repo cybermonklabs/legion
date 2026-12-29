@@ -439,7 +439,20 @@ func TestADamagedNewestMessageHidesNoneBeforeIt(t *testing.T) {
 	keepBody(t, client, bus.KeptRoleSubject("between"), `{"between":true}`)
 	newer := keepBody(t, client, bus.KeptExpiredSubject("newer"), damaged)
 	keepBody(t, client, bus.KeptRoleSubject("after"), `{"after":true}`)
-	server.FlipStored(t, bus.Stream, []byte(damaged))
+	flipAndReconnect := func() {
+		t.Helper()
+		previous := client.Connection()
+		before := previous.Stats().Reconnects
+		server.FlipStored(t, bus.Stream, []byte(damaged))
+		// The server can start before the client has noticed its old socket closed.
+		testwait.Until(t, "the client to reconnect after the broker restart", func() (uint64, bool) {
+			connected := client.ConnectedConn()
+			reconnects := previous.Stats().Reconnects
+			return reconnects, connected != nil && connected.IsConnected() &&
+				(connected != previous || reconnects > before)
+		})
+	}
+	flipAndReconnect()
 	ctx := testwait.Context(t)
 
 	stored, searched, err := client.NextKeptMessage(ctx, notices, 0, bus.KeptSearch{})
@@ -452,7 +465,7 @@ func TestADamagedNewestMessageHidesNoneBeforeIt(t *testing.T) {
 			t.Fatalf("past the last whole notice the next one is at %d (%v), want bus.ErrUnreadableSubject: a damaged notice is not the end", stored.Sequence, err)
 		}
 	}
-	server.FlipStored(t, bus.Stream, []byte(damaged))
+	flipAndReconnect()
 	if whole, err := client.LastStoredMessage(ctx, notices); err != nil || whole.Sequence != newer {
 		t.Fatalf("with the damaged notice whole again the newest one is at %d (%v), want it, at %d", whole.Sequence, err, newer)
 	}
