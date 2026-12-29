@@ -2,6 +2,9 @@
 -- The marker records enqueueing, so a marker without a queued row can mean that
 -- the notice was delivered or that the migration deleted it. Reconsider each
 -- affected quiet tree once so admission can tell its controller if it is still quiet.
+-- A direct upgrade preserves the queued rows and records this version in the
+-- retirement transaction. It has no lost notices to recover on a later boot.
+-- Earlier timestamped migrations have already widened schema_version.version to bigint.
 --
 -- Drop pending quiet-tree notices before returning to a daemon that cannot read them.
 -- Clear their markers so admission can reconsider them after a roll forward.

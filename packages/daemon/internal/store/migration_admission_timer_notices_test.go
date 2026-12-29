@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const admissionTimerNoticesDroppedVersion = 20261228153529
-
 func TestMigrationDropsTheAdmissionTimersNoticesAndTheTicksLists(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,15 +69,21 @@ func TestMigrationDropsTheAdmissionTimersNoticesAndTheTicksLists(t *testing.T) {
 	}
 }
 
-const quietTreeNoticeRecoveryVersion = 20261229215009
-
 func TestDirectUpgradePreservesThePendingQuietTreeNotice(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateThrough(t, store, admissionTimerNoticesDroppedVersion-1)
+	before := migrateThrough(t, store, admissionTimerNoticesDroppedVersion-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rowsAsText(t, store, `select pg_typeof(version)::text from schema_version limit 1`); !reflect.DeepEqual(got, []string{"bigint"}) {
+		t.Fatalf("schema versions before retirement have type %v, want bigint", got)
+	}
 	execAll(t, store,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, moved_at, tree_stalled_told_at)
-		 values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'admitted', 1, 'todo', 'A', 1, now(), now() - interval '8 hours')`,
+		 values ('LEGION-208', 'LEGION-208', 'LEGION', 'resumed', 'admitted', 1, 'todo', 'A', 1, now(), now() - interval '8 hours'),
+		        ('LEGION-209', 'LEGION-209', 'LEGION', 'delivered', 'admitted', 1, 'todo', 'B', 2, now() - interval '9 hours', now() - interval '9 hours')`,
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error, first_publish)
 		 values ('controller_notice', 'LEGION-208', '{"kind":"tree-stalled","reason":"LEGION-208 was quiet before its latest move"}',
 		         1, now(), 'controller unavailable',
@@ -111,13 +115,26 @@ func TestDirectUpgradePreservesThePendingQuietTreeNotice(t *testing.T) {
 	if len(originalMarker) != 1 {
 		t.Fatalf("before the upgrade, found %v, want a quiet-tree marker older than the root's current movement", originalMarker)
 	}
+	deliveredMarker := func() []string {
+		t.Helper()
+		return rowsAsText(t, store, `select tree_stalled_told_at::text from issues
+			where project = 'LEGION' and key = 'LEGION-209' and key = tree and tree_stalled_told_at = moved_at`)
+	}
+	originalDelivered := deliveredMarker()
+	if len(originalDelivered) != 1 {
+		t.Fatalf("before the upgrade, found %v, want one marker for the quiet tree that already received its notice", originalDelivered)
+	}
 
 	applied, err := store.Migrate(t.Context())
 	if err != nil {
 		t.Fatalf("run the direct upgrade: %v", err)
 	}
-	if got := versions(); applied < 2 || len(got) != 2 {
-		t.Fatalf("the direct upgrade applied %d migrations and recorded %v for retirement and recovery, want both versions", applied, got)
+	if got, wantApplied := versions(), len(all)-before-1; applied != wantApplied || len(got) != 2 {
+		t.Fatalf("the direct upgrade ran %d migration transactions and recorded %v for retirement and recovery, want %d transactions and both versions", applied, got, wantApplied)
+	}
+	if got := rowsAsText(t, store, `select count(distinct xmin::text)::text from schema_version where version in ($1, $2)`,
+		admissionTimerNoticesDroppedVersion, quietTreeNoticeRecoveryVersion); !reflect.DeepEqual(got, []string{"1"}) {
+		t.Errorf("the preserving upgrade recorded retirement and recovery in %v transactions, want one", got)
 	}
 	if got := notice(); !reflect.DeepEqual(got, originalNotice) {
 		t.Errorf("pending quiet-tree outbox row after the direct upgrade = %v, want %v", got, originalNotice)
@@ -125,14 +142,15 @@ func TestDirectUpgradePreservesThePendingQuietTreeNotice(t *testing.T) {
 	if got := marker(); !reflect.DeepEqual(got, originalMarker) {
 		t.Errorf("quiet-tree marker after the direct upgrade = %v, want %v", got, originalMarker)
 	}
+	if got := deliveredMarker(); !reflect.DeepEqual(got, originalDelivered) {
+		t.Errorf("delivered tree's marker after the direct upgrade = %v, want %v", got, originalDelivered)
+	}
 }
 
 func TestQuietTreeNoticeWayBackClearsOnlyThePendingNoticesMarker(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	if _, err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate the store before rollback: %v", err)
-	}
+	migrateThrough(t, store, admissionTimerNoticesDroppedVersion-1)
 	execAll(t, store,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, moved_at, tree_stalled_told_at)
 		 values ('LEGION-208', 'LEGION-208', 'LEGION', 'pending', 'admitted', 1, 'todo', 'A', 1, now() - interval '8 hours', now() - interval '8 hours'),
@@ -140,6 +158,9 @@ func TestQuietTreeNoticeWayBackClearsOnlyThePendingNoticesMarker(t *testing.T) {
 		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		 values ('controller_notice', 'LEGION-208', '{"kind":"tree-stalled","reason":"LEGION-208 has stopped"}', 0, now(), ''),
 		        ('controller_notice', 'LEGION-208', '{"kind":"tick","held":[]}', 0, now(), '')`)
+	if _, err := store.Migrate(t.Context()); err != nil {
+		t.Fatalf("upgrade the store before rollback: %v", err)
+	}
 
 	const outbox = `select id::text || ': ' || issue || ': ' || kind || ': ' || payload::text from outbox`
 	pending := rowsAsText(t, store, outbox+` where issue = 'LEGION-208' and kind = 'controller_notice' and payload->>'kind' = 'tree-stalled'`)
@@ -164,13 +185,21 @@ func TestQuietTreeNoticeWayBackClearsOnlyThePendingNoticesMarker(t *testing.T) {
 	if err := runWayBack(t, store, block); err != nil {
 		t.Fatalf("run the quiet-tree recovery migration's way back: %v", err)
 	}
-	if got := rowsAsText(t, store, outbox+` order by id`); !reflect.DeepEqual(got, unrelated) {
-		t.Errorf("outbox after the way back = %v, want only the original unrelated notice %v", got, unrelated)
+	checkAfterRollback := func(stage string) {
+		t.Helper()
+		if got := rowsAsText(t, store, outbox+` order by id`); !reflect.DeepEqual(got, unrelated) {
+			t.Errorf("outbox %s = %v, want only the original unrelated notice %v", stage, got, unrelated)
+		}
+		if got := marker("LEGION-208"); !reflect.DeepEqual(got, []string{"null"}) {
+			t.Errorf("marker for the pending notice %s = %v, want null", stage, got)
+		}
+		if got := marker("LEGION-209"); !reflect.DeepEqual(got, deliveredMarker) {
+			t.Errorf("marker for the delivered notice %s = %v, want %v", stage, got, deliveredMarker)
+		}
 	}
-	if got := marker("LEGION-208"); !reflect.DeepEqual(got, []string{"null"}) {
-		t.Errorf("marker for the pending notice after the way back = %v, want null", got)
+	checkAfterRollback("after the way back")
+	if applied, err := store.Migrate(t.Context()); err != nil || applied != 0 {
+		t.Fatalf("roll forward applied %d migrations, want none: %v", applied, err)
 	}
-	if got := marker("LEGION-209"); !reflect.DeepEqual(got, deliveredMarker) {
-		t.Errorf("marker for the delivered notice after the way back = %v, want %v", got, deliveredMarker)
-	}
+	checkAfterRollback("after roll forward")
 }

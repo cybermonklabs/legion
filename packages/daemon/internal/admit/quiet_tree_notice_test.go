@@ -2,6 +2,7 @@ package admit
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -72,6 +74,24 @@ func TestQuietTreeStillTellsTheRegisteredController(t *testing.T) {
 	tick(t, pool, admission, "quiet-tree-same-stall")
 	if count, _ := notices(); count != 0 {
 		t.Fatalf("the same stall queued %d more controller notices, want zero", count)
+	}
+
+	ctx := t.Context()
+	tag, err := pool.Exec(ctx, `delete from schema_version where version in (20261228153529, 20261229215009)`)
+	if err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("prepare an upgrade from before retirement: removed %d recorded versions, error %v", tag.RowsAffected(), err)
+	}
+	db, err := store.Open(ctx, pool.Config().ConnConfig.ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	if _, err := db.Migrate(ctx); err != nil {
+		t.Fatalf("upgrade the store with an already-delivered notice: %v", err)
+	}
+	tick(t, pool, admission, "quiet-tree-same-stall-after-direct-upgrade")
+	if count, _ := notices(); count != 0 {
+		t.Fatalf("a direct upgrade queued %d more notices for the same stall, want zero", count)
 	}
 }
 
@@ -143,9 +163,9 @@ func TestQuietTreeNoticeRecoversAfterTheTimerMigration(t *testing.T) {
 		t.Fatalf("seed two marked quiet trees: %v (%d rows)", err, tag.RowsAffected())
 	}
 	if _, err := pool.Exec(ctx, `insert into outbox (issue, kind, payload, attempts, next_at, last_error)
-		values ($1, 'controller_notice', '{"kind":"tree-stalled","reason":"already pending"}', 0, now(), '')`,
-		pending); err != nil {
-		t.Fatalf("seed the notice that is still pending: %v", err)
+		values ($1, 'controller_notice', '{"kind":"tree-stalled","reason":"lost at retirement"}', 0, now(), '')`,
+		root); err != nil {
+		t.Fatalf("seed the notice that retirement removes: %v", err)
 	}
 	admission.now = func() time.Time { return removedAt }
 	notices := func(issue string) int {
@@ -156,6 +176,28 @@ func TestQuietTreeNoticeRecoversAfterTheTimerMigration(t *testing.T) {
 			t.Fatalf("read the notices for %s: %v", issue, err)
 		}
 		return count
+	}
+	if got := notices(root); got != 1 {
+		t.Fatalf("before retirement the quiet tree has %d queued notices, want one", got)
+	}
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == 20261228153529 })
+	if old < 0 {
+		t.Fatal("the original retirement migration is missing")
+	}
+	if _, err := pool.Exec(ctx, all[old].SQL); err != nil {
+		t.Fatalf("run the original retirement SQL: %v", err)
+	}
+	if got := notices(root); got != 0 {
+		t.Fatalf("historical retirement left %d notices, want zero", got)
+	}
+	if _, err := pool.Exec(ctx, `insert into outbox (issue, kind, payload, attempts, next_at, last_error)
+		values ($1, 'controller_notice', '{"kind":"tree-stalled","reason":"already pending"}', 0, now(), '')`,
+		pending); err != nil {
+		t.Fatalf("seed the second tree's pending notice after retirement: %v", err)
 	}
 	tick(t, pool, admission, "quiet-tree-after-retirement")
 	if got := notices(root); got != 0 {

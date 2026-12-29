@@ -84,6 +84,7 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/signals",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",

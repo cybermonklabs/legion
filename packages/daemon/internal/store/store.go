@@ -49,14 +49,20 @@ func (s *Store) Pool() *Pool {
 	return s.pool
 }
 
+const (
+	admissionTimerNoticesDroppedVersion = 20261228153529
+	quietTreeNoticeRecoveryVersion      = 20261229215009
+)
+
 func (s *Store) Migrate(ctx context.Context) (int, error) {
 	all, err := migrations.All()
 	if err != nil {
 		return 0, err
 	}
 	for i := range all {
-		if all[i].Version == 20261228153529 {
-			all[i].SQL = preserveQuietTreeNoticesBeforeRetirement + all[i].SQL + restoreQuietTreeNoticesAfterRetirement
+		if all[i].Version == admissionTimerNoticesDroppedVersion {
+			all[i].SQL = preserveQuietTreeNoticesBeforeRetirement + all[i].SQL +
+				fmt.Sprintf(restoreQuietTreeNoticesAfterRetirement, quietTreeNoticeRecoveryVersion)
 			break
 		}
 	}
@@ -77,6 +83,7 @@ create temporary table preserved_quiet_tree_notices on commit drop as
 const restoreQuietTreeNoticesAfterRetirement = `
 update outbox o set payload = o.payload || '{"kind":"tree-stalled"}'::jsonb
   from pg_temp.preserved_quiet_tree_notices p where o.id = p.id;
+insert into schema_version (version) values (%d) on conflict (version) do nothing;
 `
 
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
