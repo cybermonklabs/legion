@@ -203,6 +203,7 @@ func KeptForgotten(ctx context.Context, tx pgx.Tx, store Store, issue, key strin
 	}
 	named := *catchUp.Kept
 	if !recorded {
+		named = KeptDecisions{}
 		withheld, err := store.Processed(ctx, tx, KeptApprovalWithheldSource, key)
 		if err != nil {
 			return KeptDecisions{}, false, err
