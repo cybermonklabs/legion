@@ -335,18 +335,17 @@ func (s *server) claimWrite(
 	actor model.Actor,
 	decide func(before model.Issue) (claimChange, error),
 ) (claimApplied, error) {
-	tx, err := s.begin(ctx)
+	mutation := goingMutation(ctx)
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+			return err
+		}
+		return store.LockOwner(ctx, tx, store.IssueOwner(key))
+	})
 	if err != nil {
 		return claimApplied{}, err
 	}
 	defer tx.Rollback(ctx)
-	mutation := goingMutation(ctx)
-	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
-		return claimApplied{}, err
-	}
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
-		return claimApplied{}, err
-	}
 	before, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
 		return claimApplied{}, err

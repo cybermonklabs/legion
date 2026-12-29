@@ -73,6 +73,7 @@ func (o *turnObserver) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 	if call := turnCallOf(ctx); call != nil {
 		o.mu.Lock()
 		call.acquiring++
+		call.gaveBack = false
 		o.mu.Unlock()
 	}
 	return ctx
@@ -163,6 +164,12 @@ func (o *turnObserver) ended(conn *pgx.Conn, err error) {
 	}
 }
 
+func (o *turnObserver) forgetWait(call *turnCall) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	call.gaveBack = false
+}
+
 func (o *turnObserver) holdsLock(call *turnCall) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -183,6 +190,7 @@ func (o *turnObserver) inMemory(call *turnCall) bool {
 type turnProcess struct {
 	application string
 	handler     http.Handler
+	served      *server
 	documents   *docs.Service
 	store       *store.Store
 	seen        *store.Store
@@ -200,14 +208,14 @@ func newTurnProcess(t *testing.T, database *store.Store, application string, con
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	handler, _, deps := newTestServer(t, testServerOptions{store: pooled, settle: time.Hour, documentTestHooks: true})
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: pooled, settle: time.Hour, documentTestHooks: true})
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's documents are a %T, want a *docs.Service", deps.Docs)
 	}
 	registry := metrics.New()
 	return &turnProcess{
-		application: application, handler: handler, documents: documents,
+		application: application, handler: handler, served: served, documents: documents,
 		store: pooled, seen: database, observer: observer,
 		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
 	}
@@ -244,16 +252,31 @@ func (p *turnProcess) sendHeld(t *testing.T, request turnRequest) *turnCall {
 
 func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	t.Helper()
-	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
-	call.conns = map[uint32]*turnTransaction{}
 	request := newDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
 	if call.key != "" {
 		request.Header.Set("Idempotency-Key", call.key)
 	}
 	request = request.WithContext(accesslog.WithObserver(context.WithValue(request.Context(), turnCallKey{}, call), p.requests))
+	return p.follow(t, call, func() { p.handler.ServeHTTP(call.response, request) })
+}
+
+func (p *turnProcess) run(t *testing.T, name string, write func(ctx context.Context) error) *turnCall {
+	t.Helper()
+	call := &turnCall{turnRequest: turnRequest{name: name}}
+	return p.follow(t, call, func() {
+		if err := write(context.WithValue(context.Background(), turnCallKey{}, call)); err != nil {
+			http.Error(call.response, err.Error(), http.StatusInternalServerError)
+		}
+	})
+}
+
+func (p *turnProcess) follow(t *testing.T, call *turnCall, serve func()) *turnCall {
+	t.Helper()
+	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
+	call.conns = map[uint32]*turnTransaction{}
 	go func() {
 		defer close(call.done)
-		p.handler.ServeHTTP(call.response, request)
+		serve()
 	}()
 	testcleanup.Add(t, func() {
 		for _, hold := range p.holds {
@@ -294,7 +317,7 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	t.Helper()
 	rows, err := p.seen.Pool.Query(testwait.ReadingContext(t), `
 		select pid::bigint from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock'`)
+		where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`)
 	if err != nil {
 		t.Fatalf("read who waits at a lock: %v", err)
 	}

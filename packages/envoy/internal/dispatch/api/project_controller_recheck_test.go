@@ -32,8 +32,7 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 		{
 			name: "cleared", fields: map[string]any{"priority": 2}, body: map[string]any{"priority": 0},
 			change: func(t *testing.T) *string {
-				cleared := rig.asPerson(t, http.MethodPut, controllerAPIPath(project), map[string]any{"session": nil})
-				requireTaken(t, "clear by a person during the write", cleared, http.StatusOK)
+				seedExec(t, rig.database, "clear the controller during the write", `update project_controllers set session = null where project_key = $1`, project)
 				return nil
 			},
 		},
@@ -41,7 +40,7 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 			name: "replaced", body: map[string]any{"parent": parent.Key},
 			change: func(t *testing.T) *string {
 				revision++
-				rig.publishRevision(t, project, new(second), revision)
+				seedExec(t, rig.database, "replace the controller during the write", `update project_controllers set session = $2, published_session = $2, publication_revision = $3 where project_key = $1`, project, second, revision)
 				return new(second)
 			},
 		},
