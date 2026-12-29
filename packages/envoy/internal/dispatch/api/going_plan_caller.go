@@ -234,6 +234,10 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if err := json.Unmarshal(row.Before, &mutation.settingBefore); err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
+	} else if row.Class == goingtools.Record {
+		if err := json.Unmarshal(row.Before, &mutation.recordBefore); err != nil {
+			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
 	} else if row.Class == goingtools.DocumentEdit {
 		var base goingDocumentBase
 		if err := json.Unmarshal(row.Before, &base); err != nil {

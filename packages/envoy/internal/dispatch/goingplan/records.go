@@ -91,7 +91,7 @@ func readRecordTarget(ctx context.Context, lookups Lookups, tool goingtools.Tool
 	if change.record.ID == "" {
 		return refusal("the target does not exist or is not available to this person")
 	}
-	change.issue.Key = change.record.Issue
+	change.issue.Key, change.ask.ID = change.record.Issue, change.record.ID
 	change.body = recordBody(tool, args)
 	return nil
 }

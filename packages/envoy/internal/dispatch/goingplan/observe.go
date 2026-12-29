@@ -134,6 +134,9 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	case goingtools.Setting:
 		shown.Item = settingItem(change)
 		shown.Fields, before, after = observeSetting(tool, args, change)
+	case goingtools.Record:
+		shown.Item, shown.Issue = change.record.ID, change.record.Issue
+		shown.Fields, before, after = observeRecord(tool, args, change)
 	}
 	shown.Before, err = json.Marshal(before)
 	if err != nil {

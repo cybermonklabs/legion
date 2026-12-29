@@ -49,7 +49,7 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	b := &planBackend{server: s, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		writer: issueWriter{actor: person, credential: credential}, issues: make(map[string]model.Issue)}
 	b.lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
-		Read: b.read, Document: b.documentIDs, Words: b.words}
+		Read: b.read, Document: b.documentIDs, Words: b.words, Record: b.record}
 	return b, nil
 }
 
@@ -154,6 +154,9 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 		"dispatch_project_member", "dispatch_member_kind":
 		return b.settingPermitted(ctx, change)
 	default:
+		if _, record := goingRecordTargets[change.Tool]; record {
+			return b.recordPermitted(ctx, change)
+		}
 		return goingplan.Refusal{Reason: "the operation has no plan authority check"}
 	}
 	return nil
@@ -520,6 +523,8 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 type goingPlanAsk struct {
 	ID       string  `json:"id"`
 	IssueKey *string `json:"issue_key"`
+	State    string  `json:"state"`
+	Question string  `json:"question"`
 }
 
 func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error) {
@@ -537,8 +542,9 @@ func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 		id = candidate.ID
 	}
 	var ask goingPlanAsk
-	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key from asks a where a.id = $1::uuid and `+
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey)
+	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key, a.state, a.question from asks a where a.id = $1::uuid and `+
+		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).
+		Scan(&ask.ID, &ask.IssueKey, &ask.State, &ask.Question)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingPlanAsk{}, planTargetRefusal()
 	}

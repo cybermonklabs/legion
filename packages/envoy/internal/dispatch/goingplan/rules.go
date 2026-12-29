@@ -76,6 +76,10 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 		}
 	case projectCreate, projectUpdate, projectAccess, projectMember, memberKind:
 		return settingArgumentProblem(tool.Spec.Name, args)
+	case documentRename, documentDelete, documentApproval, documentReview, documentPlanReview,
+		documentRebuild, documentVersion, threadResolve, threadReopen, threadAccept, threadReject,
+		threadEdit, threadDelete, threadDeliver, askOpen, askEdit, askResolve, askDecline:
+		return recordArgumentProblem(tool.Spec.Name, args)
 	}
 	return nil
 }
