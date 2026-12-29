@@ -251,6 +251,20 @@ def toolchainFile (cache root : FilePath) (man : Toolchain.Manifest) (facts : Fa
   IO.FS.rename tmp file
   return (file, digest)
 
+/-- The modules below the directory `dir` of the sources of a module `n`, with their whole names, as
+`Lean.forEachModuleInDir` gives them and in its order, and whether the file of each is there: a link can lead to nothing.
+One look at each file says that and whether it is a directory. -/
+partial def modulesBelow (dir : FilePath) (n : Name) (found : Array (Name × Bool)) : IO (Array (Name × Bool)) := do
+  let mut found := found
+  for entry in ← dir.readDir do
+    let is ← entry.path.metadata.toBaseIO
+    if is matches .ok {type := .dir, ..} then
+      found ← modulesBelow entry.path (n ++ Name.mkSimple entry.fileName) found
+    else if entry.path.extension == some "lean" then
+      let name := Name.mkSimple (FilePath.withExtension entry.fileName "").toString
+      found := found.push (n ++ name, is matches .ok _)
+  return found
+
 /-- The modules that `lake build` could reach: those that the default targets name, with the library of that target,
 and below each root and pattern of each library every source file whose module Lake finds in that library. -/
 def modulesOf (ws : Workspace) (named : Array Lake.Module) : IO (Array Lake.Module) := do
@@ -262,18 +276,23 @@ def modulesOf (ws : Workspace) (named : Array Lake.Module) : IO (Array Lake.Modu
       out := out.push m
   for pkg in ws.packages do
     for lib in pkg.leanLibs do
-      let prefixes := lib.config.roots ++ lib.config.globs.map fun
+      let patterns := lib.config.globs.map fun
         | .one n | .submodules n | .andSubmodules n => n
-      let found ← IO.mkRef (#[] : Array Name)
-      for n in prefixes do
-        found.modify (·.push n)
+      let mut found : Array (Name × Option Bool) := #[]
+      -- A pattern is often one of the roots too, and gives nothing new then.
+      for n in (lib.config.roots ++ patterns).toList.eraseDups do
+        found := found.push (n, none)
         let dir := modToFilePath lib.srcDir n ""
-        if ← dir.isDir then forEachModuleInDir dir fun m => found.modify (·.push (n ++ m))
-      for n in ← found.get do
+        if ← dir.isDir then found := found ++ (← modulesBelow dir n #[]).map fun (m, isThere) => (m, some isThere)
+      for (n, isThere?) in found do
         if seen.contains n then continue
         let some m := ws.findModule? n | continue
         unless m.lib.name == lib.name && m.pkg.baseName == pkg.baseName do continue
-        unless ← m.leanFile.pathExists do continue
+        -- What was seen counts for this package's file only: another one can have the same name.
+        let isThere ← match isThere? with
+          | some isThere => if m.pkg.wsIdx == pkg.wsIdx then pure isThere else m.leanFile.pathExists
+          | none => m.leanFile.pathExists
+        unless isThere do continue
         seen := seen.insert n
         out := out.push m
   return out
