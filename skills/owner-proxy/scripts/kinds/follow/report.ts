@@ -12,11 +12,13 @@ export function followReport(entries: readonly ProxyEntry[], from: string, to: s
     { item: string; kind: string; step: FollowStep; stalls: number; cause: FollowCause }
   >();
   const elapsed = [];
-  for (const entry of entries) {
-    if (entry.type !== "followed" || !entry.item || !entry.follow || !inWindow(entry.at)) continue;
+  const measured = new Set<string>();
+  const ordered = [...entries].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  for (const entry of ordered) {
+    if (entry.type !== "followed" || !entry.item || !entry.follow) continue;
     const { decision, since, step } = entry.follow as FollowDue;
     if (step === "merge") continue;
-    if (entry.stalls === 2 && entry.cause) {
+    if (entry.stalls === 2 && entry.cause && inWindow(entry.at)) {
       stalled.set(entry.item, {
         item: entry.item,
         kind: entry.kind,
@@ -30,6 +32,10 @@ export function followReport(entries: readonly ProxyEntry[], from: string, to: s
       typeof entry.duration_ms === "number" &&
       typeof entry.evidence === "string"
     ) {
+      const key = JSON.stringify([entry.kind, entry.item, decision.receipt, step]);
+      if (measured.has(key)) continue;
+      measured.add(key);
+      if (!inWindow(entry.at)) continue;
       const interval = since === decision.at ? decision.interval : undefined;
       elapsed.push({
         item: entry.item,

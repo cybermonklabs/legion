@@ -149,8 +149,10 @@ test("a bounded deployment decision gives a range for the elapsed first step", (
   const to = "2026-03-09T22:00:00.000Z";
   const report = followReport([row], from, to);
   expect(report.elapsed).toMatchObject([{ duration_bounds_ms: { lower: 300250, upper: 600250 } }]);
+  const replayed = { ...row, id: "later-day-replay", at: "2026-03-03T22:12:00.000Z" };
+  expect(followReport([replayed, row], "2026-03-03T22:00:00.000Z", to).elapsed).toEqual([]);
   const proposal = followDueProposal(
-    [row, { ...row, id: "different-mode", mode: "decide" }],
+    [row, { ...row, id: "same-source-replay" }, { ...row, id: "different-mode", mode: "decide" }],
     from,
     to,
     due
