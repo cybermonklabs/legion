@@ -12,6 +12,8 @@
   - A Dispatch Verification check that needs an individual test result runs `bazel test` on its Bazel label at the commit under review. Use the [pod bounds](../../docs/testing/running-tests-with-bazel.md#running-tests-with-bazel). If the pod cannot run the test, use `"$LEGION_REMOTE_TEST"` as described below.
   - Report a smaller finding if the change adds a slow suite to pull request CI. Also report a smaller finding for a job that runs the same tests twice on one tree with the same inputs.
 
+- **Pull request title.** Check that the title follows the conventional commit subject format in `CONTRIBUTING.md` and contains no GitHub Actions skip directive.
+
 - **Approve when the merge train's four terms hold.**
 
   1. You have read the change and have no open finding.
