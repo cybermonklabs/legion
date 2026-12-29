@@ -15,6 +15,7 @@ func TestStoreGoldenWireFields(t *testing.T) {
 		{"index", &Index{}},
 		{"sources", &Sources{}},
 		{"run-result", &RunResult{}},
+		{"list-run-result", &ListRunResult{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			golden := readObjectGolden(t, tc.name)

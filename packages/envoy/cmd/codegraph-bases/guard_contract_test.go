@@ -169,7 +169,7 @@ func guardContractFixture(t *testing.T, repo, generation string) (string, string
 		repo, generation, strings.Repeat("a", 40), strings.Repeat("b", 40), engineJSON)
 	for name, body := range map[string]string{
 		filepath.Join(sealed, "manifest.json"): manifest,
-		filepath.Join(sealed, "codegraph.db"):   "fixture database bytes",
+		filepath.Join(sealed, "codegraph.db"):  "fixture database bytes",
 		filepath.Join(root, "sources.json"):    `{"revision":1,"sources":[],"test":true}`,
 		filepath.Join(root, "engine-row.json"): fmt.Sprintf(`{"hash":%q,"release":"v1.6.7","settings":{}}`, engine),
 	} {

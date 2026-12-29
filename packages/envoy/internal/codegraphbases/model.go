@@ -44,27 +44,27 @@ type Index struct {
 
 // RetiredEntry records when a generation left a bucket's index.
 type RetiredEntry struct {
-	Generation string    `json:"generation"`
+	Generation  string    `json:"generation"`
 	RunSequence int64     `json:"runSequence"`
-	LeftAt     time.Time `json:"leftAt"`
+	LeftAt      time.Time `json:"leftAt"`
 }
 
 // Entry locates one sealed base and the object versions that contain it.
 type Entry struct {
 	RepositoryID int64     `json:"repositoryId"`
-	Generation  string    `json:"generation"`
-	Parent      *string   `json:"parent"`
-	Commit      string    `json:"commit"`
-	Tree        string    `json:"tree"`
-	Created     time.Time `json:"created"`
-	PublishedAt time.Time `json:"publishedAt"`
-	Run         string    `json:"run"`
-	RunSequence int64     `json:"runSequence"`
-	Kind        string    `json:"kind"`
-	Manifest    ObjectRef `json:"manifest"`
-	Database    ObjectRef `json:"database"`
-	Raw         Digest    `json:"raw"`
-	Withdrawn   bool      `json:"withdrawn"`
+	Generation   string    `json:"generation"`
+	Parent       *string   `json:"parent"`
+	Commit       string    `json:"commit"`
+	Tree         string    `json:"tree"`
+	Created      time.Time `json:"created"`
+	PublishedAt  time.Time `json:"publishedAt"`
+	Run          string    `json:"run"`
+	RunSequence  int64     `json:"runSequence"`
+	Kind         string    `json:"kind"`
+	Manifest     ObjectRef `json:"manifest"`
+	Database     ObjectRef `json:"database"`
+	Raw          Digest    `json:"raw"`
+	Withdrawn    bool      `json:"withdrawn"`
 }
 
 // ObjectRef identifies and describes a particular version of a bucket object.
@@ -83,15 +83,15 @@ type Digest struct {
 
 // Manifest reads the identity and tracked file data from an engine-owned manifest.
 type Manifest struct {
-	Repo       string          `json:"repo"`
-	RepositoryID int64         `json:"repositoryId"`
-	Generation string          `json:"generation"`
-	Parent     *string         `json:"parent"`
-	Commit     string          `json:"commit"`
-	Tree       string          `json:"tree"`
-	Engine     json.RawMessage `json:"engine"`
+	Repo             string          `json:"repo"`
+	RepositoryID     int64           `json:"repositoryId"`
+	Generation       string          `json:"generation"`
+	Parent           *string         `json:"parent"`
+	Commit           string          `json:"commit"`
+	Tree             string          `json:"tree"`
+	Engine           json.RawMessage `json:"engine"`
 	ResolutionInputs json.RawMessage `json:"resolutionInputs"`
-	Files      []ManifestFile  `json:"files"`
+	Files            []ManifestFile  `json:"files"`
 }
 
 // ManifestFile provides a path and optional Git blob ID for base selection.
@@ -116,6 +116,42 @@ type RunResult struct {
 	Phases                   []RunPhase              `json:"phases"`
 	Bytes                    int64                   `json:"bytes"`
 	Reason                   string                  `json:"reason"`
+}
+
+// ListRunResult records one pod's publication of a tenant-wide source list.
+type ListRunResult struct {
+	Run                      string                  `json:"run"`
+	ListRevision             int64                   `json:"listRevision"`
+	Job                      string                  `json:"job"`
+	Attempt                  int                     `json:"attempt"`
+	Cluster                  string                  `json:"cluster"`
+	KubernetesServiceAccount string                  `json:"kubernetesServiceAccount"`
+	GoogleAccount            string                  `json:"googleAccount"`
+	PodUID                   string                  `json:"podUID"`
+	Buckets                  map[string]BucketResult `json:"buckets"`
+	Outcome                  string                  `json:"outcome,omitempty"`
+	Phases                   []RunPhase              `json:"phases"`
+	Bytes                    int64                   `json:"bytes"`
+	Reason                   string                  `json:"reason"`
+}
+
+func (r *ListRunResult) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, name := range []string{
+		"run", "listRevision", "job", "attempt", "cluster", "kubernetesServiceAccount",
+		"googleAccount", "podUID", "buckets", "phases", "bytes", "reason",
+	} {
+		if fields[name] == nil || bytes.Equal(fields[name], []byte("null")) {
+			return fmt.Errorf("list pod receipt requires %q", name)
+		}
+	}
+	type wire ListRunResult
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*wire)(r))
 }
 
 // RunParent identifies the generation and bucket used to update a base.
@@ -227,6 +263,41 @@ func engineObjectPrefix(repo string, repositoryID int64, engineHash string) (str
 // RunResultObjectName returns the terminal receipt key for one pod.
 func RunResultObjectName(repo string, repositoryID int64, engineHash, job, podUID string) (string, error) {
 	return podObjectName(repo, repositoryID, engineHash, job, podUID, ".json")
+}
+
+// ListRunResultsPrefix returns the receipt prefix for a tenant-wide list Job.
+func ListRunResultsPrefix(run, job string) (string, error) {
+	if !ValidGeneration(run) {
+		return "", fmt.Errorf("invalid list run UUID %q", run)
+	}
+	if !jobPattern.MatchString(job) {
+		return "", fmt.Errorf("invalid Job name %q", job)
+	}
+	return "runs/v1/list/" + run + "/" + job + "/", nil
+}
+
+// ListRunResultObjectName returns the tenant-wide list receipt key for one pod.
+func ListRunResultObjectName(run, job, podUID string) (string, error) {
+	return listPodObjectName(run, job, podUID, ".json")
+}
+
+// ListPhaseReceiptObjectName returns the numbered list phase receipt key for one pod.
+func ListPhaseReceiptObjectName(run, job, podUID string, sequence int) (string, error) {
+	if sequence <= 0 {
+		return "", fmt.Errorf("invalid phase sequence %d", sequence)
+	}
+	return listPodObjectName(run, job, podUID, ".phase-"+strconv.Itoa(sequence)+".json")
+}
+
+func listPodObjectName(run, job, podUID, suffix string) (string, error) {
+	prefix, err := ListRunResultsPrefix(run, job)
+	if err != nil {
+		return "", err
+	}
+	if !ValidGeneration(podUID) {
+		return "", fmt.Errorf("invalid pod UID %q", podUID)
+	}
+	return prefix + podUID + suffix, nil
 }
 
 // ParseTraceObjectName returns the compressed parse trace key for one pod.

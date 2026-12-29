@@ -141,6 +141,33 @@ func (s Store) WriteRunResult(ctx context.Context, bucket, repo, engineHash stri
 	return s.WriteReceipt(ctx, bucket, name, result)
 }
 
+// WriteListRunResult creates the terminal receipt for one pod of a tenant-wide list Job.
+func (s Store) WriteListRunResult(ctx context.Context, bucket, run string, listRevision int64, result RunResult) error {
+	name, err := ListRunResultObjectName(run, result.Job, result.PodUID)
+	if err != nil {
+		return err
+	}
+	if result.RepositoryID != 0 || result.Generation != "" || result.Parent != nil {
+		return errors.New("list pod receipt cannot carry a repository identity or base generation")
+	}
+	receipt := ListRunResult{
+		Run: run, ListRevision: listRevision, Job: result.Job, Attempt: result.Attempt,
+		Cluster: result.Cluster, KubernetesServiceAccount: result.KubernetesServiceAccount,
+		GoogleAccount: result.GoogleAccount, PodUID: result.PodUID, Buckets: result.Buckets,
+		Outcome: result.Outcome, Phases: result.Phases, Bytes: result.Bytes, Reason: result.Reason,
+	}
+	if err := validateListRunResult(receipt); err != nil {
+		return err
+	}
+	if receipt.Buckets == nil {
+		receipt.Buckets = map[string]BucketResult{}
+	}
+	if receipt.Phases == nil {
+		receipt.Phases = []RunPhase{}
+	}
+	return s.WriteReceipt(ctx, bucket, name, receipt)
+}
+
 // WriteReceipt creates a JSON object at a run receipt key and returns any duplicate error.
 func (s Store) WriteReceipt(ctx context.Context, bucket, name string, receipt any) error {
 	if !strings.HasPrefix(name, "runs/v1/") || !strings.HasSuffix(name, ".json") {

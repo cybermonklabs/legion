@@ -4,6 +4,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # keep
 filegroup(
+    name = "list_run_result_schema",
+    testonly = True,
+    srcs = ["testdata/list-run-result.schema.json"],
+    visibility = ["//packages/envoy/internal/codegraphbases/builder:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "run_result_schema",
     testonly = True,
     srcs = ["testdata/run-result.schema.json"],

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeGraph tenant-wide list pod receipt v1",
+  "type": "object",
+  "required": ["run", "listRevision", "job", "attempt", "cluster", "kubernetesServiceAccount", "googleAccount", "podUID", "buckets", "phases", "bytes", "reason"],
+  "additionalProperties": false,
+  "properties": {
+    "run": {"$ref": "#/$defs/uuid"},
+    "listRevision": {"type": "integer", "minimum": 0},
+    "job": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
+    "attempt": {"type": "integer", "minimum": 1},
+    "cluster": {"type": "string"},
+    "kubernetesServiceAccount": {"type": "string"},
+    "googleAccount": {"type": "string"},
+    "podUID": {"$ref": "#/$defs/uuid"},
+    "buckets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["result"],
+        "additionalProperties": false,
+        "properties": {"result": {"enum": ["ok", "skipped", "superseded", "upload", "held"]}}
+      }
+    },
+    "outcome": {"type": "string"},
+    "phases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["step", "start", "end"],
+        "additionalProperties": false,
+        "properties": {
+          "step": {"type": "string"},
+          "start": {"type": "string", "format": "date-time"},
+          "end": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "bytes": {"type": "integer", "minimum": 0},
+    "reason": {"type": "string"}
+  },
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}
+  }
+}

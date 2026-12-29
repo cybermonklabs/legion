@@ -52,7 +52,7 @@ func seedObjectTestGeneration(t *testing.T, fake *objectTestServer) objectTestGe
 	}
 	f.entry = Entry{
 		RepositoryID: objectTestRepositoryID,
-		Generation: objectTestGeneration, Commit: objectTestCommit, Tree: objectTestTree,
+		Generation:   objectTestGeneration, Commit: objectTestCommit, Tree: objectTestTree,
 		Manifest: f.putObject(fake, "manifest.json", f.manifest),
 		Database: f.putObject(fake, "codegraph.db.zst", f.compressed),
 		Raw:      objectTestDigest(f.raw),
