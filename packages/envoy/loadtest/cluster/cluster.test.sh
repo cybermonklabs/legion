@@ -266,6 +266,64 @@ cat >"$bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
 # The fake kubectl: records each call, flags one without -n <FAKE_NS>, answers from FAKE_DIR.
 set -u
+# A step that runs apart from its exec (copy_exec -t) is the call without that wrapper, run while its
+# start is asked for. FAKE_EXEC_DROPPED=TEXT: the first step whose arguments hold TEXT loses the
+# connection of its start and of its next look, each of which kubectl answers with 0 and nothing, and
+# ends after one more look; an exec that holds its command itself loses its connection once. The
+# command goes on, and kubectl.log holds the line "exec-ended" once it has ended.
+for ((at = 1; at <= $#; at++)); do
+  case ${!at} in
+  loadtest-exec-start)
+    id=$((at + 1)) exec_dir=$FAKE_DIR/execs/loadtest-exec-${!id}
+    mkdir -p "$FAKE_DIR/execs"
+    if mkdir "$exec_dir" 2>/dev/null; then
+      bare=("${@:1:at-4}" "${@:at+3}")
+      cat >"$exec_dir/in"
+      if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *"$FAKE_EXEC_DROPPED"* ]] && mkdir "$FAKE_DIR/exec-dropped" 2>/dev/null; then
+        printf '3\n' >"$exec_dir/looks"
+        (
+          "$0" "${bare[@]}" <"$exec_dir/in" >"$exec_dir/out" 2>"$exec_dir/err"
+          rc=$?
+          while [ "$(<"$exec_dir/looks")" != 0 ]; do read -r -t 0.05 || :; done <>"$FAKE_DIR/sample-hold"
+          printf 'exec-ended\n' >>"$FAKE_DIR/kubectl.log"
+          printf '%s\n' "$rc" >"$exec_dir/rc"
+        ) </dev/null >/dev/null 2>&1 &
+        exit 0
+      fi
+      "$0" "${bare[@]}" <"$exec_dir/in" >"$exec_dir/out" 2>"$exec_dir/err"
+      printf '%s\n' "$?" >"$exec_dir/rc"
+    fi
+    printf '/work/%s\n' "${exec_dir##*/}"
+    exit 0
+    ;;
+  loadtest-exec-look)
+    set -- "${@:at+1}"
+    exec_dir=$FAKE_DIR/execs/${2##*/}
+    case $1 in
+    look)
+      if [ -f "$exec_dir/rc" ]; then
+        printf 'ended %s %s %s\n' "$(<"$exec_dir/rc")" "$(($(wc -c <"$exec_dir/out")))" "$(($(wc -c <"$exec_dir/err")))"
+        exit 0
+      fi
+      looks=$(<"$exec_dir/looks")
+      ((looks == 0)) || printf '%s\n' "$((looks - 1))" >"$exec_dir/looks"
+      ((looks == 3)) || printf 'runs\n'
+      ;;
+    read) cat -- "$exec_dir/$3" ;;
+    esac
+    exit 0
+    ;;
+  esac
+done
+if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *" exec "*"$FAKE_EXEC_DROPPED"* ]] && mkdir "$FAKE_DIR/exec-dropped" 2>/dev/null; then
+  : >"$FAKE_DIR/exec-dropped/in"
+  [[ $* != *" exec -i "* ]] || cat >"$FAKE_DIR/exec-dropped/in"
+  {
+    "$0" "$@" <"$FAKE_DIR/exec-dropped/in"
+    printf 'exec-ended\n' >>"$FAKE_DIR/kubectl.log"
+  } >/dev/null 2>&1 &
+  exit 0
+fi
 printf . >>"$FAKE_DIR/kubectl-count"
 printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
 # kubectl-calls.log: one line per call, tagged with the caller's session, so a check can pair two
@@ -4616,7 +4674,7 @@ CLUSTER_TEST_JQ_FAULT='"NAMESPACE=' run_cluster_override "$jq_fault" restore --n
 writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec) " || true)
 [ -z "$writes" ] || fail "a refused restore changed the copy: $writes"
 
-run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --jobs 8 --dump-stage-gib 20
+FAKE_EXEC_DROPPED="loadgen restore" run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --jobs 8 --dump-stage-gib 20
 ((RC == 1)) || fail "restore into a claim too small for the restored database exited $RC, not 1: $(cat "$tmp/out")"
 stop=$(grep -n 'scale deployment dispatch --replicas 0' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 dropped=$(grep -n 'drop database if exists dispatch with (force)' "$fake/kubectl.log" | cut -d: -f1)
@@ -4630,6 +4688,8 @@ for v in stop dropped created job loaded gone ext; do
 done
 ((stop < dropped && dropped < created && created <= job && job < loaded && loaded <= gone && gone < ext)) ||
   fail "restore's order is wrong (stop $stop, drop $dropped, create $created, Job $job, load $loaded, delete $gone, extension $ext)"
+ended=$(grep -nx 'exec-ended' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$ended" ] && ((ended < gone)); } || fail "the restore's Job was deleted at call $gone, before the restore whose exec had lost its connection ended (${ended:-not at all})"
 grep -qF 'serviceAccountName: dispatch-copy-restore' "$fake/created.yaml" || fail "the restore Job does not run as dispatch-copy-restore"
 grep -qF "bucketName: $restore_bucket" "$fake/created.yaml" || fail "the restore Job does not mount the bucket $restore_bucket"
 grep -qF "mountOptions: \"implicit-dirs,only-dir=${restore_prefix%/}\"" "$fake/created.yaml" || fail "the restore Job does not mount the dump's prefix alone"
