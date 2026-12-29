@@ -114,7 +114,7 @@ func (startup *startupState) configureRuntime() {
 		embedder = client
 	}
 
-	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
+	pacer := modelpace.New(modelpace.Config{Quotas: barQuotas(boot.Writing.DeploymentQuotas, boot.Writing.CommandBarModel, answerQuotaShare)})
 	answerer, changeWriter, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 const (
@@ -80,7 +81,7 @@ func agentWriter(env settingValues) (*changeplan.Writer, bool) {
 		return nil, false
 	}
 	pace, err := group.pace(modelpace.New(modelpace.Config{
-		Quotas: quotaShare(writing.DeploymentQuotas, group.Deployment, agentQuotaShare)}))
+		Quotas: barQuotas(writing.DeploymentQuotas, group, agentQuotaShare)}))
 	if err != nil {
 		slog.Error("dispatch: the agent's model pace", "error", err)
 		return nil, false
@@ -88,11 +89,25 @@ func agentWriter(env settingValues) (*changeplan.Writer, bool) {
 	return &changeplan.Writer{Model: model, Pace: pace}, true
 }
 
-func quotaShare(quotas map[string]int, deployment string, share int) map[string]int {
-	if quotas[deployment] == 0 {
+// barQuotas gives one process its share of the command bar's deployment quota, so that the server
+// and its agent never both pace to the whole of it. Where no quota names the deployment, the
+// group's own ceiling stands in for it, since that is what the pacer would otherwise take as the
+// deployment's rate. No share falls under the charge of the smallest call the boot admits, so a
+// tight ceiling still serves both processes.
+func barQuotas(quotas map[string]int, group modelGroup, share int) map[string]int {
+	whole := quotas[group.Deployment]
+	if whole == 0 {
+		whole = group.TokensPerMinute
+	}
+	if group.Deployment == "" || whole == 0 {
 		return quotas
 	}
-	taken := maps.Clone(quotas)
-	taken[deployment] = max(1, quotas[deployment]*share/100)
-	return taken
+	shared := maps.Clone(quotas)
+	if shared == nil {
+		shared = make(map[string]int, 1)
+	}
+	shared[group.Deployment] = min(whole, max(whole*share/100, barLeastCall))
+	return shared
 }
+
+var barLeastCall, _ = commandBarModelSpec.leastCharge(reviewer.DefaultRules)
