@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
@@ -675,6 +676,31 @@ func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesThird(t *
 
 func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesFourth(t *testing.T) {
 	checkClusterBucketSentinel(t, 3, 45, 60)
+}
+
+func TestTheSessionBucketIsMadeWithTheRecordedInputsByteLimit(t *testing.T) {
+	ctx := testwait.Context(t)
+	_, uri := testnats.Start(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	if _, err := CreateSessionBucket(ctx, conn, connRequester{conn}, 1, StoreState{Cutover: CutoverDone, Boundary: 1}); err != nil {
+		t.Fatalf("create %s: %v", SessionBucket, err)
+	}
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(ctx, "KV_"+SessionBucket)
+	if err != nil {
+		t.Fatalf("read the stream of %s: %v", SessionBucket, err)
+	}
+	want := topology.SessionConsumersInput().Config().MaxBytes
+	if want <= 0 {
+		t.Fatalf("control: the recorded input of %s gives the byte limit %d, want one above 0", SessionBucket, want)
+	}
+	if config := stream.CachedInfo().Config; config.MaxBytes != want || config.Discard != jetstream.DiscardNew {
+		t.Fatalf("%s is made with max_bytes %d and discard %s, want the recorded input's %d and discard new", SessionBucket, config.MaxBytes, config.Discard, want)
+	}
 }
 
 func checkClusterBucketSentinel(t *testing.T, replicas, first, end int) {

@@ -10,17 +10,23 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 const SessionBucket = "envoy_session_consumers"
 
 const SentinelKey = "envoy.bucket"
 
+// SessionBucketConfig is the session bucket at replicas copies. Its byte limit is the one the
+// topology table records for the bucket (topology.SessionConsumersInput), which is where the number
+// is kept.
 func SessionBucketConfig(replicas int) jetstream.KeyValueConfig {
 	return jetstream.KeyValueConfig{
 		Bucket:      SessionBucket,
 		Description: "Envoy session consumers' selection records: each session's current consumer name",
 		History:     1,
+		MaxBytes:    topology.SessionConsumersInput().Config().MaxBytes,
 		Storage:     jetstream.FileStorage,
 		Replicas:    max(replicas, 1),
 	}

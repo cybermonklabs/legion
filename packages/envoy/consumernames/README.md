@@ -82,7 +82,9 @@ revision:
   sentinel and records:
   - The session family keeps its records in the KV bucket `envoy_session_consumers`
     (`SessionBucket`, `NewKVStore(request)`): one key per session id, the listener durables under
-    `DurableKey`, and the sentinel under `envoy.bucket` (`SentinelKey`). Each read takes the key's
+    `DurableKey`, and the sentinel under `envoy.bucket` (`SentinelKey`). `SessionBucketConfig` gives
+    the bucket the byte limit that the topology table records for it
+    (`topology.SessionConsumersInput`), and a full bucket refuses a write. Each read takes the key's
     last message from the stream's leader, so a delete or purge marker is seen as one. A record's
     first write, at revision 0, goes through the requester's guard (`Requester.CreateIfAbsent`,
     the bus's `CreateIfAbsent` under the writer `consumer_name`), which writes only where the
