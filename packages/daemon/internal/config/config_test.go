@@ -777,6 +777,7 @@ func TestLoadConfiguresAppOperationsOnlyForATokenCommand(t *testing.T) {
 		{"missing token file", "token_command: exit 1\n    " + endpoint, "app_operations_token_file"},
 		{"missing URL", "token_command: exit 1\n    " + tokenFile, "app_operations_url"},
 		{"non-TLS endpoint", "token_command: exit 1\n    app_operations_url: http://cipher.example.com\n    " + tokenFile, "must use https"},
+		{"an endpoint HTTP_PROXY takes", "token_command: exit 1\n    app_operations_url: http://LOCALHOST:8080\n    " + tokenFile, "must use https"},
 		{"key mode", "private_key: implement-test-key\n    " + endpoint + "\n    " + tokenFile, "requires token_command"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

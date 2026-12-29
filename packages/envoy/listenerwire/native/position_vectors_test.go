@@ -91,6 +91,14 @@ func TestPositionVectors(t *testing.T) {
 			t.Errorf("%s: the %s decoder took %q (%v), want a refusal %s", row.Name, row.Kind, row.body(), err, row.Reason)
 		}
 	}
+	t.Run("two unknown fields are refused for the first in sorted order", func(t *testing.T) {
+		raw := []byte(strings.Replace(vectors.Native[0].Value, "{", `{"zz":1,"aa":1,`, 1))
+		for range 64 {
+			if _, err := native.DecodeNativePosition(raw); err == nil || !strings.HasSuffix(err.Error(), "unknown field aa") {
+				t.Fatalf("DecodeNativePosition = %v, want the refusal of unknown field aa", err)
+			}
+		}
+	})
 }
 
 func TestNativePositionKeyVectors(t *testing.T) {

@@ -255,6 +255,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	drive.mintTokens(t)
 	drive.seed(t)
 	drive.seedReportReads(t)
+	seedAsksAtOdds(t, drive.rig.handler, raw, driveProject)
 	awaitSettledDocuments(t, raw)
 	drainSearchItems(t, t.Context(), raw)
 	var definition string
@@ -637,3 +638,5 @@ func (w *callerWorld) projectsOf(t *testing.T) []string {
 	}
 	return slices.DeleteFunc(w.strings(t, `select key from projects order by key`), func(key string) bool { return key == callerOtherProject })
 }
+
+var tourPrincipal = auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-alice"}

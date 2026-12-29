@@ -286,7 +286,8 @@ func decodePost(e event, kind string) (postPayload, *string, bool, error) {
 	if issueKey == nil {
 		issueKey = e.IssueKey
 	}
-	return p, issueKey, kind != kindMessage || issueKey != nil, nil
+	owned := issueKey != nil || kind == kindComment && (e.ArtifactID != nil || e.Project != "")
+	return p, issueKey, owned, nil
 }
 
 func askVersion(e event, latest latestVersion) (version, bool, error) {
