@@ -1834,15 +1834,21 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	s.pauseContentWrite(r.Context(), artifact.ID)
-	release := func() {}
+	acquire := s.deps.Docs.AcquireEditTurn
 	if input.Precondition != nil {
-		acquired, err := s.deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		release = sync.OnceFunc(acquired)
-		defer release()
+		acquire = s.deps.Docs.AcquireConditionalEdit
+	}
+	acquired, err := acquire(r.Context(), artifact.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	release := sync.OnceFunc(acquired)
+	defer release()
+	asked, err := s.deps.Docs.LoadBeforeLock(r.Context(), artifact.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -1864,7 +1870,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.deps.Docs.Join(asked, tx)
 	defer ledger.Discard()
 	mutation := goingMutation(r.Context())
 	documentCtx, err = mutation.guardDocument(documentCtx, artifact)

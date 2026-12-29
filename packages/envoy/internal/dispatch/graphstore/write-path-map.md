@@ -200,7 +200,7 @@ These clauses hold wherever a row names the check, beside the rows' own **At `8a
 
 **Document write lock order** (`docs/livewrite.go:29-46,284-310`, `joinLiveWrite`):
 
-1. Flush other processes' room updates through `flushOtherRooms`, before this document's locks (`docs/livewrite.go:288-292`, `docs/stored_head.go:40-42`). A per-document admission gate, when used, precedes this flush rather than running under the owner/document lock (`docs/livewrite.go:288-289`).
+1. Flush other processes' room updates through `flushOtherRooms`, before this document's locks (`docs/livewrite.go:288-292`, `docs/stored_head.go:40-42`). A per-document admission gate, when used, precedes this flush rather than running under the owner/document lock (`docs/livewrite.go:288-289`). An edit through `applyEdits` asks before its transaction begins instead (`LoadBeforeLock`, `docs/stored_head.go`), after its turn (`AcquireEditTurn` or `AcquireConditionalEdit`, `docs/conditional_edit_queue.go`) and before the owner lock.
 2. Take the owner lock and read whether its issue is open; refuse a retired document (`docs/livewrite.go:293-300`, `docs/service.go:745-768`).
 3. Check room recovery with `awaitRoomRecovery`; a failed room is refused rather than waited on under a database lock (`docs/livewrite.go:301-303,49-51`).
 4. Take the in-process writer slot with `openLiveWrite` (`docs/livewrite.go:304-310,333`).
