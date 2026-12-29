@@ -714,13 +714,14 @@ describe("mail for a task subagent that has ended", () => {
         await clock.steps(5_000, 500);
         expect(back.got).toEqual([]);
 
+        // Oh My Pi closes the session of a failed revival before it answers.
+        await back.end("parked");
         parent.state.revival = undefined;
         revival.reject(new Error(REVIVAL_LOST));
         await clock.hold("the refusal", () => listener.events.includes("nak 1"));
         expect(back.got).toEqual([]);
         expect(settledSeqs(listener)).toEqual([]);
 
-        await back.end("finished");
         await clock.steps(180_000, 1_000);
         expect(back.got).toEqual([]);
         expect(parent.texts()).toEqual(["are you there?"]);
@@ -742,6 +743,25 @@ describe("mail for a task subagent that has ended", () => {
         await clock.hold(`message ${count}`, () => child.got.length === count);
       }
       expect(parent.wakes).toEqual([]);
+    })
+  );
+
+  test(
+    "a subagent at work is written to though the host does not name it live",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const child = await parent.startChild();
+      expect(await child.address()).toBe(ADDRESS);
+      parent.state.revival = Promise.reject(
+        new Error('Agent "Scout" is not visible to this session.')
+      );
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(60_000, 1_000);
+      expect(child.got).toHaveLength(1);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(parent.cards).toEqual([]);
+      expect(listener.registered()).toBe(true);
     })
   );
 
