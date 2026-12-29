@@ -1,0 +1,15 @@
+# nats-census-drops-weight: each mapping destination loses its weight.
+# package: ./natscensus/
+# must fail: TestTheCensusReturnsLiveExportsAndMappings
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -555,6 +555,9 @@
+ 	}
+ 	mappings := make([]Mapping, 0, len(bySource))
+ 	for _, source := range slices.Sorted(maps.Keys(bySource)) {
++		for i := range bySource[source] {
++			bySource[source][i].Weight = 0
++		}
+ 		mappings = append(mappings, Mapping{Source: source, Destinations: bySource[source]})
+ 	}
+ 	return mappings, nil
