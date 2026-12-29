@@ -77,7 +77,7 @@ func TestTheTestModels(t *testing.T) {
 		"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040",
 		"DISPATCH_TEST_MODELS":    "grok-4.7=azure", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "40000",
 	}).Writing.TestModels
-	if got, want := standIn["grok-4.7"], (modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "grok-4.7", TokensPerMinute: 40000, StandIn: true}); got != want {
+	if got, want := standIn["grok-4.7"], (modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "grok-4.7", TokensPerMinute: 40000, modelGroupTestSettings: modelGroupTestSettings{StandIn: true}}); got != want {
 		t.Errorf("a test model beside the stand-in = %+v, want %+v", got, want)
 	}
 	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}),
@@ -91,11 +91,11 @@ func TestTheTestModels(t *testing.T) {
 
 func TestTheStandInModelURLServesModelGroupsWithoutCredentials(t *testing.T) {
 	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "anthropic", nil)).Writing.RewriteDefineModel,
-		(modelGroup{Kind: "anthropic", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", TokensPerMinute: 1000000, StandIn: true}); got != want {
+		(modelGroup{Kind: "anthropic", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", TokensPerMinute: 1000000, modelGroupTestSettings: modelGroupTestSettings{StandIn: true}}); got != want {
 		t.Errorf("an anthropic group beside the stand-in = %+v, want %+v", got, want)
 	}
 	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "azure", map[string]string{rewriteDefineModel + "API_VERSION": "2024-05-01-preview"})).Writing.RewriteDefineModel,
-		(modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", APIVersion: "2024-05-01-preview", TokensPerMinute: 1000000, StandIn: true}); got != want {
+		(modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", APIVersion: "2024-05-01-preview", TokensPerMinute: 1000000, modelGroupTestSettings: modelGroupTestSettings{StandIn: true}}); got != want {
 		t.Errorf("an azure group beside the stand-in = %+v, want %+v", got, want)
 	}
 	if got := resolveWith(t, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}).Writing.RewriteDefineModel; got != (modelGroup{}) {

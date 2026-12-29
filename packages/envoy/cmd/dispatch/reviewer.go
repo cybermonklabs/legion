@@ -24,7 +24,7 @@ func newRewriteDefine(cfg writingSettings, pacer *modelpace.Pacer) (*api.Rewrite
 		return nil, fmt.Errorf("Rewrite and Define's model: %w", err)
 	}
 	slog.Info("dispatch: Rewrite and Define are on", "kind", group.Kind, "deployment", group.Deployment,
-		"stand_in", group.StandIn, "rules", cfg.ReviewerRules)
+		"stand_in", group.standInToken() != nil, "rules", cfg.ReviewerRules)
 	return api.NewRewriteDefine(api.RewriteDefineConfig{
 		Model: reviewer.Model{Model: model, Pace: pace},
 		Rules: cfg.ReviewerRules,
