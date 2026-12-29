@@ -27,8 +27,13 @@ import (
 
 func (rig *keyRig) keyAnswer(kind string, id int64, context string, boundary int64, body string, gen int64) Raw {
 	rig.t.Helper()
+	return rig.answerOfNeed(receiptNeed, kind, id, context, boundary, body, gen)
+}
+
+func (rig *keyRig) answerOfNeed(need, kind string, id int64, context string, boundary int64, body string, gen int64) Raw {
+	rig.t.Helper()
 	rig.crafted++
-	in := contracts.RepairInput{Kind: kind, Repo: keyRepo, ObjectID: id, ObjectName: context, Need: receiptNeed,
+	in := contracts.RepairInput{Kind: kind, Repo: keyRepo, ObjectID: id, ObjectName: context, Need: need,
 		HeadSHA: readerSHA, Reason: contracts.RepairOverdue, Boundary: uint64(boundary), BoundaryEpoch: rig.epoch,
 		ReadAt: time.Now(), Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(body),
 		ClaimGeneration: gen}
@@ -142,7 +147,7 @@ func TestALossRangeIsNotFinishedWhileAReceiptInItIsClaimed(t *testing.T) {
 	if reads := rig.reads("70000"); reads != 1 {
 		t.Fatalf("a pass inside the claim's lease read run 70000: %d reads, want 1", reads)
 	}
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.ageClaims(31 * time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 2 {
 		t.Errorf("after the claim's lease the pass read run 70000 %d times in all, want 2", reads)
@@ -230,7 +235,7 @@ func TestAnOlderGenerationsReleaseLeavesTheNewClaim(t *testing.T) {
 	rig.drop("70000", true)
 	rig.pass(nil)
 	first := rig.claim(70000, "")
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.ageClaims(31 * time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 2 {
 		t.Fatalf("after A's lease ended pass B read run 70000 %d times in all, want 2", reads)
@@ -264,7 +269,7 @@ func TestALostAnswerIsReadAgainAfterTheLease(t *testing.T) {
 		t.Fatalf("the first pass: %d reads cut off, %d answers stored; want one read GitHub cut off and no answer", rig.drops(), rig.storedAnswers())
 	}
 	rig.drop("70000", false)
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.ageClaims(31 * time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 2 {
 		t.Fatalf("after the claim's lease the pass read run 70000 %d times in all, want 2", reads)
@@ -300,7 +305,7 @@ func TestAStoredAnswerIsAppliedAndNotReadAgain(t *testing.T) {
 			t.Errorf("after its answer applied the claim is %+v, want none", c)
 		}
 		rig.step.stopAfterStore = nil
-		rig.ageClaims(CIRepairClaimLease + time.Minute)
+		rig.ageClaims(31 * time.Minute)
 		rig.pass(nil)
 		if reads := rig.reads("70000"); reads != 1 {
 			t.Errorf("after the answer applied a pass read run 70000 again: %d reads, want 1", reads)
@@ -312,7 +317,7 @@ func TestAStoredAnswerIsAppliedAndNotReadAgain(t *testing.T) {
 		rig.step.stopAfterStore = func() bool { return true }
 		rig.pass(nil)
 		rig.step.stopAfterStore = nil
-		rig.ageClaims(CIRepairClaimLease + time.Minute)
+		rig.ageClaims(31 * time.Minute)
 		rig.pass(nil)
 		if reads := rig.reads("70000"); reads != 2 {
 			t.Fatalf("after a stop between the store and the lease, the lapsed claim's pass read run 70000 %d times in all, want 2", reads)
@@ -338,7 +343,7 @@ func TestAServerErrorAnswerIsReadAgainAfterTheLease(t *testing.T) {
 	rig.pass(nil)
 	rig.intake()
 	rig.answerWith("70000", 0)
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.ageClaims(31 * time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 2 {
 		t.Fatalf("after a 502 and the claim's lease the pass read run 70000 %d times in all, want 2", reads)
@@ -350,9 +355,12 @@ func TestAServerErrorAnswerIsReadAgainAfterTheLease(t *testing.T) {
 }
 
 // A live claim hides nothing: its receipt stays owed and in the loss page, and no request goes out
-// for it until the lease ends. GitHub cuts run 70000's answer off. Inside the lease receipt-1 is in
-// ci_receipt_owed and a pass sends nothing; after it, a pass reads. The release before keeps the
-// claim for good (fails: after the lease, 1 read).
+// for it until its 30-minute lease ends. GitHub cuts run 70000's answer off. Inside the lease
+// receipt-1 is in ci_receipt_owed, and a pass 29 minutes after the read sends nothing; a pass 31
+// minutes after the read reads the run again. The release before keeps the claim for good (fails:
+// after 31 minutes, 1 read); a lease shorter than 29 minutes lets the first of those passes read
+// (fails: 2 reads after 29 minutes), and one longer than 31 minutes holds the second (fails: 1 read
+// after 31 minutes).
 func TestALiveClaimLeavesTheReceiptOwedAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newKeyRig(t, 1)
@@ -362,14 +370,15 @@ func TestALiveClaimLeavesTheReceiptOwedAndSendsNothing(t *testing.T) {
 	if n := rig.owed("receipt-1"); n != 1 {
 		t.Fatalf("inside the claim's lease receipt-1 is owed %d times, want 1", n)
 	}
+	rig.ageClaims(29 * time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 1 {
-		t.Fatalf("a pass inside the claim's lease read run 70000: %d reads in all, want 1", reads)
+		t.Fatalf("a pass 29 minutes after the read, inside the claim's lease, read run 70000: %d reads in all, want 1", reads)
 	}
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.ageClaims(2 * time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 2 {
-		t.Errorf("after the claim's lease the pass read run 70000 %d times in all, want 2", reads)
+		t.Errorf("a pass 31 minutes after the read, past the claim's lease, read run 70000 %d times in all, want 2", reads)
 	}
 }
 
@@ -389,7 +398,7 @@ func TestANotFoundAnswerEndsReadsAndLeavesTheReceiptUncovered(t *testing.T) {
 		rig.answerWith("70000", http.StatusNotFound)
 		rig.pass(nil)
 		rig.intake()
-		rig.ageClaims(CIRepairClaimLease + time.Minute)
+		rig.ageClaims(31 * time.Minute)
 		rig.pass(nil)
 		if reads := rig.reads("70000"); reads != 1 {
 			t.Fatalf("after a 404 the pass read run 70000 %d times in all, want 1", reads)
@@ -410,9 +419,9 @@ func TestANotFoundAnswerEndsReadsAndLeavesTheReceiptUncovered(t *testing.T) {
 		rig.step.stopAfterStore = func() bool { return true }
 		rig.pass(nil)
 		rig.step.stopAfterStore = nil
-		rig.ageClaims(CIRepairClaimLease + time.Minute)
+		rig.ageClaims(31 * time.Minute)
 		rig.pass(nil)
-		rig.ageClaims(CIRepairClaimLease + time.Minute)
+		rig.ageClaims(31 * time.Minute)
 		rig.pass(nil)
 		if reads := rig.reads("70000"); reads != 2 {
 			t.Errorf("a stop after a stored 404 costs one more read: run 70000 read %d times in all, want 2", reads)
@@ -420,28 +429,33 @@ func TestANotFoundAnswerEndsReadsAndLeavesTheReceiptUncovered(t *testing.T) {
 	})
 }
 
-// A status version GitHub never shows is read CIRepairUnprovedReads times, then no more. The receipt
-// names status 9 of ci/x, created at c, and GitHub's list shows only an older status of ci/x. Each
-// pass reads the list once and the intake applies its answer; the fourth pass reads nothing
-// (control). Without the cap the fourth pass reads again (fails: 4 reads).
+// A status version GitHub never shows is read 3 times, then no more. The receipt names status 9 of
+// ci/x, created at c, and GitHub's list shows only an older status of ci/x. Each of 3 passes, 31
+// minutes apart, reads the list once and the intake applies its answer; the fourth scheduled pass
+// sends nothing. Without the cap, or with a cap of 4, the fourth pass reads again (fails: 4 reads
+// after the fourth pass); a cap of 2 leaves the third pass unsent (fails: 2 reads after pass 3).
 func TestAStatusVersionNeverShownEndsAfterThreeReads(t *testing.T) {
 	t.Parallel()
 	rig := newKeyRig(t, 1)
 	c := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 	rig.receiveStatus("st-1", "ci/x", 1, c, 9, true)
 	rig.statuses([]map[string]any{restStatus(5, "ci/x", "pending", c.Add(-time.Minute))}, nil)
-	for range CIRepairUnprovedReads + 1 {
+	for pass := 1; pass <= 3; pass++ {
 		rig.pass(nil)
 		rig.intake()
-		rig.ageClaims(CIRepairClaimLease + time.Minute)
+		rig.ageClaims(31 * time.Minute)
+		if reads := rig.reads("statuses"); reads != pass {
+			t.Fatalf("after pass %d, GitHub never showing status 9, the passes read the list %d times in all, want %d", pass, reads, pass)
+		}
 	}
-	if reads := rig.reads("statuses"); reads != CIRepairUnprovedReads {
-		t.Errorf("GitHub never showing status 9, the passes read the list %d times, want %d", reads, CIRepairUnprovedReads)
+	rig.pass(nil)
+	if reads := rig.reads("statuses"); reads != 3 {
+		t.Errorf("the fourth scheduled pass, after 3 reads that never showed status 9, read the list again: %d reads in all, want 3", reads)
 	}
 }
 
 // Misses count per status version: two misses of one version and its own delivery leave a newer
-// version of the same context its own CIRepairUnprovedReads reads. Receipt v1 names status 11; the
+// version of the same context its own 3 reads. Receipt v1 names status 11; the
 // list shows an older one twice; v1's delivery then applies. Receipt v2 names status 12: the list
 // still shows the older status once, then status 12, and v2 is covered. A count kept by context would
 // end v2 after its first miss (fails: v2 owed 0 times after one miss).
@@ -455,7 +469,7 @@ func TestAMissCountBelongsToItsStatusVersion(t *testing.T) {
 	for range 2 {
 		rig.pass(nil)
 		rig.intake()
-		rig.ageClaims(CIRepairClaimLease + time.Minute)
+		rig.ageClaims(31 * time.Minute)
 	}
 	if reads := rig.reads("statuses"); reads != 2 {
 		t.Fatalf("two passes read the list %d times, want 2", reads)
@@ -464,7 +478,7 @@ func TestAMissCountBelongsToItsStatusVersion(t *testing.T) {
 	rig.receiveStatus("v2", "ci/v", 1, c.Add(time.Minute), 12, true)
 	rig.pass(nil)
 	rig.intake()
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.ageClaims(31 * time.Minute)
 	if n := rig.owed("v2"); n != 1 {
 		t.Fatalf("after its first miss receipt v2 is owed %d times, want 1: v1's misses are not v2's", n)
 	}
@@ -474,6 +488,76 @@ func TestAMissCountBelongsToItsStatusVersion(t *testing.T) {
 	if n := rig.uncovered("v2"); n != 0 {
 		t.Errorf("after the list showed status 12 receipt v2 is uncovered %d times, want 0", n)
 	}
+}
+
+// A proof starts the miss count of a status version again only where its copy boundary reaches the
+// receipts of that version: those it covers. Receipt st-2 names status 9 of ci/x at copy 2, and
+// GitHub's list shows only an older status of ci/x, so two passes 31 minutes apart send the list twice
+// and count two misses. An answer through copy 1 that shows status 9 then applies: its proof covers
+// no receipt at copy 2 (the first subtest). The third pass sends the list, and its miss is the third,
+// which ends reads of the version; a fourth scheduled pass sends nothing: 3 sends in all. An answer
+// through copy 2 covers st-2 and starts the count again (the second subtest; control: the miss row
+// reads 0). A proof that starts the count of every version it shows, whatever its boundary, lets the
+// fourth pass send (fails: 4 list reads, want 3).
+func TestAProofStartsTheMissCountAgainOnlyThroughItsCopyBoundary(t *testing.T) {
+	t.Parallel()
+	c := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	missTwice := func(t *testing.T) *keyRig {
+		t.Helper()
+		rig := newKeyRig(t, 2)
+		rig.receiveStatus("st-2", "ci/x", 2, c, 9, true)
+		rig.statuses([]map[string]any{restStatus(5, "ci/x", "pending", c.Add(-time.Minute))}, nil)
+		for pass := 1; pass <= 2; pass++ {
+			rig.pass(nil)
+			rig.intake()
+			rig.ageClaims(31 * time.Minute)
+			if reads := rig.reads("statuses"); reads != pass {
+				t.Fatalf("after pass %d the passes read the list %d times in all, want %d", pass, reads, pass)
+			}
+		}
+		if n := rig.misses("ci/x"); n != 2 {
+			t.Fatalf("after two lists without status 9 its miss row reads %d, want 2", n)
+		}
+		return rig
+	}
+	prove := func(rig *keyRig, through int64) {
+		rig.t.Helper()
+		rig.applyAnswers(rig.keyAnswer(contracts.GithubStatusKind, 0, "ci/x", through, statusBody(restStatus(9, "ci/x", "success", c)), 0))
+		if n := rig.count(`select count(*) from ci_receipt_proofs where context = 'ci/x' and covered_through = $1
+			and covered_status_id = 9`, through); n != 1 {
+			rig.t.Fatalf("control: the answer through copy %d added %d proofs of status 9, want 1", through, n)
+		}
+	}
+	t.Run("a proof through an earlier copy", func(t *testing.T) {
+		t.Parallel()
+		rig := missTwice(t)
+		prove(rig, 1)
+		if n := rig.uncovered("st-2"); n != 1 {
+			t.Fatalf("after the proof through copy 1 st-2 at copy 2 is uncovered %d times, want 1", n)
+		}
+		for range 2 {
+			rig.pass(nil)
+			rig.intake()
+			rig.ageClaims(31 * time.Minute)
+		}
+		if reads := rig.reads("statuses"); reads != 3 {
+			t.Errorf("after the proof through copy 1 the passes read the list %d times in all, want 3: the proof does not reach st-2 at copy 2", reads)
+		}
+		if owed, uncovered := rig.owed("st-2"), rig.uncovered("st-2"); owed != 0 || uncovered != 1 {
+			t.Errorf("after 3 misses st-2 is owed %d and uncovered %d times, want 0 and 1", owed, uncovered)
+		}
+	})
+	t.Run("a proof through the receipt's copy", func(t *testing.T) {
+		t.Parallel()
+		rig := missTwice(t)
+		prove(rig, 2)
+		if n := rig.uncovered("st-2"); n != 0 {
+			t.Fatalf("after the proof through copy 2 st-2 is uncovered %d times, want 0", n)
+		}
+		if n := rig.misses("ci/x"); n != 0 {
+			t.Errorf("control: after the proof through copy 2 the miss row of status 9 reads %d, want 0", n)
+		}
+	})
 }
 
 // A rate-limit refusal ends nothing: the receipt stays owed and is read again after the lease, also
@@ -493,7 +577,7 @@ func TestARateLimitRefusalStaysOwed(t *testing.T) {
 		t.Fatalf("after two 403 answers receipt-1 is owed %d times, want 1", n)
 	}
 	rig.answerWith("70000", 0)
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.ageClaims(31 * time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 2 {
 		t.Errorf("after a 403 and the claim's lease the pass read run 70000 %d times in all, want 2", reads)
@@ -1005,7 +1089,7 @@ func TestAnAnswerTheHubStoresWithoutItsBodyEndsReads(t *testing.T) {
 	if results := rig.intake(); len(results) != 1 {
 		t.Fatalf("the intake applied %d stored answers, want 1: the hub stores the answer without its body", len(results))
 	}
-	rig.ageClaims(CIRepairStoredAnswerLease + time.Minute)
+	rig.ageClaims(24*time.Hour + time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 1 {
 		t.Errorf("after the stored-answer lease the pass read run 70000 %d times in all, want 1", reads)
@@ -1090,10 +1174,13 @@ func TestALossCapturedWhileItsRangeIsRestoredKeepsTheCopiesSince(t *testing.T) {
 }
 
 // A stored answer the intake has not applied costs at most one reread a day. The pass reads run
-// 70000 and the broker stores its answer, which no intake applies. Three times the plain claim lease
-// passes and a pass runs: none reads. Once CIRepairStoredAnswerLease has passed a pass reads once,
-// and the repair counts it as a reread of a stored answer (envoy_dispatch_ci_repair_rereads_total
-// reason stored_answer). The release before never reads again (fails: 1 read after a day).
+// 70000 and the broker stores its answer, which no intake applies. Passes 31, 62 and 93 minutes
+// after the store, past the plain 30-minute lease, and one 23 h 59 min after it send nothing; a pass
+// 24 h 1 min after the store reads once, and the repair counts it as a reread of a stored answer
+// (envoy_dispatch_ci_repair_rereads_total reason stored_answer). The release before never reads
+// again (fails: 1 read after 24 h 1 min); a stored-answer lease shorter than 23 h 59 min reads early
+// (fails: 2 reads at 23 h 59 min), and one longer than 24 h 1 min reads late (fails: 1 read at
+// 24 h 1 min).
 func TestAStoredAnswerPendingSendsNoRead(t *testing.T) {
 	t.Parallel()
 	rig := newKeyRig(t, 1)
@@ -1102,45 +1189,52 @@ func TestAStoredAnswerPendingSendsNoRead(t *testing.T) {
 		t.Fatalf("the pass stored %d answers, want 1", rig.storedAnswers())
 	}
 	rig.skipStored()
-	for range 3 {
-		rig.ageClaims(CIRepairClaimLease + time.Minute)
+	since := time.Duration(0)
+	passAt := func(at time.Duration) int {
+		t.Helper()
+		rig.ageClaims(at - since)
+		since = at
 		rig.pass(nil)
+		return rig.reads("70000")
 	}
-	if reads := rig.reads("70000"); reads != 1 {
-		t.Fatalf("with its answer stored and unapplied, three lapses of the plain lease read run 70000 %d times in all, want 1", reads)
+	for _, at := range []time.Duration{31 * time.Minute, 62 * time.Minute, 93 * time.Minute} {
+		if reads := passAt(at); reads != 1 {
+			t.Fatalf("with its answer stored and unapplied, a pass %s after the store read run 70000 %d times in all, want 1", at, reads)
+		}
 	}
-	rig.ageClaims(CIRepairStoredAnswerLease - 3*(CIRepairClaimLease+time.Minute) - time.Minute)
-	rig.pass(nil)
-	if reads := rig.reads("70000"); reads != 1 {
-		t.Fatalf("a minute before a day had passed the pass read run 70000 %d times in all, want 1", reads)
+	if reads := passAt(23*time.Hour + 59*time.Minute); reads != 1 {
+		t.Fatalf("a pass 23 h 59 min after the store read run 70000 %d times in all, want 1", reads)
 	}
-	rig.ageClaims(2 * time.Minute)
-	rig.pass(nil)
-	if reads := rig.reads("70000"); reads != 2 {
-		t.Fatalf("after a day the pass read run 70000 %d times in all, want 2", reads)
+	if reads := passAt(24*time.Hour + time.Minute); reads != 2 {
+		t.Fatalf("a pass 24 h 1 min after the store read run 70000 %d times in all, want 2", reads)
 	}
 	if n := rig.rereads("stored_answer"); n != 1 {
 		t.Errorf("the repair counted %d rereads of a stored answer, want 1", n)
 	}
 }
 
-// An answer that does not hold the object is read at most CIRepairUnprovedReads times: GitHub's list
-// and its GraphQL answer hold no status of ci/gone. After the cap the receipt is no longer owed, and
-// stays uncovered. The release before keeps the claim of a read whose answer lacks the object
-// (fails: 1 read).
+// An answer that does not hold the object is read at most 3 times: GitHub's list and its GraphQL
+// answer hold no status of ci/gone. Each of 3 passes, 31 minutes apart, reads the context once; the
+// fourth scheduled pass sends nothing, and the receipt is no longer owed and stays uncovered. The
+// release before keeps the claim of a read whose answer lacks the object (fails: 1 read after pass
+// 2); a cap of 4 lets the fourth pass read (fails: 4 reads).
 func TestAnAnswerMissingTheObjectEndsAfterThreeReads(t *testing.T) {
 	t.Parallel()
 	rig := newKeyRig(t, 1)
 	c := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 	rig.receiveStatus("gone", "ci/gone", 1, c, 9, true)
 	rig.statuses(nil, nil)
-	for range CIRepairUnprovedReads + 1 {
+	for pass := 1; pass <= 3; pass++ {
 		rig.pass(nil)
 		rig.intake()
-		rig.ageClaims(CIRepairClaimLease + time.Minute)
+		rig.ageClaims(31 * time.Minute)
+		if reads := rig.reads("status:ci/gone"); reads != pass {
+			t.Fatalf("after pass %d, GitHub holding no status of ci/gone, the passes read it %d times in all, want %d", pass, reads, pass)
+		}
 	}
-	if reads := rig.reads("status:ci/gone"); reads != CIRepairUnprovedReads {
-		t.Fatalf("GitHub holding no status of ci/gone, the passes read it %d times, want %d", reads, CIRepairUnprovedReads)
+	rig.pass(nil)
+	if reads := rig.reads("status:ci/gone"); reads != 3 {
+		t.Fatalf("the fourth scheduled pass read ci/gone again: %d reads in all, want 3", reads)
 	}
 	if owed, uncovered := rig.owed("gone"), rig.uncovered("gone"); owed != 0 || uncovered != 1 {
 		t.Errorf("after the cap the receipt is owed %d and uncovered %d times, want 0 and 1", owed, uncovered)
@@ -1412,24 +1506,59 @@ func TestAnAnswerForAnotherHeadCoversNothing(t *testing.T) {
 	}
 }
 
-// An answer that covers a receipt marks its head changed, though no receipt row changes, so the
-// head's check states are owed (control). The pass reads run 70000; the intake applies the answer
-// and its result names readerSHA changed. Changed only where a receipt row changed leaves it
-// unchanged (fails).
+// An answer that covers a receipt marks the check states at its head owed, though the run it answers
+// is stored already as it answers it, so no row's served facts change. Run 70000 is stored from an
+// answer of the same body that is no receipt read (need 3), and the marks that answer left are
+// cleared. The intake then applies an answer of run 70000 through the copy stream's last copy with
+// the build's handlers and MarkOwed in one transaction, as the CI intake commits a batch: the answer
+// covers receipt-1, and check_states_owed holds one mark of GVUP-70, whose open pull request is at
+// readerSHA. The same answer applied again adds no proof and marks nothing (control: the run's
+// handler reports no change). Changed only where a row changed leaves GVUP-70 unmarked (mutant M10b;
+// fails: 0 marks, want 1).
 func TestACoverageAdvanceMarksItsHeadOwed(t *testing.T) {
 	t.Parallel()
 	rig := newKeyRig(t, 1)
-	rig.pass(nil)
-	results := rig.intake()
-	if len(results) != 1 {
-		t.Fatalf("the intake applied %d answers, want 1", len(results))
+	w := &world{t: t, pool: rig.pool}
+	w.issue("GVUP-70")
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 70, $2, 'open', 'GVUP-70')`,
+		keyRepo, readerSHA)
+	registry := NewRegistry(CheckRunHandler(), StatusHandler())
+	intake := func(raw Raw) {
+		t.Helper()
+		ctx := t.Context()
+		if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
+			results, err := ApplyBatch(ctx, tx, registry, []Raw{raw})
+			if err != nil {
+				return err
+			}
+			var applied []Applied
+			for _, r := range results {
+				if r.Refused != "" || r.Parked != "" {
+					return fmt.Errorf("the intake refused or parked the answer: %+v", r)
+				}
+				applied = append(applied, r.Applied...)
+			}
+			return MarkOwed(ctx, tx, applied)
+		}); err != nil {
+			t.Fatalf("apply an answer of run 70000 as the CI intake commits a batch: %v", err)
+		}
 	}
-	changed := false
-	for _, a := range results[0].Applied {
-		changed = changed || a.Changed && a.SHA == readerSHA
+	intake(rig.answerOfNeed("3", contracts.GithubCheckRun, 70000, "", rig.boundary(), runBody(70000), 0))
+	if n := rig.uncovered("receipt-1"); n != 1 {
+		t.Fatalf("control: the answer that is no receipt read left receipt-1 uncovered %d times, want 1", n)
 	}
-	if !changed {
-		t.Errorf("the answer that covered receipt-1 changed no head: %+v", results[0].Applied)
+	rig.exec(`delete from check_states_owed`)
+	intake(rig.keyAnswer(contracts.GithubCheckRun, 70000, "", rig.boundary(), runBody(70000), 0))
+	if n := rig.uncovered("receipt-1"); n != 0 {
+		t.Fatalf("the receipt read's answer left receipt-1 uncovered %d times, want 0", n)
+	}
+	if n := w.owed("GVUP-70"); n != 1 {
+		t.Errorf("the answer that covered receipt-1 left GVUP-70 %d marks in check_states_owed, want 1", n)
+	}
+	rig.exec(`delete from check_states_owed`)
+	intake(rig.keyAnswer(contracts.GithubCheckRun, 70000, "", rig.boundary(), runBody(70000), 0))
+	if n := w.owed("GVUP-70"); n != 0 {
+		t.Errorf("control: the same answer again, which adds no proof, left GVUP-70 %d marks, want 0", n)
 	}
 }
 
@@ -1445,7 +1574,7 @@ func TestAnOlderGenerationsAnswerStillCovers(t *testing.T) {
 	rig.pass(nil)
 	rig.step.stopAfterStore = nil
 	rig.copies(3)
-	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.ageClaims(31 * time.Minute)
 	rig.drop("70000", true)
 	rig.pass(nil)
 	if rig.drops() != 1 {

@@ -464,6 +464,11 @@ func (rig *keyRig) owed(guid string) int {
 	return rig.count(`select count(*) from ci_receipt_owed where delivery_guid = $1`, guid)
 }
 
+func (rig *keyRig) misses(context string) int {
+	rig.t.Helper()
+	return rig.count(`select coalesce(max(unproved_reads), 0) from ci_receipt_ends where context = $1`, context)
+}
+
 func (rig *keyRig) count(query string, args ...any) int {
 	rig.t.Helper()
 	var n int

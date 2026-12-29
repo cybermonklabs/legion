@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -175,6 +177,14 @@ func (rig *versionRig) claimThrough(context string) int64 {
 	return through
 }
 
+func (rig *versionRig) ageClaims(d time.Duration) {
+	rig.t.Helper()
+	if _, err := rig.pool.Exec(rig.t.Context(), `update ci_receipt_repairs set claim_until = claim_until - $1::bigint * interval '1 microsecond'
+		where claim_until is not null`, d.Microseconds()); err != nil {
+		rig.t.Fatalf("move the claims %s back: %v", d, err)
+	}
+}
+
 func (rig *versionRig) drain() []Raw {
 	rig.t.Helper()
 	var raws []Raw
@@ -227,7 +237,7 @@ func (rig *versionRig) intake() {
 // holds no status of the context does the repair read the context through GitHub's GraphQL, which
 // names the context's current status with no id and so settles only a receipt of an earlier second.
 // An answer that does not settle a receipt ends its own claim when the CI intake applies it, so a
-// later pass reads it again, CIRepairUnprovedReads reads in all for that status version, after which
+// later pass reads it again, 3 reads in all for that status version, after which
 // the receipt is no longer owed and stays uncovered.
 // Mutants: GraphQL read first (ci/x costs a GraphQL and a REST request; fails); the GraphQL read not
 // made where the page holds no status of the context (ci/z stays uncovered; fails); an answer that
@@ -272,12 +282,12 @@ func TestTheLossRepairReadsAVersionedStatusFromTheRESTListFirst(t *testing.T) {
 		if !r.uncovered {
 			t.Fatalf("after read %d the receipt of ci/y's status 202 is covered (%+v) by a list whose newest status of that second is 201", read, r)
 		}
-		if read < CIRepairUnprovedReads && (!r.owed || rig.claimThrough("ci/y") != 0) {
+		if read < 3 && (!r.owed || rig.claimThrough("ci/y") != 0) {
 			t.Fatalf("after read %d, which settled nothing, the receipt of ci/y is owed %t under a claim through %d; want it owed with no claim, for a later read",
 				read, r.owed, rig.claimThrough("ci/y"))
 		}
-		if read >= CIRepairUnprovedReads && r.owed {
-			t.Fatalf("after read %d the receipt of ci/y is still owed; want its reads ended after %d", read, CIRepairUnprovedReads)
+		if read >= 3 && r.owed {
+			t.Fatalf("after read %d the receipt of ci/y is still owed; want its reads ended after 3", read)
 		}
 	}
 	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != 4 {
@@ -512,16 +522,21 @@ func TestAStatusOlderThanTheHeldOneLeavesTheContextsMarker(t *testing.T) {
 	}
 }
 
-// A GraphQL read that the pass's request budget refuses is never sent, so GitHub gave no answer to
-// the context, and it takes none of the CIRepairUnprovedReads reads of a status version: the REST
-// status list page the pass did send holds no status of the context, so the claim is released with
-// no read counted, and a later pass with budget left reads the page, then the context through
-// GraphQL, and covers the receipt.
-// Mutant: the refused read counted as a read (after three passes the receipt's reads are ended and
-// it is never covered; fails).
-func TestAStatusListReadTheBudgetRefusesTakesNoneOfTheThreeReads(t *testing.T) {
+// A status list read whose GraphQL read the pass's request budget refuses keeps its claim until the
+// claim's lease ends: its REST status list request went out, and only the lease bounds the next
+// request for the key. The refused GraphQL read is never sent, so GitHub gave no answer to the
+// context, and it takes none of the 3 reads of a status version. The status list holds no status of
+// ci/b and each pass may send one request: the first pass sends the list and no GraphQL read; a second
+// pass at once sends nothing; 31 minutes later the lease has ended, and each of two such passes 31
+// minutes apart sends the list once, counted as a reread of a lapsed lease; 31 minutes after those a
+// pass with budget left sends the list and the GraphQL read and covers the receipt. A claim released
+// on the refusal lets the second pass send the list at once, uncounted (fails: 2 REST status list
+// reads, want 1); the refused read counted as a read ends reads of the version after the third
+// refused pass (fails: the pass with budget left sends nothing).
+func TestAStatusListReadTheBudgetCutsShortKeepsItsClaim(t *testing.T) {
 	t.Parallel()
 	rig := newVersionRig(t)
+	rig.step.Rereads = RepairRereads(metrics.New())
 	ctx := t.Context()
 	second := stamp(70)
 	rig.graphQLAt = func(context string) string { return statusContextAt(context, "failure", stamp(71)) }
@@ -537,24 +552,46 @@ func TestAStatusListReadTheBudgetRefusesTakesNoneOfTheThreeReads(t *testing.T) {
 		t.Fatalf("mint the token before the passes: %v", err)
 	}
 	debt := rig.debt("budget").receiptDebt
-	for pass := 1; pass <= CIRepairUnprovedReads; pass++ {
-		_ = rig.step.readExpiredReceipt(githubreads.WithBudget(ctx, 1), debt, false)
-		rig.finish()
-		if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != int32(pass) {
-			t.Fatalf("after pass %d the repair sent %d GraphQL reads and %d REST status list reads, want none and %d", pass, graphQL, rest, pass)
-		}
-		if r, through := rig.row("budget"), rig.claimThrough("ci/b"); through != 0 || !r.owed || !r.uncovered {
-			t.Fatalf("after pass %d, whose GraphQL read the budget refused, the receipt is %+v under a claim through %d; want no claim and the receipt owed and uncovered",
-				pass, r, through)
+	sent := func(when string, graphQL, rest int32) {
+		t.Helper()
+		if g, r := rig.graphQL.Load(), rig.rest.Load(); g != graphQL || r != rest {
+			t.Fatalf("%s the repair had sent %d GraphQL reads and %d REST status list reads in all, want %d and %d", when, g, r, graphQL, rest)
 		}
 	}
+	cutShort := func() {
+		t.Helper()
+		if err := rig.step.readExpiredReceipt(githubreads.WithBudget(ctx, 1), debt, false); err != nil && !errors.Is(err, githubreads.ErrBudgetSpent) {
+			t.Fatalf("a pass that may send one request: %v", err)
+		}
+		rig.finish()
+	}
+	cutShort()
+	sent("after the first pass", 0, 1)
+	cutShort()
+	sent("after a second pass at once, inside the claim's lease,", 0, 1)
+	for pass := 3; pass <= 4; pass++ {
+		rig.ageClaims(31 * time.Minute)
+		cutShort()
+		sent(fmt.Sprintf("after pass %d, 31 minutes after the pass before,", pass), 0, int32(pass-1))
+	}
+	lapsed := int64(0)
+	for _, sample := range rig.step.Rereads.Samples() {
+		if slices.Contains(sample.Labels, [2]string{"reason", "lease"}) {
+			lapsed = sample.Value
+		}
+	}
+	if lapsed != 2 {
+		t.Fatalf("the repair counted %d rereads of a lapsed lease, want 2: passes 3 and 4", lapsed)
+	}
+	if r := rig.row("budget"); !r.owed || !r.uncovered {
+		t.Fatalf("after 3 passes whose GraphQL read the budget refused the receipt is %+v, want it owed and uncovered", r)
+	}
+	rig.ageClaims(31 * time.Minute)
 	if err := rig.step.readExpiredReceipt(ctx, debt, false); err != nil {
 		t.Fatalf("read the receipt with budget left: %v", err)
 	}
 	rig.finish()
-	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 1 || rest != CIRepairUnprovedReads+1 {
-		t.Fatalf("the pass with budget left brought the repair to %d GraphQL reads and %d REST status list reads, want 1 and %d", graphQL, rest, CIRepairUnprovedReads+1)
-	}
+	sent("after the pass with budget left", 1, 4)
 	if r := rig.row("budget"); r.uncovered {
 		t.Fatalf("GraphQL naming a later status of ci/b left the receipt of status 601 uncovered (%+v)", r)
 	}
