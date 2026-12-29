@@ -889,8 +889,7 @@ fn used_by(orders: &[&str], programs: &[&str]) -> Vec<String> {
         ("script", "#!/bin/sh\nread x < tool/x\n"),
         // The pipe opens for the process that it forks only once the shell itself is `cat`, and `cat` ends with that process.
         ("forks", "(read x < tool/x) > pipe & exec /bin/cat tool/y pipe\n"),
-        ("becomes", "read last < tool/last; test -e $INCREMENTAL_MARK/end/one; echo ok; read stop\n"),
-        ("tool/last", "last\n"),
+        ("tool/last", "ok\n"),
         ("helper", "while read what; do read kept < $what; echo; done\n"),
     ] {
         scratch.write(name, what);
@@ -1008,11 +1007,12 @@ fn a_program_counts_as_listed_only_with_its_bytes_in_the_record() {
 fn a_look_beside_the_start_of_another_program_is_of_the_right_one() {
     let own = worker().canonicalize().unwrap();
     for _ in 0..20 {
-        let orders = ["becomes tool /bin/sh becomes"];
-        let of_shell = used_by(&orders, &[SHELL]);
+        // It sets no handler, for which the recorder would look at everything anew.
+        let orders = ["becomes tool /bin/cat tool/last -"];
+        let of_cat = used_by(&orders, &[CAT]);
         // The kernel ends the call in which the first thread is when the other program starts. Nobody gets an answer to it.
-        let ended: Vec<&String> = of_shell.iter().filter(|path| *path != "tool/last").collect();
-        assert!(of_shell.contains(&"tool/last".to_owned()) && ended.len() <= 1, "{of_shell:?}");
+        let ended: Vec<&String> = of_cat.iter().filter(|path| *path != "tool/last").collect();
+        assert!(of_cat.contains(&"tool/last".to_owned()) && ended.len() <= 1, "{of_cat:?}");
         let of_worker = used_by(&orders, &[own.to_str().unwrap()]);
         assert!(!of_worker.is_empty(), "it looked for some");
         assert!(!of_worker.iter().any(|path| ["tool", "tool/last"].contains(&path.as_str())), "{of_worker:?}");

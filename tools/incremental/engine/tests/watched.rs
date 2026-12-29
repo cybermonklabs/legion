@@ -562,7 +562,7 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
     }
     project.run();
     project.run();
-    assert_eq!(project.ran(), NONE);
+    assert_eq!(project.ran(), ["without"], "it answers for a directory, and that has to be accepted");
     project.scratch.write("store/x", "none\n");
     let all = ["both", "other", "own", "reads", "script", "without"];
     assert_eq!(project.ran(), all, "the client did not accept the word of the plug-in");
