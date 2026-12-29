@@ -4,11 +4,12 @@
 # rows, and a table without a class gets no rule. So a migration that adds a table, a partition or a view adds its line
 # here, and one that drops it takes the line out. TestEveryTableStatesItsClass compares this file with the schema.
 #
-# A line is a name, one class and one area. The classes:
+# A line is a name, one class and one area. A table outside the schema public has its schema in the name, as in
+# reporting.totals. The classes:
 #   project  every row belongs to one project, by its own column or by the issue or document that it names
 #   owned    a row belongs to one project, or to no project and then to the person or agent session that made it
 #   link     a row names or quotes a second project's item, so a reader has to see both
-#   server   only the server itself reads it, and its rows name or quote rows of any project
+#   server   only the server itself reads it
 #   none     no row names or quotes anything of a project
 #   asker    a view that reads with the rights of whoever asks (security_invoker), so that the rules of its tables hold
 #   open     nobody has decided yet. Each such line has to be decided before the first project can be private.
@@ -22,7 +23,7 @@ access_groups none issues
 agent_read_tokens none issues
 agent_tokens server issues
 answer_agreements project content
-applied_deliveries none repositories
+applied_deliveries server repositories
 architecture_snapshots project content
 architecture_sources project content
 artifact_deletions owned content
@@ -65,7 +66,7 @@ ci_check_runs link repositories
 ci_check_suites link repositories
 ci_commit_statuses link repositories
 ci_event_gaps none repositories
-ci_event_held none repositories
+ci_event_held server repositories
 ci_event_parked server repositories
 ci_event_positions none repositories
 ci_event_projections none repositories
@@ -146,8 +147,8 @@ document_edit_notices owned content
 document_indexed_versions owned content
 document_search owned content
 dpop_proofs server content
-duty_holds none repositories
-duty_lease_generations none repositories
+duty_holds server repositories
+duty_lease_generations server repositories
 duty_passes none repositories
 embedder_active none content
 embedding_issue_sources project content

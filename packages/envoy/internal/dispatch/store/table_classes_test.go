@@ -19,10 +19,10 @@ type statedRelation struct {
 func readStatedRelations(t *testing.T, database *Store) map[string]statedRelation {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select c.relname::text, c.relkind in ('v', 'm'),
+		select case when n.nspname = 'public' then '' else n.nspname || '.' end || c.relname, c.relkind in ('v', 'm'),
 			coalesce((select bool_or(option_value::boolean) from pg_options_to_table(c.reloptions) where option_name = 'security_invoker'), false)
-		from pg_class c
-		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f')
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'v', 'm', 'f')
 			and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`)
 	if err != nil {
 		t.Fatalf("read the tables and views of the schema: %v", err)
@@ -78,6 +78,20 @@ func classProblems(stated string, relations map[string]statedRelation) []string 
 	return problems
 }
 
+func withClassLines(stated string, lines ...string) string {
+	byName := map[string]string{}
+	for line := range strings.Lines(stated + "\n" + strings.Join(lines, "\n")) {
+		if words := strings.Fields(line); len(words) != 0 && !strings.HasPrefix(words[0], "#") {
+			byName[words[0]] = strings.Join(words, " ")
+		}
+	}
+	var listed strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		listed.WriteString(byName[name] + "\n")
+	}
+	return listed.String()
+}
+
 func TestEveryTableStatesItsClass(t *testing.T) {
 	t.Parallel()
 	read, err := os.ReadFile("table_classes.txt")
@@ -93,21 +107,25 @@ func TestEveryTableStatesItsClass(t *testing.T) {
 		return
 	}
 
-	if _, err := database.Pool.Exec(t.Context(), `create table zz_added (id bigint); create view zz_viewed as select id from zz_added`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `create schema class_control;
+		create table class_control.added (id bigint);
+		create view class_control.viewed as select id from class_control.added`); err != nil {
 		t.Fatal(err)
 	}
 	relations := readStatedRelations(t, database)
+	relations["zzz_archive"] = statedRelation{Name: "zzz_archive"}
+	stated = strings.TrimRight(stated, "\n") + "\nzzz_archive server content"
 	for _, control := range []struct {
-		name, added string
-		want        []string
+		name        string
+		added, want []string
 	}{
-		{"a table and a view without a line", "", []string{"zz_added has no line", "zz_viewed has no line"}},
-		{"open passes", "zz_added open content\nzz_viewed open content\n", nil},
-		{"a line for a table that is gone", "zz_added none issues\nzz_gone none issues\nzz_viewed open content\n", []string{"names zz_gone, which the schema does not have"}},
-		{"a view that reads as its owner", "zz_added none issues\nzz_viewed asker content\n", []string{"zz_viewed reads as the asker, and it is no view with security_invoker"}},
-		{"a word that is no class", "zz_added private content\nzz_viewed open content\n", []string{`the line "zz_added private content"`, "zz_added has no line"}},
+		{"a table and a view of another schema without a line", nil, []string{"class_control.added has no line", "class_control.viewed has no line"}},
+		{"open passes", []string{"class_control.added open content", "class_control.viewed open content"}, nil},
+		{"a line for a table that is gone", []string{"class_control.added none issues", "class_control.gone none issues", "class_control.viewed open content"}, []string{"names class_control.gone, which the schema does not have"}},
+		{"a view that reads as its owner", []string{"class_control.added none issues", "class_control.viewed asker content"}, []string{"class_control.viewed reads as the asker, and it is no view with security_invoker"}},
+		{"a word that is no class", []string{"class_control.added private content", "class_control.viewed open content"}, []string{`the line "class_control.added private content"`, "class_control.added has no line"}},
 	} {
-		problems := classProblems(stated+control.added, relations)
+		problems := classProblems(withClassLines(stated, control.added...), relations)
 		if len(problems) != len(control.want) {
 			t.Errorf("control, %s: %d problems %q, want %d", control.name, len(problems), problems, len(control.want))
 			continue
