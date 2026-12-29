@@ -29,7 +29,7 @@ func TestNewRightsStopWhatWaitsBeforeTheyAreGiven(t *testing.T) {
 	h := loneHolder()
 	h.s.roles, h.s.turn = map[Role]*holder{h.role: h}, make(chan struct{}, 1)
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	h.s.SetRights(Rights{Context: "another"})
 	if _, started, _, _ := h.row.next(); started != nil {
 		t.Errorf("once SetRights has returned the host is given message %q, which was read under the older rights", started.id)
@@ -89,7 +89,7 @@ func TestNothingGoesOutOnceTheConnectionCloses(t *testing.T) {
 	h := loneHolder()
 	h.s.roles = map[Role]*holder{h.role: h}
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	closed := false
 	h.s.down(&link{s: h.s, stop: func() {}, conn: closes{close: func() {
 		closed = true
@@ -108,12 +108,65 @@ func TestAPageTakenInAfterTheMailStoodStillIsDroppedWithItsConnection(t *testing
 	h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
 	h.row.flow()
 	h.row.stop()
-	h.row.add([]*entry{{id: "one", order: ordersPerSeq, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	h.disconnected(false)
 	h.row.flow()
 	h.row.add(nil, 1, false)
 	if _, started, _, _ := h.row.next(); started != nil {
 		t.Errorf("over the new connection the host gets message %q, which only a page of the old one brought", started.id)
+	}
+}
+
+func TestGapsBehindAMessageKeepTheirOrderHoweverManyThereAre(t *testing.T) {
+	t.Parallel()
+	const gaps = 2000
+	message := func(seq uint64) []*entry {
+		id := fmt.Sprint("message ", seq)
+		return []*entry{{id: id, place: place{seq: seq}, item: Item{Copy: &Copy{ID: id}}}}
+	}
+	gap := func(i int) time.Time { return time.UnixMilli(int64(i)) }
+	for _, through := range []uint64{3, 4} {
+		t.Run(fmt.Sprint("the new reading has reached ", through), func(t *testing.T) {
+			t.Parallel()
+			r := loneHolder().row
+			gives := func(want string) func(Answer) {
+				t.Helper()
+				_, e, given, _ := r.next()
+				if e == nil {
+					t.Fatalf("the host gets nothing, want %q", want)
+				}
+				if e.id != want {
+					t.Fatalf("the host gets %q, want %q", e.id, want)
+				}
+				return func(a Answer) { r.answer(e, given, a) }
+			}
+			r.flow()
+			r.add(message(3), 3, false)
+			first := gives("message 3")
+			for i := range gaps {
+				r.owes(Item{Gap: gap(i)}, 3)
+			}
+			r.stop()
+			r.flow()
+			if through == 3 {
+				r.add(nil, 3, false)
+			} else {
+				r.add(message(4), 4, false)
+			}
+			first(Handled)
+			for i := range gaps - 2 {
+				gives(gap(i).String())(Handled)
+			}
+			earlier, later := gives(gap(gaps-2).String()), gives(gap(gaps-1).String())
+			earlier(NotNow)
+			if _, e, _, rest := r.next(); e != nil || rest != 0 {
+				t.Errorf("while the host has the later gap, the earlier one that it put off is due in %v", rest)
+			}
+			later(Handled)
+			if _, e, _, rest := r.next(); e != nil || rest <= 0 {
+				t.Errorf("once the host has answered both gaps, the earlier one is due in %v, want a pause", rest)
+			}
+		})
 	}
 }
 
@@ -206,7 +259,7 @@ func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(time.Minute))
 	h.takeAnswers(now)
@@ -272,7 +325,7 @@ func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(-time.Minute))
 	h.row.answer(started, given, Handled)
@@ -305,7 +358,7 @@ func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
 	h.row.flow()
-	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
+	h.row.add([]*entry{{id: "one", place: place{seq: 1}, item: Item{Copy: &Copy{ID: "one"}}}}, 1, false)
 	_, started, given, _ := h.row.next()
 	h.release(7, now.Add(-time.Minute))
 	h.asking = h.nextAsk(now)

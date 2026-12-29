@@ -640,9 +640,9 @@ func (h *holder) takeAnswers(now time.Time) {
 			}
 		case !h.owes:
 		case a.answer.handled:
-			h.end(a.entry.id, a.entry.order/ordersPerSeq, nil, now)
+			h.end(a.entry.id, a.entry.place.seq, nil, now)
 		default:
-			h.end(a.entry.id, a.entry.order/ordersPerSeq, &native.DeadLetterReason{Kind: a.answer.reason}, now)
+			h.end(a.entry.id, a.entry.place.seq, &native.DeadLetterReason{Kind: a.answer.reason}, now)
 		}
 	}
 	if anew && !h.anewAsked && h.hasLease() {
@@ -695,7 +695,7 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 			h.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: unreadableBody}, now)
 			continue
 		}
-		copies = append(copies, &entry{id: c.Copy, order: ordersPerSeq * c.Seq, item: Item{Role: h.role, Copy: &Copy{
+		copies = append(copies, &entry{id: c.Copy, place: place{seq: c.Seq}, item: Item{Role: h.role, Copy: &Copy{
 			ID: c.Copy, StoredAt: time.UnixMilli(int64(c.FirstAt)), Repeat: c.Repeat, Digest: c.PublicationDigest,
 			OriginSubject: c.OriginSubject, OriginProject: c.OriginProject, Body: c.Body, Envelope: envelope,
 		}}})
