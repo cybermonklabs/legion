@@ -168,6 +168,11 @@ async function seedTree(): Promise<Seeded> {
       "proposed"
     );
   }
+  const stored = (await readTree(issue.key)).nodes.map((node) => `${node.kind}/${node.id}`);
+  expect(
+    stored.indexOf(rowIdOf(only.address)),
+    `the read holds one batch's checks in the order of its ops: ${stored.join(" ")}`
+  ).toBeLessThan(stored.indexOf(rowIdOf(shared.address)));
   return { ask: ask.id, first, key: issue.key, only, second, shared, source };
 }
 
@@ -393,21 +398,23 @@ test("tree-reject: Reject takes a requirement with the check that serves only it
   await first.getByText(WORDS.first).click();
   const before = seen.length;
   await act(first, "Reject").click();
-  await expect(first).toHaveAttribute("data-tree-state", "gone");
-  await expect(only).toHaveAttribute("data-tree-state", "gone");
+  await expect(first).toHaveAttribute("data-tree-state", "rejected");
+  await expect(only).toHaveAttribute("data-tree-state", "rejected");
   await expect(shared).toHaveAttribute("data-tree-state", "proposed");
   await wroteThenRead(seen, before);
   await expect(shared).toHaveAttribute("aria-level", String(level + 1));
-  await expect(first).toHaveAttribute("data-tree-state", "gone");
+  await expect(first).toHaveAttribute("data-tree-state", "rejected");
   await expectNothingMoved(page, "select, Reject and the read after it");
 
   const rejected = await readTree(seeded.key);
-  expect(storedOf(rejected, seeded.first), "the rejected requirement in the read").toBeUndefined();
-  expect(storedOf(rejected, seeded.only), "the check that served only it").toBeUndefined();
+  expect(storedOf(rejected, seeded.first)?.state, "the rejected requirement stands, rejected").toBe(
+    "rejected"
+  );
+  expect(storedOf(rejected, seeded.only)?.state, "the check that served only it").toBe("rejected");
   expect(
     storedOf(rejected, seeded.shared)?.parent,
-    "the read shows the check that serves another requirement under the nearest shown node above"
-  ).toMatchObject({ id: seeded.ask, kind: "ask" });
+    "the check that serves another requirement stays under the rejected one"
+  ).toMatchObject({ id: rowIdOf(seeded.first.address).split("/")[1], kind: "requirement" });
 
   await watchRows(page);
   const restoring = seen.length;
