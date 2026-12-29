@@ -362,3 +362,40 @@ test("a focused Waiting row that its record takes out of State: Open hands the f
     held.mockRestore();
   }
 });
+
+test("a focused last Waiting row that its record takes out of State: Open hands the focus to the list that now says it is empty", async () => {
+  const rootRead = commentBody as unknown as CommentRead;
+  const resolved = {
+    ...rootRead.comment,
+    id: "last-comment",
+    issue_key: ISSUE.key,
+    resolved: true,
+  };
+  const gate = Promise.withResolvers<CommentRead>();
+  const held = spyOn(api, "getComment").mockImplementation(() => gate.promise);
+  try {
+    const lastReply = {
+      ...issueThreadRow(ISSUE, {
+        kind: "comment",
+        row: { comment: resolved, last_activity_at: "2026-11-26T12:30:00Z", replies: null },
+      }),
+      unread: true,
+      unread_count: 1,
+    };
+    const client = seededClient({ replies: [lastReply] });
+    drawWaiting(client, "&state=open");
+    focusedTitle("last-comment");
+
+    await act(async () => gate.resolve({ ...rootRead, comment: resolved }));
+    await waitFor(() =>
+      expect(document.querySelector("[data-issue-threads-empty]")).not.toBeNull()
+    );
+
+    expect(document.activeElement).toBe(document.querySelector("[data-issue-threads-list]"));
+    expect(
+      document.activeElement?.contains(document.querySelector("[data-issue-threads-empty]"))
+    ).toBe(true);
+  } finally {
+    held.mockRestore();
+  }
+});

@@ -59,6 +59,10 @@ const LIST_SCROLLER = "[data-issue-threads-scroller]";
 
 const LIST = "[data-issue-threads-list]";
 
+function listOf(box: HTMLElement): HTMLElement | null {
+  return box.querySelector<HTMLElement>(`${LIST} > ul`) ?? box.querySelector<HTMLElement>(LIST);
+}
+
 function focusFell(): boolean {
   const active = document.activeElement;
   return active === null || active === document.body || !active.isConnected;
@@ -93,7 +97,7 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): vo
       next === undefined
         ? null
         : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(next)}"]`);
-    (row ?? box.querySelector<HTMLElement>(LIST))?.focus({ preventScroll: true });
+    (row ?? listOf(box))?.focus({ preventScroll: true });
   });
 }
 
@@ -129,8 +133,7 @@ function useSingleView(
       const row =
         (id === undefined
           ? null
-          : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`)) ??
-        box.querySelector<HTMLElement>(LIST);
+          : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`)) ?? listOf(box);
       row?.focus({ preventScroll: true });
       return;
     }
@@ -325,12 +328,7 @@ export default function ThreadsTab({
       </div>
     );
   const rows = (
-    <ul
-      aria-label="Threads"
-      className="flex flex-col gap-3"
-      data-issue-threads-list=""
-      tabIndex={-1}
-    >
+    <ul aria-label="Threads" className="flex flex-col gap-3" tabIndex={-1}>
       {shown.map((row) => {
         const id = rowId(row);
         const thread = threadOf.get(id);
@@ -374,17 +372,20 @@ export default function ThreadsTab({
       {showMore === null ? null : <li>{showMore}</li>}
     </ul>
   );
-  const listRows =
-    shown.length === 0 ? (
-      <div className="flex flex-col gap-3">
-        <p className={`text-sm ${textMutedOnCanvas}`} data-issue-threads-empty="">
-          {emptyWords(view, list.more !== undefined)}
-        </p>
-        {showMore}
-      </div>
-    ) : (
-      rows
-    );
+  const listRows = (
+    <div data-issue-threads-list="" tabIndex={-1}>
+      {shown.length === 0 ? (
+        <div className="flex flex-col gap-3">
+          <p className={`text-sm ${textMutedOnCanvas}`} data-issue-threads-empty="">
+            {emptyWords(view, list.more !== undefined)}
+          </p>
+          {showMore}
+        </div>
+      ) : (
+        rows
+      )}
+    </div>
+  );
   const listBody = list.pending ? (
     <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
   ) : list.error ? (
