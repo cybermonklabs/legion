@@ -69,10 +69,11 @@ func withWrittenReply(replies []model.Comment, written model.Comment) []model.Co
 }
 
 func commentMarkRecord(comment model.Comment, replies []model.Comment, suggestionKind string) docs.MarkRecord {
+	timestampValue := apiform.Timestamp
 	record := docs.MarkRecord{
 		Kind:      "comment",
 		By:        docs.MarkAuthorOf(comment.Author),
-		CreatedAt: apiform.Timestamp(comment.CreatedAt),
+		CreatedAt: timestampValue(comment.CreatedAt),
 		Text:      comment.Body,
 		Resolved:  comment.Resolved,
 		Replies:   make([]docs.MarkReply, 0, len(replies)),

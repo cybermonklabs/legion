@@ -5,7 +5,7 @@
 # ! lines except: whole, each folder that a subject's rule covers and those above every subject;
 # alone, each other folder that imports a subject. A new folder of a subject comes in under that
 # subject's rule, with its ! line in shared. A new folder of no subject gets no ! line: its import
-# moves instead. The rules of platform, search and inbox cover only such new folders so far; an older
+# moves instead. The rules of platform and search cover only such new folders so far; an older
 # folder of theirs stands under the shared rule or has a line of its own there.
 # A package of no subject that imports subjects is denied by its exact path alone: its
 # subpackages can belong to no subject and import none, and a lower subject may import those.
