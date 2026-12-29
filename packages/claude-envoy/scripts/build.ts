@@ -428,7 +428,14 @@ export function shippedSkills(
   linked = join(packageRoot, "skills"),
   repoSkills = join(repoRoot, "skills"),
 ): [string, string][] {
-  const sources = new Map(readdirSync(linked).map((name) => [name, join(linked, name)]))
+  const sources = new Map(
+    readdirSync(linked)
+      .filter((name) => {
+        const s = lstatSync(join(linked, name))
+        return s.isDirectory() || s.isSymbolicLink()
+      })
+      .map((name) => [name, join(linked, name)]),
+  )
   for (const name of pluginSkills(repoSkills, plugin)) {
     const entry = sources.get(name)
     if (entry !== undefined && lstatSync(entry).isSymbolicLink()) {
@@ -570,7 +577,7 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
   for (const source of CODEX_SOURCES) {
     await cp(join(packageRoot, "codex", source), join(out, source), { recursive: true })
   }
-  for (const [name, source] of shippedSkills("codex-envoy")) {
+  for (const [name, source] of shippedSkills("codex-envoy", join(repoRoot, "plugins", "codex-envoy", "skills"))) {
     const { skill, openaiYaml } = codexSkill(name, await readFile(join(source, "SKILL.md"), "utf8"))
     const target = resolve(out, "skills", name)
     const skillFile = join(target, "SKILL.md")
