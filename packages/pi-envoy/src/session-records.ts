@@ -182,6 +182,8 @@ interface HandledState {
   binding: string | null;
   accepted: [messageId: string, at: number | null][];
   unshown: [completionId: string, messageId: string, at: number | null, binding: string][];
+  /** Every completion taken, from the first entry on; null once a bound dropped them. */
+  completions: string[] | null;
   dropped: string;
 }
 
@@ -189,6 +191,8 @@ const attemptOf = (row: HandledState["attempts"][number]) => row[1] ?? "";
 const messageOf = (row: HandledState["attempts"][number]) => row[0];
 const droppedAttempt = (key: string) => `attempt:${key}`;
 const droppedMessage = (id: string) => `message:${id}`;
+const completionKey = (binding: string, id: string) => `${binding}${id}`;
+const itself = (key: string) => key;
 
 function noteShown(state: HandledState, messageId: string, at: number | null): void {
   if (rowAt(state.attempts, messageOf, messageId) === undefined) {
@@ -197,21 +201,57 @@ function noteShown(state: HandledState, messageId: string, at: number | null): v
   state.accepted = state.accepted.filter(([id]) => id !== messageId);
 }
 
+function bindTo(state: HandledState, binding: string): void {
+  if (state.binding === binding) return;
+  state.binding = binding;
+  state.accepted = [];
+}
+
+function noteDisplay(
+  state: HandledState,
+  record: HostRecord<"display-confirmed">,
+  binding: string,
+  at: number | null
+): void {
+  const { completionId, effect } = record.payload;
+  if (!sameBinding(effect.row.binding, record)) return;
+  const shown = state.unshown.find(([id, , , of]) => id === completionId && of === binding);
+  if (shown === undefined) {
+    const { completions } = state;
+    if (completions !== null) {
+      const key = completionKey(binding, completionId);
+      if (rowAt(completions, itself, key) === undefined) return;
+    } else if (state.binding !== binding) {
+      state.dropped = withDropped(
+        state.dropped,
+        state.accepted.map(([messageId]) => droppedMessage(messageId))
+      );
+    }
+  }
+  bindTo(state, binding);
+  if (shown === undefined) return;
+  state.unshown = state.unshown.filter((row) => row !== shown);
+  noteShown(state, shown[1], at);
+}
+
+/**
+ * Takes a host record as `handledMessages` does. A record of another binding than the last one ends
+ * the wait for the rows of what that one accepted, and a record the binding's own records refuse
+ * changes nothing. A record's state no longer knows the completions before its cut, except those
+ * that ended unshown: where another binding confirms one it does not know, whether that ends the
+ * wait is unknown, so what was waited for goes into the filter, and a query of it reads the history.
+ * Each record's id is its own, a random UUID, so a second record under a known id is not looked for.
+ */
 function noteRecord(state: HandledState, record: HostRecord, at: number | null): void {
   const binding = JSON.stringify([record.sessionId, record.journalId]);
   if (record.kind === "display-confirmed") {
-    const { completionId, effect } = record.payload;
-    if (!sameBinding(effect.row.binding, record)) return;
-    const shown = state.unshown.find(([id, , , of]) => id === completionId && of === binding);
-    if (shown === undefined) return;
-    state.unshown = state.unshown.filter((row) => row !== shown);
-    noteShown(state, shown[1], at);
+    noteDisplay(state, record, binding, at);
     return;
   }
   if (projectRecords(record, [record]).kind !== "found") return;
-  if (state.binding !== binding) {
-    state.binding = binding;
-    state.accepted = [];
+  bindTo(state, binding);
+  if (record.kind === "completion" && state.completions !== null) {
+    pushRow(state.completions, completionKey(binding, record.id));
   }
   if (record.kind !== "acceptance-attempt" && record.kind !== "completion") return;
   const messageId = dispatchMessage(record.payload.identity);
@@ -251,7 +291,14 @@ export function handledAttemptsReducer(
     version: 3,
     scope: "file",
     retains: `the attempts and shown messages of every branch first handled in the 72 hours before the record, the messages accepted or ended unshown in them that a later entry can show, and ${DROPPED_KEYS_FORMAT} of the older attempts and messages`,
-    init: () => ({ attempts: [], binding: null, accepted: [], unshown: [], dropped: "" }),
+    init: () => ({
+      attempts: [],
+      binding: null,
+      accepted: [],
+      unshown: [],
+      completions: [],
+      dropped: "",
+    }),
     step(state, entry) {
       if (entry.type !== "custom") {
         if (state.accepted.length === 0) return;
@@ -287,6 +334,7 @@ export function handledAttemptsReducer(
         binding: state.binding,
         accepted: state.accepted.filter(([messageId, at]) => keeps(at, messageId)),
         unshown: state.unshown.filter(([, messageId, at]) => keeps(at, messageId)),
+        completions: null,
         dropped: withDropped(state.dropped, dropped),
       };
     },
@@ -313,7 +361,10 @@ export function handledAttemptsReducer(
     },
     validate(value): value is HandledState {
       if (typeof value !== "object" || value === null) return false;
-      const { attempts, binding, accepted, unshown, dropped } = value as Record<string, unknown>;
+      const { attempts, binding, accepted, unshown, completions, dropped } = value as Record<
+        string,
+        unknown
+      >;
       const isTime = (at: unknown) => at === null || typeof at === "number";
       const areRows = (rows: unknown, isRow: (row: readonly unknown[]) => boolean) =>
         Array.isArray(rows) && rows.every((row: unknown) => Array.isArray(row) && isRow(row));
@@ -333,6 +384,8 @@ export function handledAttemptsReducer(
             isTime(at) &&
             typeof of === "string"
         ) &&
+        (completions === null ||
+          (Array.isArray(completions) && completions.every((key) => typeof key === "string"))) &&
         isDroppedKeys(dropped)
       );
     },

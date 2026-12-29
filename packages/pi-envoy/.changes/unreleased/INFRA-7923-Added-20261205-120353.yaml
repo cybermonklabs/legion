@@ -21,8 +21,9 @@ body: |-
     The turn-end stale-ask check reads its cooldown from a file reducer that keeps the newest
     valid ledger of each session id, and acts on a load of older entries only while the same
     session is still open. The live view's to-do list is read from a path reducer that keeps the
-    branch's newest list as the live view sends it, 8 KiB at most, and counts the tasks past that
-    as omitted. Other hosts use the same reducers over full history. Plugin bundles
+    branch's newest list whole; one of more than 18 KiB is left out of a record, and a session
+    opened from it loads its history to show the list. Other hosts use the same reducers over
+    full history. Plugin bundles
     keep the host's history-fence constructor external, and no plugin custom entry is copied
     into a reducer-enabled resume record, the stale-ask ledgers and the AskGate verdicts and
     records older builds wrote included.

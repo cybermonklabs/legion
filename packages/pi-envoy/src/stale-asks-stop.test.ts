@@ -78,6 +78,7 @@ interface HostOptions {
   readonly respond?: (sessionID: string) => StaleAsksRead | null | Error | undefined;
   readonly hasUI?: boolean;
   readonly agent?: SessionContext["agent"];
+  readonly branchOnly?: boolean;
   readonly resumed?: boolean;
 }
 
@@ -121,38 +122,40 @@ function host(sessionID: string, options: HostOptions = {}) {
     copies.push(handlers);
   }
   const sessionManager =
-    options.resumed === true
-      ? {
-          getSessionId: () => live,
-          getEntries: () => {
-            if (!loaded) throw new TestSessionHistoryNotLoadedError("list every entry");
-            return entries;
-          },
-          isHistoryLoaded: () => loaded,
-          loadHistory: async () => {
-            loads += 1;
-            loadStarted.resolve();
-            await loadFinished.promise;
-            loaded = true;
-          },
-          readReducer: <State, Answer, Query>(
-            reducer: SessionReducer<State, Answer, Query>,
-            query: Query
-          ): Answer => {
-            if (!loaded) {
-              throw new TestSessionHistoryNotLoadedError(
-                "read a resume record after its rules or clock changed"
+    options.branchOnly === true
+      ? { getSessionId: () => live, getBranch: () => entries }
+      : options.resumed === true
+        ? {
+            getSessionId: () => live,
+            getEntries: () => {
+              if (!loaded) throw new TestSessionHistoryNotLoadedError("list every entry");
+              return entries;
+            },
+            isHistoryLoaded: () => loaded,
+            loadHistory: async () => {
+              loads += 1;
+              loadStarted.resolve();
+              await loadFinished.promise;
+              loaded = true;
+            },
+            readReducer: <State, Answer, Query>(
+              reducer: SessionReducer<State, Answer, Query>,
+              query: Query
+            ): Answer => {
+              if (!loaded) {
+                throw new TestSessionHistoryNotLoadedError(
+                  "read a resume record after its rules or clock changed"
+                );
+              }
+              const state = foldReducer(
+                reducer as SessionReducer<State, unknown, never>,
+                entries,
+                entries
               );
-            }
-            const state = foldReducer(
-              reducer as SessionReducer<State, unknown, never>,
-              entries,
-              entries
-            );
-            return reducer.read(state, T_MS, query);
-          },
-        }
-      : { getSessionId: () => live, getEntries: () => entries };
+              return reducer.read(state, T_MS, query);
+            },
+          }
+        : { getSessionId: () => live, getEntries: () => entries };
   const context = {
     hasUI: options.hasUI ?? true,
     agent: options.agent ?? { kind: "main" },
@@ -462,6 +465,19 @@ test("a stamp on another branch of the session file still holds", async () => {
     },
     { type: "message", message: { role: "user", content: "Second question." } }
   );
+  expect(await session.stop()).toEqual([]);
+});
+
+test("a host with no getEntries is read on its branch", async () => {
+  const session = host("ses-branch-only", {
+    branchOnly: true,
+    respond: () => snapshot(at(HOUR_SECONDS), 26 * HOUR_SECONDS),
+  });
+  session.entries.push({
+    type: "custom",
+    customType: STALE_ASKS_PROMPTED_ENTRY,
+    data: { session_id: "ses-branch-only", prompted: { [ASK_ID]: T } },
+  });
   expect(await session.stop()).toEqual([]);
 });
 

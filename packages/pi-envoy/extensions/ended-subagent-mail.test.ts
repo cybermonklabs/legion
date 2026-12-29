@@ -635,9 +635,10 @@ describe("mail for a task subagent that has ended", () => {
         const restarted = await startParent(clock, listener, files, entries, cut);
         const { sessionManager } = restarted.context;
         const load = sessionManager.loadHistory;
+        const loading = Promise.withResolvers<void>();
         Object.assign(sessionManager, {
           loadHistory: async (reason?: string) => {
-            await new Promise((resolve) => setTimeout(resolve, 5_000));
+            await loading.promise;
             await load?.(reason);
           },
         });
@@ -648,6 +649,8 @@ describe("mail for a task subagent that has ended", () => {
         expect(restarted.historyLoads()).toEqual([]);
 
         listener.repeat(1);
+        await clock.steps(5_000, 500);
+        loading.resolve();
         await clock.steps(20_000, 500);
         expect(restarted.historyLoads()).toHaveLength(1);
         expect(restarted.cards).toEqual([]);

@@ -1,16 +1,12 @@
 import path from "node:path";
 import {
   AGENT_STREAM_PLAN_STATUSES,
-  AGENT_STREAM_PROTOCOL,
-  AGENT_STREAM_WORK_LIMITS,
   type AgentStreamPlanEntry,
   type AgentStreamSubagent,
   type AgentStreamSubagentState,
   agentStreamSubagentEnded,
-  isAgentStreamPlanFrame,
 } from "@legion/contracts/agent-stream";
-import { workEntry } from "@legion/pi-shared/agent-stream";
-import type { SessionReducer } from "@legion/pi-shared/pi-types";
+import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
 import { fields } from "./transcript-messages";
 
 export const SUBAGENT_LIFECYCLE = "task:subagent:lifecycle";
@@ -60,26 +56,8 @@ function startsTurn(raw: unknown): boolean {
   return entry?.type === "message" && fields(entry.message)?.role === "user";
 }
 
-/** A session's to-do list as the live view sends it. */
-export interface SessionPlan {
-  /** Its first tasks, within `AGENT_STREAM_WORK_LIMITS` and `PLAN_MAX_BYTES` of JSON. */
-  readonly entries: readonly AgentStreamPlanEntry[];
-  /** How many tasks follow those. */
-  readonly omitted: number;
-  /** Whether it has a task and each one, the omitted ones too, is completed or abandoned. */
-  readonly finished: boolean;
-}
-
-/** The most bytes of JSON a session's stored to-do list takes: 50 tasks of 100 ASCII characters fit. */
-export const PLAN_MAX_BYTES = 8 * 1024;
-
-const NO_PLAN: SessionPlan = { entries: [], omitted: 0, finished: false };
-
-function planOf(phases: readonly unknown[]): SessionPlan {
+function planOf(phases: readonly unknown[]): AgentStreamPlanEntry[] {
   const entries: AgentStreamPlanEntry[] = [];
-  let bytes = 0;
-  let omitted = 0;
-  let open = false;
   for (const raw of phases) {
     const phase = fields(raw);
     const name = text(phase?.name);
@@ -88,74 +66,93 @@ function planOf(phases: readonly unknown[]): SessionPlan {
       const content = text(task?.content);
       const status = AGENT_STREAM_PLAN_STATUSES.find((known) => known === task?.status);
       if (content === undefined || status === undefined) continue;
-      open ||= status !== "completed" && status !== "abandoned";
-      if (omitted > 0 || entries.length === AGENT_STREAM_WORK_LIMITS.planEntries) {
-        omitted += 1;
-        continue;
-      }
       const blocker = text(task?.blocker);
-      const entry = workEntry({
+      entries.push({
         content,
         status,
         ...(name !== undefined && { phase: name }),
         ...(blocker !== undefined && { blocker }),
       });
-      bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
-      if (bytes > PLAN_MAX_BYTES) omitted = 1;
-      else entries.push(entry);
     }
   }
-  return { entries, omitted, finished: entries.length > 0 && !open };
+  return entries;
 }
 
 /** A branch's newest to-do list, and whether a turn started on the branch after it. */
 export interface NewestPlan {
-  readonly plan: SessionPlan;
+  readonly plan: readonly AgentStreamPlanEntry[];
   readonly followed: boolean;
 }
 
+/** The most bytes of JSON a to-do list takes in a compaction's record. */
+export const PLAN_MAX_BYTES = 18 * 1024;
+
+interface TodoPlanState {
+  /** The branch's newest to-do list; null where it has none, or a record left it out. */
+  plan: readonly AgentStreamPlanEntry[] | null;
+  /** Whether a record left the list out. */
+  dropped: boolean;
+  followed: boolean;
+}
+
+function isStoredPlanEntry(value: unknown): value is AgentStreamPlanEntry {
+  const entry = fields(value);
+  return (
+    text(entry?.content) !== undefined &&
+    AGENT_STREAM_PLAN_STATUSES.some((known) => known === entry?.status) &&
+    [entry?.phase, entry?.blocker].every(
+      (value) => value === undefined || text(value) !== undefined
+    )
+  );
+}
+
 /**
- * The branch's newest to-do list (a `todo` result that is no view and no error, or a person's
- * edit), cut to what the live view sends before it is stored. So the state never passes
- * `PLAN_MAX_BYTES` and its few other fields, and a resumed session reads the list a full read gives.
+ * The branch's newest to-do list: a `todo` result that is no view and no error, or a person's edit.
+ * A read gives the whole list, since the live view cuts it itself. A list past `PLAN_MAX_BYTES` is
+ * left out of a record, never shortened in it, so a session opened from that record loads its
+ * history to read it.
  */
-export const TODO_PLAN: SessionReducer<
-  { plan: SessionPlan | null; followed: boolean },
-  NewestPlan
-> = {
-  id: "pi-envoy.todo-plan",
-  version: 1,
-  scope: "path",
-  retains: `the branch's newest to-do list as the live view sends it (its first ${AGENT_STREAM_WORK_LIMITS.planEntries} tasks at most, within ${PLAN_MAX_BYTES} bytes), how many tasks that leaves out, whether every task ended, and whether a turn started after it`,
-  init: () => ({ plan: null, followed: false }),
-  step(state, entry) {
-    const phases = snapshotPhases(entry);
-    if (phases !== undefined) {
-      state.plan = planOf(phases);
-      state.followed = false;
-    } else if (state.plan !== null && !state.followed) {
-      state.followed = startsTurn(entry);
-    }
-  },
-  read: ({ plan, followed }) => ({ plan: plan ?? NO_PLAN, followed }),
-  validate(state): state is { plan: SessionPlan | null; followed: boolean } {
-    const stored = fields(state);
-    if (typeof stored?.followed !== "boolean") return false;
-    if (stored.plan === null) return true;
-    const plan = fields(stored.plan);
-    return (
-      typeof plan?.finished === "boolean" &&
-      typeof plan.omitted === "number" &&
-      isAgentStreamPlanFrame({
-        v: AGENT_STREAM_PROTOCOL,
-        kind: "plan",
-        seq: 0,
-        entries: plan.entries,
-        omitted: plan.omitted,
-      })
-    );
-  },
-};
+export function todoPlanReducer(fence: HistoryFence): SessionReducer<TodoPlanState, NewestPlan> {
+  return {
+    id: "pi-envoy.todo-plan",
+    version: 2,
+    scope: "path",
+    retains: `the branch's newest to-do list and whether a turn started after it, or, for a list of more than ${PLAN_MAX_BYTES} bytes, only that it was left out`,
+    init: () => ({ plan: null, dropped: false, followed: false }),
+    step(state, entry) {
+      const phases = snapshotPhases(entry);
+      if (phases !== undefined) {
+        state.plan = planOf(phases);
+        state.dropped = false;
+        state.followed = false;
+      } else if (state.plan !== null && !state.followed) {
+        state.followed = startsTurn(entry);
+      }
+    },
+    bound: (state) =>
+      Buffer.byteLength(JSON.stringify(state.plan)) > PLAN_MAX_BYTES
+        ? { plan: null, dropped: true, followed: false }
+        : state,
+    read({ plan, dropped, followed }) {
+      if (dropped) throw fence("read pi-envoy.todo-plan (a to-do list too long for the record)");
+      return { plan: plan ?? [], followed };
+    },
+    validate(value): value is TodoPlanState {
+      const state = fields(value);
+      return (
+        typeof state?.dropped === "boolean" &&
+        typeof state.followed === "boolean" &&
+        (state.plan === null || (Array.isArray(state.plan) && state.plan.every(isStoredPlanEntry)))
+      );
+    },
+  };
+}
+
+function finished(plan: readonly AgentStreamPlanEntry[]): boolean {
+  return (
+    plan.length > 0 && plan.every(({ status }) => status === "completed" || status === "abandoned")
+  );
+}
 
 export interface SessionSubagentsDeps {
   readonly publish: (subagents: readonly AgentStreamSubagent[]) => void;
@@ -282,7 +279,10 @@ export class SessionSubagents {
 export type SessionWorkAction = "read" | "publish";
 
 export interface SessionWorkDeps {
-  readonly publish: (plan: SessionPlan, subagents: readonly AgentStreamSubagent[]) => void;
+  readonly publish: (
+    plan: readonly AgentStreamPlanEntry[],
+    subagents: readonly AgentStreamSubagent[]
+  ) => void;
   readonly sessionFile: () => string | undefined;
   readonly failed: (action: SessionWorkAction, error: unknown) => void;
 }
@@ -291,8 +291,8 @@ export class SessionWork {
   readonly #deps: SessionWorkDeps;
   readonly #subagents: SessionSubagents;
   readonly #failing = new Set<SessionWorkAction>();
-  #known: SessionPlan = NO_PLAN;
-  #plan: SessionPlan = NO_PLAN;
+  #known: readonly AgentStreamPlanEntry[] = [];
+  #plan: readonly AgentStreamPlanEntry[] = [];
   #clearedPlan: string | undefined;
   #switchReason: unknown;
 
@@ -317,10 +317,10 @@ export class SessionWork {
     if (moved) this.#switchReason = undefined;
     if (!kept) {
       this.#clearedPlan = undefined;
-      this.#known = NO_PLAN;
+      this.#known = [];
     }
     const { plan, followed } = this.#latest(newest);
-    if (followed && plan.finished) this.#clearedPlan = JSON.stringify(plan);
+    if (followed && finished(plan)) this.#clearedPlan = JSON.stringify(plan);
     this.#show(plan);
     if (kept) this.publish();
     else this.#subagents.clear();
@@ -340,7 +340,7 @@ export class SessionWork {
 
   turnStarted(newest: () => NewestPlan): void {
     const { plan } = this.#latest(newest);
-    if (plan.finished) this.#clearedPlan = JSON.stringify(plan);
+    if (finished(plan)) this.#clearedPlan = JSON.stringify(plan);
     this.#show(plan);
     this.#subagents.turnStarted();
     this.publish();
@@ -378,10 +378,10 @@ export class SessionWork {
     }
   }
 
-  #show(plan: SessionPlan): void {
+  #show(plan: readonly AgentStreamPlanEntry[]): void {
     this.#known = plan;
     const json = JSON.stringify(plan);
     if (json !== this.#clearedPlan) this.#clearedPlan = undefined;
-    this.#plan = json === this.#clearedPlan ? NO_PLAN : plan;
+    this.#plan = json === this.#clearedPlan ? [] : plan;
   }
 }

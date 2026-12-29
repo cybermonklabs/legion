@@ -316,14 +316,18 @@ test("each exception names a function that still reads older entries", () => {
   expect(ended, "remove each exception that has ended").toEqual([]);
 });
 
-test("an exception covers its function's load and reads, and no other function's, with the same words or after its load", async () => {
+test("an exception covers its function's load and reads, and no other function's, not even of one it calls", async () => {
   const exception = {
     file: "packages/pi-envoy/extensions/older-entries.test.ts",
     reader: "excepted",
     why: "a test",
     until: "the test ends",
   };
-  const host = new CompactedSessionHost([exception, { ...exception, reader: "ended" }]);
+  const host = new CompactedSessionHost([
+    exception,
+    { ...exception, reader: "caller" },
+    { ...exception, reader: "ended" },
+  ]);
   const { entries, cut } = transcript("ses_exceptions");
   const { sessionManager } = host.resume("ses_exceptions", entries, cut);
   async function excepted(): Promise<number> {
@@ -334,13 +338,16 @@ test("an exception covers its function's load and reads, and no other function's
   async function another(): Promise<void> {
     await sessionManager.loadHistory?.("the records");
   }
+  async function caller(): Promise<void> {
+    await another();
+  }
 
   expect(await excepted()).toBe(entries.length);
   expect(host.olderReads).toEqual([]);
   expect([...host.usedExceptions]).toEqual([exception]);
   host.hook = "before_agent_start";
   sessionManager.getEntries();
-  await another();
+  await caller();
   expect(host.olderReads).toEqual([
     expect.stringContaining("before_agent_start: getEntries() after a load"),
     expect.stringContaining('before_agent_start: loadHistory("the records") at another'),

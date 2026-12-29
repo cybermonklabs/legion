@@ -8,6 +8,7 @@ import {
   type LedgerSnapshot,
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
+import type { Binding, HostRecord } from "@legion/envoy-client/host/records";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import { liveContext, transcriptPictures } from "@legion/pi-shared/delivery-pictures";
@@ -1919,6 +1920,7 @@ const CARD_READS_BOUND = 24 * 1024;
 describe("what host records tell of a person's message, in a session opened from its newest compaction", () => {
   const handled = handledAttemptsReducer(fence);
   const PARENT = { sessionId: "parent-session", journalId: "parent-journal" };
+  const upgraded = { ...BINDING, journalId: "a-newer-host-gave-it-one" };
   const note = (content: string) => ({
     type: "message",
     message: { role: "assistant", content },
@@ -1954,6 +1956,27 @@ describe("what host records tell of a person's message, in a session opened from
         effect: effect(id, binding),
       },
       binding
+    );
+  const fromSlack = (id: string, binding: Binding, shown: boolean) =>
+    record(
+      `slack-${shown}-${binding.sessionId}-${id}`,
+      "completion",
+      {
+        identity: { ...person(id, binding), source: "slack", eventId: `slack-${id}` },
+        confirmation: "confirmed",
+        outcome: shown
+          ? { kind: "conversation", shown, effect: effect(id, binding) }
+          : { kind: "stop-not-known", shown, answer: answer(id) },
+      },
+      binding
+    );
+  const bindingOf = ({ sessionId, journalId }: Binding): Binding => ({ sessionId, journalId });
+  const confirmationOf = (completion: HostRecord<"completion">, id: string) =>
+    record(
+      `confirmation-${id}`,
+      "display-confirmed",
+      { completionId: completion.id, effect: effect(id, bindingOf(completion)) },
+      bindingOf(completion)
     );
   const ask = (...messages: string[]): HandledQuery => ({ attempts: [], messages });
   const told = (...messages: string[]) => ({
@@ -2009,8 +2032,7 @@ describe("what host records tell of a person's message, in a session opened from
     );
   });
 
-  test("a message that ended unshown is confirmed as shown after records of another journal of the session", () => {
-    const upgraded = { ...BINDING, journalId: "a-newer-host-gave-it-one" };
+  test("a message that ended unshown is confirmed as shown after the session's records went to another journal and back", () => {
     const entries = history([
       saved([unshown("asked"), unshown("asked-too")]),
       saved([accepted("other", upgraded)]),
@@ -2022,18 +2044,133 @@ describe("what host records tell of a person's message, in a session opened from
     expect(resumedAcross(handled, entries, entries, query, ["m2"], RESUME)).toEqual(told("asked"));
   });
 
+  for (const { name, before, confirmation, ends, known } of [
+    {
+      name: "a completion that ended unshown",
+      before: [unshown("ended")],
+      confirmation: confirmationOf(unshown("ended"), "late"),
+      ends: true,
+      known: true,
+    },
+    {
+      name: "a completion that was shown",
+      before: [shown("ended")],
+      confirmation: confirmationOf(shown("ended"), "late"),
+      ends: true,
+      known: false,
+    },
+    {
+      name: "a completion of no Dispatch message",
+      before: [fromSlack("ended", BINDING, false)],
+      confirmation: confirmationOf(fromSlack("ended", BINDING, false), "late"),
+      ends: true,
+      known: false,
+    },
+    {
+      name: "a completion that was confirmed before",
+      before: [unshown("ended"), confirmed("ended")],
+      confirmation: confirmationOf(unshown("ended"), "late"),
+      ends: true,
+      known: false,
+    },
+    {
+      name: "a completion that never was",
+      before: [accepted("ended")],
+      confirmation: confirmationOf(unshown("ended"), "late"),
+      ends: false,
+      known: false,
+    },
+  ]) {
+    test(`an earlier journal's confirmation of ${name} ${ends ? "ends" : "leaves"} the wait for the row of what a later one accepted${known ? "" : ", and a stored state loads the history to know"}`, () => {
+      const entries = history([
+        saved(before),
+        saved([accepted("asked", upgraded)]),
+        note("The cut."),
+        saved([confirmation]),
+        tagged("asked"),
+      ]);
+      const expected = ends ? told() : told("asked");
+      expect(handledMessages(entries).has("asked")).toBe(!ends);
+      expect(fullAnswer(handled, entries, entries, RESUME, ask("asked"))).toEqual(expected);
+      const resumed = () => resumedAcross(handled, entries, entries, ask("asked"), ["m2"], RESUME);
+      if (known) expect(resumed()).toEqual(expected);
+      else expect(resumed).toThrow(Fence);
+    });
+  }
+
+  test("records of two journals mixed, some of no Dispatch message, give the full reader's answer after each entry, and only a stored state loads the history", () => {
+    const messages = ["asked", "asked-too", "asked-last"];
+    let answers = 0;
+    let fences = 0;
+    for (let seed = 1; seed <= 60; seed++) {
+      let value = seed;
+      const random = (limit: number): number => {
+        value = (Math.imul(value, 1664525) + 1013904223) >>> 0;
+        return Math.floor((value / 0x1_0000_0000) * limit);
+      };
+      const entries: HostEntry[] = [];
+      let state = handled.init();
+      let stored = false;
+      let at = START;
+      for (let index = 0; index < 24; index++) {
+        const id = String(messages[random(messages.length)]);
+        const journal = random(2) === 0 ? BINDING : upgraded;
+        const rows = [
+          tagged(id),
+          tagged(id),
+          ...[accepted, accepted, accepted, unshown, unshown, confirmed, confirmed, shown].map(
+            (made) => saved([made(id, journal)])
+          ),
+          saved([fromSlack(id, journal, false)]),
+          saved([fromSlack(id, journal, true)]),
+          ...[
+            unshown(id, journal),
+            shown(id, journal),
+            fromSlack(id, journal, false),
+            fromSlack(id, journal, true),
+          ].map((completion) => saved([confirmationOf(completion, `r${index}`)])),
+        ];
+        at += random(5) === 0 ? 40 * HOUR : HOUR;
+        const entry: HostEntry = {
+          id: `r${index}`,
+          parentId: index === 0 ? null : `r${index - 1}`,
+          timestamp: new Date(at).toISOString(),
+          ...rows[random(rows.length)],
+        };
+        entries.push(entry);
+        handled.step(state, entry, { onPath: true });
+        if (random(6) === 0) {
+          state = JSON.parse(JSON.stringify(handled.bound?.(state, at)));
+          expect(handled.validate(state)).toBe(true);
+          stored = true;
+        }
+        const full = handledMessages(entries);
+        for (const message of messages) {
+          try {
+            const { messages: found } = handled.read(state, at, ask(message));
+            expect({ seed, index, message, handled: found.has(message) }).toEqual({
+              seed,
+              index,
+              message,
+              handled: full.has(message),
+            });
+            answers += 1;
+          } catch (error) {
+            if (!stored || !(error instanceof Fence)) throw error;
+            fences += 1;
+          }
+        }
+      }
+    }
+    expect(answers).toBeGreaterThan(1_000);
+    expect(fences).toBeGreaterThan(100);
+  });
+
   test("generated histories give the full reader's answer, or load the history first", () => {
     const messages = Array.from({ length: 12 }, (_, index) => `asked-${index}`);
-    const other = { ...BINDING, journalId: "a-newer-host-gave-it-one" };
-    const bindingAt = (index: number, returns: boolean) => {
-      if (index < 50) return PARENT;
-      return returns && index >= 110 && index < 150 ? other : BINDING;
-    };
-    for (const { interval, returns, loads } of [
-      { interval: 60_000, returns: false, loads: false },
-      { interval: 60_000, returns: true, loads: false },
-      { interval: HOUR, returns: false, loads: true },
-      { interval: HOUR, returns: true, loads: true },
+    for (const { interval, fewest, most } of [
+      { interval: 60_000, fewest: 0, most: 9 },
+      { interval: HOUR, fewest: 100, most: 400 },
     ]) {
       let answers = 0;
       let fences = 0;
@@ -2046,9 +2183,8 @@ describe("what host records tell of a person's message, in a session opened from
           START,
           interval,
           (index, random) => {
-            const binding = bindingAt(index, returns);
+            const binding = index < 50 ? PARENT : BINDING;
             const id = String(messages[random(messages.length)]);
-            if (index === 150) return saved([accepted("first-after-the-return", binding)]);
             switch (random(60)) {
               case 0:
               case 1:
@@ -2113,7 +2249,7 @@ describe("what host records tell of a person's message, in a session opened from
       expect(answers).toBeGreaterThan(100);
       expect(tailDiffers).toBeGreaterThan(100);
       expect(shownByRow).toBeGreaterThan(5);
-      expect(fences > 0).toBe(loads);
+      expect(fences).toBeWithin(fewest, most + 1);
     }
   });
 
@@ -2128,6 +2264,7 @@ describe("what host records tell of a person's message, in a session opened from
       binding: "[]",
       accepted: [["later", 1]],
       unshown: [["completion", "stopped", null, "[]"]],
+      completions: null,
       dropped: "",
     };
     expect(handled.validate(full)).toBe(true);
@@ -2139,6 +2276,8 @@ describe("what host records tell of a person's message, in a session opened from
       { accepted: [["later"]] },
       { unshown: [["completion", null, 1, "[]"]] },
       { unshown: [["completion", "stopped", 1]] },
+      { completions: undefined },
+      { completions: [1] },
       { dropped: "short" },
     ]) {
       expect(handled.validate({ ...full, ...wrong })).toBe(false);

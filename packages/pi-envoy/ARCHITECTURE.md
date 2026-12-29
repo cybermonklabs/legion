@@ -33,7 +33,7 @@ claude-envoy is the same design for Claude Code.
   So the extension declares, once per process from the copy that registered its reducers (`declareSessionReducers` in `packages/pi-shared/src/session-reducers.ts`), the carry rule `none` for each kind it writes or once wrote, and the record holds none of the thousands of entries a long session writes.
   The plugin registers its reducers only on a host whose `sessionReducerReads` is 1 or more, which says that the host's own readers take a session read from its newest compaction on too.
   There every reader of those kinds reads a reducer, whose state the record stores, the turn-end stale-ask check included: its reducer keeps the newest valid ledger of each session (`pi-envoy.stale-asks` in `src/stale-ask-ledgers.ts`).
-  The live view's to-do list, which the host's own `todo` entries hold, is read the same way (`pi-envoy.todo-plan` in `src/agent-stream-work.ts`): its reducer keeps the branch's newest list, cut to what the live view sends.
+  The live view's to-do list, which the host's own `todo` entries hold, is read the same way (`pi-envoy.todo-plan` in `src/agent-stream-work.ts`): its reducer keeps the branch's newest list whole, and leaves one that is too long out of a record rather than shorten it.
   On any other host with carry rules, the plugin keeps full-history admission, so no reader takes a copy either.
   A new kind joins `ENVOY_UNCARRIED` (`src/session-reducers.ts`), the list the extension declares beside `MESSAGE_TAKEN_ENTRY`, and its readers read a session reducer: a raw read of a resumed session's entries stops at the host's history fence.
 

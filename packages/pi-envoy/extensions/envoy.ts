@@ -888,8 +888,43 @@ function turnOriginsOf(
   return readReducer(manager, SESSION_REDUCERS.origins, journalUserTurnIds(entries));
 }
 
-function newestPlanOf(manager: SessionContext["sessionManager"]): NewestPlan {
-  return readReducer(manager, SESSION_REDUCERS.todo, undefined);
+/**
+ * Hands `use` the read of the branch's newest to-do list. Where the record left the list out, the
+ * session's older entries are loaded first, and a session the host left meanwhile is not used.
+ */
+function withNewestPlan(
+  manager: SessionContext["sessionManager"],
+  use: (newest: () => NewestPlan) => void
+): void | Promise<void> {
+  const failed = (error: unknown): void =>
+    use(() => {
+      throw error;
+    });
+  const session = manager.getSessionId();
+  let reading: ReturnType<typeof readHistory<NewestPlan>>;
+  try {
+    reading = readHistory(
+      manager,
+      () => readReducer(manager, SESSION_REDUCERS.todo, undefined),
+      "pi-envoy to-do list"
+    );
+  } catch (error) {
+    failed(error);
+    return;
+  }
+  if (!(reading instanceof Promise)) {
+    const plan = reading;
+    use(() => plan);
+    return;
+  }
+  return reading.then(
+    (plan) => {
+      if (plan !== HISTORY_MOVED && manager.getSessionId() === session) use(() => plan);
+    },
+    (error: unknown) => {
+      if (manager.getSessionId() === session) failed(error);
+    }
+  );
 }
 
 interface EnvoyExtensionState {
@@ -6228,7 +6263,7 @@ function installAgentStream(
       const session = vars.sessionID;
       if (session === "") return;
       const ring = agentStreamOf(session);
-      ring.setPlan(agentStreamFramesSubject(session), plan.entries, plan.omitted);
+      ring.setPlan(agentStreamFramesSubject(session), plan);
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
@@ -6245,7 +6280,9 @@ function installAgentStream(
     const session = context.sessionManager.getSessionId();
     context.setTimeout(() => {
       if (!sessionOpen(session)) return;
-      agentStreamWork.refresh(() => newestPlanOf(context.sessionManager));
+      void withNewestPlan(context.sessionManager, (newest) => {
+        if (sessionOpen(session)) agentStreamWork.refresh(newest);
+      });
     }, PLAN_REREAD_MS);
   };
   later.rereadPlanSoon = rereadPlanSoon;
@@ -6716,8 +6753,10 @@ function installAgentStream(
       }
     }
     const live = vars.activeSessionContext;
-    if (session === vars.sessionID && live !== undefined) {
-      agentStreamWork.refresh(() => newestPlanOf(live.sessionManager));
+    if (sessionOpen(session) && live !== undefined) {
+      void withNewestPlan(live.sessionManager, (newest) => {
+        if (sessionOpen(session)) agentStreamWork.refresh(newest);
+      });
     }
     const ring = agentStreamOf(session);
     if (live !== undefined) recordStreamBranchEvents(session, live);
@@ -6958,12 +6997,14 @@ function installAgentStream(
     }
     refreshAgentStreamContext(host);
     const manager = context.sessionManager;
-    if (manager.getSessionId() !== host) return;
-    const events = cardAges.writtenEvents(message, host);
-    const reading = readCardTimes(manager, events, "pi-envoy card delivery");
-    const times = reading instanceof Promise ? await reading : reading;
-    if (times === HISTORY_MOVED || manager.getSessionId() !== host) return;
-    cardAges.written(message, host, times);
+    if (manager.getSessionId() === host) {
+      const events = cardAges.writtenEvents(message, host);
+      const reading = readCardTimes(manager, events, "pi-envoy card delivery");
+      const times = reading instanceof Promise ? await reading : reading;
+      if (times !== HISTORY_MOVED && manager.getSessionId() === host) {
+        cardAges.written(message, host, times);
+      }
+    }
     if (mayMatchDispatch) await unwritten.written(message);
   });
   pi.on("session_compact", async (_event, context) => {
@@ -9158,7 +9199,13 @@ function installSessionLifecycle(
         await refreshed;
         if (context.sessionManager.getSessionId() !== host || vars.shuttingDown) return;
       }
-      agentStreamWork.restore(() => newestPlanOf(context.sessionManager), false);
+      const restored = withNewestPlan(context.sessionManager, (newest) =>
+        agentStreamWork.restore(newest, false)
+      );
+      if (restored instanceof Promise) {
+        await restored;
+        if (context.sessionManager.getSessionId() !== host || vars.shuttingDown) return;
+      }
     }
     const held = registrationState.heldRole();
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
@@ -9519,21 +9566,23 @@ function installRunHooks(
 
   pi.on("agent_start", async (_event, context) => {
     const session = eventSessionID(context);
-    if (
+    const startsTurn =
       !vars.shuttingDown &&
       vars.sessionID !== "" &&
       session !== "" &&
-      vars.agentStreamTurn?.session !== session
-    ) {
+      vars.agentStreamTurn?.session !== session;
+    if (startsTurn) {
       settleAgentStreamTurn();
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };
       publishAgentStreamTurn(session, vars.agentStreamTurn.id);
-      if (session === vars.sessionID) {
-        agentStreamWork.turnStarted(() => newestPlanOf(context.sessionManager));
-      }
     }
     runSeq += 1;
     startEnvoyRun({ vars, cardWake, session });
+    if (!startsTurn || session !== vars.sessionID) return;
+    const started = withNewestPlan(context.sessionManager, (newest) =>
+      agentStreamWork.turnStarted(newest)
+    );
+    if (started instanceof Promise) await started;
   });
 
   function armAskAwareness(id: string, asOf: string): void {

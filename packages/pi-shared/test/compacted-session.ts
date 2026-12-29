@@ -9,8 +9,9 @@ export const OLDER_ENTRIES_RULE =
   'this reads entries before the newest compaction; register a session reducer (rule "Read entries before the newest compaction through a session reducer" in packages/pi-shared/AGENTS.md)';
 
 /**
- * A function that may load a resumed session's older entries, and read them after its load. An inline
- * hook handler has no name to give here: the read needs a function of its own.
+ * A function that may load a resumed session's older entries, and read them after its load: the file
+ * and the function that the guard's message names as the reader, not one that calls it. An inline hook
+ * handler has no name to give here, so its read needs a function of its own.
  */
 export interface OlderReadException {
   /** The function's file, from the repository's root. */
@@ -66,13 +67,12 @@ export class CompactedSessionHost {
   };
 
   #note(what: string): void {
-    const { stack = "" } = new Error();
-    const frames = stack.split("\n").map((frame) => frame.trim().replace(/^at (async )?/, ""));
+    const at = readerIn(new Error().stack);
     const exception = this.#exceptions.find(({ file, reader }) =>
-      frames.some((frame) => frame.startsWith(`${reader} (`) && frame.includes(`/${file}:`))
+      at.startsWith(`at ${reader} (${file}:`)
     );
     if (exception !== undefined) this.usedExceptions.add(exception);
-    else this.olderReads.push(`${this.hook}: ${what} ${readerIn(stack)}`);
+    else this.olderReads.push(`${this.hook}: ${what} ${at}`);
   }
 
   #refuse(what: string): never {

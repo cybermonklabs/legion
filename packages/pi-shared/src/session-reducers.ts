@@ -90,6 +90,13 @@ export type ReducerManager = Pick<
   "readReducer" | "getBranch" | "getEntries"
 >;
 
+/** Every entry of the session's file, or its branch on a host that lists no entries. */
+function everyEntry(manager: ReducerManager): readonly unknown[] {
+  return typeof manager.getEntries === "function"
+    ? manager.getEntries()
+    : (manager.getBranch?.() ?? []);
+}
+
 function entryId(entry: unknown): unknown {
   return typeof entry === "object" && entry !== null && "id" in entry ? entry.id : undefined;
 }
@@ -219,11 +226,7 @@ export async function readReducersAhead(
   const slice = new LoopSlice();
   for (const reducer of reducers) {
     const branch = manager.getBranch?.() ?? [];
-    const read = fallbackRead(
-      reducer,
-      reducer.scope === "file" ? manager.getEntries() : [],
-      branch
-    );
+    const read = fallbackRead(reducer, reducer.scope === "file" ? everyEntry(manager) : [], branch);
     const ahead =
       reducer.scope === "file" && read.walk.entries < read.list.length
         ? { branch: branch.length, tip: branch.at(-1) }
@@ -283,7 +286,7 @@ export function readReducer<State, Answer, Query>(
   }
   const state = grownState(
     reducer as SessionReducer<State, unknown, never>,
-    reducer.scope === "file" ? manager.getEntries() : [],
+    reducer.scope === "file" ? everyEntry(manager) : [],
     manager.getBranch?.() ?? []
   );
   return reducer.read(state, Date.now(), query);

@@ -1,7 +1,7 @@
 import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import type { HistoryFence } from "@legion/pi-shared/pi-types";
-import { TODO_PLAN } from "./agent-stream-work";
+import { todoPlanReducer } from "./agent-stream-work";
 import { CARD_DELIVERED_ENTRY, cardTimesReducer } from "./card-age";
 import { cardReadsReducer } from "./card-wake";
 import { COMMAND_RECEIPT_ENTRY, commandReceiptsReducer } from "./dispatch-command-receipts";
@@ -76,6 +76,6 @@ export function envoySessionReducers(fence: HistoryFence) {
     reads: cardReadsReducer(fence),
     origins: userTurnOriginsReducer(fence),
     staleAsks: STALE_ASK_LEDGERS,
-    todo: TODO_PLAN,
+    todo: todoPlanReducer(fence),
   };
 }

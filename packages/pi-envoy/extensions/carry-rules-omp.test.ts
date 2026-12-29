@@ -5,7 +5,7 @@ import { foldReducer } from "@legion/pi-shared/session-reducers";
 import { OLDER_ENTRIES_RULE } from "@legion/pi-shared/test/compacted-session";
 import { newestMessage, writeStandinProfile } from "@legion/pi-shared/test/omp-harness";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { TODO_PLAN } from "../src/agent-stream-work";
+import { todoPlanReducer } from "../src/agent-stream-work";
 import { STALE_ASK_LEDGERS } from "../src/stale-ask-ledgers";
 import { records, withoutResume } from "../test/resume-host-fixture";
 import {
@@ -156,11 +156,10 @@ test.skipIf(skipped)(
     expect(stored).toEqual({
       ledgers: { [id]: { [ASK_ID]: at(24 * HOUR) }, [OTHER_SESSION]: {} },
     });
-    const list = reducerState(record, TODO_PLAN.id);
-    expect(list).toEqual(foldReducer(TODO_PLAN, beforeCut, beforeCut));
-    expect(list).toMatchObject({
-      plan: { entries: [{ content: "Seed the ledgers", phase: "Plan" }], finished: true },
-    });
+    const todoPlan = todoPlanReducer((operation) => new Error(operation));
+    const list = reducerState(record, todoPlan.id);
+    expect(list).toEqual(foldReducer(todoPlan, beforeCut, beforeCut));
+    expect(list).toMatchObject({ plan: [{ content: "Seed the ledgers", phase: "Plan" }] });
   }
 );
 

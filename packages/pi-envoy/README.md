@@ -434,7 +434,8 @@ Card folds use keyed indexes without changing duplicate ordering or persisted JS
 The stream and picture readers use the live context without reading pre-cut message bodies.
 A read of the stream's branch alone reads no message body.
 The pictures read the live bodies only when a reader asks for them, inside that reader's history read.
-The to-do list reducer keeps the branch's newest list as the live view sends it, 8 KiB at most, counts the tasks past that as omitted, and keeps whether a turn started after it, so a start, a watch, a run's start and a move along the session tree read no older entry for it.
+The to-do list reducer keeps the branch's newest list whole and whether a turn started after it, so a start, a watch, a run's start and a move along the session tree read no older entry for it.
+A list of more than 18 KiB is left out of a record, and a session opened from that record loads its history to show it.
 The live-context reducer, version 3, also keeps metadata of the entries before the cut.
 It keeps their count, the latest `/clear`'s place and id, the live view's navigation marker after it, whether a message follows that `/clear`, and the newest Dispatch instructions entry after it, which the live view shows first when the live context starts after it.
 So a resumed session names the same conversation as a read of its whole branch, and it observes the same `/clear` and navigation moves.

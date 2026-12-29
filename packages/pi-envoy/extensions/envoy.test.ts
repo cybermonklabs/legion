@@ -22445,6 +22445,58 @@ describe("envoy OMP extension", () => {
       });
     });
 
+    const longTodo = (count: number, characters: number) => {
+      const tasks = Array.from({ length: count }, (_, index) => ({
+        content: `${index} `.padEnd(characters, "x"),
+        status: "pending",
+      }));
+      return {
+        message: {
+          ...todo("pending"),
+          details: { op: "update", phases: [{ name: "Ship", tasks }] },
+        },
+        seen: {
+          entries: tasks.slice(0, 100).map((task) => ({ ...task, phase: "Ship" })),
+          kind: "plan",
+          ...(count > 100 && { omitted: count - 100 }),
+        },
+      };
+    };
+
+    for (const { count, characters, loads } of [
+      { count: 73, characters: 200, loads: false },
+      { count: 130, characters: 60, loads: false },
+      { count: 130, characters: 300, loads: true },
+    ]) {
+      test(`a list of ${count} tasks of ${characters} characters reaches the viewer whole, up to 100 tasks, as it ends, after a start, and from a record${loads ? ", which first loads the history" : ""}`, async () => {
+        const { message, seen } = longTodo(count, characters);
+        const live = await bootDirectSession(`work-long-live-${count}-${characters}`);
+        await watched();
+        await live.fixture.handlers.get("message_end")?.({ message }, live.context);
+        expect(lastOf("plan")).toEqual({ ...seen, seq: expect.any(Number), v: 1 });
+
+        const branch = [{ type: "message", id: "todo-long", message }];
+        await bootDirectSession(`work-long-start-${count}-${characters}`, { branch });
+        expect((await watched()).after[0]).toEqual({ ...seen, seq: expect.any(Number), v: 1 });
+
+        const { context } = await bootDirectSession(`work-long-record-${count}-${characters}`, {
+          entries: [
+            ...branch,
+            {
+              type: "compaction",
+              id: "cut",
+              summary: "The session so far.",
+              firstKeptEntryId: "",
+              tokensBefore: 150_000,
+            },
+          ],
+          resumeAt: { cut: "cut", bodies: () => undefined },
+        });
+        expect(context.sessionManager.isHistoryLoaded?.()).toBe(loads);
+        expect((await watched()).after[0]).toEqual({ ...seen, seq: expect.any(Number), v: 1 });
+      });
+    }
+
     test("a move to another branch of the same session reads that branch's list", async () => {
       const branch: unknown[] = [];
       const { context, fixture } = await bootDirectSession("work-branch-moved", { branch });
@@ -23266,6 +23318,28 @@ describe("envoy OMP extension", () => {
 
       expect(recorded()).not.toContain(`dispatch-${second}`);
       expect(recorded()).toContain(`dispatch-${first}`);
+    });
+
+    test("answers the frame of a card the host wrote just before it moved to another session", async () => {
+      const named = "card-end-overlaps-move";
+      let live = "ses_delivery";
+      const { agent, context, fixture } = await bootDirectSession(named, {
+        hostSessionID: () => live,
+      });
+      agent.push(commentNotification(named, "Look at this."), `${named}-reply`);
+      const carded = () =>
+        fixture.deliveries.find((delivery) =>
+          JSON.stringify(delivery.content).includes(`dispatch-${named}`)
+        );
+      await until("the card", () => carded() !== undefined);
+      const { options: _options, ...written } = carded() ?? {};
+      const ended = fixture.handlers.get("message_end")?.(
+        { message: { role: "custom", ...written } },
+        context
+      );
+      live = "ses_moved_at_once";
+      await ended;
+      expect(relayAnswers(`${named}-reply`)).toContain("done");
     });
 
     // If this test fails because it is brittle, delete it.

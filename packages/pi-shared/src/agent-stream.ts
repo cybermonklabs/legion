@@ -795,8 +795,7 @@ function workText(text: string): string {
   return capAgentStreamText(text, AGENT_STREAM_WORK_LIMITS.textChars);
 }
 
-/** `entry` with each text cut to `AGENT_STREAM_WORK_LIMITS.textChars`; an entry already cut stays the same. */
-export function workEntry({
+function workEntry({
   blocker,
   content,
   phase,
@@ -1170,10 +1169,9 @@ export class AgentStreamPublisher {
     this.#fitCommands(subject);
   }
 
-  /** Sends the to-do list `entries`; `left` counts the tasks the caller left out after them. */
-  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[], left = 0): void {
+  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[]): void {
     const kept = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
-    const omitted = entries.length - kept.length + left;
+    const omitted = entries.length - kept.length;
     const json = JSON.stringify([kept, omitted]);
     if (json === this.#planJson) return;
     this.#planJson = json;

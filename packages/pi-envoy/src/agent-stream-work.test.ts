@@ -1,22 +1,21 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
-import {
-  AGENT_STREAM_WORK_LIMITS,
-  type AgentStreamPlanStatus,
-  type AgentStreamSubagent,
+import type {
+  AgentStreamPlanEntry,
+  AgentStreamPlanStatus,
+  AgentStreamSubagent,
 } from "@legion/contracts/agent-stream";
 import type { HostEntry } from "@legion/pi-shared/pi-types";
 import {
   fullAnswer,
   generatedHistory,
   resumedAcross,
-  storedState,
 } from "@legion/pi-shared/test/session-reducers";
 import {
   type NewestPlan,
   PLAN_MAX_BYTES,
   SessionSubagents,
   SessionWork,
-  TODO_PLAN,
+  todoPlanReducer,
 } from "./agent-stream-work";
 
 const PARENT = "/sessions/2026-12-28T20-22-40-349Z_parent.jsonl";
@@ -39,8 +38,25 @@ function userEdit(phases: unknown) {
 
 const phase = (name: string, ...tasks: unknown[]) => ({ name, tasks });
 
+class Fence extends Error {}
+
+const TODO_PLAN = todoPlanReducer((operation) => new Fence(operation));
+
 const newest = (branch: readonly HostEntry[]): NewestPlan =>
   fullAnswer(TODO_PLAN, branch, branch, 0, undefined);
+
+interface TodoPhase {
+  readonly name: string;
+  readonly tasks: readonly {
+    readonly content: string;
+    readonly status: AgentStreamPlanStatus;
+    readonly blocker?: string;
+  }[];
+}
+
+/** Every task of `phases`, as the live view is handed them. */
+const everyTask = (phases: readonly TodoPhase[]): AgentStreamPlanEntry[] =>
+  phases.flatMap(({ name, tasks }) => tasks.map((task) => ({ ...task, phase: name })));
 
 describe("the to-do list read from a session's branch", () => {
   test("is the newest todo result's phases, flattened with each task's phase", () => {
@@ -52,7 +68,7 @@ describe("the to-do list read from a session's branch", () => {
         phase("", { content: "Fix it", status: "blocked", blocker: "Needs a key" }),
       ]),
     ];
-    expect(newest(branch).plan.entries).toEqual([
+    expect(newest(branch).plan).toEqual([
       { content: "Read the code", phase: "Read", status: "completed" },
       { blocker: "Needs a key", content: "Fix it", status: "blocked" },
     ]);
@@ -63,7 +79,7 @@ describe("the to-do list read from a session's branch", () => {
       todoResult([phase("Plan", { content: "Agent step", status: "pending" })]),
       userEdit([phase("Plan", { content: "Edited step", status: "in_progress" })]),
     ];
-    expect(newest(branch).plan.entries).toEqual([
+    expect(newest(branch).plan).toEqual([
       { content: "Edited step", phase: "Plan", status: "in_progress" },
     ]);
   });
@@ -78,34 +94,39 @@ describe("the to-do list read from a session's branch", () => {
         message: { role: "toolResult", toolName: "todo", details: { op: "view", phases: [] } },
       },
     ];
-    expect(newest(branch).plan.entries).toEqual([
-      { content: "Kept", phase: "Plan", status: "pending" },
-    ]);
+    expect(newest(branch).plan).toEqual([{ content: "Kept", phase: "Plan", status: "pending" }]);
     expect(
       newest([
         todoResult([phase("Plan", { content: "Odd", status: "maybe" }, { status: "pending" }, 7)]),
-      ]).plan.entries
+      ]).plan
     ).toEqual([]);
-    expect(newest([]).plan.entries).toEqual([]);
+    expect(newest([]).plan).toEqual([]);
   });
 });
 
 describe("the to-do list of a session opened from its newest compaction", () => {
   const START = Date.parse("2026-12-01T00:00:00.000Z");
-  const tasks = (count: number, characters: number, letter = "x") =>
-    Array.from({ length: count }, (_, index) => ({
-      content: letter.repeat(characters),
-      status: index === count - 1 ? "pending" : "completed",
-    }));
-  const stored = (phases: unknown[]) => {
-    const entries: HostEntry[] = [
-      { id: "list", parentId: null, ...todoResult(phases) },
-      { id: "cut", parentId: "list", type: "message", message: { role: "user", content: "Next." } },
-    ];
-    const { state } = storedState(TODO_PLAN, entries, new Set(["list", "cut"]), "cut", START);
-    if (!TODO_PLAN.validate(state)) throw new Error("the stored to-do list is refused");
-    return { bytes: Buffer.byteLength(JSON.stringify(state)), plan: state.plan };
-  };
+  const phases = (count: number, characters: number): TodoPhase[] => [
+    {
+      name: "Plan",
+      tasks: Array.from({ length: count }, (_, index) => ({
+        content: `${index} `.padEnd(characters, "x"),
+        status: index === count - 1 ? "pending" : "completed",
+      })),
+    },
+  ];
+  const listed = (list: readonly TodoPhase[]): HostEntry[] => [
+    { id: "list", parentId: null, timestamp: "2026-12-01T00:00:00.000Z", ...todoResult(list) },
+    {
+      id: "cut",
+      parentId: "list",
+      timestamp: "2026-12-01T00:01:00.000Z",
+      type: "message",
+      message: { role: "user", content: "Next." },
+    },
+  ];
+  const resumed = (entries: readonly HostEntry[]) =>
+    resumedAcross(TODO_PLAN, entries, entries, undefined, ["cut"], START);
 
   test("is the one a full read gives, with whether a turn followed it, across cuts and abandoned branches", () => {
     let tailDiffers = 0;
@@ -150,11 +171,7 @@ describe("the to-do list of a session opened from its newest compaction", () => 
       const status = lists.get(String(branch[at]?.id));
       const step = `Step ${String(branch[at]?.id).split("-").at(-1)}`;
       const expected: NewestPlan = {
-        plan: {
-          entries: status === undefined ? [] : [{ content: step, status, phase: "Plan" }],
-          omitted: 0,
-          finished: status === "completed",
-        },
+        plan: status === undefined ? [] : [{ content: step, status, phase: "Plan" }],
         followed: at !== -1 && branch.slice(at).some(({ id }) => turns.has(String(id))),
       };
       followed.add(expected.followed);
@@ -167,26 +184,37 @@ describe("the to-do list of a session opened from its newest compaction", () => 
     expect(tailDiffers).toBeGreaterThan(8);
   });
 
-  test("is stored whole for 50 tasks of 100 characters", () => {
-    const { bytes, plan } = stored([phase("Plan", ...tasks(50, 100))]);
-    expect(plan?.entries).toHaveLength(50);
-    expect(plan?.omitted).toBe(0);
-    expect(bytes).toBeLessThan(PLAN_MAX_BYTES);
+  test("is every task of a list the record holds, however many the live view sends", () => {
+    for (const [count, characters] of [
+      [73, 200],
+      [130, 60],
+    ] as const) {
+      const list = phases(count, characters);
+      const entries = listed(list);
+      const expected = { plan: everyTask(list), followed: true };
+      expect(newest(entries)).toEqual(expected);
+      expect(resumed(entries)).toEqual(expected);
+    }
   });
 
-  test("is stored within its bytes however long it is, the tasks past them counted and still telling whether it ended", () => {
-    const long = tasks(1_000, 2_000, "\u65e5").map((task) => ({ ...task, blocker: task.content }));
-    const { bytes, plan } = stored([phase("\u65e5".repeat(2_000), ...long)]);
-    const kept = plan?.entries.length ?? 0;
-    expect(kept).toBeGreaterThan(0);
-    expect(kept).toBeLessThan(AGENT_STREAM_WORK_LIMITS.planEntries);
-    expect(plan?.omitted).toBe(1_000 - kept);
-    expect(plan?.finished).toBe(false);
-    expect(bytes).toBeLessThan(PLAN_MAX_BYTES + 256);
+  test("is whole for a full read however long it is, and past the record's bytes a stored state asks for the history", () => {
+    const task = everyTask(phases(1, 200));
+    const fits = Math.floor((PLAN_MAX_BYTES - 1) / (JSON.stringify(task).length + 2));
+    const kept = listed(phases(fits, 200));
+    expect(resumed(kept)).toEqual(newest(kept));
+
+    const list = phases(fits + 8, 200);
+    const long = listed(list);
+    expect(newest(long)).toEqual({ plan: everyTask(list), followed: true });
+    expect(() => resumed(long)).toThrow(Fence);
+
+    const later = listed(phases(2, 20)).map((entry) => ({ ...entry, id: `later-${entry.id}` }));
+    const replaced = [...long, ...later];
+    expect(resumed(replaced)).toEqual(newest(replaced));
   });
 
-  test("is refused where its state is no list the live view sends", () => {
-    const good = { plan: { entries: [], omitted: 0, finished: false }, followed: false };
+  test("is refused where its state is no list", () => {
+    const good = { plan: [], dropped: false, followed: false };
     expect(TODO_PLAN.validate(TODO_PLAN.init())).toBe(true);
     expect(TODO_PLAN.validate(good)).toBe(true);
     for (const state of [
@@ -194,11 +222,11 @@ describe("the to-do list of a session opened from its newest compaction", () => 
       {},
       { plan: null },
       { ...good, followed: "no" },
-      { ...good, plan: [] },
-      { ...good, plan: { ...good.plan, omitted: undefined } },
-      { ...good, plan: { ...good.plan, omitted: -1 } },
-      { ...good, plan: { ...good.plan, finished: 1 } },
-      { ...good, plan: { ...good.plan, entries: [{ content: "Odd", status: "maybe" }] } },
+      { ...good, dropped: undefined },
+      { ...good, plan: {} },
+      { ...good, plan: [{ content: "Odd", status: "maybe" }] },
+      { ...good, plan: [{ content: "", status: "pending" }] },
+      { ...good, plan: [{ content: "Odd", status: "pending", phase: 7 }] },
     ]) {
       expect(TODO_PLAN.validate(state)).toBe(false);
     }
@@ -210,9 +238,9 @@ function work() {
   const failed: string[] = [];
   const connection = { open: true };
   const session = new SessionWork({
-    publish: ({ entries }, subagents) => {
+    publish: (plan, subagents) => {
       if (!connection.open) throw new Error("draining");
-      published.push({ plan: [...entries], subagents: [...subagents] });
+      published.push({ plan: [...plan], subagents: [...subagents] });
     },
     sessionFile: () => PARENT,
     failed: (action, error) => failed.push(`${action}: ${(error as Error).message}`),
