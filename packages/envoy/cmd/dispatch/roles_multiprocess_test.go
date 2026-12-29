@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -1132,6 +1133,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: hnswfreeze.Lease},
+	{name: embedqueue.ReportLease},
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
@@ -2063,6 +2065,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
+	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
 	{job: jobHNSWFreeze, check: (*workerAloneRig).checkHNSWFreeze, unitTests: []string{
 		"TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
@@ -2832,6 +2835,13 @@ func (r *workerAloneRig) seedCoverage() {
 func (r *workerAloneRig) checkCoverage() {
 	r.waitSQL(`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)
 	r.waitFor(coverageRecountedLine.String(), func() bool { return r.p.loggedLine(coverageRecountedLine) })
+}
+
+func (r *workerAloneRig) checkCoverageReport() {
+	r.waitFor("the worker's whole search coverage report", func() bool {
+		return r.p.loggedLine(logLine("dispatch embedqueue: search coverage of a kind", "kind", "document_block")) &&
+			r.p.loggedLine(logLine("dispatch embedqueue: search coverage reported"))
+	})
 }
 
 func (r *workerAloneRig) seedDisplayTrees() {

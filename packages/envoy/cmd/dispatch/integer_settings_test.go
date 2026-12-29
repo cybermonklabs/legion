@@ -108,6 +108,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "2097152")
 		},
+		"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE", "1782")
+		},
 		"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(azureGroup(rewriteDefineModel, nil)), rewriteDefineModel+"TOKENS_PER_MINUTE", "60000")
 		},

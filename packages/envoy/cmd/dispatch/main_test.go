@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -2800,10 +2801,14 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
 	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
-	for _, line := range []lineWant{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine} {
+	for _, line := range []lineWant{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine, logLineStarting("dispatch embedqueue: search coverage ")} {
 		if process.loggedLine(line) {
-			t.Fatalf("the refused process logged %s; want a keyword fill and a BM25 counts fill that never started:\n%s", line, process.Output.String())
+			t.Fatalf("the refused process logged %s; want a keyword fill, a BM25 counts fill and a search coverage report that never started:\n%s", line, process.Output.String())
 		}
+	}
+	var rounds int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from duty_passes where starts_with(lease, $1)`, embedqueue.ReportLease).Scan(&rounds); err != nil || rounds != 0 {
+		t.Fatalf("duty_passes holds %d rounds of the search coverage report that the refused process took (%v), want none", rounds, err)
 	}
 }
 

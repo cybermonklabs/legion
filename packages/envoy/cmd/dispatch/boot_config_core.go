@@ -151,6 +151,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
 	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
+	boot.SearchCoverageWindow = searchCoverageWindow(env, problems)
 	return boot
 }
 
