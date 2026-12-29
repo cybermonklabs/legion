@@ -257,9 +257,11 @@ func (w *renumberWindow) attemptEnded(err error) error {
 		return errRenumberWindowSpent
 	case w.state != renumberWindowCommitting || err == nil:
 		return err
-	case store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !w.clock.Now().Before(w.by):
+	case store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		w.endLocked()
 		return errRenumberWindowSpent
+	case store.ReadSQLState(err).PgError() == nil:
+		return err
 	}
 	w.state = renumberWindowRenumbering
 	return err

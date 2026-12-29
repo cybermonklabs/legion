@@ -309,6 +309,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Until a try starts its commit, the end of the 5 seconds stops each wait and statement of the try (the waits for owner locks, rows and a project's rank key, and the pause between tries), and the try rolls back.
   Just before the commit, the try sets `lock_timeout` to the time that is left, so each lock wait in the commit, such as the wait of a deferred trigger for the priority members' lock, stops after that time, and the commit fails and writes nothing.
   In each case the move answers 409 `RANK_CONTENDED` with nothing changed.
+  Only an error that PostgreSQL itself answers to the commit is such a refusal: where the answer to the commit is lost, the commit may have written, and the move answers as any write whose commit has no known outcome.
   A move that gives no other issue a new rank has no such limit.
   A build that changes these keys registers a higher rank lock order (`processes.RankLockOrder`); its renumbering moves answer 409 `RANK_CONTENDED` while a process of a lower order serves.
 
