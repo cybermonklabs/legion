@@ -40,8 +40,6 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  badgeBlocking,
-  card,
   linkHoverText,
   linkText,
   pageInkFill,
