@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -413,6 +414,22 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, "expected a positive Go duration")
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"}, "expected at most 1m0s")
+	},
+	"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL"
+		if boot := resolveWith(t, nil); boot.SchemaAdmissionInterval != 0 {
+			t.Errorf("without %s: interval = %s, want the production default 0", name, boot.SchemaAdmissionInterval)
+		} else if got := schemaAdmissionInterval(boot); got != processes.LiveWindow {
+			t.Errorf("without %s: startStoreLoops would re-check the document sockets every %s, want the live window %s", name, got, processes.LiveWindow)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "250ms"})
+		if got := schemaAdmissionInterval(boot); got != 250*time.Millisecond {
+			t.Errorf("%s=250ms: startStoreLoops would re-check the document sockets every %s, want 250ms", name, got)
+		}
+		refusedWith(t, map[string]string{name: "250ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, "expected a positive Go duration")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: (processes.LiveWindow + time.Millisecond).String()},
+			"expected at most "+processes.LiveWindow.String())
 	},
 	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")

@@ -735,6 +735,9 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 
 	perMessage := map[string]int{}
 	for _, message := range readStreamMessagesFrom(t, js, head) {
+		if strings.HasPrefix(message.item.Topic, contracts.GithubRateTopicPrefix) {
+			continue // each process's GitHub rate reading, not a row's event
+		}
 		perMessage[message.item.DedupeKey+" on "+message.item.Topic]++
 	}
 	if len(perMessage) == 0 {

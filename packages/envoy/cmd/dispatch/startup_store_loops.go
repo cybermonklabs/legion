@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -66,7 +67,7 @@ func (startup *startupState) startStoreLoops() {
 		runRoomSync := documentService.RegisterRoomSync(listenerHub)
 		runner.startJob(jobRoomSync, func() { runRoomSync(ctx) })
 	}
-	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
+	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx, schemaAdmissionInterval(boot)) })
 	runner.startJob(jobTermStatisticsRefresh, func() {
 		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, api.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
@@ -125,6 +126,13 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 	}
 	slog.Info(meaningVectorIndexBuildStartLine)
 	startup.runner.startJob(jobMeaningVectorIndexBuild, func() { api.RunMeaningVectorIndexBuild(startup.ctx, startup.database) })
+}
+
+// schemaAdmissionInterval is how often a process re-checks its writable document sockets against
+// the live fleet: the registry's live window (processes.LiveWindow), which preflight sets from
+// the heartbeat, or a test process's DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL.
+func schemaAdmissionInterval(boot bootConfig) time.Duration {
+	return cmp.Or(boot.SchemaAdmissionInterval, processes.LiveWindow)
 }
 
 // kept for one release: decisions-step

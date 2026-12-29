@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,17 +13,54 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const fleetDepartureSlack = 5 * time.Second
-
 const readOnlyEditSettle = 4 * time.Second
 
-func admissionRecheck() time.Duration {
-	return processes.LiveWindow + fleetDepartureSlack
+// transitionSchemaAdmission is how often the current build re-checks its writable document sockets
+// in these rows (DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL), in place of a deployment's live window,
+// so a row sees passes run with the socket open rather than sleeping out a window.
+const transitionSchemaAdmission = 250 * time.Millisecond
+
+func schemaRechecksOf(ctx context.Context, server *dispatchProcess) (docs.SchemaRecheckCounts, error) {
+	var counts docs.SchemaRecheckCounts
+	body, err := server.tryCallWithin(ctx, http.MethodGet, "/api/v1/artifacts/_test/schema-rechecks", "", http.StatusOK)
+	if err != nil {
+		return counts, err
+	}
+	if err := json.Unmarshal(body, &counts); err != nil {
+		return counts, fmt.Errorf("read the schema re-check counts %s: %w", body, err)
+	}
+	return counts, nil
+}
+
+// requireSchemaRechecksKeepTheSocket waits for two more schema admission passes on server than it
+// counts when called, after the socket opened: a pass in flight then may have read the sockets
+// before this one joined them, so the second is the first pass known to have read it. No pass may
+// close a socket meanwhile.
+func requireSchemaRechecksKeepTheSocket(t *testing.T, server *dispatchProcess, while string) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	before, err := schemaRechecksOf(reading, server)
+	if err != nil {
+		t.Fatalf("read the schema re-check counts %s: %v", while, err)
+	}
+	var counts docs.SchemaRecheckCounts
+	testwait.Until(t, "two schema admission passes "+while, func() (string, bool) {
+		if counts, err = schemaRechecksOf(reading, server); err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d passes and %d closed sockets, from %d and %d", counts.Passes, counts.Closed, before.Passes, before.Closed),
+			counts.Passes >= before.Passes+2 || counts.Closed != before.Closed
+	})
+	if counts.Closed != before.Closed {
+		t.Errorf("the schema admission passes %s closed %d sockets: %d passes and %d closed, from %d and %d",
+			while, counts.Closed-before.Closed, counts.Passes, counts.Closed, before.Passes, before.Closed)
+	}
 }
 
 const (
@@ -103,7 +142,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 		text = "typed while the previous build was live"
 		replaceText(t, editor, transitionSeed, text)
 		requireEditLands(t, current, artifactID, text+"\n", "while the previous build was live")
-		time.Sleep(admissionRecheck())
+		requireSchemaRechecksKeepTheSocket(t, current, "while the "+builds.previousName()+" was live")
 	}
 	if socket.closed() {
 		t.Errorf("the current build closed the socket it admitted %s while the %s was live: %v", whileLive, builds.previousName(), socket.endErr)
@@ -138,7 +177,7 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
-	builds.startCurrent(t, nil)
+	builds.startCurrent(t, map[string]string{"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL": transitionSchemaAdmission.String()})
 	this := builds.documentSides(t)[1]
 
 	fleet := builds.fleet(t)

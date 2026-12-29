@@ -105,6 +105,7 @@ type bootConfig struct {
 	HNSWFreezeThreshold           int64
 	HNSWFreezeInterval            time.Duration
 	ProcessHeartbeat              time.Duration
+	SchemaAdmissionInterval       time.Duration
 	SearchFillReadTimeout         time.Duration
 	CoverageStatementTimeout      time.Duration
 	SearchFillLockTimeout         time.Duration

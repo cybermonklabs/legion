@@ -260,6 +260,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   {"invalid-secret", nil},
 	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD":    {"invalid-secret", nil},
 	"DISPATCH_TEST_PROCESS_HEARTBEAT":            {"invalid-secret", nil},
+	"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL":    {"invalid-secret", nil},
 	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT":   {"invalid-secret", nil},
 	"DISPATCH_TEST_DELIVERY_COMMIT":              {"invalid-secret", nil},
 	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT":     {"123us", nil},
