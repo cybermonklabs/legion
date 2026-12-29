@@ -71,6 +71,7 @@ const registrationFor = (sessionID: string): RegistrationInput => ({
   driving: false,
   selfSubscribed: true,
   plugin: { name: "@sjawhar/pi-envoy", version: "13.9.0" },
+  transcriptSources: { kind: "none" },
   delivery: { consumer: true, epoch: "epoch-1" },
 });
 

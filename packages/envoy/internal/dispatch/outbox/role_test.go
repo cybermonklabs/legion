@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -811,6 +812,23 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 // row is marked to notify here: the echo is what keeps such a row from reaching its own actor.
 func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T) {
 	t.Parallel()
+	t.Run("at listener", func(t *testing.T) {
+		t.Parallel()
+		requireNoForwardToTheActor(t, nil)
+	})
+	t.Run("at service", func(t *testing.T) {
+		t.Parallel()
+		// Stored settles the event, so that only the list of requests tells one from none.
+		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Stored}}
+		requireNoForwardToTheActor(t, served)
+		if asked := served.requests(); len(asked) != 0 {
+			t.Fatalf("the role service got %+v, want nothing for the actor's own event", asked)
+		}
+	})
+}
+
+func requireNoForwardToTheActor(t *testing.T, sender rolesend.Sender) {
+	t.Helper()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_actor"
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
@@ -821,7 +839,9 @@ func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T)
 		t.Fatalf("mark the event to notify: %v", err)
 	}
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	deps := rig.deps()
+	deps.RoleSender = sender
+	holding(t, deps).scan(context.Background(), unfenced{})
 
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatal("the holder's own event was not published")
@@ -1218,7 +1238,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 	if len(forwards) != 1 {
 		t.Fatalf("%s was sent %d copies, want the route's one copy: %+v", holder, len(forwards), forwards)
 	}
-	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	if forwards[0].DedupeKey != want {
 		t.Fatalf("the role route's copy forwarded to %s, whose own mention failed, is keyed %q, want the mention's own key %q, which its host drops",
 			holder, forwards[0].DedupeKey, want)
@@ -1290,7 +1310,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 		t.Fatalf("the event whose only route is the unheld role was not published: attempt_count %d, publish_error %v",
 			attempts, failure)
 	}
-	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	handed := handedNow(t, recv, "the copy kept for a role the comment's second mentioned session claimed under the keep")
 	if handed.DedupeKey != want {
 		t.Fatalf("the handover carried %q to %s, whose own mention's send landed before its attempt failed, want that mention's own key %q, which its host drops",
@@ -1317,7 +1337,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 //
 // It is TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey with the mentions
 // delivered rather than failed, which is why the map the keep stores holds every settled
-// mention of the comment and not its failed ones alone (decideKeptIntentCopy,
+// mention of the comment and not its failed ones alone (decideRoleIntentCopy,
 // contracts.Envelope.MentionDedupeKeys).
 //
 // Nothing drains the lane here - no listener runs in this test - so the keep's handover is the
@@ -1368,7 +1388,7 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 		t.Fatalf("the event whose only route is the unheld role was not published: attempt_count %d, publish_error %v",
 			attempts, failure)
 	}
-	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	want := contracts.AgentSendDedupeKey(second, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	handed := handedNow(t, recv, "the copy kept for a role a session the comment mentioned claimed under the keep")
 	if handed.DedupeKey != want {
 		t.Fatalf("the handover carried %q to %s, whose own mention of the comment was delivered, want that mention's own key %q, which its host drops",
@@ -1600,7 +1620,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 	holderSubject := contracts.LegacyAgentSubject(holder)
 	mentionKey := func(commentID string) string {
 		return contracts.AgentSendDedupeKey(holder,
-			model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+			model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	}
 	// staged is that comment, with its mention's attempt in outcome, and another owner's
 	// comment beside it in the same batch, mentioning a session of its own and claimed by one
