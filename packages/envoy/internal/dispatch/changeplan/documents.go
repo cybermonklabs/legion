@@ -104,7 +104,8 @@ func (p *planner) editDocument(asked intent) error {
 		return err
 	}
 	if len(blocks) == 0 {
-		return p.missing("%s has no words yet. Should I write it as a new document?", document.Name)
+		p.missing("the change to "+documentCalled(*document), "%s has no words yet. Should I write it as a new document?", document.Name)
+		return nil
 	}
 	work, err := p.chooseBlocks(*document, blocks)
 	if err != nil {
@@ -112,10 +113,12 @@ func (p *planner) editDocument(asked intent) error {
 	}
 	parts := work.parts(len(blocks))
 	if len(parts) == 0 {
-		return p.missing("I found no part of %s to change. Which part do you mean?", document.Name)
+		p.missing("the change to "+documentCalled(*document), "I found no part of %s to change. Which part do you mean?", document.Name)
+		return nil
 	}
 	if len(parts) > editsRows {
-		return p.missing("That changes %d places in %s. Which ones come first?", len(parts), document.Name)
+		p.missing("the change to "+documentCalled(*document), "That changes %d places in %s. Which ones come first?", len(parts), document.Name)
+		return nil
 	}
 	if err := p.writeParts(*document, blocks, &work, parts); err != nil {
 		return err
@@ -158,8 +161,9 @@ func (p *planner) editDocument(asked intent) error {
 }
 
 type documentRows struct {
-	about string
-	rows  []int
+	about    string
+	rows     []int
+	question string
 }
 
 func (p *planner) documentRows(about string, first int) {
@@ -184,14 +188,18 @@ func (p *planner) tellQuestions(picked []chosen, questions map[string]agentloop.
 	}
 }
 
-func (p *planner) told(c chosen, found answers) []int {
+func (p *planner) told(c chosen, found answers) ([]int, error) {
 	var needs []int
 	for at, document := range p.documented {
-		if found[tellsID(c, at)].Noul > perhaps {
-			needs = append(needs, document.rows...)
+		if found[tellsID(c, at)].Noul <= perhaps {
+			continue
 		}
+		if document.question != "" {
+			return nil, ask("%s", document.question)
+		}
+		needs = append(needs, document.rows...)
 	}
-	return needs
+	return needs, nil
 }
 
 func documentCalled(document Document) string {
@@ -201,11 +209,23 @@ func documentCalled(document Document) string {
 	return document.Name
 }
 
-func (p *planner) missing(format string, args ...any) error {
-	if len(p.changes) == 0 {
-		return ask(format, args...)
+func (p *planner) missing(about, format string, args ...any) {
+	p.documented = append(p.documented, documentRows{about: about, question: fmt.Sprintf(format, args...)})
+}
+
+func (p *planner) leaveUnmade() error {
+	for _, document := range p.documented {
+		if document.question == "" {
+			continue
+		}
+		if len(p.changes) == 0 {
+			return ask("%s", document.question)
+		}
+		if err := p.source.Note(p.ctx, "Left out: "+document.question); err != nil {
+			return err
+		}
 	}
-	return p.source.Note(p.ctx, "Left out: "+fmt.Sprintf(format, args...))
+	return nil
 }
 
 func (p *planner) chooseDocument() (*Document, error) {
@@ -214,7 +234,8 @@ func (p *planner) chooseDocument() (*Document, error) {
 		return nil, err
 	}
 	if len(found) == 0 {
-		return nil, p.missing("I found no document to change. Which document do you mean?")
+		p.missing("a change to a document", "I found no document to change. Which document do you mean?")
+		return nil, nil
 	}
 	options := map[string]string{unclear: "`request` does not tell which of these documents it means: it names none of them by its name, its issue or its subject, it is not made on a document's page, and more than one of them could fit."}
 	for _, document := range found {
@@ -244,7 +265,8 @@ func (p *planner) chooseDocument() (*Document, error) {
 	}
 	at := slices.IndexFunc(found, func(document Document) bool { return document.ID == picked })
 	if at < 0 {
-		return nil, p.missing("Which document do you mean? I can see %s.", documentNames(found, "and"))
+		p.missing("a change to a document", "Which document do you mean? I can see %s.", documentNames(found, "and"))
+		return nil, nil
 	}
 	return &found[at], nil
 }

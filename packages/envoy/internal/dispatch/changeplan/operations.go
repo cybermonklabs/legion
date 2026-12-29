@@ -246,12 +246,18 @@ func (p *planner) words(asked intent) error {
 			found[id] = answer
 		}
 	}
+	needs := make([][]int, len(picked))
+	for at, c := range picked {
+		if needs[at], err = p.told(c, found); err != nil {
+			return err
+		}
+	}
 	bodies, err := p.writeBodies(picked, found)
 	if err != nil {
 		return err
 	}
-	for _, c := range picked {
-		if err := p.change(c.action.tool, c.action.row(c.target, found, bodies[c.id()]), p.told(c, found)...); err != nil {
+	for at, c := range picked {
+		if err := p.change(c.action.tool, c.action.row(c.target, found, bodies[c.id()]), needs[at]...); err != nil {
 			return err
 		}
 	}

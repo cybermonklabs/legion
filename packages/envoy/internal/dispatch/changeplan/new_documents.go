@@ -141,7 +141,8 @@ func (p *planner) documentOwner() (string, error) {
 		}
 	}
 	if len(options) == 0 {
-		return "", p.missing("Which issue should the new document go on?")
+		p.missing("the new document", "Which issue should the new document go on?")
+		return "", nil
 	}
 	options["unclear"] = "`request` does not say which issue or project the document is for, and nothing on this page tells."
 	decided, err := p.decide(map[string]any{"issues": shown}, map[string]agentloop.Question{
@@ -156,10 +157,12 @@ func (p *planner) documentOwner() (string, error) {
 	case named[picked]:
 		return picked, nil
 	case p.issues[picked] != nil && p.issues[picked].Status == "done":
-		return "", p.missing("%s is closed, so it takes no new document. Where should the new document go?", picked)
+		p.missing("the new document", "%s is closed, so it takes no new document. Where should the new document go?", picked)
+		return "", nil
 	case p.issues[picked] != nil:
 		return picked, nil
 	default:
-		return "", p.missing("Which issue should the new document go on?")
+		p.missing("the new document", "Which issue should the new document go on?")
+		return "", nil
 	}
 }

@@ -288,13 +288,31 @@ func TestASuggestionAndAMessageToTheArchitectGoInOnePlan(t *testing.T) {
 			t.Errorf("%s: the message needs rows %v, want %v; a person who unticks what the message tells of must not send it", name, rows[1].Needs, tc.needs)
 		}
 	}
-	source := exportPapers()
-	source.agents = map[string][]Agent{"DEMO-16": {architect}}
-	source.yes = map[string]bool{"op:document": true, "op:send": true, "pick:send:session-architect-01": true}
-	source.blocks = map[string][]DocumentBlock{}
-	request := Request{Words: "in the spec, say exports keep 30 days, and tell the architect", Issue: "DEMO-16", Project: "DEMO"}
-	if got := calls(t, source, request); !slices.Equal(got, []string{"spec has no words yet. Should I write it as a new document?"}) {
-		t.Errorf("with no suggestion to make, got %q; want the bar to ask, not to tell the architect of a suggestion it did not make", got)
+	for name, tc := range map[string]struct {
+		words  string
+		likely float64
+		want   []string
+	}{
+		"a message that tells of it": {words: "in the spec, say exports keep 30 days, and tell the architect", likely: 1,
+			want: []string{"spec has no words yet. Should I write it as a new document?"}},
+		"a message that stands apart": {words: "in the spec, say exports keep 30 days, and tell the architect to finish the review today",
+			want: []string{`dispatch_send_to_agent {"body":"Please finish the review today.","delivery":"aside","issue":"DEMO-16","session":"session-architect-01"}`}},
+	} {
+		var notes []string
+		source := exportPapers()
+		source.notes = &notes
+		source.agents = map[string][]Agent{"DEMO-16": {architect}}
+		source.yes = map[string]bool{"op:document": true, "op:send": true, "pick:send:session-architect-01": true}
+		source.scores = map[string]float64{tells: tc.likely}
+		maps.Copy(source.choices, map[string]string{"val:send:session-architect-01:delivery": "aside"})
+		source.blocks = map[string][]DocumentBlock{}
+		source.bodies = `{"items":[{"id":"send:session-architect-01","body":"Please finish the review today."}]}`
+		if got := calls(t, source, Request{Words: tc.words, Issue: "DEMO-16", Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			t.Errorf("%s, with no suggestion to make: got %q, want %q; words that tell of a change the bar cannot make need a question, and words that stand apart need none", name, got, tc.want)
+		}
+		if left := "Left out: spec has no words yet. Should I write it as a new document?"; tc.likely == 0 && !slices.Contains(notes, left) {
+			t.Errorf("%s: want the step %q, got %q", name, left, notes)
+		}
 	}
 }
 

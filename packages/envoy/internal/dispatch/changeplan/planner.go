@@ -248,6 +248,9 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	if err := p.words(asked); err != nil {
 		return nil, err
 	}
+	if err := p.leaveUnmade(); err != nil {
+		return nil, err
+	}
 	switch count := len(p.changes); {
 	case count == 0 && len(p.shut) != 0:
 		return nil, ask("%s. Should I reopen %s first?", p.closedWords(), map[bool]string{true: "it", false: "them"}[len(p.shut) == 1])
