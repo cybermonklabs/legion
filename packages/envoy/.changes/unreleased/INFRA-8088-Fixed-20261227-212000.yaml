@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Tests only: five tests hold time limits that production uses. They cover the broker's
-  sign-in client check with no give-up set, the Slack login's source lock, late store and
-  settling of a refused refresh, and the bound of a Slack call that is given no arm.
-time: 2026-12-27T21:20:00Z
-custom:
-  Issue: INFRA-8088

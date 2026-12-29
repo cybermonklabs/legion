@@ -1,5 +1,0 @@
-{
-  "Stdout": "error.yaml:2:1: [error] duplication of key \"a\" in mapping (key-duplicates)\n",
-  "Stderr": "",
-  "Exit": 1
-}

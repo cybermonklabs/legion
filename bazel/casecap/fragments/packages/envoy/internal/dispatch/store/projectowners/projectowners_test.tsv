@@ -1,5 +1,0 @@
-["TestAWriteThatClearsTheOwnerIsRefused"]	300
-["TestAnInsertWithNoOwnerTakesTheDefaultAssignee"]	300
-["TestAnOwnerIsANonEmptyLowercaseLogin"]	300
-["TestEveryProjectHasAnOwner"]	300
-["TestTheBootNamesEveryProjectItCannotGiveAnOwner"]	300

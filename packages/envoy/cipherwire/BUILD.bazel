@@ -1,9 +1,0 @@
-load("//bazel/go:defs.bzl", "go_library")
-
-go_library(
-    name = "cipherwire",
-    srcs = ["cipherwire.go"],
-    importpath = "github.com/sjawhar/envoy/cipherwire",
-    visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/cipher/wire"],
-)

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A notice reaches its architect at once when the architect becomes ready while the daemon is trying that notice.
-  It could come up to 64 seconds late, because the release of the waiting notices passed over one in an attempt.
-  A notice behind an earlier one that is due now looks again after a second, not after its own count of attempts.
-time: 2026-12-29T00:55:00Z
-custom:
-  Issue: INFRA-8526

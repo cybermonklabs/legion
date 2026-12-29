@@ -1,9 +1,0 @@
-load("//bazel/go:defs.bzl", "go_test")
-
-go_test(
-    name = "gatewalk_test",
-    size = "small",
-    srcs = ["gatewalk_test.go"],
-    data = ["//packages/daemon:go_files_tree"],
-    deps = ["//packages/envoy/testcheckout"],
-)

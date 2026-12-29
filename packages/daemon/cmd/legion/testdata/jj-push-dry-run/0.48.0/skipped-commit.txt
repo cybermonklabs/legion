@@ -1,6 +1,0 @@
-jj git push --dry-run --ignore-working-copy --color=never --all
-Warning: Won't push bookmark undescribed: commit 7a6ec789e0a7 has no description
-  knymusvs 7a6ec789 undescribed | (empty) (no description set)
-Changes to push to origin:
-  bookmark: described [add to 3ed29613ea9f]
-Dry-run requested, not pushing.
