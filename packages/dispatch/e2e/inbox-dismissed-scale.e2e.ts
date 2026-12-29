@@ -29,10 +29,14 @@ async function expectEmptyInbox(login: string): Promise<void> {
   expect(asks, `${login}'s Inbox asks`).toHaveLength(0);
 }
 
+test.describe.configure({ mode: "serial" });
+
+for (const quiet of [false, true]) {
 // SLOW(>=2s): 5,000 threads seeded and dismissed, three more pages and 30 selection steps.
-test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
+test(`the Dismissed view draws a window of its rows over thousands dismissed${quiet ? " (PROFILE quiet seed)" : ""}`, async ({
   browser,
 }) => {
+  console.log(`U1PROF variant ${quiet ? "quiet" : "as main"}`);
   test.setTimeout(300_000);
   let at = Date.now();
   await u1snapshot("start");
@@ -41,7 +45,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
   at = u1prof("sessions, project, issue", at);
-  await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
+  await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror", quiet });
   at = Date.now();
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
   at = Date.now();
@@ -128,3 +132,4 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await alice.close();
   }
 });
+}

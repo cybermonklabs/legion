@@ -3,7 +3,7 @@ import type { Request, Response } from "@playwright/test";
 
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { dismissInbox, listMyReplies } from "./api";
-import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
+import { agentRowId, authorLiteral, replyRowId, seedBulkReplyThreads, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 
 export function u1prof(step: string, since: number): number {
@@ -23,21 +23,54 @@ export async function u1snapshot(at: string): Promise<void> {
   console.log(`U1PROF snapshot ${at} (${Date.now() - started} ms)\nactive:\n${active}\ntables:\n${tables}`);
 }
 
+async function seedQuietReplyThreads(count: number, issueKey: string, login: string, prefix: string) {
+  await sql(`
+    begin;
+    set local session_replication_role = replica;
+    with roots as (
+      insert into comments (issue_key, author, body, created_at)
+      select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
+             '${prefix} root ' || g,
+             now() - ((2 * g + 1) || ' minutes')::interval
+      from generate_series(1, ${count}) g
+      returning id, body, created_at
+    )
+    insert into comments (issue_key, author, body, reply_to, created_at)
+    select '${issueKey}', ${authorLiteral({ id: THREAD_SESSION.session_id, kind: "session" })},
+           replace(roots.body, ' root ', ' reply '), roots.id,
+           roots.created_at + interval '1 minute'
+    from roots;
+    set local session_replication_role = origin;
+    select count(*) from (
+      select user_threads_record(
+        coalesce(c.ask_id, c.reply_to, c.id),
+        case when c.ask_id is not null then 'ask' else 'comment' end,
+        c.author->>'kind', c.author->>'id', c.created_at, c.id, true, c.issue_key, c.artifact_id
+      )
+      from comments c where c.issue_key = '${issueKey}'
+      order by c.reply_to is not null, c.created_at, c.id
+    ) recorded;
+    commit;`);
+}
+
 export async function seedDismissedThreads({
   count,
   issueKey,
   login = "alice",
   olderThan = 0,
   prefix,
+  quiet = false,
 }: {
   count: number;
   issueKey: string;
   login?: string;
   olderThan?: number;
   prefix: string;
+  quiet?: boolean;
 }): Promise<void> {
   let at = Date.now();
-  await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
+  if (quiet) await seedQuietReplyThreads(count, issueKey, login, prefix);
+  else await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
   at = u1prof(`insert ${count} threads`, at);
   await u1snapshot("after insert");
   at = Date.now();
