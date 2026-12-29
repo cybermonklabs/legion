@@ -200,6 +200,24 @@ fn a_result_that_is_withdrawn_while_those_after_it_are_given_out() {
     }
 }
 
+/// Its stamp changed, whatever its time says, so nobody may answer from the stamp alone.
+#[test]
+fn an_output_that_got_other_bytes_and_its_old_time_back() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(name, "text");
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let at = scratch.path("u");
+    let time = fs::metadata(&at).unwrap().modified().unwrap();
+    scratch.write("u", "else");
+    File::options().write(true).open(&at).unwrap().set_modified(time).unwrap();
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Restored(_)));
+    assert_eq!(scratch.read("u"), "text");
+}
+
 #[test]
 fn an_answer_for_one_asker_that_another_asks() {
     let scratch = Scratch::new();

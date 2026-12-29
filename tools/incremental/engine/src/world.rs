@@ -647,8 +647,18 @@ impl World {
         question_of(&at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy(), content)
     }
 
-    /// Whether this content is where the output has to be.
+    /// Whether this content is where the output has to be. A unit has many outputs and each is asked about twice, so where a
+    /// file is as it was when its digest was taken, this says so from the stamp alone: the question itself, and its answer,
+    /// are not put together then. Both ways give the same, as both rest on that look at the file.
     pub fn has(&self, output: &Below, content: &str) -> bool {
+        if kind_of(content).0 != Kind::Tree
+            && let Some(at) = self.places.at(output)
+            && let Ok((there, _)) = self.looked(&at, true)
+            && there.is_file()
+            && let Some((_, seen)) = self.seen.borrow().get(&at).filter(|(seen, _)| *seen == Stamp::of(&there))
+        {
+            return seen == content;
+        }
         self.answer(&self.question(output, content)) == Some(Answer::Found(content.to_owned()))
     }
 
