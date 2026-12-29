@@ -52,6 +52,10 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
+- One `worker` process at a time joins segments of a keyword index (`search index compaction`), under an advisory key that each step tries for its own transaction.
+  A process that finds the key held waits for its next poll, so no process has to stop for another to take over.
+  A process that stops ends its step, whose join then starts again from the beginning.
+
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
   A client also remembers the holds that it learns, to stop a call that waits for its turn, but a hold that the ledger took must end with its row: the call's own read of the ledger decides those.
