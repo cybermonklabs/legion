@@ -564,6 +564,39 @@ func TestTwoProcessesOfOneTestHaveTwoHomes(t *testing.T) {
 	}
 }
 
+// Once a day the go command starts a process that looks for counters to send, and does not wait for it. A new directory for
+// the counters looks like a new day.
+func TestAGoCommandLeavesNothingRunning(t *testing.T) {
+	h := home(filepath.Join(t.TempDir(), "home"))
+	if err := h.make(); err != nil {
+		t.Fatal(err)
+	}
+	// Where this directory is there, the go command opens a log in it for the process that it is about to start.
+	log := filepath.Join(h.counters(), "debug", "sidecar.log")
+	if err := os.Mkdir(filepath.Dir(log), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	starts := func() bool {
+		t.Helper()
+		cmd := exec.Command("go", "version")
+		cmd.Env = append(os.Environ(), counters+"="+h.counters())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		_, err := os.Stat(log)
+		return err == nil
+	}
+	if starts() {
+		t.Error("the go command started a process that it does not wait for")
+	}
+	if err := os.Remove(filepath.Join(h.counters(), "local", "upload.token")); err != nil {
+		t.Fatal(err)
+	}
+	if !starts() {
+		t.Error("without a token it started none either, so this shows nothing")
+	}
+}
+
 // The binary has another path in each build, so what it is made from stands for it.
 func TestATestThatUsesItsOwnBinaryIsKeptUntilTheBinaryIsAnotherOne(t *testing.T) {
 	w := watch(t, map[string]string{
