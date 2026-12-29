@@ -80,12 +80,14 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return r, false
 	}
-	if !viewer.Reads(project) {
+	if !viewerReads(viewer, project) {
 		hidden(w, r)
 		return r, false
 	}
 	return r, true
 }
+
+func viewerReads(viewer model.Viewer, project string) bool { return viewer.Reads(project) }
 
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, ok := admittedCallerOf(r)
