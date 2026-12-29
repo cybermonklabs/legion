@@ -192,8 +192,7 @@ var itemRowLockTable = []itemRowLockCase{
 // hold that row where the others hold an owner lock. A backend waiting for a row lock holds no
 // transaction id of its own until the lock is granted, so the second question reads the same.
 //
-// The census is the other half of this: it names every writer, and this proves the lock of the
-// writers it lists.
+// It holds the writers itemRowLockTable lists. Nothing finds a writer the table leaves out.
 func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testing.T) {
 	t.Parallel()
 	for _, writer := range itemRowLockTable {

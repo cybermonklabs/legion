@@ -1,4 +1,4 @@
-import { isDaemon } from "../../dashboard/useWaitingItems";
+import { isDaemon } from "../../dashboard/unread-replies";
 import type { ContinuedFollowing } from "../slots/following";
 import type { ThreadChoice } from "./ThreadChoices";
 import type { ThreadRecord } from "./thread-records";
