@@ -80,7 +80,11 @@ export interface HostAbiDisposition {
 
 export type HostAbiEventHandler = (event: HostAbiEvent) => Promise<HostAbiDisposition>;
 
-export type HostAbiLifecycleType = "registered" | "unregistered" | "generation_replaced" | "major_mismatch";
+export type HostAbiLifecycleType =
+  | "registered"
+  | "unregistered"
+  | "generation_replaced"
+  | "major_mismatch";
 
 export interface HostAbiLifecycleEvent {
   readonly type: HostAbiLifecycleType;

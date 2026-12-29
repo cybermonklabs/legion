@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { discoverSocketPath } from "./discover";
 import { type HostAbiServer, startHostAbiServer } from "./server";
 import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "./types";
@@ -113,53 +113,111 @@ describe("discoverSocketPath", () => {
   });
 
   describe("same directory, two hosts with different pids", () => {
-    let serverOwn: HostAbiServer;
-    let serverOther: HostAbiServer;
+    const FIXTURE = resolve(import.meta.dir, "..", "test", "fixtures", "shared-dir-host.ts");
     let sharedDir: string;
+
+    interface HostHandle {
+      proc: ReturnType<typeof Bun.spawn>;
+      info: { pid: number; session: string; socketPath: string };
+      reader: ReadableStreamDefaultReader<Uint8Array>;
+      writer: WritableStreamDefaultWriter<Uint8Array>;
+      buf: string;
+    }
+
+    async function readLine(h: HostHandle): Promise<string> {
+      const decoder = new TextDecoder();
+      while (true) {
+        const nl = h.buf.indexOf("\n");
+        if (nl >= 0) {
+          const line = h.buf.slice(0, nl);
+          h.buf = h.buf.slice(nl + 1);
+          return line;
+        }
+        const { done, value } = await h.reader.read();
+        if (done) throw new Error("process exited before producing a line");
+        h.buf += decoder.decode(value, { stream: true });
+      }
+    }
+
+    async function send(h: HostHandle, cmd: string): Promise<void> {
+      await h.writer.write(new TextEncoder().encode(`${cmd}\n`));
+    }
+
+    async function spawnHost(dir: string): Promise<HostHandle> {
+      const proc = Bun.spawn(["bun", "run", FIXTURE], {
+        env: { ...process.env, SHARED_DIR: dir },
+        stdout: "pipe",
+        stdin: "pipe",
+        stderr: "pipe",
+      });
+      const h: HostHandle = {
+        proc,
+        info: { pid: 0, session: "", socketPath: "" },
+        reader: (proc.stdout as ReadableStream<Uint8Array>).getReader(),
+        writer: (proc.stdin as WritableStream<Uint8Array>).getWriter(),
+        buf: "",
+      };
+      h.info = JSON.parse(await readLine(h));
+      return h;
+    }
+
+    let hostA: HostHandle;
+    let hostB: HostHandle;
 
     beforeAll(async () => {
       sharedDir = mkdtempSync(join(tmpdir(), "discover-shared-"));
-
-      serverOwn = await startHostAbiServer({
-        hostPid: process.pid,
-        socketDir: mkdtempSync(join(tmpdir(), "discover-own-sock-")),
-        pointerFile: join(sharedDir, hostAbiPointerFilename(process.pid)),
-      });
-      serverOwn.register({ session: "sess-own", major: HOST_ABI_MAJOR, capabilities: [] });
-
-      serverOther = await startHostAbiServer({
-        hostPid: 2,
-        socketDir: mkdtempSync(join(tmpdir(), "discover-other-sock-")),
-        pointerFile: join(sharedDir, hostAbiPointerFilename(2)),
-      });
-      serverOther.register({ session: "sess-other", major: HOST_ABI_MAJOR, capabilities: [] });
+      hostA = await spawnHost(sharedDir);
+      hostB = await spawnHost(sharedDir);
     });
 
     afterAll(async () => {
-      await serverOwn.stop();
-      await serverOther.stop();
+      for (const h of [hostA, hostB]) {
+        if (h?.proc && !h.proc.killed) {
+          h.proc.kill();
+          await h.proc.exited;
+        }
+      }
+      try {
+        rmSync(sharedDir, { recursive: true, force: true });
+      } catch {}
     });
 
-    test("discovers only the ancestor host's socket", async () => {
-      delete process.env.HOST_ABI_SOCKET;
-      delete process.env.HOST_ABI_POINTER_FILE;
-      const result = await discoverSocketPath(sharedDir);
-      expect(result).toBe(serverOwn.socketPath);
+    test("each host discovers only its own socket", async () => {
+      await send(hostA, "discover");
+      const resultA = JSON.parse(await readLine(hostA));
+      expect(resultA.discovered).toBe(hostA.info.socketPath);
+
+      await send(hostB, "discover");
+      const resultB = JSON.parse(await readLine(hostB));
+      expect(resultB.discovered).toBe(hostB.info.socketPath);
     });
 
-    test("after ancestor host stops, stale pointer is removed", async () => {
-      await serverOwn.stop();
-      delete process.env.HOST_ABI_SOCKET;
-      delete process.env.HOST_ABI_POINTER_FILE;
-      const result = await discoverSocketPath(sharedDir);
-      expect(result).toBeUndefined();
+    test("each host can connect through its own discovered socket", async () => {
+      await send(hostA, "connect");
+      const connA = JSON.parse(await readLine(hostA));
+      expect(connA.connected).toBe(true);
+      expect(connA.result.hostPid).toBe(hostA.info.pid);
 
-      serverOwn = await startHostAbiServer({
-        hostPid: process.pid,
-        socketDir: mkdtempSync(join(tmpdir(), "discover-own2-sock-")),
-        pointerFile: join(sharedDir, hostAbiPointerFilename(process.pid)),
-      });
-      serverOwn.register({ session: "sess-own", major: HOST_ABI_MAJOR, capabilities: [] });
+      await send(hostB, "connect");
+      const connB = JSON.parse(await readLine(hostB));
+      expect(connB.connected).toBe(true);
+      expect(connB.result.hostPid).toBe(hostB.info.pid);
+    });
+
+    test("after host A stops, host B still discovers and connects to its own socket", async () => {
+      await send(hostA, "stop");
+      const stopResult = JSON.parse(await readLine(hostA));
+      expect(stopResult.stopped).toBe(true);
+      await hostA.proc.exited;
+
+      await send(hostB, "discover");
+      const resultB = JSON.parse(await readLine(hostB));
+      expect(resultB.discovered).toBe(hostB.info.socketPath);
+
+      await send(hostB, "connect");
+      const connB = JSON.parse(await readLine(hostB));
+      expect(connB.connected).toBe(true);
+      expect(connB.result.hostPid).toBe(hostB.info.pid);
     });
   });
 

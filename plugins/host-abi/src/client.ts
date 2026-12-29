@@ -264,10 +264,7 @@ export class HostAbiClient {
     } catch (err) {
       this.resolvedSocket = undefined;
       if (err instanceof Error && "code" in err) {
-        throw new HostAbiError(
-          `connection failed: ${err.message}`,
-          "NOT_CONNECTED"
-        );
+        throw new HostAbiError(`connection failed: ${err.message}`, "NOT_CONNECTED");
       }
       throw err;
     }

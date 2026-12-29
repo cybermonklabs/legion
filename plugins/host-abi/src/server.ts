@@ -1,4 +1,4 @@
-import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -698,7 +698,10 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       await promise;
       if (options.pointerFile !== undefined) {
         try {
-          await unlink(options.pointerFile);
+          const current = (await readFile(options.pointerFile, "utf8")).trim();
+          if (current === socketPath) {
+            await unlink(options.pointerFile);
+          }
         } catch {}
       }
       if (ownedDir) {

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHostAbiServer } from "../../src/server";
@@ -107,6 +107,7 @@ process.stdin.on("end", async () => {
   mockApi.stop();
   hostProc.kill();
   await hostProc.exited;
+  try { rmSync(fixtureHome, { recursive: true, force: true }); } catch {}
   resolve();
 });
 process.stdin.resume();

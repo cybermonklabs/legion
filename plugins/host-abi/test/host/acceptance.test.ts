@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -108,23 +108,31 @@ describe("build inputs", () => {
   test("Claude Code binary exists and matches pin", () => {
     expect(existsSync(CLAUDE_BIN)).toBe(true);
     const versionHome = mkdtempSync(join(tmpdir(), "accept-claude-ver-"));
-    const result = Bun.spawnSync([CLAUDE_BIN, "--version"], {
-      env: { PATH: process.env.PATH ?? "", HOME: versionHome },
-    });
-    expect(result.exitCode).toBe(0);
-    const output = result.stdout.toString().trim();
-    expect(output).toContain(CLAUDE_PIN);
+    try {
+      const result = Bun.spawnSync([CLAUDE_BIN, "--version"], {
+        env: { PATH: process.env.PATH ?? "", HOME: versionHome },
+      });
+      expect(result.exitCode).toBe(0);
+      const output = result.stdout.toString().trim();
+      expect(output).toContain(CLAUDE_PIN);
+    } finally {
+      rmSync(versionHome, { recursive: true, force: true });
+    }
   });
 
   test("Codex binary exists and matches pin", () => {
     expect(existsSync(CODEX_BIN)).toBe(true);
     const versionHome = mkdtempSync(join(tmpdir(), "accept-codex-ver-"));
-    const result = Bun.spawnSync([CODEX_BIN, "--version"], {
-      env: { PATH: process.env.PATH ?? "", HOME: versionHome },
-    });
-    expect(result.exitCode).toBe(0);
-    const output = result.stdout.toString().trim();
-    expect(output).toContain(CODEX_PIN);
+    try {
+      const result = Bun.spawnSync([CODEX_BIN, "--version"], {
+        env: { PATH: process.env.PATH ?? "", HOME: versionHome },
+      });
+      expect(result.exitCode).toBe(0);
+      const output = result.stdout.toString().trim();
+      expect(output).toContain(CODEX_PIN);
+    } finally {
+      rmSync(versionHome, { recursive: true, force: true });
+    }
   });
 
   test("fixture scripts exist", () => {
