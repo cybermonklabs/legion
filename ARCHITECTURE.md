@@ -129,7 +129,9 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
   Automatic runs of `release.yaml` go one after another, and no newer push stops one that has started.
   `docs/kubernetes/how-it-is-built--and-the-iteration-rule.md` says which run waits meanwhile, which changes it carries, what that costs, and how manual builds stay apart.
-  `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while a read-only job freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
+  The `plan_and_reserve` job in `.github/workflows/release.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while it calls `.github/workflows/dispatch-grant-backfill.yaml`.
+  The called workflow freezes the seven automatic-version plans in a read-only job and reserves their exact source tags in a dependency-free job.
+  Direct Dispatch grant backfills keep their own queue with one pending run.
   Builds run concurrently outside that lock.
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
   The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside the signers' queues; the worker and Listener jobs run their own exact-tag check first.
