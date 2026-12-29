@@ -15,7 +15,6 @@ type keyCombiner struct {
 
 type pendingMutation struct {
 	mutate   func(*State) bool
-	decision Decision
 	status   string
 	note     string
 	heldOnly bool
@@ -156,7 +155,6 @@ type batch struct {
 func (b *batch) apply(st *State, statuses, stored bool) bool {
 	changed := false
 	for i, pending := range b.pending {
-		pending.decision = ""
 		b.changed[i] = (statuses || !pending.givesWay()) && (stored || !pending.heldOnly) && pending.mutate(st)
 		changed = changed || b.changed[i]
 	}
@@ -186,9 +184,6 @@ func (b *batch) changedNames(name func(*pendingMutation) string) []string {
 }
 
 func (b *batch) answer(i int, err error) (bool, error) {
-	if err != nil {
-		b.pending[i].decision = ""
-	}
 	if err != nil && b.pending[i].givesWay() && errors.Is(err, bus.ErrTooLarge) && (!b.wasOverflowed || !b.changed[i]) {
 		return false, nil
 	}

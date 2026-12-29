@@ -37,7 +37,7 @@ type endingRecorder struct {
 	check string
 }
 
-func (r endingRecorder) Record(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+func (r endingRecorder) Record(ctx context.Context, observation contracts.CIObservation) error {
 	if observation.CheckName == r.check {
 		ended, cancel := context.WithCancel(ctx)
 		cancel()
