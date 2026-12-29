@@ -543,9 +543,14 @@ func (a v1Answer) requireGoneTakeable(t *testing.T, what, want string) {
 }
 
 type v1Reader struct {
-	client *http.Client
-	login  string
-	agents atomic.Int64
+	base  *dispatchProcess
+	added v1Added
+
+	// baseIsHead says that a control runs a build of the head on both sides.
+	baseIsHead bool
+	client     *http.Client
+	login      string
+	agents     atomic.Int64
 }
 
 func newV1Reader(t *testing.T, login string) *v1Reader {
@@ -554,7 +559,60 @@ func newV1Reader(t *testing.T, login string) *v1Reader {
 	return &v1Reader{client: &http.Client{Transport: transport}, login: login}
 }
 
+// v1AddedMembers are the members that #13801 (INFRA-3570) added to issue objects on main after the base. One is
+// cut out of the head's bodies; the two others have left /api/v1 again, and no body may hold them.
+var v1AddedMembers = []struct {
+	name   string
+	text   *regexp.Regexp
+	absent bool
+}{
+	{"eligible", regexp.MustCompile(`"eligible":`), true},
+	{"unmet_blockers", regexp.MustCompile(`"unmet_blockers":`), true},
+	{"cancelled_close_seq", regexp.MustCompile(`,"cancelled_close_seq":[0-9]+`), false},
+}
+
+type v1Added struct {
+	mu                    sync.Mutex
+	read                  int
+	bodies, places, wrong [3]int
+}
+
 func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1Answer {
+	t.Helper()
+	answer := r.readWhole(t, p, read)
+	r.added.mu.Lock()
+	defer r.added.mu.Unlock()
+	if p != r.base || r.baseIsHead {
+		r.added.read++
+	}
+	for at, member := range v1AddedMembers {
+		found := len(member.text.FindAllIndex(answer.body, -1))
+		switch {
+		case found == 0:
+		case member.absent:
+			r.added.wrong[at]++
+			t.Errorf("%s: a body holds %s, which has left /api/v1", read.name, member.name)
+		case p == r.base && !r.baseIsHead:
+			r.added.wrong[at]++
+			t.Errorf("%s: the base's body holds %s", read.name, member.name)
+		default:
+			r.added.bodies[at]++
+			r.added.places[at] += found
+			answer.body = member.text.ReplaceAll(answer.body, nil)
+		}
+	}
+	return answer
+}
+
+func (r *v1Reader) reportAdded(t *testing.T) {
+	r.added.mu.Lock()
+	defer r.added.mu.Unlock()
+	for at, member := range v1AddedMembers {
+		t.Logf("ZA %s: cut %q out of %d of the head's %d bodies, at %d issues; %d bodies held it that may not", t.Name(), member.name, r.added.bodies[at], r.added.read, r.added.places[at], r.added.wrong[at])
+	}
+}
+
+func (r *v1Reader) readWhole(t *testing.T, p *dispatchProcess, read v1CompareRead) v1Answer {
 	t.Helper()
 	answer := v1Answer{agent: "v1-compare/" + strconv.FormatInt(r.agents.Add(1), 10)}
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url(read.path), nil)
@@ -648,6 +706,9 @@ func v1IssueMembers() v1Members {
 	members := v1Members{}
 	members.declare(reflect.TypeFor[displaymodel.IssueSummary](), "")
 	delete(members, "billing_owner_email")
+	for _, member := range v1AddedMembers {
+		delete(members, member.name)
+	}
 	return members
 }
 
@@ -796,6 +857,8 @@ func startV1PairWithHead(t *testing.T, databaseURL, headServer, baseServer strin
 	pair.head.waitHealthy(t)
 	options.Binary = baseServer
 	pair.base = startDispatchProcessWith(t, databaseURL, options)
+	pair.reader.base, pair.reader.baseIsHead = pair.base, baseServer != os.Getenv(v1CompareBaseServerEnv)
+	t.Cleanup(func() { pair.reader.reportAdded(t) })
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s\nthe base's:\n%s", dispatchOutputHeading, pair.base.Output.String())
@@ -1023,6 +1086,16 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	writeV1Priority(t, database, v1EmptyPriority)
 	writeV1Priority(t, database, v1ClosedPriority, v1ClosedLeaf(t, database))
 	writeV1RosterNeeds(t, database, corpus.PinnedBy)
+	var cancelled string
+	if err := database.Pool.QueryRow(ctx, `
+		update events e set payload = e.payload || '{"close": {"disposition": "cancelled"}}'::jsonb
+		where e.id = (
+			select c.id from issues i join events c on c.issue_key = i.key and c.type = 'issue.closed' and c.seq <= i.last_seq
+			where i.project_key = $1 and i.status = 'done' order by i.key, c.seq desc limit 1)
+		returning e.issue_key`, corpus.LargestProject).Scan(&cancelled); err != nil {
+		t.Fatalf("cancel one close: %v", err)
+	}
+	t.Logf("ZA the close of %s is cancelled", cancelled)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
