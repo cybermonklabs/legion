@@ -247,6 +247,7 @@ import {
   isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
+  SHOWN_BEFORE_UPDATE_REFUSAL,
   slashCommandFrom,
   type TypedInputOutcome,
   typedInputReply,
@@ -3734,21 +3735,26 @@ function* acceptPersonTurn(
   return { outcome, acceptance };
 }
 
+type RefusalScope = Pick<DispatchReplyPart, "sendAnswer"> &
+  Pick<PersonTurnsPart, "answerOnce"> & { readonly session: string };
+
+function postRefusal(
+  { answerOnce, sendAnswer, session }: RefusalScope,
+  delivery: DispatchDelivery,
+  error: string
+): Promise<HandledOutcome> {
+  const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+  return answerOnce(address, async () => {
+    const end = await sendAnswer(delivery, session, { error });
+    return end.kind === "refused" ? failedOutcome(messageFor(end.error)) : refusedOutcome(error);
+  });
+}
+
 function dispatchRefusalFor(
-  scope: Pick<DispatchReplyPart, "sendAnswer"> &
-    Pick<PersonTurnsPart, "answerOnce"> & {
-      readonly claim: FrameClaim;
-      readonly session: string;
-    }
+  scope: RefusalScope & { readonly claim: FrameClaim }
 ): (delivery: DispatchDelivery, error: string) => Promise<void> {
-  const { answerOnce, sendAnswer, claim, session } = scope;
   return async (delivery: DispatchDelivery, error: string): Promise<void> => {
-    const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
-    const outcome = await answerOnce(address, async () => {
-      const end = await sendAnswer(delivery, session, { error });
-      return end.kind === "refused" ? failedOutcome(messageFor(end.error)) : refusedOutcome(error);
-    });
-    void claim.settle(outcome);
+    void scope.claim.settle(await postRefusal(scope, delivery, error));
   };
 }
 
@@ -4296,6 +4302,14 @@ function installDelivery(
       recoverCommand: () => ({
         admitted: Promise.resolve(),
         effect: recoverCommand(owner, rendered.delivery),
+      }),
+      ...(isUserTurnCandidate(rendered) && {
+        tellHidden: () =>
+          postRefusal(
+            { answerOnce, sendAnswer, session },
+            rendered.delivery,
+            SHOWN_BEFORE_UPDATE_REFUSAL
+          ),
       }),
     });
     const frame: HandledFrame = {

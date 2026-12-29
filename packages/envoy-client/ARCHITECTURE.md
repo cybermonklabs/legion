@@ -70,6 +70,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A corrected text of an attempt is a message of its own, also under the same key, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
   A different attempt repeats only within 72 hours of the time when the agent saw the first one, which is the line's own time and not the time of its record.
   A copy that only the 72 hours hide gets a record of its own, so that it stays hidden after them.
+  A release without records does not say in which mode a person's message came, so a Retry of it in the other mode is hidden too, and the host first tells its sender (`tellHidden`).
   A copy that shows to nobody by rule hides only copies that show to nobody too, since the same event can also come by a route that shows it.
   A card carries one mark for each name, a short hash under the store's secret, so a line alone answers as its record would, and a pasted or forged card answers nothing.
   The names are therefore a stored form: once a build has shipped, a changed name shows each message again that only its card remembers.
