@@ -50,6 +50,8 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(["legion_release_modules.BUILD"])
+
 _GO_NAME_LISTS_PARTS = [
     "query-graph",
     "coverage",
@@ -243,7 +245,7 @@ genrule(
 
 tool_harness_test(
     name = "check_go_work_sum",
-    size = "medium",
+    size = "small",
     src = "check-go-work-sum.sh",
     args = [
         "$(rootpath :workspace_import_skeleton)",
@@ -253,6 +255,7 @@ tool_harness_test(
         ":worker_workspace_drops",
         ":workspace_import_skeleton",
     ],
+    env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
     tags = ["block-network"],
     tools = [
         "go_module_graph",
