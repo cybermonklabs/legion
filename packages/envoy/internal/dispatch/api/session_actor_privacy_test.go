@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -326,11 +327,16 @@ func TestARefusalStandsWhereItsReaderCannotBeResolved(t *testing.T) {
 			Actor: model.Actor{Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject)}, At: time.Unix(0, 0).UTC(),
 		}, Code: "ISSUE_CLAIMED"},
 	} {
-		request := requestWithViewer(httptest.NewRequestWithContext(ended, http.MethodPost, "/api/v1/issues/TEST-1/claim", nil), model.BrowserActor(brokerTestPerson))
+		reported := new(atomic.Pointer[string])
+		unread := context.WithValue(ended, expectsLostReader{}, reported)
+		request := requestWithViewer(httptest.NewRequestWithContext(unread, http.MethodPost, "/api/v1/issues/TEST-1/claim", nil), model.BrowserActor(brokerTestPerson))
 		response := httptest.NewRecorder()
 		rig.served.hideSessionActors(func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusConflict, body) })(response, request)
 		if secret := namesHiddenWriter(response.Body.String()); response.Code != http.StatusConflict || responseCode(t, response) != "ISSUE_CLAIMED" || secret != "" {
 			t.Errorf("%s: %d %s, which names %q; want its own 409 with the session hidden", name, response.Code, response.Body, secret)
+		}
+		if name == "a refusal that names a session" && reported.Load() == nil {
+			t.Errorf("%s: nobody reported that the answer was built without a reader", name)
 		}
 		if _, err := rig.served.requestViewer(request.Context()); err == nil {
 			t.Fatalf("%s: the reader was resolved after the request ended, so the test shows nothing", name)
