@@ -1562,9 +1562,7 @@ describe("under Codex's shared app server", () => {
       // WebSocket is terminated, and the consumer settles with "nak".
       // "done" never appears because the queue server never responded.
       await run.until("A's held delivery nak'd", () =>
-        run.hub.published.some(
-          (f) => f.subject === "_INBOX.held" && f.payload === "nak",
-        ),
+        run.hub.published.some((f) => f.subject === "_INBOX.held" && f.payload === "nak"),
       )
       // No "done" on the held reply: the abort prevented it.
       expect(
@@ -1616,11 +1614,9 @@ describe("under Codex's shared app server", () => {
       expect(b1Terminal).toHaveLength(1)
       expect(b1Terminal[0]?.payload).toBe("done")
       // No nak on B's reply: B's delivery succeeded cleanly.
-      expect(
-        run.hub.published.some(
-          (f) => f.subject === "_INBOX.b1" && f.payload === "nak",
-        ),
-      ).toBe(false)
+      expect(run.hub.published.some((f) => f.subject === "_INBOX.b1" && f.payload === "nak")).toBe(
+        false,
+      )
     } finally {
       fix.server.close()
       queueServer.stop()

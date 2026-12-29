@@ -61,8 +61,10 @@ const DISPATCH_TOOL_TIMEOUT_MS =
 
 /** Resolve the host-abi socket from env, pointer file, or PLUGIN_DATA convention. */
 function hostAbiClient(): HostAbiClient {
-  const socket = process.env.HOST_ABI_SOCKET?.trim();
-  const pointer = process.env.HOST_ABI_POINTER_FILE?.trim();
+  // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
+  const socket = process.env["HOST_ABI_SOCKET"]?.trim();
+  // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
+  const pointer = process.env["HOST_ABI_POINTER_FILE"]?.trim();
   return new HostAbiClient({
     socketPath: socket || undefined,
     pointerFile: pointer || discoverPointerFile() || undefined,
@@ -70,7 +72,8 @@ function hostAbiClient(): HostAbiClient {
 }
 
 function discoverPointerFile(): string | undefined {
-  const pluginData = process.env.PLUGIN_DATA?.trim();
+  // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
+  const pluginData = process.env["PLUGIN_DATA"]?.trim();
   if (!pluginData) return undefined;
   const dataRoot = dirname(pluginData);
   try {
@@ -353,12 +356,14 @@ function dispatchCommandEnv(
     env[name] = path === "" ? value : resolve(path);
   }
   for (const variable of SESSION_VARIABLES) delete env[variable];
-  const pathEntries = (baseEnv.PATH ?? "").split(delimiter).filter((e) => isAbsolute(e));
-  env.PATH = pathEntries.length > 0 ? pathEntries.join(delimiter) : DISPATCH_TOOL_DEFAULT_PATH;
-  env.CODEX_HOME = options.home;
-  env.CODEX_THREAD_ID = options.sessionId;
-  env.DISPATCH_HOST = "codex";
-  if (options.configFilePath !== null) env.ENVOY_CONFIG_FILE = options.configFilePath;
+  // biome-ignore-start lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
+  const pathEntries = (baseEnv["PATH"] ?? "").split(delimiter).filter((e) => isAbsolute(e));
+  env["PATH"] = pathEntries.length > 0 ? pathEntries.join(delimiter) : DISPATCH_TOOL_DEFAULT_PATH;
+  env["CODEX_HOME"] = options.home;
+  env["CODEX_THREAD_ID"] = options.sessionId;
+  env["DISPATCH_HOST"] = "codex";
+  if (options.configFilePath !== null) env["ENVOY_CONFIG_FILE"] = options.configFilePath;
+  // biome-ignore-end lint/complexity/useLiteralKeys: see above.
   return env;
 }
 
@@ -367,11 +372,13 @@ async function pinOwnDispatchServer(
   configFile: SessionConfigFile,
   ownDirectory: string
 ): Promise<boolean> {
-  if ((env.DISPATCH_URL ?? "") !== "") return true;
-  delete env.DISPATCH_URL;
+  // biome-ignore-start lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
+  if ((env["DISPATCH_URL"] ?? "") !== "") return true;
+  delete env["DISPATCH_URL"];
   const url = await sessionDispatchUrl(configFile, env, { cwd: ownDirectory });
   if (url === undefined) return false;
-  env.DISPATCH_URL = url;
+  env["DISPATCH_URL"] = url;
+  // biome-ignore-end lint/complexity/useLiteralKeys: see above.
   return true;
 }
 
@@ -595,7 +602,8 @@ async function runDispatchTool(
 
   const sessionId = thread;
   const codexHomeValue =
-    info?.codexHome ?? (process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"));
+    // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
+    info?.codexHome ?? (process.env["CODEX_HOME"]?.trim() || join(homedir(), ".codex"));
   const env = dispatchCommandEnv(process.env, {
     configFilePath: configFile.path,
     home: codexHomeValue,
@@ -821,8 +829,10 @@ async function serve(): Promise<void> {
     }
   };
 
-  const markerFile = process.env.LEGION_CODEX_THREAD_FILE;
-  const threadEnv = process.env.CODEX_THREAD_ID;
+  // biome-ignore-start lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
+  const markerFile = process.env["LEGION_CODEX_THREAD_FILE"];
+  const threadEnv = process.env["CODEX_THREAD_ID"];
+  // biome-ignore-end lint/complexity/useLiteralKeys: see above.
 
   if (markerFile !== undefined) {
     // Managed agent: try reading the marker now; if absent, watch for it.
