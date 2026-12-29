@@ -34,7 +34,11 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	t.Parallel()
 	for _, hooks := range []bool{false, true} {
 		t.Run(fmt.Sprintf("test hooks %t", hooks), func(t *testing.T) {
-			routes := (&server{deps: Deps{TestHooksEnabled: hooks}}).routes()
+			deps := Deps{}
+			if hooks {
+				deps = everyRouteDeps()
+			}
+			routes := (&server{deps: deps}).routes()
 			if refused := callerRuleRefusals(routes, socketMounts); len(refused) > 0 {
 				t.Fatalf("%d declarations state no caller rule the router can enforce:\n\t%s", len(refused), strings.Join(refused, "\n\t"))
 			}
@@ -46,7 +50,8 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
-			register(mux, t.Context(), Deps{TestHooksEnabled: hooks, Docs: callerDocumentService{}})
+			deps.Docs = callerDocumentService{}
+			register(mux, t.Context(), deps)
 			mounted := map[string]bool{}
 			for _, mount := range mux.Mounts {
 				mounted[mount.Pattern] = true

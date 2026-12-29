@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -17,7 +19,7 @@ import (
 type safeDeleteSwitchesInput safedeletehooks.Settings
 
 func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
-	if s.deps.SafeDeleteHooks == nil {
+	if s.deps.TestHooks.SafeDelete == nil {
 		writeError(w, r, apicode.TestHooksOff, "this server holds no switches of the safe delete")
 		return
 	}
@@ -57,7 +59,7 @@ func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
 		}
 		*document.id = parsed.String()
 	}
-	s.deps.SafeDeleteHooks.Set(safedeletehooks.Settings(input))
+	s.deps.TestHooks.SafeDelete.Set(safedeletehooks.Settings(input))
 	w.WriteHeader(http.StatusNoContent)
 }
 

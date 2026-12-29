@@ -70,7 +70,6 @@ type bootConfig struct {
 	SignInDomain                  string
 	NATSDisabled                  bool
 	NATSReplicas                  int
-	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
@@ -82,7 +81,6 @@ type bootConfig struct {
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration
 	DefineBound                   time.Duration
-	GoingFrozenSearch             *api.GoingFrozenSearch
 	HorizonStallAfter             time.Duration
 	HorizonWarnEvery              time.Duration
 	EditNoticeQuiet               time.Duration

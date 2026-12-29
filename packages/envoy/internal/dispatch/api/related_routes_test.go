@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -76,7 +75,7 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
 func TestRelatedSuggestionConcealsANowPrivatePlanBinding(t *testing.T) {
-	t.Cleanup(pmdoc.CreateStagedForTest())
+	t.Cleanup(createStaged(t))
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
 	producer := rig.issue(t, privateTestProject, "First producer", nil)
 	public := rig.issue(t, brokerTestProject, "Second producer", nil)

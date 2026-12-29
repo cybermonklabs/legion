@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //go:embed testdata/20261205112557_reference_excerpt_owed.up.sql
@@ -150,9 +150,8 @@ func onStore(ctx context.Context, databaseURL string, step func(database *store.
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
-	database.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
 	defer database.Pool.Close()
-	return step(database)
+	return step(storetest.WithBuildDeadline(database))
 }
 
 func buildSearchIndexes(ctx context.Context, database *store.Store) error {

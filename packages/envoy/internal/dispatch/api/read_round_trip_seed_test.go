@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -699,12 +698,12 @@ func runDisplayTreeRow(t *testing.T, rig readWireRig, table *strings.Builder, ro
 	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	stages, status, code := row.expected(when)
-	pmdoc.ForgetDisplayTreesForTest()
+	forgetDisplayTrees(t)
 	rig.request(t, target, true)
 	for _, cache := range []string{"cold", "warm"} {
 		want := stages
 		if cache == "cold" {
-			pmdoc.ForgetDisplayTreesForTest()
+			forgetDisplayTrees(t)
 			if status == http.StatusOK && !routesThatReadNoStoredTree[row.pattern] {
 				want = append(slices.Clone(stages), readStage{"texttrees.ReadStatement"})
 			}

@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -49,7 +48,7 @@ func storedQualifiedNeed(t *testing.T, tour *routeTour) (waiter, target dependen
 	t.Helper()
 	target = newDependencyPlanIssue(t, tour, "work")
 	waiter = newDependencyPlanIssue(t, tour, "work")
-	restore := pmdoc.CreateStagedForTest()
+	restore := createStaged(t)
 	t.Cleanup(restore)
 	wantStatus(t, "select the waiter's plan holding the qualified need", tour.serve(waiter.selection(t, uuid.NewString(), 2,
 		graphTask("work", target.need("work")))), http.StatusOK)

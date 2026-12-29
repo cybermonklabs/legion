@@ -88,7 +88,6 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func runTests(m *testing.M) int {
-	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -251,6 +250,30 @@ type testServerOptions struct {
 	graphTestOptions
 	asksTestOptions
 	projectsTestOptions
+}
+
+var applyTestServerHooks = func(*DepsInput, testServerOptions, *safedeletehooks.Switches) {}
+
+var documentHooksOn docs.TestHooks
+
+var documentsIdle = func(t testing.TB, _ context.Context, _ *docs.Service) error {
+	t.Helper()
+	t.Skip("waiting out a document service's work needs the testhooks build (docs.Service.IdleForTest)")
+	return nil
+}
+
+func testHooksBuilt() bool {
+	return slices.ContainsFunc(packageRegistries().declarations(), func(route routeDecl) bool { return route.TestHook })
+}
+
+func quiesceDocumentRooms(t *testing.T, handler http.Handler) {
+	t.Helper()
+	if !testHooksBuilt() {
+		t.Skip("closing the document rooms needs the testhooks build (POST /api/v1/artifacts/_test/quiesce)")
+	}
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("closing the document rooms answered %d %s, want 200", response.Code, response.Body.String())
+	}
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -418,7 +441,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	postsInput := postsTestInput(options.postsTestOptions)
 	identityInput := identityTestInput(t, options.identityTestOptions, brokerTokens)
 	graphInput := graphTestInput(options.graphTestOptions)
-	deps, err := NewDeps(DepsInput{
+	input := DepsInput{
 		Store:                  database,
 		Identity:               people,
 		IdentityCache:          options.identityCache,
@@ -437,11 +460,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.deliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.githubTestOptions),
-		TestHooksEnabled:       options.testHooks,
 		CredentialCheck:        options.credentialCheck,
 		EnvoyURL:               options.envoyURL,
 		EnvoyTimeout:           options.envoyTimeout,
-		SafeDeleteHooks:        safeDeleteHooks,
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
 		DefineBound:            options.defineBound,
@@ -456,7 +477,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		LargeFileStorage:       options.largeFileStorage,
 		DashboardEntry:         options.dashboardEntry,
 		RewriteDefine:          options.rewriteDefine,
-		TestModels:             options.testModels,
 		BuildCommit:            options.buildCommit,
 		GraphDepsInput:         graphInput,
 		DashboardAssets:        options.dashboardAssets,
@@ -467,7 +487,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  serverClock,
 		Logger:                 cmp.Or(options.logger, logs),
-	})
+	}
+	applyTestServerHooks(&input, options, safeDeleteHooks)
+	deps, err := NewDeps(input)
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
@@ -2739,7 +2761,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			continue
 		}
 		joined[quiet.documents] = true
-		if err := quiet.documents.IdleForTest(ctx); err != nil {
+		if err := documentsIdle(t, ctx, quiet.documents); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}

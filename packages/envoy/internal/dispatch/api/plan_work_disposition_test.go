@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -622,7 +621,7 @@ func TestOutsideTeamConfirmsTransferredAttemptByStableKey(t *testing.T) {
 }
 
 func TestOutsideTeamTransferredLaunchRequiresCurrentCitedApproval(t *testing.T) {
-	t.Cleanup(pmdoc.CreateStagedForTest())
+	t.Cleanup(createStaged(t))
 	for _, tc := range []struct {
 		name      string
 		revision  string

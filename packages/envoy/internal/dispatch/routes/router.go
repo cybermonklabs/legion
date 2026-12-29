@@ -42,9 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -116,7 +114,6 @@ type AppContextOptions struct {
 	EnvoyCallDeadline        clock.Deadline
 	Docs                     docs.API
 	RewriteDefine            *api.RewriteDefine
-	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	Notices                  *pglisten.Hub
 	ResolveWriteDestinations api.WriteDestinationResolver
@@ -128,8 +125,7 @@ type AppContextOptions struct {
 	Lifetime                 context.Context
 	Files                    files.Store
 	LargeFileStorage         string
-	TestHooksEnabled         bool
-	BeforeDeliveryCommit     func(ctx context.Context, postKind, postID string) error
+	TestHooks                api.TestHooks
 	RouteRosterTTL           time.Duration
 	CredentialCheck          time.Duration
 	ListenerTakeoverWindow   time.Duration
@@ -137,7 +133,6 @@ type AppContextOptions struct {
 	HorizonStallAfter        time.Duration
 	HorizonWarnEvery         time.Duration
 	ListenerRosterUncached   bool
-	SafeDeleteHooks          *safedeletehooks.Switches
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
@@ -223,14 +218,12 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
-		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
 		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
-		TestHooksEnabled:         opts.TestHooksEnabled,
-		BeforeDeliveryCommit:     opts.BeforeDeliveryCommit,
+		TestHooks:                opts.TestHooks,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
@@ -238,7 +231,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
-		SafeDeleteHooks:          opts.SafeDeleteHooks,
 		Metrics:                  opts.Metrics,
 		Shares:                   opts.Shares,
 		DashboardEntry:           opts.DashboardEntry,
