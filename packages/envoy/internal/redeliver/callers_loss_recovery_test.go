@@ -180,9 +180,12 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 		{"the listing progress write", func(t *testing.T, s *heldState) {
 			const attemptsOnTwoPages = 150
 			now := s.h.clock.Now()
-			s.h.deliverEvenly(attemptsOnTwoPages, "check_run", now.Add(-3*time.Minute), now)
-			if _, err := s.losing(t, stateWrite("listing")); err != nil {
-				t.Fatalf("the sweep whose progress write the drop lost answered %v, want the sweep carried on", err)
+			s.h.failClosedEvenly(attemptsOnTwoPages, "guid-closed-filler", now.Add(-3*time.Minute), now)
+			first, err := s.losing(t, stateWrite("listing"))
+			if first.Complete || first.ListingRequests != 2 ||
+				(!errors.Is(err, bus.ErrReconnecting) && !errors.Is(err, bus.ErrRequestLostWithConnection)) ||
+				!strings.Contains(err.Error(), "read the redelivery record of") {
+				t.Fatalf("the sweep whose progress write the drop lost answered %+v (%v), want the second page's record read to stop it while disconnected", first, err)
 			}
 			if n := s.h.logs.count("webhook redelivery listing progress not written; the next sweep reads again what this one read", "level=WARN", lost); n != 1 {
 				t.Fatalf("the sweep whose progress write the drop lost logged it %d times naming the loss, want once:\n%s", n, s.h.logs)
