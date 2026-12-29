@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -111,6 +112,12 @@ func newRouteTour(t *testing.T) *routeTour {
 
 func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 	t.Helper()
+	tour, _ := newRouteTourWithStore(t, queryTracer, nil)
+	return tour
+}
+
+func newRouteTourWithStore(t *testing.T, queryTracer pgx.QueryTracer, existing *store.Store) (*routeTour, func()) {
+	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
@@ -135,11 +142,15 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 	if queryTracer != nil {
 		tracer = multitracer.New(statements, queryTracer)
 	}
+	if existing != nil {
+		tracer = multitracer.New(existing.Pool.Config().ConnConfig.Tracer, tracer)
+	}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
 	requests := newRouteRequests()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	options := testServerOptions{
+		store:                    existing,
 		testHooks:                routeTourTestHooks,
 		envoyURL:                 listenerURL,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
@@ -161,7 +172,27 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,
 		routeRequests:            requests,
-	})
+	}
+	var handler http.Handler
+	var database *store.Store
+	var served *server
+	stop := func() {}
+	if existing == nil {
+		handler, database, _, served = newRegisteredTestServer(t, options)
+	} else {
+		var deps Deps
+		var stopServer func()
+		handler, deps, served, stopServer = newStoppableTestServer(t, options)
+		database = deps.Store
+		var once sync.Once
+		stop = func() {
+			once.Do(func() {
+				stopServer()
+				testwait.Returns(t, "the seeded tour's traced pool to close", database.Pool.Close)
+			})
+		}
+		testcleanup.Add(t, stop)
+	}
 	principals.header = headerIdentity(database)
 	tour := &routeTour{
 		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
@@ -177,7 +208,7 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", runLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
 	}
-	return tour
+	return tour, stop
 }
 
 func tourRouteIndex(served *server) map[string]apiRoute {

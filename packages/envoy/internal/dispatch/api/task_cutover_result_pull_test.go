@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -366,6 +369,38 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 	replacementPull.pullID++
 	// The head also identifies the replacement row in the API's observation order.
 	replacementRepository.head, replacementPull.head = otherHead, otherHead
+	var seed struct {
+		issue                  tourIssue
+		team, attempt, binding string
+	}
+	const workerSession = "session-0123456789abcdef"
+	seedKey := t.Name() + "/" + uuid.NewString()
+	filledFor := func(t *testing.T) storetest.Filled {
+		return storetest.Filled{
+			Key: seedKey,
+			Fill: func(_ context.Context, database *store.Store) error {
+				tour, stop := newRouteTourWithStore(t, nil, database)
+				defer stop()
+				issue := tour.issue(t)
+				rig := taskWorkflowRig{
+					routeTour: tour, issue: issue,
+					daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As,
+				}
+				f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+				f.serveTaskPullIdentity(repo, number)
+				setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+				seedExec(t, f.database, "record the protected default branches", `insert into merge_window_repositories
+					(repo, default_branch, base_sha, required_checks, read_at)
+					values ($1, 'main', 'base', '{}', now()), ($2, 'main', 'base', '{}', now())`, repo, renamed)
+				f.setPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
+					map[string]any{"id": "dependent", "role": "implementer", "merges": false, "needs": []string{"source"}})
+				seed.issue, seed.team = f.issue, f.team
+				seed.attempt = f.take(t, "source", f.team)
+				seed.binding = f.confirm(t, seed.attempt, f.team, f.worker(t, workerSession))
+				return nil
+			},
+		}
+	}
 	for _, tc := range []struct {
 		name                      string
 		rows                      [2]observation
@@ -411,18 +446,15 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 		} {
 			t.Run(tc.name+"/"+input.name, func(t *testing.T) {
 				wantDelivered := tc.delivered || (input.attributedFirst && tc.checkedDelivers)
-				rig := newTaskWorkflowRig(t)
-				f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+				tour, _ := newRouteTourWithStore(t, nil, storetest.OpenFilled(t, filledFor(t)))
+				rig := taskWorkflowRig{
+					routeTour: tour, issue: seed.issue,
+					daemon: outageByItsDaemon(t, tour, legionProjectOf(seed.issue.Key), nil).As,
+				}
+				f := taskSettlementFixture{taskWorkflowRig: rig, team: seed.team}
 				f.serveTaskPullIdentity(repo, number)
-				setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
-				seedExec(t, f.database, "record the protected default branches", `insert into merge_window_repositories
-					(repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', 'base', '{}', now()), ($2, 'main', 'base', '{}', now())`, repo, renamed)
-				f.setPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
-					map[string]any{"id": "dependent", "role": "implementer", "merges": false, "needs": []string{"source"}})
-				attempt := f.take(t, "source", f.team)
-				worker := f.worker(t, "session-0123456789abcdef")
-				binding := f.confirm(t, attempt, f.team, worker)
+				attempt, binding := seed.attempt, seed.binding
+				worker := f.worker(t, workerSession)
 				record := func(name string, row observation, legacySpelling bool) {
 					t.Helper()
 					checkedAt := time.Now().UTC()
