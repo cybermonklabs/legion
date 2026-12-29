@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -177,6 +178,8 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 	t.Parallel()
 	const (
 		uri           = "/repos/example-org/widgets/commits/main"
+		writeURI      = "/repos/example-org/widgets/issues"
+		writeBody     = `{"title":"fixture"}`
 		sessionMarker = "github-session-fixture-marker"
 		proxiedReply  = `{"source":"cipher"}`
 		directReply   = `{"source":"owner-token"}`
@@ -186,6 +189,7 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 		name        string
 		status      int
 		unreachable bool
+		write       bool
 		explicitEnv string
 		wantDirect  string
 		want        string
@@ -196,14 +200,22 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 		{name: "proxy connection failed before sending", status: http.StatusBadGateway, unreachable: true, wantDirect: "token ghs_example_org_write", want: directReply},
 		{name: "explicit GH_TOKEN", status: http.StatusOK, explicitEnv: "GH_TOKEN", wantDirect: "token ghs_example_org_explicit", want: directReply},
 		{name: "explicit GITHUB_TOKEN", status: http.StatusOK, explicitEnv: "GITHUB_TOKEN", wantDirect: "token ghs_example_org_explicit", want: directReply},
+		{name: "write whose connection failed before sending", status: http.StatusBadGateway, unreachable: true, write: true, wantDirect: "token ghs_example_org_write", want: directReply},
+		{name: "write whose response was lost", status: http.StatusBadGateway, write: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, upstream := ghRelayRig(t)
 			if tc.explicitEnv != "" {
 				env[tc.explicitEnv] = explicitToken
 			}
-			upstream.relayReplies("api.github.com", "GET", uri, ghRelayReply{Body: directReply})
-			ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: uri})
+			method, path, body := http.MethodGet, uri, ""
+			args := []string{"api", uri[1:]}
+			if tc.write {
+				method, path, body = http.MethodPost, writeURI, writeBody
+				args = []string{"api", "--method", "POST", writeURI[1:], "-f", "title=fixture"}
+			}
+			upstream.relayReplies("api.github.com", method, path, ghRelayReply{Body: directReply})
+			ghRelaySetRequests(t, env, ghRelayRequest{Method: method, Host: "api.github.com", URI: path, Body: body})
 			dir, err := os.MkdirTemp("/tmp", "legion-cipher-test-")
 			if err != nil {
 				t.Fatal(err)
@@ -224,7 +236,9 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 				case requests <- req.Header.Get("Authorization"):
 				default:
 				}
-				if req.Method != "GET" || req.RequestURI != uri || req.Host != "api.github.com" {
+				raw, err := io.ReadAll(req.Body)
+				if err != nil || req.Method != method || req.RequestURI != path || req.Host != "api.github.com" || string(raw) != body {
+					t.Error("Cipher did not receive the intended fixture request")
 					http.Error(w, "wrong request to Cipher", http.StatusBadRequest)
 					return
 				}
@@ -239,7 +253,7 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 			t.Cleanup(func() { _ = server.Close() })
 			go func() { _ = server.Serve(listener) }()
 
-			run := ghRelayRun(t, env, "api", uri[1:])
+			run := ghRelayRun(t, env, args...)
 			select {
 			case auth := <-requests:
 				if tc.explicitEnv != "" {
@@ -258,7 +272,7 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 			}
 			direct := upstream.relayTake()
 			if tc.wantDirect != "" {
-				if len(direct) != 1 || direct[0].uri != uri || direct[0].auth != tc.wantDirect {
+				if len(direct) != 1 || direct[0].method != method || direct[0].uri != path || direct[0].body != body || direct[0].auth != tc.wantDirect {
 					t.Errorf("direct GitHub requests = %d; want one request to the named repo with the authorized credential", len(direct))
 				}
 			} else if len(direct) != 0 {
