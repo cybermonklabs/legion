@@ -163,21 +163,6 @@ func (r *Record) Owe(base string) {
 	}
 }
 
-// oweUnlessPending owes a read as Owe does, except that it keeps the owed sequence when the record
-// already owes a read that no claim holds at that sequence. The reader writes a claim before it sends
-// a query (take), and an answer settles the record only at the sequence its claim holds (Apply), so
-// the read owed then is sent after this write. A claim at the current sequence, live or run out, may
-// belong to a query sent before this write, and a new sequence keeps its answer from settling the
-// record. Call it inside the update callback, on the record update passes, so that each attempt
-// decides on the revision it writes over.
-func (r *Record) oweUnlessPending() {
-	if r.Owed && (r.Claim == nil || r.Claim.Seq != r.OwedSeq) {
-		r.Unknown, r.Closed = 0, false
-		return
-	}
-	r.Owe("")
-}
-
 func (r *Record) Take(now time.Time) Claim {
 	r.Claim = &Claim{Until: ms(now) + ClaimWait.Milliseconds(), Seq: r.OwedSeq}
 	return *r.Claim

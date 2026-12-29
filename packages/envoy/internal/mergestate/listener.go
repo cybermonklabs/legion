@@ -163,10 +163,6 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	return errors.Join(errs...)
 }
 
-// RefreshSubscribed owes each subscribed record a read when the listener starts, since webhooks
-// went unrecorded while it was down, and renews its lease. A record that already owes a read no
-// claim holds at its sequence keeps that sequence (Record.oweUnlessPending): that read is sent after
-// this write.
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
@@ -179,7 +175,7 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 		}
 		now := l.now()
 		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-			current.oweUnlessPending()
+			current.Owe("")
 			current.InterestUntil = ms(now.Add(3 * ScanInterval))
 			return nil
 		})
@@ -331,17 +327,14 @@ func (l *Listener) scanOne(p PullRequest) error {
 		}
 		r.InterestUntil = ms(now.Add(3 * ScanInterval))
 		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
-			if p.TopicOnly {
-				// A topic record holds no claim, so discovery's read of it is always owed again.
-				if r.OwedSeq == 0 {
-					r.Incarnation = id.New()
-				}
-				r.Owe("")
-				r.NextReadAt = 0
-			} else {
-				r.oweUnlessPending()
+			if p.TopicOnly && r.OwedSeq == 0 {
+				r.Incarnation = id.New()
 			}
+			r.Owe("")
 			r.Resolved = false
+			if p.TopicOnly {
+				r.NextReadAt = 0
+			}
 		}
 		return nil
 	})

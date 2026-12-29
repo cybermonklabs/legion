@@ -75,7 +75,7 @@ func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve Repositor
 				return nil
 			}
 			if current.Standing == nil {
-				current.oweUnlessPending()
+				current.Owe("")
 			}
 			current.InterestUntil = max(current.InterestUntil, topic.InterestUntil)
 			for _, session := range topic.Observed {
