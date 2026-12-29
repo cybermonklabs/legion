@@ -231,7 +231,20 @@ func TestNothingIsHiddenWhileATransactionFromBeforeTheSwitchIsOpen(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	requireHiding(t, request, "while a transaction is open whose start PostgreSQL does not keep", fmt.Sprintf("process %d of", untracked.Conn().PgConn().PID()))
+	untrackedNamed := fmt.Sprintf("process %d of", untracked.Conn().PgConn().PID())
+	changeRow(t, database, `update row_security_switch set seen_at = clock_timestamp()`)
+	requireHiding(t, request, "while a transaction is open whose start PostgreSQL does not keep", untrackedNamed)
+	var opened time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select backend_start from pg_stat_activity where pid = $1`, untracked.Conn().PgConn().PID()).Scan(&opened); err != nil {
+		t.Fatal(err)
+	}
+	var fromBefore []string
+	if err := database.Pool.QueryRow(t.Context(), transactionsFromBeforeSQL, opened.Add(-time.Microsecond)).Scan(&fromBefore); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(fromBefore, func(named string) bool { return strings.HasPrefix(named, untrackedNamed) }) {
+		t.Errorf("the transactions from before a time at which its connection was not open yet are %q, want the untracked one missing", fromBefore)
+	}
 	if err := untracked.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
