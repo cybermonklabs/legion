@@ -92,11 +92,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
-			},
-				takeDeadline,
-				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
-			)
+			}, append(testHookIntakeOptions(boot), takeDeadline)...)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				cancel()

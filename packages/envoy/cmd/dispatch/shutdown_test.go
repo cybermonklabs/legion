@@ -1496,6 +1496,12 @@ type dispatchOptions struct {
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
+	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
+	// `settings` does not list, for a launcher whose binary is or may be a production build (this
+	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
+	// whose `settings` cannot be read predates the settings table and the testhooks tag, and keeps
+	// every one.
+	ListedSettingsOnly bool
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1576,6 +1582,16 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["ENVOY_ACCOUNT_TOKEN_FILE"] = writeFile(t, "envoy-account-token", "dispatch-test-account-token\n")
 	}
 	maps.Copy(environment, options.Env)
+	if options.ListedSettingsOnly {
+		for name := range environment {
+			if !strings.HasPrefix(name, "DISPATCH_TEST_") {
+				continue
+			}
+			if listed, read := listsSetting(t, binary, name); read && !listed {
+				delete(environment, name)
+			}
+		}
+	}
 	for _, name := range options.Without {
 		delete(environment, name)
 	}

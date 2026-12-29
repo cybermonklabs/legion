@@ -173,73 +173,6 @@ func rumSiteReachesIntake(t *testing.T) {
 	assertRUMDisabled(t, bootEnvironment(nil), nil, nil, "")
 }
 
-func rumTestOriginReachesOnlyTheForward(t *testing.T) {
-	const origin = "http://127.0.0.1:7777"
-	const setting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	values := rumFixtureSettings()
-	values[setting] = origin + "/"
-	values["DISPATCH_LISTEN_HOST"] = "127.0.0.1"
-	for _, fixture := range []struct {
-		name string
-		env  settingValues
-	}{
-		{"trusted_header", envGetter(headerIdentityEnvironment(values))},
-		{"dev_sign_in", devSignInEnvironment(values)},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			boot, err := resolveBootConfig(fixture.env)
-			if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != origin {
-				t.Fatal("the loopback test origin did not replace the intake origin")
-			}
-			got := rumShellConfig(t, boot)
-			if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
-				t.Fatal("the dashboard must still use the same-origin forward with a local intake")
-			}
-			for _, value := range got {
-				if strings.Contains(value, origin) {
-					t.Fatal("the loopback origin reached the browser configuration")
-				}
-			}
-		})
-	}
-	assertRUMRefusal(t, bootEnvironment(values), values, setting)
-	cookieWithoutOIDC := withOverrides(values, map[string]string{"DISPATCH_IDENTITY": "cookie"})
-	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(cookieWithoutOIDC)), cookieWithoutOIDC, setting)
-	partial := withOverrides(values, map[string]string{
-		"DISPATCH_RUM_APPLICATION_ID": "",
-		"DISPATCH_RUM_CLIENT_TOKEN":   "",
-		"DISPATCH_RUM_SITE":           "datadog.example",
-	})
-	assertRUMRefusal(t, bootEnvironment(partial), partial, setting)
-	assertRUMDisabled(t, envGetter(headerIdentityEnvironment(partial)), partial,
-		[]string{"DISPATCH_RUM_APPLICATION_ID", "DISPATCH_RUM_CLIENT_TOKEN"}, "DISPATCH_RUM_SITE")
-	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
-	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
-	if _, err := resolveBootConfig(devSignInEnvironment(public)); err == nil || !strings.Contains(err.Error(), "DISPATCH_LISTEN_HOST") {
-		t.Fatal("dev sign-in with a RUM capture did not refuse a non-loopback listener")
-	}
-	configuredKey := withOverrides(values, map[string]string{"DISPATCH_SIGNING_KEY": "production-cookie-key"})
-	assertRUMRefusal(t, devSignInEnvironment(configuredKey), values, "DISPATCH_SIGNING_KEY")
-	wrongPartial := withOverrides(partial, map[string]string{setting: origin + "/capture"})
-	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrongPartial)), wrongPartial, setting)
-	for _, invalid := range []string{
-		"http://example.net:7777",
-		"https://127.0.0.1:7777",
-		"http://user:password@127.0.0.1:7777",
-		"http://127.0.0.1:7777/capture",
-		"http://127.0.0.1:7777/%2F",
-		"http://127.0.0.1:7777?",
-		"http://127.0.0.1:7777?query",
-		"http://127.0.0.1:7777#",
-		"http://127.0.0.1:7777#fragment",
-		"\t",
-	} {
-		wrong := withOverrides(values, map[string]string{setting: invalid})
-		assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrong)), wrong, setting)
-		assertRUMRefusal(t, devSignInEnvironment(wrong), wrong, setting)
-	}
-}
-
 func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
 	t.Helper()
 	logged := &logtest.Recorder{}
@@ -876,9 +809,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 				t.Errorf("shut the document service down: %v", err)
 			}
 		})
-		if got := capOf(documents.RoomCapsForTest()); got != want {
-			t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
-		}
+		requireDocumentCap(t, documents, capOf, name, value, want)
 	}
 	for _, invalid := range []string{"0", "-5", "+3", "1.5", "lots"} {
 		refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))

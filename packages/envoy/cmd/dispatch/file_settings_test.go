@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -34,6 +35,19 @@ func azureEmbedWithoutKey(overrides map[string]string) map[string]string {
 	return withOverrides(mapWithout(azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_KEY"), overrides)
 }
 
+type fileSettingCase struct {
+	inMode                  func(overrides map[string]string) map[string]string
+	outOfMode               func(overrides map[string]string) map[string]string
+	outOfModeMissingRefusal string
+	alwaysRead              bool
+	validFileValue          string
+	validBareValue          string
+	checkFileWins           func(t *testing.T, boot bootConfig)
+	checkNeitherSet         func(t *testing.T, boot bootConfig, err error)
+}
+
+var taggedFileSettingCases = map[string]fileSettingCase{}
+
 // Each File: true row and each *_FILE row in settings follows the one blank rule: any of them
 // (including the bare names of File: true rows) set in the environment to nothing but whitespace
 // stops startup with "<NAME> is set but empty", before any mode branch and without opening any
@@ -43,17 +57,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 	t.Parallel()
 	seedA, _ := testnats.User(t)
 	seedB, _ := testnats.User(t)
-
-	type fileSettingCase struct {
-		inMode                  func(overrides map[string]string) map[string]string
-		outOfMode               func(overrides map[string]string) map[string]string
-		outOfModeMissingRefusal string
-		alwaysRead              bool
-		validFileValue          string
-		validBareValue          string
-		checkFileWins           func(t *testing.T, boot bootConfig)
-		checkNeitherSet         func(t *testing.T, boot bootConfig, err error)
-	}
 
 	cases := map[string]fileSettingCase{
 		"NATS_NKEY_SEED": {
@@ -147,20 +150,6 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE set, but",
 		},
-		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": {
-			inMode: func(o map[string]string) map[string]string {
-				return signInEnvironment(withOverrides(mapWithout(testModelsEnv(nil), "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE"), o))
-			},
-			outOfMode:               signInEnvironment,
-			outOfModeMissingRefusal: "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE set, but DISPATCH_TEST_MODELS names no anthropic model",
-		},
-		"DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE": {
-			inMode: func(o map[string]string) map[string]string {
-				return signInEnvironment(withOverrides(map[string]string{"DISPATCH_TEST_HOOKS": "1"}, o))
-			},
-			outOfMode:               signInEnvironment,
-			outOfModeMissingRefusal: "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE",
-		},
 		pushVAPIDSetting: {
 			inMode:         signInEnvironment,
 			outOfMode:      signInEnvironment,
@@ -218,6 +207,8 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			},
 		},
 	}
+
+	maps.Copy(cases, taggedFileSettingCases)
 
 	var rows []setting
 	for _, row := range settings() {
