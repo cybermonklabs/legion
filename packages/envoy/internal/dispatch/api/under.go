@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var underNodeKinds []string
+var underNodeKinds = []string{"requirement", "check"}
 
 const underOfIssue = "of_issue"
 

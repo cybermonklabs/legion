@@ -8,7 +8,6 @@ export function issueTabs(artifactCount: number): readonly TabDefinition<IssueTa
     { id: "verification", label: "Verification" },
     { id: "plan", label: "Plan" },
     { id: "conversation", label: "Conversation" },
-    { id: "tree", label: "Tree" },
     { id: "children", label: "Children" },
     artifactCount === 0
       ? { id: "artifacts", label: "Artifacts" }

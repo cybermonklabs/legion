@@ -1049,7 +1049,7 @@ test("a dashed key is never a project route and a bare project is never an issue
   expect(parseDispatchReference("dispatch://CORE")).toBeUndefined();
 });
 
-test("routeHasMargin is true for issue and project-document routes, except the Tree tab, and false for the rest", () => {
+test("routeHasMargin is true for issue and project-document routes and false for the rest", () => {
   const withMargin = [
     "/issues/CORE-1",
     "/issues/CORE-1/conversation",
@@ -1063,7 +1063,6 @@ test("routeHasMargin is true for issue and project-document routes, except the T
     "/agents",
     "/agents/session-1/live",
     "/settings",
-    "/issues/CORE-1/tree",
     "/projects/CORE",
     "/projects/CORE/issues",
     "/projects/CORE/documents",

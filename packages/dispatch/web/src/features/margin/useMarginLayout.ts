@@ -1,7 +1,7 @@
 import { useLocation } from "react-router-dom";
 
 import { type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
-import { parseIssuePath, routeHasMargin } from "../refs/page-routes";
+import { routeHasMargin } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { clampMarginWidth, DEFAULT_MARGIN_WIDTH } from "./margin-width";
 
@@ -31,8 +31,7 @@ export function useMarginLayout({
   const desktopMargin = drawer === undefined && !isCompactViewport && hasMargin;
   return {
     columnShown: hasMargin && !collapsed,
-    draws:
-      drawer !== undefined || hasMargin || (isCompactViewport && !parseIssuePath(pathname, search)),
+    draws: drawer !== undefined || isCompactViewport || hasMargin,
     drawer,
     hasMargin,
     isCompactViewport,

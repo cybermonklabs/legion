@@ -56,6 +56,7 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
+import { conversationIsTree, keptConversationSwitch } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
@@ -160,7 +161,6 @@ const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueT
   { keys: "t k", label: "Verification tab", tab: "verification" },
   { keys: ["t p", "t e"], label: "Plan tab", tab: "plan" },
   { keys: "t c", label: "Conversation tab", tab: "conversation" },
-  { keys: "t r", label: "Tree tab", tab: "tree" },
   { keys: "t h", label: "Children tab", tab: "children" },
   { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
   { keys: "t v", label: "Activity tab", tab: "activity" },
@@ -294,6 +294,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
   const { pathname } = usePageAddress();
+  const { search } = useLocation();
+  const conversationTree = conversationIsTree(search);
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
@@ -447,7 +449,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     decisions: activeTab === "decisions",
     plan: activeTab === "plan",
     spec: activeTab === "spec",
-    tree: activeTab === "tree",
     verification: activeTab === "verification",
   }));
   if (!activatedTabs[activeTab]) {
@@ -532,6 +533,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
+        keptSearch={keptConversationSwitch(search)}
         onBeforeTabChange={(current) => {
           panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
         }}
@@ -622,33 +624,28 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.conversation ? (
-          <ConversationTab
-            issueArtifacts={issueArtifacts}
-            focusItemId={conversationFocusItemId}
-            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onFirstPlacement={forgetConversationScroll}
-            state={state.data}
-            visible={activeTab === "conversation"}
-          />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "tree"}
-        aria-labelledby="issue-tree-tab"
-        hidden={activeTab !== "tree"}
-        id="issue-tree-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.tree ? (
-          <React.Suspense fallback={null}>
-            <ConversationTreeTab
+          conversationTree ? (
+            <React.Suspense fallback={null}>
+              <ConversationTreeTab
+                isClosed={isClosed}
+                issueKey={issueKey}
+                visible={activeTab === "conversation"}
+              />
+            </React.Suspense>
+          ) : (
+            <ConversationTab
+              issueArtifacts={issueArtifacts}
+              focusItemId={conversationFocusItemId}
+              {...(conversationHandoffId === undefined
+                ? {}
+                : { focusItemId: conversationHandoffId })}
               isClosed={isClosed}
               issueKey={issueKey}
-              visible={activeTab === "tree"}
+              onFirstPlacement={forgetConversationScroll}
+              state={state.data}
+              visible={activeTab === "conversation"}
             />
-          </React.Suspense>
+          )
         ) : null}
       </div>
       <div
