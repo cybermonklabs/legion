@@ -61,7 +61,9 @@ type KeeperOpening struct {
 	Rows map[string]KeeperRow
 }
 
-// KeeperUnsaved gives the bytes that a claim adds to the row of the file at path, and when the file was written. It can run more than once.
+// KeeperUnsaved gives the bytes that a claim adds to the row of the file at path, and when the file was written, also where it adds none.
+// The time is zero only where there is no such file, or where file and row differ: the claim then leaves the row's time as it is.
+// It can run more than once.
 type KeeperUnsaved func(path string, row []byte) (added []byte, written time.Time)
 
 func (f KeeperFence) path() string { return KeeperMetadataPrefix + f.Claim + "/" + f.Session }
@@ -155,8 +157,10 @@ func claimRow(ctx context.Context, p pinned, path, blank string, opens bool, uns
 	var added []byte
 	written := time.UnixMilli(mtime)
 	if unsaved != nil {
-		if lines, at := unsaved(path, row); len(lines) > 0 {
-			added, written = lines, at
+		lines, at := unsaved(path, row)
+		added = lines
+		if at.After(written) {
+			written = at
 		}
 	}
 	if opens {

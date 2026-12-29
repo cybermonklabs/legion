@@ -133,12 +133,8 @@ func TestClaudeKeeperStartSavesTheWholeLinesThatTheRowLacks(t *testing.T) {
 			if got, want := local(t, c.transcript), string(row)+tc.kept; got != want {
 				t.Errorf("the start left the file %q, want the row and then the rest, %q", got, want)
 			}
-			wantAt := savedAt
-			if tc.saved != "" {
-				wantAt = writtenAt
-			}
-			if at, _, err := ompsessions.Written(context.Background(), c.conn, c.transcript); err != nil || !at.Equal(wantAt) {
-				t.Errorf("the start left the row's time at %v (%v), want %v, when its newest line was written", at, err, wantAt)
+			if at, _, err := ompsessions.Written(context.Background(), c.conn, c.transcript); err != nil || !at.Equal(writtenAt) {
+				t.Errorf("the start left the row's time at %v (%v), want %v, when the file that it took the place of was written", at, err, writtenAt)
 			}
 			if int64(len(row)) <= before {
 				t.Errorf("the start left the row at %d bytes, want more than the %d that an older launcher saved last", len(row), before)
@@ -194,6 +190,11 @@ func TestClaudeKeeperStartTakesTheNewerOfAFileAndARowThatDiffer(t *testing.T) {
 				if !strings.Contains(c.log.String(), words) {
 					t.Errorf("the keeper logged %q, want it to say %q", c.log.String(), words)
 				}
+			}
+			c.k.close()
+			c = c.next(t, dsnFile, 3)
+			if got := local(t, c.transcript); semanticTranscript(got) != semanticTranscript(tc.want) {
+				t.Errorf("a second start before any save left the file %q, want the lines of %q again", got, tc.want)
 			}
 			c.save()
 			c.wantBoth(t, "after the first save", strings.Split(strings.TrimSpace(tc.want), "\n")...)
@@ -322,4 +323,33 @@ func TestAClaudeResumeWhoseRowIsEmptyGoesOnFromTheLocalFile(t *testing.T) {
 		t.Errorf("the start left the row %q, want the lines of %q", got, conversation)
 	}
 	c.stopSaving(1)
+}
+
+func TestClaudeKeeperStartNeverMakesARowLookOlder(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_start_time")
+	at := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	const between = "{\"n\":\"between\"}\n"
+	for _, tc := range []struct {
+		name, saved, first string
+		savedAt, firstAt   time.Duration
+		want               []string
+	}{
+		{name: "the first file is a later one, cut inside its only line", saved: "{\"n\":1}\n", first: "{\"n\"", firstAt: 2 * time.Second, want: []string{"{\"n\":1}"}},
+		{name: "the first file is an earlier one with a line more", saved: "{\"n\":1}\n", first: "{\"n\":1}\n{\"n\":2}\n{\"n\"", savedAt: 2 * time.Second, want: []string{"{\"n\":1}", "{\"n\":2}"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newKeeperRig(t, dsnFile)
+			write(t, c.transcript, tc.saved, at.Add(tc.savedAt))
+			c.save()
+			c.k.close()
+			write(t, c.transcript, tc.first, at.Add(tc.firstAt))
+			c = c.next(t, dsnFile, 2)
+			c.wantConversation("after the first start", tc.want...)
+			c.k.close()
+			write(t, c.transcript, between, at.Add(time.Second))
+			c = c.next(t, dsnFile, 3)
+			c.wantBoth(t, "with no save between the two starts, after the second one on a file from between the two times", tc.want...)
+		})
+	}
 }

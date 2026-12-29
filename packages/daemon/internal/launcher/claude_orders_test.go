@@ -34,7 +34,7 @@ type keeperOrderRow struct {
 	cuts, halves, fresh     bool
 	unsaved, untimed        bool
 	older, records, pair    bool
-	retimed                 bool
+	retimed, shortens       bool
 }
 
 type keeperOrderFile struct {
@@ -399,6 +399,15 @@ func (r *keeperOrderRig) runSteps(s *keeperOrderState, step func(string, func(r 
 			})
 		}
 	}
+	if kept, last := keeperOrderWithoutLast(file); r.row.shortens && !s.half && s.rewrites < r.row.rewrites && kept != "" {
+		step("Claude Code rewrites its file without its last line", func(r *keeperOrderRig, s *keeperOrderState) string {
+			s.rewrites++
+			s.answered = slices.DeleteFunc(slices.Clone(s.answered), func(line string) bool { return line == last })
+			s.removed = append(slices.Clone(s.removed), last)
+			r.write(kept, os.O_TRUNC, r.tick(s))
+			return ""
+		})
+	}
 	if r.row.pair {
 		recorded := keeperOrderShown(s.files[2].content)
 		if i := slices.IndexFunc(s.answered, func(line string) bool { return !slices.Contains(recorded, line) }); i >= 0 {
@@ -415,6 +424,15 @@ func (r *keeperOrderRig) runSteps(s *keeperOrderState, step func(string, func(r 
 	if s.claims && len(keeperOrderLines(file)) > 0 {
 		step("a save is asked for, and answered", func(r *keeperOrderRig, s *keeperOrderState) string { return r.ask(s, file) })
 	}
+}
+
+func keeperOrderWithoutLast(content string) (kept, last string) {
+	lines := keeperOrderLines(content)
+	if len(lines) < 2 {
+		return "", ""
+	}
+	last = lines[len(lines)-1]
+	return strings.TrimSuffix(strings.TrimRight(content, "\n"), last), last
 }
 
 func (r *keeperOrderRig) write(text string, how int, at time.Time) {
@@ -473,21 +491,30 @@ func (r *keeperOrderRig) start(s *keeperOrderState, file keeperOrderFile, disk [
 	s.starts++
 	r.k = r.newKeeper(true)
 	r.own(s.starts)
+	before := r.contents()
 	err := r.k.open(context.Background(), r.conn)
 	r.conn = r.k.conn
 	if err != nil {
 		return "the start fails: " + err.Error()
 	}
-	if at := r.tick(s); file.content != r.content() {
-		r.must(os.Chtimes(r.paths[r.main()], at, at))
+	at := r.tick(s)
+	for i, content := range r.contents() {
+		if content != before[i] {
+			r.must(os.Chtimes(r.paths[i], at, at))
+		}
 	}
 	return ""
 }
 
-func (r *keeperOrderRig) content() string {
-	body, err := os.ReadFile(r.paths[r.main()])
-	r.must(err)
-	return string(body)
+func (r *keeperOrderRig) contents() (all [keeperOrderFiles]string) {
+	for i, path := range r.paths {
+		body, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			panic(err)
+		}
+		all[i] = string(body)
+	}
+	return all
 }
 
 func (r *keeperOrderRig) olderSaves(s *keeperOrderState) string {
@@ -508,6 +535,11 @@ func (r *keeperOrderRig) after(s keeperOrderState, step keeperOrderStep) (next k
 		return next, fault
 	}
 	r.get(&next)
+	for i, row := range s.saved {
+		if row.there && next.saved[i].mtime < row.mtime {
+			return next, "the time of a saved row goes back"
+		}
+	}
 	if fault = r.wrong(&next); fault == "" {
 		fault = r.olderSaves(&next)
 	}
@@ -581,8 +613,10 @@ func (row keeperOrderRow) begin(r *keeperOrderRig) keeperOrderState {
 		r.own(0)
 	}
 	r.must(r.k.open(context.Background(), r.conn))
-	if !row.fresh {
-		r.must(os.Chtimes(r.paths[r.main()], keeperOrderBegan, keeperOrderBegan))
+	for _, path := range r.paths {
+		if err := os.Chtimes(path, keeperOrderBegan, keeperOrderBegan); err != nil && !errors.Is(err, os.ErrNotExist) {
+			panic(err)
+		}
 	}
 	if r.get(&s); s.files[r.main()].there {
 		s.disk = []keeperOrderFile{s.files[r.main()]}
@@ -657,6 +691,7 @@ func (w *keeperOrderWalk) fails(node int, step, text string) {
 var keeperOrderRows = []keeperOrderRow{
 	{name: "a conversation with an unsaved line on the disk", lines: 2, starts: 2, cuts: true, unsaved: true},
 	{name: "a conversation that Claude Code rewrites", lines: 3, rewrites: 1, starts: 1, cuts: true},
+	{name: "a conversation that Claude Code shortens", lines: 2, rewrites: 1, starts: 1, cuts: true, shortens: true},
 	{name: "a row without a time that differs from the file", lines: 1, starts: 1, untimed: true},
 	{name: "an older launcher beside the new one", lines: 2, starts: 1, older: true},
 	{name: "a record of handled messages that was not saved", lines: 2, starts: 2, unsaved: true, records: true},
@@ -668,6 +703,7 @@ var wideKeeperOrderRows = []keeperOrderRow{
 	{name: "a longer conversation", lines: 4, starts: 3, cuts: true},
 	{name: "a conversation with lines that are written by halves", lines: 3, starts: 2, halves: true},
 	{name: "a conversation that is rewritten twice", lines: 5, rewrites: 2, starts: 2, cuts: true},
+	{name: "a conversation that is shortened and rewritten", lines: 4, rewrites: 2, starts: 2, cuts: true, shortens: true},
 	{name: "an older launcher beside the new one, and a rewrite", lines: 4, rewrites: 1, starts: 2, older: true},
 	{name: "a longer record of handled messages", lines: 3, starts: 3, halves: true, records: true},
 	{name: "a rewritten conversation and the record of its messages", lines: 4, rewrites: 1, starts: 2, pair: true},

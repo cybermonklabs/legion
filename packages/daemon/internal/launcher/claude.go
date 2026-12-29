@@ -407,9 +407,12 @@ func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
 		f = k.hostRecords
 	}
 	rest, agrees := f.behind(row, local.content)
-	added := f.complete(rest)
-	if !agrees || !utf8.Valid(added) || bytes.IndexByte(added, 0) >= 0 {
+	if !agrees {
 		return nil, time.Time{}
+	}
+	added := f.complete(rest)
+	if !utf8.Valid(added) || bytes.IndexByte(added, 0) >= 0 {
+		added = nil
 	}
 	return added, local.written
 }

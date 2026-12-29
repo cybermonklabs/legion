@@ -296,6 +296,7 @@ A fact passes through one pipeline:
   So the file begins with the exact bytes of its row, and no later start can take an older file for one that differs from the row.
   Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
   The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
+  At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   The names of its three files are part of that ownership: an opening that names other files is refused, so the names are fixed from the first release on.
   The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
