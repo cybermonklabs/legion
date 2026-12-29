@@ -67,30 +67,6 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, poi
 	return encoded, point, read, nil
 }
 
-func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, at *roomPoint) (*crdt.Doc, roomPoint, pointRead, error) {
-	var fork *crdt.Doc
-	point, read, settles, err := s.atPoint(room, live, func(point roomPoint, view *crdt.ApplyView) {
-		if at != nil && *at != point {
-			return
-		}
-		if hook := s.commitHooks.afterForkPointPosition.Load(); hook != nil {
-			(*hook)(room)
-		}
-		fork = view.Clone(forkOptions(client)...)
-	})
-	if settles {
-		s.scheduleSettle(room)
-	}
-	switch {
-	case err != nil:
-		return nil, roomPoint{}, pointRead{}, err
-	case at != nil && *at != point:
-		return nil, roomPoint{}, pointRead{}, errForkReleased
-	}
-	read.mark.noPendingDeletes = fork.PendingStats().DeleteRanges == 0
-	return fork, point, read, nil
-}
-
 func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint, bool, error) {
 	if live == nil {
 		return nil, roomPoint{}, false, errDocUnloaded

@@ -222,23 +222,31 @@ func (l *Layout) SameRendering(other *Layout) bool {
 // ForEdit isolates block measurements made by one edit from other users of a rendering.
 func (l *Layout) ForEdit() *Layout {
 	if !l.HoldsDocumentTotals() { return l }
-	next := *l
+	next := l.withPartialRecords(nil)
 	blocks := make(map[int]measuredBlock,len(l.partial.blocks))
 	for index,block := range l.partial.blocks { blocks[index] = block }
 	next.partial = &partialRecords{totals:l.partial.totals.clone(),blocks:blocks}
-	return &next
+	return next
 }
 
 // WithDocumentTotals attaches complete stored totals without measuring untouched blocks.
 func (l *Layout) WithDocumentTotals(totals DocumentTotals) *Layout {
 	if l == nil || l.BlocksMeasured() || totals.Blocks != int64(len(l.ends)) || !totals.valid() { return l }
-	next := *l
-	next.partial = &partialRecords{totals:totals.clone(),blocks:map[int]measuredBlock{}}
-	return &next
+	return l.withPartialRecords(&partialRecords{totals:totals.clone(),blocks:map[int]measuredBlock{}})
 }
 
 // HoldsDocumentTotals reports whether verdicts use carried totals instead of complete records.
 func (l *Layout) HoldsDocumentTotals() bool { return l != nil && !l.BlocksMeasured() && l.partial != nil }
+
+func (l *Layout) withPartialRecords(partial *partialRecords) *Layout {
+	next := *l
+	next.records = heldRecords(nil)
+	next.records.schema, next.records.rootEmpty = l.records.schema, l.records.rootEmpty
+	next.records.readAlone, next.records.bareEmptyCode = l.records.readAlone, l.records.bareEmptyCode
+	next.records.stamped = l.records.stamped
+	next.partial = partial
+	return &next
+}
 
 // WithMeasuredTotals measures an edit's owned copy of a rendering, retaining its block records.
 func (l *Layout) WithMeasuredTotals(markdown string,read func(int)(*Node,error)) (*Layout,error) {
@@ -273,9 +281,7 @@ func (l *Layout) withMeasuredTotals(markdown string,read func(int)(*Node,error),
 		if keep { partial.blocks[index] = measured }
 	}
 	if l.Schema() != ServedSchema() { return nil,ErrSchemaChangedTwice }
-	next := *l
-	next.partial = partial
-	return &next,nil
+	return l.withPartialRecords(partial),nil
 }
 
 // MeasureBlock measures only a block this edit read, once, against the original rendering.

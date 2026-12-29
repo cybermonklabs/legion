@@ -45,6 +45,47 @@ func TestCarriedTotalsEqualMeasuredBlocks(t *testing.T) {
 	}
 }
 
+func TestCarriedTotalsCopiesKeepTheirOwnMeasurementState(t *testing.T) {
+	t.Parallel()
+	tree, err := Parse("First.\n\nSecond.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, _, measured := measuredReadbackLayout(t, tree)
+	totals, held := measured.DocumentTotals()
+	if !held {
+		t.Fatal("the fixture has no measured totals")
+	}
+	_, _, source, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carried := source.WithDocumentTotals(totals)
+	first, second := carried.ForEdit(), carried.ForEdit()
+	read := func(index int) (*Node, error) { return tree.Children[index], nil }
+	if err := first.MeasureBlocks(markdown, read); err != nil {
+		t.Fatal(err)
+	}
+	if !first.BlocksMeasured() || !carried.HoldsDocumentTotals() || !second.HoldsDocumentTotals() || source.BlocksMeasured() {
+		t.Fatal("one edit published its whole-block records into another rendering")
+	}
+	if err := second.MeasureBlock(markdown, 1, tree.Children[1]); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.partial.blocks) != 1 || len(carried.partial.blocks) != 0 {
+		t.Fatal("one edit changed another rendering's measured blocks")
+	}
+	if err := source.MeasureBlocks(markdown, read); err != nil {
+		t.Fatal(err)
+	}
+	if !carried.HoldsDocumentTotals() || !second.HoldsDocumentTotals() {
+		t.Fatal("measuring the source replaced an owned partial rendering's measurement state")
+	}
+	if got, held := second.DocumentTotals(); !held || !reflect.DeepEqual(got, totals) {
+		t.Fatalf("isolated totals=%+v; want %+v", got, totals)
+	}
+}
+
 func TestCarriedTotalsRefuseIncompleteCoverage(t *testing.T) {
 	t.Parallel()
 	tree, err := Parse("One.\n\nTwo.\n")
