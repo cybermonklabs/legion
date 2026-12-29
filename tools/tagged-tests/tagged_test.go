@@ -89,3 +89,21 @@ func TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns(t *testing
 		}
 	}
 }
+
+func TestTaggedFilterLeavesOutTheTestsTheNegatedTagCompilesOut(t *testing.T) {
+	root := t.TempDir()
+	writeTaggedFile(t, filepath.Join(root, "pkg", "both", "on_test.go"), "multiprocess", "func TestOn(t *testing.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "both", "off_test.go"), "!multiprocess", "func TestOff(t *testing.T) {}")
+	got, err := TaggedFilter(root, "multiprocess", []string{"//pkg/both:both_test"})
+	if err != nil {
+		t.Fatalf("TaggedFilter failed: %v", err)
+	}
+	if want := "^(TestOn)$"; got != want {
+		t.Fatalf("TaggedFilter = %q, want %q", got, want)
+	}
+
+	writeTaggedFile(t, filepath.Join(root, "pkg", "offonly", "off_test.go"), "!multiprocess", "func TestOff(t *testing.T) {}")
+	if _, err := TaggedFilter(root, "multiprocess", []string{"//pkg/offonly:offonly_test"}); err == nil || !strings.Contains(err.Error(), "no tests constrained") {
+		t.Fatalf("a package whose only test file negates the tag = %v, want the refusal of a package with no tagged test", err)
+	}
+}
