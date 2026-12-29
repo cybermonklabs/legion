@@ -150,7 +150,46 @@ func taskClaimHistory(t *testing.T, completed int) (*store.Store, []int64) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	logTaskClaimQueueStatistics(t, database, completed)
 	return database, live
+}
+
+func logTaskClaimQueueStatistics(t *testing.T, database *store.Store, completed int) {
+	t.Helper()
+	var statistics []byte
+	if err := database.Pool.QueryRow(t.Context(), `
+		with queues as (
+			select c.* from pg_class c
+			where c.oid in ('event_delivery_queue'::regclass, 'outbox_task_reconciliation_queue'::regclass)
+		)
+		select jsonb_build_object(
+			'tables', (select jsonb_agg(jsonb_build_object(
+				'name', q.relname, 'relpages', q.relpages, 'reltuples', q.reltuples,
+				'relallvisible', q.relallvisible, 'bytes', pg_relation_size(q.oid),
+				'statistics', to_jsonb(s)) order by q.relname)
+				from queues q left join pg_stat_user_tables s on s.relid = q.oid),
+			'indexes', (select jsonb_agg(jsonb_build_object(
+				'name', c.relname, 'relpages', c.relpages, 'reltuples', c.reltuples,
+				'bytes', pg_relation_size(c.oid), 'definition', pg_get_indexdef(c.oid),
+				'valid', i.indisvalid, 'ready', i.indisready, 'live', i.indislive,
+				'check_xmin', i.indcheckxmin, 'statistics', to_jsonb(s)) order by c.relname)
+				from pg_index i join pg_class c on c.oid = i.indexrelid
+				left join pg_stat_user_indexes s on s.indexrelid = c.oid
+				where i.indrelid in (select oid from queues)),
+			'columns', (select jsonb_agg(jsonb_build_object(
+				'table', tablename, 'column', attname, 'null_fraction', null_frac,
+				'distinct', n_distinct, 'correlation', correlation,
+				'common_values', most_common_vals::text, 'common_frequencies', most_common_freqs)
+				order by tablename, attname)
+				from pg_stats where schemaname = 'public'
+				  and tablename in ('event_delivery_queue', 'outbox_task_reconciliation_queue')),
+			'planner', (select jsonb_object_agg(name, setting) from pg_settings
+				where name in ('random_page_cost', 'seq_page_cost', 'effective_cache_size',
+					'cpu_tuple_cost', 'cpu_index_tuple_cost', 'cpu_operator_cost', 'default_statistics_target'))
+		)`).Scan(&statistics); err != nil {
+		t.Fatalf("read queue statistics after %d completed targets: %v", completed, err)
+	}
+	t.Logf("queue statistics after %d completed targets:\n%s", completed, statistics)
 }
 
 func taskClaimCost(t *testing.T, conn *pgxpool.Conn, mode, query string, args []any) claimCost {
