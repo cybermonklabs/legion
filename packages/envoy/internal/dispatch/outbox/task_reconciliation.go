@@ -163,7 +163,6 @@ func appendTaskReconciliation(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		}
 		return model.Event{}, err
 	}
-	plan, err = planTaskWake(pair, target, true)
 	if err != nil {
 		return model.Event{}, err
 	}
