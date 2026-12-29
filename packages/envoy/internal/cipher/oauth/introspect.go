@@ -19,13 +19,29 @@ import (
 )
 
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+	return p.introspectAs(ctx, token, reader, func(error) {}, false)
+}
+
+// IntrospectReading is IntrospectAs that says how the read of the token's record ended: read is
+// called with its error, before the hold of the token's person is asked for. For a record that does
+// not read that is ErrStoredClaimMalformed, also where the answer is another error or not live. It is
+// not called for a token that no record can match.
+func (p *Provider) IntrospectReading(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
+	return p.introspectAs(ctx, token, reader, read, false)
+}
+
+func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), storedPath bool) (oauthwire.Introspection, error) {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
+		read(err)
 		return oauthwire.Introspection{}, err
 	}
-	answer, err := p.introspect(ctx, token, reader)
+	answer, err := p.introspect(ctx, token, reader, read)
 	if err != nil || !answer.Active {
 		return answer, err
+	}
+	if storedPath {
+		answer = p.withStoredPath(ctx, answer)
 	}
 	return withValidity(answer, p.validityNow()), nil
 }
@@ -67,24 +83,37 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
 	}
 	kind, request, err := p.oauth.IntrospectToken(ctx, token, oauth2.AccessToken, oauthstore.NewExchangeSession())
 	if err != nil {
 		if notLive(err) {
+			read(nil)
 			return oauthwire.Introspection{}, nil
 		}
-		return oauthwire.Introspection{}, brokerFailure(err)
+		err = brokerFailure(err)
+		if errors.Is(err, oauthstore.ErrStoredRequestMalformed) {
+			read(fmt.Errorf("%w: %w", ErrStoredClaimMalformed, err))
+		} else {
+			read(err)
+		}
+		return oauthwire.Introspection{}, err
 	}
 	if kind != oauth2.AccessToken {
+		read(nil)
 		return oauthwire.Introspection{}, nil
 	}
 	answer, person, elsewhere, err := introspectionAnswer(request, reader)
+	unread := err
 	if elsewhere != nil {
 		elsewhere.log(1)
+		if elsewhere.unread {
+			unread = ErrStoredClaimMalformed
+		}
 	}
+	read(unread)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
@@ -96,9 +125,11 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 // one, which names no reader: the reader's account, the accounts the token is bound to and
 // its session, never the token. malformed is why the binding claim did not read, empty where it
 // did: the introspectors entry of the claims error alone, which names the type the claim holds and
-// never its value, since the other claims' entries can quote a stored value.
+// never its value, since the other claims' entries can quote a stored value. unread says that a claim
+// of the token did not read, whichever it is.
 type boundElsewhere struct {
 	reader, bound, session, malformed string
+	unread                            bool
 }
 
 // log writes the one WARN line of a call that answered positions such tokens not live: the
@@ -148,7 +179,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	var malformed *oauthwire.ClaimsError
 	unreadBinding := errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimIntrospectors)
 	if unreadBinding || claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(reader)) {
-		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session}
+		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session, unread: err != nil}
 		if unreadBinding {
 			refused.malformed = unreadBindingCause(malformed)
 		}
@@ -183,6 +214,11 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 			answer.AccountIssuer, answer.AccountSubject = claims.AccountIssuer, claims.AccountSubject
 		}
 		answer.CredentialCreatedAt = claims.CredentialCreatedAt
+	}
+	answer.Path = oauthwire.SessionPath{Path: claims.Path, Problem: claims.PathProblem, Programs: claims.Programs}
+	answer.Records = oauthwire.TokenRecords{
+		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
+		Registration: claims.Registration, Binding: claims.BindingID,
 	}
 	person := answer.Person
 	if person == "" {
