@@ -53,7 +53,6 @@ type Readiness struct {
 	Check  string
 	Fact   string
 
-	// Copied marks a refusal whose source includes text chosen outside the bot.
 	Copied bool
 }
 
