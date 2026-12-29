@@ -332,6 +332,15 @@ func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstr
 	return stream, err
 }
 
+func readDeletedSequences(ctx context.Context, stream jetstream.Stream) (jetstream.StreamState, error) {
+	info, err := stream.Info(ctx, jetstream.WithDeletedDetails(true))
+	eventline.APIError("readDeletedSequences", "STREAM.INFO", err)
+	if err != nil {
+		return jetstream.StreamState{}, err
+	}
+	return info.State, nil
+}
+
 func (c *Consumers) Close() {
 	if c == nil {
 		return
