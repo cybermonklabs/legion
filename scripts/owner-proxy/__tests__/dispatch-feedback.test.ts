@@ -294,6 +294,14 @@ test.each([
     expect(
       await getFeedback(
         reader({
+          answers: [answerRow(11, original)],
+          agreements: [{ ...agreements[0], through_token: { token_name: "older token label" } }],
+        })
+      )
+    ).toMatchObject([{ kind: "agreement", original: { actor: "proxy" }, actor: "owner" }]);
+    expect(
+      await getFeedback(
+        reader({
           answers: [answerRow(11, original), answerRow(25, change.payload.answer)],
           events: [change],
         })

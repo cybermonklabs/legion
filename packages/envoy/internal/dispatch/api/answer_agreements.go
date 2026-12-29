@@ -275,6 +275,9 @@ func agreementToken(tokenID, session, tokenName *string) *model.MyAgreementToken
 		return nil
 	}
 	token := &model.MyAgreementToken{}
+	if tokenID != nil {
+		token.TokenID = *tokenID
+	}
 	if session != nil {
 		token.Session = *session
 	}

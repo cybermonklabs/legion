@@ -90,7 +90,7 @@ function agreementStamp(row: JsonObject, sources: DispatchFeedbackSources): Disp
   const act = readAct(row.through_token);
   return {
     at: text(row.agreed_at, "agreement time"),
-    actor: feedbackActor(sources.owner, act, sources, {}),
+    actor: act?.session ? feedbackActor(sources.owner, act, sources, {}) : "owner",
     act,
   };
 }

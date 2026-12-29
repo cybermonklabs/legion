@@ -3,6 +3,9 @@
     "session": {
       "type": "string"
     },
+    "token_id": {
+      "type": "string"
+    },
     "token_name": {
       "type": "string"
     }

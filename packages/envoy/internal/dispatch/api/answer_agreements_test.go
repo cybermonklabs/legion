@@ -281,6 +281,7 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 
 type markToken struct {
 	Session   string `json:"session"`
+	TokenID   string `json:"token_id"`
 	TokenName string `json:"token_name"`
 }
 
@@ -576,11 +577,25 @@ func TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt(t *testing.T) {
 
 	byProxy := tokenMarks(t, handler, proxy.Token, proxySession, proxyAsk, proxyEvent, true)
 	requireMadeThrough(t, "the owner proxy's mark as the route answers it", byProxy.ThroughToken, proxySession, "owner-proxy")
+	if byProxy.ThroughToken.TokenID != proxy.ID {
+		t.Fatalf("the proxy mark returned token_id %q, want %q", byProxy.ThroughToken.TokenID, proxy.ID)
+	}
 	byAlice := agreeWith(t, handler, "alice", browserAsk, browserEvent, true)
 	requireMadeInBrowser(t, "alice's browser mark as the route answers it", byAlice.ThroughToken)
 	read := agreementsOf(t, handler, "alice", "")
 	requireMadeThrough(t, "the owner proxy's mark in alice's agreements", markOf(t, read, proxyEvent).ThroughToken, proxySession, "owner-proxy")
 	requireMadeInBrowser(t, "alice's browser mark in alice's agreements", markOf(t, read, browserEvent).ThroughToken)
+	byTokenWithoutSession := tokenMarks(t, handler, proxy.Token, "", browserAsk, browserEvent, true)
+	requireMadeInBrowser(t, "mark over the browser's existing mark", byTokenWithoutSession.ThroughToken)
+	agreeWith(t, handler, "alice", browserAsk, browserEvent, false)
+	byTokenWithoutSession = tokenMarks(t, handler, proxy.Token, "", browserAsk, browserEvent, true)
+	requireMadeThrough(t, "personal-token mark without a session", byTokenWithoutSession.ThroughToken, "", "owner-proxy")
+	tokenRead := markOf(t, agreementsOf(t, handler, "alice", "?ask="+browserAsk), browserEvent)
+	requireMadeThrough(t, "read of the personal-token mark without a session", tokenRead.ThroughToken, "", "owner-proxy")
+	if byTokenWithoutSession.ThroughToken.TokenID != proxy.ID || tokenRead.ThroughToken.TokenID != proxy.ID {
+		t.Fatalf("the sessionless mark wrote and read token IDs %q and %q, want %q",
+			byTokenWithoutSession.ThroughToken.TokenID, tokenRead.ThroughToken.TokenID, proxy.ID)
+	}
 	viaToken := agentRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask="+proxyAsk, nil, proxy.Token)
 	if viaToken.Code != http.StatusOK {
 		t.Fatalf("the owner proxy's token reads alice's agreements: status=%d body=%s", viaToken.Code, viaToken.Body.String())

@@ -147,11 +147,11 @@ type MyAgreementRow struct {
 	ThroughToken  *MyAgreementToken  `json:"through_token,omitempty"`
 }
 
-// MyAgreementToken is the agent's act an agree mark was made through: the session the act of the
-// mark's write named, and the name of the personal token it presented as its row of agent_tokens
-// holds it now, each absent where there is none (a signed-in session presents no personal token).
+// MyAgreementToken records the session and stable personal token ID that made an agree mark,
+// with the token's current name for display. The fields are absent when the act did not use them.
 type MyAgreementToken struct {
 	Session   string `json:"session,omitempty"`
+	TokenID   string `json:"token_id,omitempty"`
 	TokenName string `json:"token_name,omitempty"`
 }
 
