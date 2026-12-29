@@ -24,7 +24,7 @@ for l in deep:
 for l in alias:
     if l[0] == 'WORD': words[l[1]][int(l[2])] = (part(int(l[3])), l[4] == 'counted')
 rows = json.load(open(path)); same = {'1001': '140', '1002': '24'}; groups = collections.defaultdict(list)
-for r in rows: n = same.get(r['n'], r['n']); groups[(r['query'], r['project'], r['kinds'], r['by_words'], r['mode'], r['words'], far[n], docs[n], shape[n], tuple(sorted(words[n].items())), n if n in measured and r['n'] not in same else '')].append(r)  # a supplementary row has its own kinds, so its own declared count
+for r in rows: n = same.get(r['n'], r['n']); groups[(r['query'], r['project'], r['kinds'], r['by_words'], r['mode'], r['words'], far[n], docs[n] if r['kinds'] == 'all' or 'document' in r['kinds'].split(',') else (0, 0), shape[n], tuple(sorted(words[n].items())), n if n in measured and r['n'] not in same else '')].append(r)  # a supplementary row has its own kinds, so its own declared count
 names = iter(range(1, 1000)); lexeme = lambda: f'q{F}{next(names):03d}'; FILL = [lexeme() for _ in range(FILLERS)]; reserved, APART = [], ' qx' * 7 + ' '
 class Search:
     """one query: its text, and for each branch what a text holds that matches it and one that the index reaches and the query refuses"""

@@ -40,9 +40,10 @@ else:
     lost = lambda s: str(s) in ('499', 'closed') or str(s)[:1] == '5'
     if sys.argv[3] == 'none': judged = [(r['route'], float(r['elapsed_ms']), r['status'], r) for r in rows]
     else:
-        typical, worst, left, lists, sides = {}, {}, [], {}, collections.defaultdict(dict)
+        typical, worst, left, lists, sides, main_lists = {}, {}, [], {}, collections.defaultdict(dict), {}
         for c in map(json.loads, open(sys.argv[3])):
             if c['kind'] == 'route' and c['size'] != 'typical': sides[(c['route'], c['shape'], c['size'], c['at'])][c['server']] = (max(c['ms']), next((s for s in c['status'] if s != '200'), '200'))
+            if c['kind'] == 'list' and c['server'] == 'main': main_lists[(c['shape'], c['at'])] = (max(c['ms']), next((s for s in c['status'] if s != '200'), '200'))
             if c['server'] != server: continue
             kind = LIST if c['kind'] == 'list' else (c['route'], c['shape']); one = (max(c['ms']), next((s for s in c['status'] if s != '200'), '200'), c['shape'], c['size'], c['at'])
             if one[1] != '200' and lost(one[1]): one = (max(one[0], 10_000), *one[1:])
@@ -50,7 +51,12 @@ else:
             if c['kind'] == 'list': lists[one[2]] = max(lists.get(one[2], one), one)
             if c['size'] == 'typical': typical[kind] = max(typical.get(kind, one), one)
             worst[kind] = max(worst.get(kind, one), one)
-        for one, plain, packed in sorted(left, reverse=True): print(f'LEFT OUT list {one[2]}, {one[4]} back: {one[0]} ms, status {one[1]}, {plain} bytes, {packed} with gzip')
+        for one, plain, packed in sorted(left, reverse=True):
+            other = main_lists.get((one[2], one[4])); slow = lambda o: o[0] > 1000 or lost(o[1]) or o[1] != '200'
+            if other is None: broken.append(f'the largest list {one[2]}, {one[4]} back, is undecided'); print(f'FAIL UNDECIDED largest list {one[2]}, {one[4]} back: main did not read it')
+            elif slow(one) and not slow(other): broken.append(f'the largest list {one[2]}, {one[4]} back, passes 1 s'); print(f'FAIL largest list {one[2]}, {one[4]} back: {one[0]} ms, status {one[1]}; on main {other[0]} ms')
+            elif slow(one): print(f'REPORT largest list {one[2]}, {one[4]} back: {one[0]} ms, status {one[1]}; on main {other[0]} ms, status {other[1]}; no gate')
+            print(f'LEFT OUT list {one[2]}, {one[4]} back: {one[0]} ms, status {one[1]}, {plain} bytes, {packed} with gzip')
         judged, moved, counted = [], collections.Counter(), []
         times = sorted(o[0] for o in lists.values()); middle = (times[(len(times) - 1) // 2] + times[len(times) // 2]) / 2 if times else None
         if times: print(f"LISTS {len(times)} kept cases, each at its slowest read and past time: the median {middle:.0f} ms (of an even number, the mean of the middle two), the slowest {max(lists.values())[2]}, {max(lists.values())[4]} back, {times[-1]} ms; " + ', '.join(f'{o[2]} {o[0]}' for o in sorted(lists.values())))

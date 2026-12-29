@@ -80,10 +80,18 @@ def ask(name, port, target, who):
 slowest = {}
 def measure(kind, route, shape, size, at, cut, target, who='alice'):
     target += ('&' if '?' in target else '?') + 'as_of=' + q(stamp(cut)); line = []
-    for name, port in servers:
-        if kind == 'list' and name == 'main': continue
-        reads = [ask(name, port, target, who) for _ in range(4)][1:]; ms = sorted(x[0] for x in reads); status = sorted({str(x[1]) for x in reads}); size_of = reads[-1][2]
-        packed = len(get(port, target, who, DEADLINE, {'Z-Encoding': 'gzip'})[1]); counts[name] += 0; json.loads(get(port, f'/_elapsed?after={counts[name]}')[1]); counts[name] = json.loads(get(port, '/_count')[1])['count']
+    huge = False
+    for name, port in sorted(servers, key=lambda s: s[0] == 'main') if kind == 'list' else servers:
+        if kind == 'list' and name == 'main' and not huge: continue  # main reads the lists that their size leaves out, for the guard against a slower largest list, and no other
+        reads = []
+        while len(reads) < 4 and not (reads and reads[-1][1] == 'closed'): reads.append(ask(name, port, target, who))
+        reads = reads[1:] or reads; ms = sorted(x[0] for x in reads); status = sorted({str(x[1]) for x in reads}); size_of = reads[-1][2]
+        packed = len(get(port, target, who, DEADLINE, {'Z-Encoding': 'gzip'})[1])
+        if kind == 'list' and name != 'main':
+            if status != ['200'] or not packed:  # its time stands as failed; its size is measured by a read of its own that no time counts
+                plain = get(port, target, who, 600); size_of = len(plain[1]) if plain[0] == 200 else 0; packed = len(get(port, target, who, 600, {'Z-Encoding': 'gzip'})[1]) if size_of else 0
+            huge = size_of > 77_496 and packed > 77_496
+        counts[name] += 0; json.loads(get(port, f'/_elapsed?after={counts[name]}')[1]); counts[name] = json.loads(get(port, '/_count')[1])['count']
         out.write(json.dumps(dict(kind=kind, gzip_bytes=packed, route=route, shape=shape, size=size, at=at, server=name, ms=ms, status=status, bytes=size_of, target=target, who=who)) + '\n'); out.flush()
         line.append(f"{name} {'/'.join(f'{m}' for m in ms)} ms{'' if status == ['200'] else f' STATUS {status}'}")
         key = (name, route, shape if kind == 'route' else 'every kind of list', 'typical' if size == 'typical' else 'worst'); slowest[key] = max(slowest.get(key, (0,)), (ms[-1], at, shape, size, size_of))

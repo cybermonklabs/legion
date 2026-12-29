@@ -16,7 +16,7 @@ json.dump(got,open(f'{D}/counted-{phase}.json','w')); off=collections.defaultdic
 for n,g in got.items():
     w=same.get(n,n)
     if g[0]!=S[n]['found']: off['in scope unlike what was planted'].append((n,g[0],S[n]['found']))
-    for i,(name,want) in enumerate((('reached',far[w][0]),('matching',far[w][1]),('documents reached',docs[w][0]),('documents matching',docs[w][1])),1):
+    for i,(name,want) in enumerate((('reached',far[w][0]),('matching',far[w][1]),*((('documents reached',docs[w][0]),('documents matching',docs[w][1])) if R[n]['kinds']=='all' or 'document' in R[n]['kinds'].split(',') else (('documents reached',0),('documents matching',0)))),1):
         if g[i]<want: off[name+' below production'].append((n,g[i],want))
         elif g[i]>want: off[name+' above production'].append((n,g[i],want))
 for n,g in got.items():
