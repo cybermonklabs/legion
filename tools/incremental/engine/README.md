@@ -53,6 +53,7 @@ Four questions exist for every language:
   The record of its next run also holds each question that they asked and this run did not, with today's answer and with how many runs ago it was asked last.
   Such a question makes the unit run when its answer changes, as a question of the run does, and it goes away after 10 runs that did not ask it.
   An earlier record holds only if it has all these questions too, so after a step back to an earlier state the unit can run once more than without the word.
+  So use no name between the marks that is new in each run, such as a directory with a random name: that nothing was there is a question too, no earlier record has it, and then every step back runs the unit.
   Without the word, a unit rests only on what the run of its record asked.
 
   A record that is gone takes no question away, because each later one has what it carries.
