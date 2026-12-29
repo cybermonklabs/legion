@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -250,6 +251,36 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			t.Fatalf("the stored forward observed %v sends, want one", count)
 		}
 	})
+	for outcome, kind := range map[rolesend.Outcome]string{
+		rolesend.Delivered: sendRoleForward, rolesend.Stored: sendRoleKept, rolesend.Unavailable: "", rolesend.Refused: "",
+	} {
+		t.Run("a copy that the role service answers "+string(outcome), func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(begin)
+			rig := newTimedRig(fake)
+			rig.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
+				fake.Set(begin.Add(8 * time.Second))
+				return rolesend.Answer{Outcome: outcome}
+			})
+			forward := &roleForward{holder: roleHolder, resolvedAt: begin, service: &serviceSend{role: "reviewer"}}
+			testwait.Receive(t, "the role service's answer", forward.send(t.Context(), rig.deps, nil, eventCreated(1, begin).item, nil))
+			for _, series := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+				want := 0.0
+				if series == kind {
+					want = 1
+				}
+				if count, sum, _ := sendSeries(t, rig.registry, series, "1"); count != want || sum != want*8 {
+					t.Errorf("%s is observed %v times summing %v s, want %v at 8 s", series, count, sum, want)
+				}
+			}
+		})
+	}
+}
+
+type sendsRoles func(rolesend.Request) rolesend.Answer
+
+func (f sendsRoles) Send(_ context.Context, request rolesend.Request) rolesend.Answer {
+	return f(request)
 }
 
 // A send is timed from its event's created_at on the database's clock to the outbox's own clock, and
@@ -432,7 +463,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	if err := loadEventIntents(ctx, database.Pool, []int64{event.ID}, found); err != nil {
 		t.Fatalf("load the event's intents: %v", err)
 	}
-	due, err := New(rig.deps).loadDuePassIntents(ctx, false)
+	due, err := New(rig.deps).loadDuePassIntents(ctx, false, nil)
 	if err != nil {
 		t.Fatalf("load the pass's intents: %v", err)
 	}

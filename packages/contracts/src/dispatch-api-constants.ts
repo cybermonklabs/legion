@@ -604,13 +604,13 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * stated; every other place that relies on it points here.
  *
  * Dispatch keys a targeted message's send by message and mode (`<message>:<mode>`) and a comment
- * mention's by comment, target and the mode the comment recorded on that mention
- * (`<comment>:<target>:<the mention's mode>`, whatever mode each attempt went in), the same for
- * every attempt, and the listener makes that key, scoped to the recipient
- * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
- * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
- * key, and only that: the listener mints a new
- * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * mention's by comment, target, the mode the comment recorded on that mention and, from the
+ * second attempt on, the attempt's number (`<comment>:<target>:<the mention's mode>[:<attempt>]`,
+ * whatever mode the attempt went in), and the listener makes that key, scoped to the recipient
+ * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a message in the mode of a
+ * send that already landed, and a resend of any one attempt, therefore repeat that frame's dedupe
+ * key, and only that: the listener mints a new `event_id` for every send. A Retry of a mention
+ * has a key of its own and reaches the session again. Two things recognise the repeat inside this window. The notification
  * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
  * listener's routes, whatever the key's form, and of every key that names its event
  * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
@@ -625,7 +625,7 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`, which catches a repeat the
  *   stream's own window no longer holds. A frame the host answered with an error instead (under Oh
  *   My Pi, a BTW whose side turn failed) was never handed over, so the host releases its key,
- *   though the stream still suppresses a same-mode re-send inside its window.
+ *   though the stream still suppresses a re-send under that key inside its window.
  *
  * It fails in three places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
  * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
@@ -639,13 +639,12 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * runs. The stream stores a re-send of an attempt the session answered with an error no more than
  * any other repeat, so the session never receives it, and its attempt reads as a duplicate. The
  * dashboard therefore offers no same-mode Retry for such an attempt and points at a mode change,
- * which is a new key for a person's or an agent's targeted message - a comment mention's mode
- * change repeats the mention's one key, so it delivers nothing once an attempt of that mention
- * reached the session; sending that Retry under a new key is LEGION-431. And a host keeps at most
- * `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest past it, so a re-send of a key it was
- * handed before that many later ones reaches the agent again. The limit is two and a half times
- * what the whole stream stored in one window when it was set, so a host reaches it only once
- * traffic grows past that or a producer floods a topic it follows.
+ * which is a new key for a person's or an agent's targeted message. A Retry of a comment's mention
+ * is an attempt with a key of its own in every mode, so it reaches the session again. And a host
+ * keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest past it, so a re-send of a
+ * key it was handed before that many later ones reaches the agent again. The limit is two and a
+ * half times what the whole stream stored in one window when it was set, so a host reaches it only
+ * once traffic grows past that or a producer floods a topic it follows.
  *
  * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
  * under a key of the caller's own form is recognised by the stream alone, so after this window it
