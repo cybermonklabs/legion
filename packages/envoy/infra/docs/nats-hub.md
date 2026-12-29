@@ -2365,7 +2365,8 @@ pod's stop alone. The listener's 135-second `durableTakeoverAlarmAfter` (`cmd/li
 bounds no stop either: it times how long a listener has waited on a binding that a listener from
 before the lease holds, during the first roll onto the lease, and how long its reads, creations,
 policy corrections or subscribes of the durable have failed, after which a lease holder gives the
-lease up. A new pod that never becomes Ready leaves the old one serving: nothing stops it, and the
+lease up, unless the NATS grant refuses the call: then it keeps the lease and tries again, and only
+a repaired grant ends it. A new pod that never becomes Ready leaves the old one serving: nothing stops it, and the
 new one stays up and not ready for as long as what holds its start lasts (below). The Tailscale
 Service's port 9020 refuses connections while no listener pod is ready, and its port 4222 serves
 through it. Setting, changing or removing the listener's `senderMessagesPerMinute` or

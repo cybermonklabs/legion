@@ -139,8 +139,8 @@ By default the docker provider waits up to 90 seconds for the container's health
 and `pulumi up` fails if it does not. The check passes once `/healthz` answers `200`, which it does
 only when the listener is ready to serve: it has connected to NATS, opened its routes and proved
 the other facts of its first readiness (below). So a listener that cannot reach its NATS server
-within the 90 seconds fails `pulumi up`. So does one whose server does not hold a key-value bucket
-that the listener copies: while the start waits for the bucket, `/healthz` answers 503 `"waiting"`
+within the 90 seconds fails `pulumi up`. So does one whose server does not hold a required
+key-value bucket: while the start waits for the bucket, `/healthz` answers 503 `"waiting"`
 and every route 503. Make the bucket with
 [`envoy-infra buckets create`](buckets.md), and the start goes on; apply again once it
 serves. A listener is connected when `/healthz` answers `"status":"healthy"` or
