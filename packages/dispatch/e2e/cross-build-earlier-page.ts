@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { baseUrl } from "./api";
+import { openBuildBPage } from "./cross-build-page-capabilities";
 import { documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { type HeldRequests, holdRequests } from "./held-press";
@@ -131,20 +132,21 @@ export async function originalEditor(page: Page): Promise<() => Promise<void>> {
   };
 }
 
-export async function earlierInput({ browser }: { browser: Browser }): Promise<void> {
+async function inputThroughDelete(browser: Browser, capable: boolean): Promise<void> {
   test.setTimeout(40_000);
   requireEarlierBuild();
-  const dual = inputControl === "replay";
-  const s1Smoke = process.env.RELEASE_SMOKE_TAG_COMMIT === s1ReleaseCommit;
-  if (dual) await requireV44ReplayControl();
-  const [document] = await savedEditDocuments("An earlier page typing through a delete", [
-    "Typed notes",
-  ]);
+  const dual = !capable && inputControl === "replay";
+  const s1Smoke = !capable && process.env.RELEASE_SMOKE_TAG_COMMIT === s1ReleaseCommit;
+  if (dual) requireV44ReplayControl();
+  const [document] = await savedEditDocuments(
+    `${capable ? "A capable" : "An earlier"} page typing through a delete`,
+    ["Typed notes"]
+  );
   if (document === undefined) throw new Error("one document");
   const issueKey = document.path.split("/")[2] ?? "";
   const listRead = new RegExp(`^/api/v[12]/issues/${issueKey}(/artifacts)?(\\?|$)`, "u");
   const context = await splitContext(browser, "b", "a");
-  const named = watchCapability(context);
+  const named = capable ? [] : watchCapability(context);
   let typist: Typist | undefined;
   let refreshes: HeldRequests | undefined;
   try {
@@ -152,38 +154,47 @@ export async function earlierInput({ browser }: { browser: Browser }): Promise<v
     const page = await context.newPage();
     const sockets = watchDocumentSockets(page, document.id);
     let readonlyBaseline: { text: string; rows: StoredEditRow[] } | undefined;
-    const scope = await loadEarlierPage(page, "a", document, named, {
-      phase: "earlier input initial",
-      scopeAssertion: "the socket gets its expected scope",
-      beforeOpen: async (expected) => {
-        if (expected === "read-write") return;
-        if (dual) {
-          const reason = "NORESULT: the count-0 replay needs the earlier page's writable socket";
-          note("control", reason);
-          throw new Error(reason);
-        }
-        const seedUrl = new URL("/__e2e-earlier-input-seed", baseUrl).href;
-        await page.route(seedUrl, (route) =>
-          route.fulfill({
-            contentType: "text/html",
-            body: "<!doctype html><title>Saved edit</title>",
-          })
-        );
-        await page.goto(seedUrl);
-        const row = await seedCountZeroRow(page, document, "An earlier saved edit");
-        const rows = await storedRows(page, document.id);
-        expect(rows, "a saved count-zero row exists before the read-only socket opens").toEqual([
-          row,
-        ]);
-        readonlyBaseline = {
-          text: await checkedStoredText(document, "before the read-only lifecycle"),
-          rows,
-        };
-      },
-    });
+    const capablePage = capable ? await openBuildBPage(page, document, "a", "current") : undefined;
+    if (capablePage?.scope === "readonly") {
+      readonlyBaseline = {
+        text: await checkedStoredText(document, "before the read-only lifecycle"),
+        rows: await storedRows(page, document.id),
+      };
+    }
+    const scope =
+      capablePage?.scope ??
+      (await loadEarlierPage(page, "a", document, named, {
+        phase: "earlier input initial",
+        scopeAssertion: "the socket gets its expected scope",
+        beforeOpen: async (expected) => {
+          if (expected === "read-write") return;
+          if (dual) {
+            const reason = "NORESULT: the count-0 replay needs the earlier page's writable socket";
+            note("control", reason);
+            throw new Error(reason);
+          }
+          const seedUrl = new URL("/__e2e-earlier-input-seed", baseUrl).href;
+          await page.route(seedUrl, (route) =>
+            route.fulfill({
+              contentType: "text/html",
+              body: "<!doctype html><title>Saved edit</title>",
+            })
+          );
+          await page.goto(seedUrl);
+          const row = await seedCountZeroRow(page, document, "An earlier saved edit");
+          const rows = await storedRows(page, document.id);
+          expect(rows, "a saved count-zero row exists before the read-only socket opens").toEqual([
+            row,
+          ]);
+          readonlyBaseline = {
+            text: await checkedStoredText(document, "before the read-only lifecycle"),
+            rows,
+          };
+        },
+      }));
     const writable = scope === "read-write";
     const sameEditor = await originalEditor(page);
-    if (dual || inputControl === "4410") {
+    if (dual || (!capable && inputControl === "4410")) {
       await setSafeDeleteSwitches("a", dual ? replaySwitches : { earlier_page_close_4410: true });
     }
     if (dual) {
@@ -271,22 +282,39 @@ export async function earlierInput({ browser }: { browser: Browser }): Promise<v
     }
     const prior = await documentSockets(baseUrl, document.id);
     const open = prior.filter((socket) => socket.upstream === "a" && socket.open);
-    expect(
-      open,
-      "the proxy sees exactly one earlier document socket before the delete"
-    ).toHaveLength(1);
-    const initialID = open[0]?.id;
+    if (open.length !== 1)
+      unknown(`expected one open document socket before the delete, found ${open.length}`);
+    const initial = open[0];
+    if (!initial) unknown("no open document socket before the delete");
+    if (
+      capablePage !== undefined &&
+      (initial.id !== capablePage.id ||
+        !new URL(initial.path, baseUrl).searchParams
+          .get("web_capabilities")
+          ?.split(",")
+          .includes("document-delete"))
+    ) {
+      unknown("the document socket open when the delete starts is not the measured capable socket");
+    }
     if (s1Smoke) await setTestDocumentMark(onA, document.id, "mark");
     else await deleteWrittenDocument(onA, document.id);
     typist?.deleted();
     if (!dual) {
       const closed = await pollReading(
         async () =>
-          (await documentSockets(baseUrl, document.id)).find(({ id }) => id === initialID)?.closed,
+          (await documentSockets(baseUrl, document.id)).find(({ id }) => id === initial.id)?.closed,
         expectTimeout
       );
-      await expectNoDeleteCloses(document.id);
-      expect(closed?.code, "the socket open when the delete starts receives 4412").toBe(4412);
+      if (!capable) await expectNoDeleteCloses(document.id);
+      const expectedClose = capable ? 4410 : 4412;
+      note(
+        "input delete close",
+        JSON.stringify({ socketId: initial.id, expectedClose, observed: closed?.code })
+      );
+      const assertion = capable
+        ? "the document socket that is open when the delete starts receives 4410"
+        : "the socket open when the delete starts receives 4412";
+      expect(closed?.code, assertion).toBe(expectedClose);
     }
     await rereadLists("delete");
     if (s1Smoke) await setTestDocumentMark(onA, document.id, "clear");
@@ -294,15 +322,18 @@ export async function earlierInput({ browser }: { browser: Browser }): Promise<v
     const restoredAt = Date.now();
     await rereadLists("restore");
     if (readonlyBaseline !== undefined) {
-      expect(await checkedStoredText(document, "after the read-only lifecycle")).toBe(
-        readonlyBaseline.text
+      const storedAfter = await checkedStoredText(document, "after the read-only lifecycle");
+      const rowsAfter = await storedRows(page, document.id);
+      expect(storedAfter).toBe(readonlyBaseline.text);
+      expect(rowsAfter, "read-only saved row keys and bytes stay").toEqual(readonlyBaseline.rows);
+      if (!capable) {
+        expectEarlierPage(named);
+        await expectNoDeleteCloses(document.id);
+      }
+      note(
+        "input read-only result",
+        JSON.stringify({ rowsBefore: readonlyBaseline.rows.length, rowsAfter: rowsAfter.length })
       );
-      expect(
-        await storedRows(page, document.id),
-        "read-only saved row keys and bytes stay"
-      ).toEqual(readonlyBaseline.rows);
-      expectEarlierPage(named);
-      await expectNoDeleteCloses(document.id);
       return;
     }
     if (typist === undefined) throw new Error("the writable input sequence did not start");
@@ -324,7 +355,7 @@ export async function earlierInput({ browser }: { browser: Browser }): Promise<v
     await page.waitForTimeout(3_000);
     const typed = await typist.stop();
     typist = undefined;
-    expectEarlierPage(named);
+    if (!capable) expectEarlierPage(named);
 
     const closes = await documentCloses(document.id);
     const rows = await storedRows(page, document.id);
@@ -345,21 +376,23 @@ export async function earlierInput({ browser }: { browser: Browser }): Promise<v
       "what it typed",
       JSON.stringify({ accepted, closes, keptText, pressed, rows: rows.length, shown })
     );
-    expect(
-      storedTextBeforeReload,
-      "doc_updates holds nothing that the page typed after the delete"
-    ).not.toMatch(/\d/u);
-    if (accepted !== "") {
+    if (!capable) {
       expect(
-        keptText.split("\n"),
-        "each character that reached the page's document is in a saved row or in doc_updates"
-      ).toContain(accepted);
+        storedTextBeforeReload,
+        "doc_updates holds nothing that the page typed after the delete"
+      ).not.toMatch(/\d/u);
     }
-    await expectNoDeleteCloses(document.id);
-    if (afterDelete === "") unknown("the earlier editor did not take any typing after the delete");
+    if (accepted === "") unknown("the writable editor registered no trusted typing");
+    expect(
+      keptText.split("\n"),
+      "each character that reached the page's document is in a saved row or in doc_updates"
+    ).toContain(accepted);
     if (shown !== accepted) {
       unknown("the original typing paragraph did not show the full sequence of its input events");
     }
+    if (capable) return;
+    await expectNoDeleteCloses(document.id);
+    if (afterDelete === "") unknown("the earlier editor did not take any typing after the delete");
 
     await pinContext(context, "a", "a");
     await expectDocumentSocket(document, sockets, "a", "a", "earlier input current reload", () =>
@@ -387,9 +420,17 @@ export async function earlierInput({ browser }: { browser: Browser }): Promise<v
     await typist?.stop().catch(() => undefined);
     await refreshes?.release();
     await context.close();
-    if (dual || inputControl === "4410") await setSafeDeleteSwitches("a", {});
+    if (dual || (!capable && inputControl === "4410")) await setSafeDeleteSwitches("a", {});
     if (!s1Smoke) await setDocumentDeleteFlag("a", "off");
   }
+}
+
+export async function earlierInput({ browser }: { browser: Browser }): Promise<void> {
+  await inputThroughDelete(browser, false);
+}
+
+export async function capableInput({ browser }: { browser: Browser }): Promise<void> {
+  await inputThroughDelete(browser, true);
 }
 
 interface StaleTyped {
@@ -510,6 +551,7 @@ async function staleReconnectEarlierInput(browser: Browser): Promise<void> {
         "The read-only page has no count-zero typing to replay"
       );
       expectEarlierPage(named);
+      note("stale reconnect read-only result", JSON.stringify({ scope, replayed: false }));
       return;
     }
     expectEarlierPage(named);

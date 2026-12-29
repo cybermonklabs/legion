@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -16,7 +17,8 @@ import {
 } from "./release-smoke.fixture";
 
 describe.concurrent("release-smoke.sh", () => {
-  const { earlier, mini, release, smoke, unrelated } = releaseSmokeFixture();
+  const { earlier, mini, pageOnly, release, smoke, unrelated, writablePair } =
+    releaseSmokeFixture();
   const row = "e2e/smoke.e2e.ts:an anonymous user is sent to Google sign-in";
 
   test(
@@ -198,6 +200,50 @@ describe.concurrent("release-smoke.sh", () => {
       ).toHaveLength(1);
     }
   });
+
+  test("Dispatch B runs the named release and serves an independent earlier page", async () => {
+    const pair = {
+      ...writablePair(),
+      verdict: "read-only",
+      reason: "the earlier page cannot read the serving schema's creatable version",
+      page: { version: 16, creatable: 16 },
+    };
+    const run = await smoke([tag, earlierRow, "--earlier", earlier, "--earlier-page", pageOnly], {
+      schemaPairs: [JSON.stringify(pair)],
+    });
+    expect(verdict(run), run.stderr).toMatchObject({ code: 0, result: "PASS" });
+    expect(run.record?.build_b).toEqual({
+      server_commit: release.earlierCommit,
+      server_exe_sha256: createHash("sha256")
+        .update(readFileSync(join(earlier, "envoy-dispatch")))
+        .digest("hex"),
+      page_commit: release.pageCommit,
+    });
+    expect(run.record?.rows[0]?.schema_pair).toEqual(pair);
+  }, 25_000);
+
+  test("the tagged page cannot satisfy the independent earlier page while the B executable still matches", async () => {
+    const run = await smoke([
+      tag,
+      earlierRow,
+      "--earlier",
+      earlier,
+      "--earlier-page",
+      pageOnly,
+      "--no-earlier-page",
+    ]);
+    expect(verdict(run), run.stderr).toMatchObject({ code: 2, result: "UNKNOWN" });
+    expect(differing(run.record?.earlier_served, run.record?.earlier_files)).toEqual({
+      binary: false,
+      commit: false,
+      web: true,
+    });
+    expect(run.record?.build_b).toMatchObject({
+      server_commit: release.earlierCommit,
+      page_commit: release.pageCommit,
+    });
+    expect(run.rowsRun).toEqual([]);
+  }, 25_000);
 
   for (const { reading, args, server } of [
     { reading: "binary", args: [], server: () => ({ binary: join(unrelated, "envoy-dispatch") }) },

@@ -279,6 +279,11 @@ interface SmokeRecord {
   readonly earlier_commit: string | null;
   readonly earlier_served: Readings | null;
   readonly earlier_files: Readings | null;
+  readonly build_b: {
+    readonly server_commit: string;
+    readonly server_exe_sha256: string;
+    readonly page_commit: string;
+  } | null;
   readonly rows: readonly {
     readonly row: string;
     readonly result: string;
@@ -379,6 +384,7 @@ export function releaseSmokeFixture() {
   const mini = join(fixtures, "repository");
   const registry = join(fixtures, "registry");
   const earlier = join(fixtures, "earlier");
+  const pageOnly = join(fixtures, "web-only");
   const earlierWithoutManifest = join(fixtures, "earlier-without-manifest");
   const unrelated = join(fixtures, "unrelated");
 
@@ -386,6 +392,7 @@ export function releaseSmokeFixture() {
     tagCommit: "",
     rowsCommit: "",
     earlierCommit: "",
+    pageCommit: "",
     earlierManifestSha256: "",
     tagManifest: "",
   };
@@ -467,10 +474,26 @@ export function releaseSmokeFixture() {
     const git = ["git", "-c", "user.name=smoke", "-c", "user.email=smoke@example.invalid"];
     run([...git, "init", "--quiet"], mini);
     mkdirSync(dirname(join(mini, sourceManifest)), { recursive: true });
+    const pageManifest = join(
+      repository,
+      "packages/dispatch/e2e/fixtures/schema-admission/legion-envoy-v37.0.0",
+      manifest
+    );
+    copyFileSync(pageManifest, join(mini, sourceManifest));
+    run([...git, "add", "--", sourceManifest], mini);
+    run([...git, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "earlier page"], mini);
+    release.pageCommit = run(["git", "rev-parse", "HEAD"], mini);
+    webDist(join(pageOnly, "web"), "earlier-page");
+    writeFileSync(join(pageOnly, "COMMIT"), `${release.pageCommit}\n`);
+    copyFileSync(pageManifest, join(pageOnly, "blocks.json"));
     copyFileSync(join(earlierFixture, manifest), join(mini, sourceManifest));
     run([...git, "add", "--", sourceManifest], mini);
     run([...git, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "earlier release"], mini);
     release.earlierCommit = run(["git", "rev-parse", "HEAD"], mini);
+    writeFileSync(
+      join(mini, "packages/envoy/scripts/dispatch-build-pins.txt"),
+      `ROLLBACK_FLOOR_COMMIT=${release.earlierCommit}\n`
+    );
     release.earlierManifestSha256 = createHash("sha256")
       .update(readFileSync(join(earlierFixture, manifest)))
       .digest("hex");
@@ -622,6 +645,7 @@ export function releaseSmokeFixture() {
     earlier,
     earlierWithoutManifest,
     mini,
+    pageOnly,
     readOnlyPair,
     release,
     smoke,

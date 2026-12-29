@@ -11,6 +11,7 @@ import {
   setDocumentDeleteFlag,
   setSafeDeleteSwitches,
 } from "./safe-delete";
+import { requireStageTyping } from "./schema-admission";
 import { expect, test, type Browser } from "./test";
 import { updateOf, watchDocumentSockets } from "./witness/doc-wire";
 import { clocksIn, documentText } from "./witness/shadow";
@@ -62,7 +63,7 @@ async function expectNoStoredTextB(
 export async function threeTexts({ browser }: { browser: Browser }): Promise<void> {
   test.setTimeout(40_000);
   requireEarlierBuild();
-  if (restoreReplayControl) await requireV44ReplayControl();
+  if (restoreReplayControl) requireV44ReplayControl();
   const heading = "Three texts";
   const [document] = await savedEditDocuments("Three texts across a restore", [heading]);
   if (document === undefined) throw new Error("one document");
@@ -88,7 +89,7 @@ export async function threeTexts({ browser }: { browser: Browser }): Promise<voi
       phase: "three texts offline page",
       liveBuilds: ["b"],
     });
-    expect(earlierScope, "the page of text B writes while build B serves alone").toBe("read-write");
+    requireStageTyping(earlierScope, "staging text B while build B serves alone");
     const sameEditor = await originalEditor(offline);
     await earlier.setOffline(true);
     const rows = await typedRows(offline, document.id, textB);

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { ValidateFunction } from "ajv/dist/2020.js";
 
 import type { BlockElementVersions, BlockSchema } from "../web/src/api/types";
@@ -34,7 +34,10 @@ const sha256Shape = /^[0-9a-f]{64}$/;
 
 let validateManifest: ValidateFunction<BlockSchema> | undefined;
 
-async function manifestOf(path: string, expectedSha256?: string): Promise<BlockSchema> {
+export async function readSchemaManifest(
+  path: string,
+  expectedSha256?: string
+): Promise<BlockSchema> {
   const bytes = readFileSync(path);
   if (expectedSha256 !== undefined) {
     const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -146,8 +149,34 @@ export function assetsContain(dist: string, text: string): boolean {
   );
 }
 
-function manifestNumbers(manifest: BlockSchema): PageNumbers {
+export function manifestNumbers(manifest: BlockSchema): PageNumbers {
   return { version: manifest.version, creatable: schemaCreatable(manifest) };
+}
+
+export function releaseCommitAt(build: string): string {
+  const path = join(build, "COMMIT");
+  const commit = readFileSync(path, "utf8").trim();
+  if (!commitShape.test(commit)) throw new Error(`${path} does not contain a full commit`);
+  return commit;
+}
+
+export async function releasePageFrom(dist: string) {
+  const root = dirname(dist);
+  const commit = releaseCommitAt(root);
+  const candidates = [
+    join(root, "blocks.json"),
+    join(root, schemaManifest),
+    join(root, "src/packages/envoy/internal/dispatch", schemaManifest),
+  ];
+  const path = candidates.find((candidate) => existsSync(candidate));
+  if (path === undefined)
+    throw new Error(`cannot read blocks.json for the page at ${commit} in ${dist}`);
+  return { commit, pair: manifestNumbers(await readSchemaManifest(path)) };
+}
+
+export function requireStageTyping(scope: "read-write" | "readonly", stage: string): void {
+  if (scope === "readonly")
+    throw new Error(`UNKNOWN: ${stage} needs typing, but the computed form is readonly`);
 }
 
 export async function servedSchemaNumbers(manifest: Record<string, unknown>): Promise<PageNumbers> {
@@ -241,7 +270,9 @@ export async function pageWritable(
       throw new Error(`Dispatch A reports a malformed commit: ${JSON.stringify(commitA)}`);
     }
     const manifestA = manifestNumbers(
-      await manifestOf(tagManifestPath ?? join(envoyDir, "internal", "dispatch", schemaManifest))
+      await readSchemaManifest(
+        tagManifestPath ?? join(envoyDir, "internal", "dispatch", schemaManifest)
+      )
     );
     if (buildB === undefined) {
       if (commitA !== commitB || live.some(({ commit }) => commit !== commitA)) {
@@ -264,7 +295,7 @@ export async function pageWritable(
     checkManifestNumbers(manifestA, a, "Dispatch A");
     let manifestB: PageNumbers | undefined;
     try {
-      manifestB = manifestNumbers(await manifestOf(join(buildB, schemaManifest)));
+      manifestB = manifestNumbers(await readSchemaManifest(join(buildB, schemaManifest)));
     } catch (error) {
       if (
         !(error instanceof Error && "code" in error && error.code === "ENOENT") ||
@@ -338,6 +369,8 @@ export async function schemaPairVerdict(
     tagInstance,
     earlierInstance,
     earlierManifestSha256,
+    pageManifestPath,
+    pageManifestSha256,
   }: {
     tagCommit: string;
     tagManifestPath: string;
@@ -345,6 +378,8 @@ export async function schemaPairVerdict(
     tagInstance: string;
     earlierInstance: string;
     earlierManifestSha256: string;
+    pageManifestPath?: string | undefined;
+    pageManifestSha256?: string | undefined;
   }
 ): Promise<SchemaPair> {
   let live: LiveProcess[] = [];
@@ -383,11 +418,18 @@ export async function schemaPairVerdict(
           : "unexpected live server process with no commit"
       );
     }
-    page = manifestNumbers(
-      await manifestOf(join(earlierDir, schemaManifest), earlierManifestSha256)
+    const earlierServer = manifestNumbers(
+      await readSchemaManifest(join(earlierDir, schemaManifest), earlierManifestSha256)
     );
-    checkManifestNumbers(page, earlier, "earlier");
-    checkManifestNumbers(manifestNumbers(await manifestOf(tagManifestPath)), tag, "tag");
+    checkManifestNumbers(earlierServer, earlier, "earlier server");
+    if (pageManifestPath !== undefined && !sha256Shape.test(pageManifestSha256 ?? "")) {
+      throw new Error("the selected page needs the SHA-256 of its pinned source manifest");
+    }
+    page =
+      pageManifestPath === undefined
+        ? earlierServer
+        : manifestNumbers(await readSchemaManifest(pageManifestPath, pageManifestSha256));
+    checkManifestNumbers(manifestNumbers(await readSchemaManifest(tagManifestPath)), tag, "tag");
     const writable = admits(page, live);
     return {
       verdict: writable ? "writable" : "read-only",
