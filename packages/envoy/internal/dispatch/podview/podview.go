@@ -47,12 +47,15 @@ const (
 	// memory and restarted, for the pod to read so.
 	endWindow = "1h"
 	// rateWindow is the window of the CPU rate: five samples of the system metric.
-	rateWindow = "5m"
+	rateWindow  = "5m"
+	guestWindow = "4m59s"
+	guestMinute = "59s"
 
 	// seriesTimeout bounds one request's read of the pods' series; bigQueryTimeout one refresh
 	// of a BigQuery read, which runs in the background and may take minutes.
-	seriesTimeout   = 30 * time.Second
-	bigQueryTimeout = 15 * time.Minute
+	seriesTimeout         = 30 * time.Second
+	bigQueryTimeout       = 15 * time.Minute
+	optionalSeriesTimeout = 10 * time.Second
 	// askedFor is how long a session one request named stays in the background reads.
 	askedFor = 24 * time.Hour
 )
@@ -96,7 +99,8 @@ type Config struct {
 	OOMKills string
 	// DiskVolume is the pod volume whose claim the view shows as its disk; empty sums every claim
 	// of the pod.
-	DiskVolume string
+	DiskVolume                    string
+	GuestDiskUsed, GuestDiskTotal string
 	// SpendTable is the table or view of model spend, with a root_session_id and a usd column,
 	// project.dataset.table; empty reads no spend.
 	SpendTable string
@@ -113,7 +117,8 @@ type Config struct {
 func (c Config) Enabled() bool { return c.Project != "" }
 
 // Refusal is one field of a Config whose name a query cannot hold. Field is the Config field's
-// name: Project, Locations, Evictions, OOMKills, DiskVolume, SpendTable or CallsTable.
+// name: Project, Locations, Evictions, OOMKills, DiskVolume, GuestDiskUsed, GuestDiskTotal,
+// SpendTable or CallsTable.
 type Refusal struct {
 	Field string
 	Err   error
@@ -129,7 +134,8 @@ func (c Config) Refusals() []Refusal {
 			name string
 			set  bool
 		}{{"Locations", len(c.Locations) > 0}, {"Evictions", len(c.Evictions) > 0}, {"OOMKills", c.OOMKills != ""},
-			{"DiskVolume", c.DiskVolume != ""}, {"SpendTable", c.SpendTable != ""}, {"CallsTable", c.CallsTable != ""}} {
+			{"DiskVolume", c.DiskVolume != ""}, {"GuestDiskUsed", c.GuestDiskUsed != ""}, {"GuestDiskTotal", c.GuestDiskTotal != ""},
+			{"SpendTable", c.SpendTable != ""}, {"CallsTable", c.CallsTable != ""}} {
 			if field.set {
 				refuse(field.name, besides)
 			}
@@ -156,6 +162,17 @@ func (c Config) Refusals() []Refusal {
 	}
 	if c.DiskVolume != "" && !volumeName.MatchString(c.DiskVolume) {
 		refuse("DiskVolume", fmt.Errorf("%q is not a Kubernetes volume name", c.DiskVolume))
+	}
+	for _, guest := range []struct{ field, name string }{{"GuestDiskUsed", c.GuestDiskUsed}, {"GuestDiskTotal", c.GuestDiskTotal}} {
+		switch {
+		case guest.name == "":
+		case !seriesName.MatchString(guest.name):
+			refuse(guest.field, fmt.Errorf("%q is not a Prometheus metric name", guest.name))
+		case c.DiskVolume == "":
+			refuse(guest.field, errors.New("read only beside the disk volume, the volume it measures"))
+		case guest.field == "GuestDiskTotal" && c.GuestDiskUsed == "":
+			refuse(guest.field, errors.New("read only beside the guest's used bytes, which it bounds"))
+		}
 	}
 	if c.SpendTable != "" && !tableName.MatchString(c.SpendTable) {
 		refuse("SpendTable", fmt.Errorf("%q is not a BigQuery table name, project.dataset.table", c.SpendTable))
@@ -255,6 +272,9 @@ func (r *Reader) Read(ctx context.Context, sessions []Session) ([]Reading, error
 		return []Reading{}, nil
 	}
 	series, err := r.podSeries(ctx, sessions)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -274,6 +294,7 @@ func (r *Reader) Read(ctx context.Context, sessions []Session) ([]Reading, error
 }
 
 func (r *Reader) podSeries(ctx context.Context, sessions []Session) (map[Session]podSeries, error) {
+	optionalDeadline := time.Now().Add(optionalSeriesTimeout)
 	now := r.now()
 	answer := make(map[Session]podSeries, len(sessions))
 	var stale []Session
@@ -309,7 +330,7 @@ func (r *Reader) podSeries(ctx context.Context, sessions []Session) (map[Session
 	for at, read := range batches {
 		group.Go(func() error {
 			var err error
-			read.series, err = r.readSeries(groupCtx, at, read.pods, now)
+			read.series, err = r.readSeries(groupCtx, at, read.pods, now, optionalDeadline)
 			return err
 		})
 	}

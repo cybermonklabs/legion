@@ -61,6 +61,7 @@ func (h *lapsedClaim) requireTakenAgain(t *testing.T, z *summarizer, s *Store, w
 
 // If this test fails because it is brittle, delete it.
 func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
+	t.Parallel()
 	t.Run("stall", func(t *testing.T) {
 		h := claimThatRunsOut(t)
 		h.fake.Set(h.lapse)
@@ -173,7 +174,7 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 		h := claimThatRunsOut(t)
 		restarted := openVerifyingStore(t, h.conn, h.fake)
 		h.fake.Set(h.lapse)
-		if err := restarted.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+		if _, err := restarted.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 			t.Fatalf("record lint: %v", err)
 		}
 		waitCacheChecks(t, restarted, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
@@ -230,6 +231,7 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 }
 
 func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
+	t.Parallel()
 	for _, completion := range []string{"release", "mark"} {
 		t.Run(completion, func(t *testing.T) {
 			h := claimThatRunsOut(t)
@@ -290,6 +292,7 @@ func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
 }
 
 func TestAnUnidentifiedClaimFencesItsGenerationOnlyHolder(t *testing.T) {
+	t.Parallel()
 	h := claimThatRunsOut(t)
 	legacy, changed, err := h.s.casState(verifyRecordKey, func(st *State) (bool, error) {
 		st.Claim.ID = ""
@@ -349,6 +352,7 @@ func TestAnUnidentifiedClaimFencesItsGenerationOnlyHolder(t *testing.T) {
 // must not reuse the earlier incarnation's request or publish on an answer whose GitHub read began
 // before the recreated record existed.
 func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testing.T) {
+	t.Parallel()
 	h := claimThatRunsOut(t)
 	oldReq := h.request
 
@@ -357,7 +361,7 @@ func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testi
 	}
 
 	restarted := openVerifyingStore(t, h.conn, h.fake)
-	if err := restarted.Record(context.Background(), recordRunsCheck("ci-new", 99, "completed", "success", "2026-11-22T00:10:00Z")); err != nil {
+	if _, err := restarted.Record(context.Background(), recordRunsCheck("ci-new", 99, "completed", "success", "2026-11-22T00:10:00Z")); err != nil {
 		t.Fatalf("recreate the head record: %v", err)
 	}
 	waitHeadCached(t, func(st State) bool { return st.Checks["ci-new"].CheckRunID == 99 && st.Claim == nil }, restarted)
@@ -393,6 +397,7 @@ func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testi
 // Its late wait cleanup must also leave the new wait and request in place. Only the new claim's
 // own answer may publish the head.
 func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) {
+	t.Parallel()
 	for _, droppedID := range []bool{false, true} {
 		name := "another ID"
 		if droppedID {
@@ -486,6 +491,7 @@ func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) 
 
 // If this test fails because it is brittle, delete it.
 func TestARequestWhoseReplyWasLostIsAdoptedByItsClaim(t *testing.T) {
+	t.Parallel()
 	h := claimThatRunsOut(t)
 	wait, _ := waiting(h.z)
 	wait.requested = 0

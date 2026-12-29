@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -19,7 +21,7 @@ import (
 
 const (
 	callerAnswersBaseCommit = "1a701dfbe2c74cef3108465d2bb2387057d38d89"
-	callerAnswersCommand    = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
+	callerAnswersCommand    = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
 	callerAnswersPath = "testdata/caller_answers_base.json"
 )
@@ -174,24 +176,6 @@ type callerMountAnswers struct {
 	Answers          map[string]string `json:"answers"`
 }
 
-func callerTableOf(rows []callerAnswer) callerAnswers {
-	byMount := map[[5]string]map[string]string{}
-	for _, row := range rows {
-		name := [5]string{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, row.Projects}
-		if byMount[name] == nil {
-			byMount[name] = map[string]string{}
-		}
-		byMount[name][row.Caller] = row.reply().String()
-	}
-	table := callerAnswers{Command: callerAnswersCommand, Callers: callerEntries()}
-	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [5]string) int { return slices.Compare(a[:], b[:]) }) {
-		table.Mounts = append(table.Mounts, callerMountAnswers{
-			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Projects: name[4], Answers: byMount[name],
-		})
-	}
-	return table
-}
-
 func (table callerAnswers) rows(t *testing.T) []callerAnswer {
 	t.Helper()
 	var rows []callerAnswer
@@ -226,14 +210,6 @@ func (table callerAnswers) byRow(t *testing.T) map[callerRow]callerAnswer {
 		want[row.row()] = row
 	}
 	return want
-}
-
-func callerEntries() []callerEntry {
-	entries := make([]callerEntry, len(capturedCallers))
-	for at, kind := range capturedCallers {
-		entries[at] = callerEntry{ID: kind.id, What: kind.what}
-	}
-	return entries
 }
 
 func (table callerAnswers) write(t *testing.T) {
@@ -273,17 +249,90 @@ func (table callerAnswers) write(t *testing.T) {
 	}
 }
 
-func readCallerAnswers(t *testing.T) callerAnswers {
-	t.Helper()
-	raw, err := os.ReadFile(callerAnswersPath)
-	if err != nil {
-		t.Fatalf("read the table of the base's answers: %v; capture it at the base with: %s", err, callerAnswersCommand)
+func callerTableOf(rows []callerAnswer) callerAnswers {
+	byMount := map[[5]string]map[string]string{}
+	for _, row := range rows {
+		name := [5]string{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, row.Projects}
+		if byMount[name] == nil {
+			byMount[name] = map[string]string{}
+		}
+		byMount[name][row.Caller] = row.reply().String()
 	}
-	var table callerAnswers
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&table); err != nil {
-		t.Fatalf("decode %s: %v", callerAnswersPath, err)
+	table := callerAnswers{Command: callerAnswersCommand, Callers: callerEntries()}
+	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [5]string) int { return slices.Compare(a[:], b[:]) }) {
+		table.Mounts = append(table.Mounts, callerMountAnswers{
+			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Projects: name[4], Answers: byMount[name],
+		})
 	}
 	return table
+}
+
+func callerEntries() []callerEntry {
+	entries := make([]callerEntry, len(capturedCallers))
+	for at, kind := range capturedCallers {
+		entries[at] = callerEntry{ID: kind.id, What: kind.what}
+	}
+	return entries
+}
+
+const callerAnswersNewRoutesPath = "testdata/caller_answers_new_routes.json"
+
+func readCallerAnswers(t *testing.T) callerAnswers {
+	t.Helper()
+	var table callerAnswers
+	readCallerAnswerJSON(t, callerAnswersPath, &table)
+	// The base capture predates these six operations. The separate answers hold their
+	// full wire contract from the c8cfea40 run, including refusals and both project settings.
+	// Evidence: dispatch://INFRA-3570/artifact/c8cfea40-dispatch-api-baseline-tar-zst@v1.
+	var newRoutes []struct {
+		Method, Pattern string
+		Private, Public map[string]string
+	}
+	readCallerAnswerJSON(t, callerAnswersNewRoutesPath, &newRoutes)
+	if len(newRoutes) == 0 {
+		t.Fatalf("%s holds no mounts", callerAnswersNewRoutesPath)
+	}
+	for _, route := range newRoutes {
+		private := callerAnswersByCaller(t, route.Pattern, route.Private)
+		public := maps.Clone(private)
+		for caller, reply := range callerAnswersByCaller(t, route.Pattern, route.Public) {
+			if _, ok := private[caller]; !ok {
+				t.Fatalf("%s: %s has a public override for %s without a private answer", callerAnswersNewRoutesPath, route.Pattern, caller)
+			}
+			public[caller] = reply
+		}
+		table.Mounts = append(table.Mounts,
+			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false), Answers: private},
+			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false),
+				Projects: callerServer{public: true}.projectsSetting(), Answers: public},
+		)
+	}
+	return table
+}
+
+func callerAnswersByCaller(t *testing.T, pattern string, groups map[string]string) map[string]string {
+	t.Helper()
+	answers := map[string]string{}
+	for reply, group := range groups {
+		for _, caller := range strings.Fields(group) {
+			if _, twice := answers[caller]; twice {
+				t.Fatalf("%s: %s has two answers for %s in the same project setting", callerAnswersNewRoutesPath, pattern, caller)
+			}
+			answers[caller] = reply
+		}
+	}
+	return answers
+}
+
+func readCallerAnswerJSON(t *testing.T, path string, target any) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read caller answers from %s: %v", path, err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		t.Fatalf("decode %s: %v", path, err)
+	}
 }

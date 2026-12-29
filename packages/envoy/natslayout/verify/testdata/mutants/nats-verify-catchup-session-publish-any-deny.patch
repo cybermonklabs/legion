@@ -1,0 +1,16 @@
+# nats-verify-catchup-session-publish-any-deny: catchup-session-publish takes a deny of one session's subjects for a deny of every session's.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-static-user-denied-one-session
+# must fail: TestTheVerifierRefuses/catchup-session-static-user-denied-one-session-at-containment
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1031,7 +1031,8 @@
+ 		return
+ 	}
+ 	for _, o := range j.placed(natslayout.ClientsAccount) {
+-		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) {
++		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) &&
++			!slices.ContainsFunc(o.grant.PublishDeny, func(deny string) bool { return natsgrant.SubjectsOverlap(deny, bus.CatchupSessionSubjects) }) {
+ 			j.refuse(RuleCatchupSessionPublish, o.account, occupantName(o.Occupant), "a static user of %s publishes %s", o.account, bus.CatchupSessionSubjects)
+ 		}
+ 	}

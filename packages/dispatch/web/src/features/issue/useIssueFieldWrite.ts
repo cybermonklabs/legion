@@ -15,6 +15,7 @@ import {
   issueFieldWrite,
   newerWriteOf,
   pickLabel,
+  pickPresses,
   pickRequest,
   sameField,
   waitingMoveOf,
@@ -57,8 +58,6 @@ function picksOf(writes: Writes, of: Pick<IssueFieldPick, "field" | "issueKey">)
     return pick !== undefined && sameField(pick.detail, of) ? [pick] : [];
   });
 }
-
-const pickPresses = new WeakMap<IssueFieldPick, WritePress>();
 
 export function pickPressesOf(
   writes: Writes,

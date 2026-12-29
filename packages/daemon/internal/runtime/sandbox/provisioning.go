@@ -69,11 +69,15 @@ func keptDiskStepFailure(pod *corev1.Pod) (string, *corev1.ContainerStateTermina
 
 func keptDiskStepDetail(pod *corev1.Pod, step string, ended *corev1.ContainerStateTerminated) string {
 	kept := fmt.Sprintf("pod %s (uid %s) is kept with its Block work disk, which holds the work of the roles that ran in it", pod.Name, pod.UID)
-	if step == workDiskMounter {
+	switch step {
+	case workDiskMounter:
 		return fmt.Sprintf("%s: its init container %s exited %d (%s) after they ran and cannot attach the disk again in this guest VM, so no role starts in the pod until that work is recovered from the disk",
 			kept, step, ended.ExitCode, ended.Reason)
+	case workDiskSeed:
+		return fmt.Sprintf("%s: its init container %s failed again after they ran (exit %d, %s) and has no restart allowance, so no role starts in the pod while it keeps failing",
+			kept, step, ended.ExitCode, ended.Reason)
 	}
-	return fmt.Sprintf("%s: its init container %s failed again after they ran (last exit %d, %s), past its restart allowance since its guest VM last started, so no role starts in the pod while it keeps failing",
+	return fmt.Sprintf("%s: its init container %s keeps failing after they ran (last exit %d, %s), past its restart allowance, so no role starts in the pod while it does",
 		kept, step, ended.ExitCode, ended.Reason)
 }
 
@@ -94,7 +98,7 @@ func (b *guestBoots) forget(uid types.UID) {
 }
 
 func (r *Runtime) sinceGuestBoot(pod *corev1.Pod) *corev1.Pod {
-	if !holdsRolesWork(pod) || phaseOf(pod) != corev1.PodPending {
+	if !holdsRolesWork(pod) || pod.DeletionTimestamp != nil || phaseOf(pod) != corev1.PodPending {
 		return pod
 	}
 	ready := podCondition(pod, corev1.PodReadyToStartContainers)
@@ -140,7 +144,7 @@ func (r *Runtime) keptPodBlocked(pod *corev1.Pod) string {
 		if down <= r.bootTimeout {
 			return ""
 		}
-		return fmt.Sprintf("pod %s (uid %s) is kept with its Block work disk, which holds the work of the roles that ran in it: its guest VM has not been ready to start containers for %s (PodReadyToStartContainers=False since %s), past the start bound %s, so no role starts in the pod until it is",
+		return fmt.Sprintf("pod %s (uid %s) is kept with its Block work disk, which holds the work of the roles that ran in it: its guest VM has not been ready to start containers for %s (PodReadyToStartContainers=False since %s), past the boot timeout %s, so no role starts in the pod until it is",
 			pod.Name, pod.UID, down.Round(time.Second), ready.LastTransitionTime.UTC().Format(time.RFC3339), r.bootTimeout)
 	}
 	if step, ended := keptDiskStepFailure(r.sinceGuestBoot(pod)); ended != nil {

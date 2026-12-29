@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -79,13 +78,22 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
+	route := v1Route(served, keyedRigRoute(pattern))
 	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.gateCallerScopes(route, served.keyedWrites(
 		route,
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
 	))))
 	rig.handler = mux
 	return rig
+}
+
+func keyedRigRoute(pattern string) routeDecl {
+	route := routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}
+	if declared, held := declaredRoute(http.MethodPost + " " + pattern); held {
+		route.BodyLimit, route.Reread = declared.BodyLimit, declared.Reread
+		route.AnswerHoldsSecret, route.RefusesClosedOwner = declared.AnswerHoldsSecret, declared.RefusesClosedOwner
+	}
+	return route
 }
 
 func (rig *keyedRig) send(t *testing.T, thing string, body any, login, key string) *httptest.ResponseRecorder {
@@ -181,6 +189,7 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
 	}
 	before := databaseFingerprint(t, rig.database)
+	want := contracts.IdempotencyKeyHeader + ` "reused" was already used for a different request; this request was not run: a changed request needs a new key`
 	for name, request := range map[string]struct {
 		target string
 		body   any
@@ -192,9 +201,9 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			response := keyedRequest(t, rig.handler, http.MethodPost, request.target, request.body, "alice", "reused")
 			code, text := refusalOf(t, response)
-			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused ||
-				!strings.Contains(text, "POST /test/a/writes") || !strings.Contains(text, "this request was not run") {
-				t.Fatalf("status=%d code=%s error=%q, want 422 %s naming POST /test/a/writes", response.Code, code, text, contracts.IdempotencyKeyReused)
+			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused || text != want {
+				t.Fatalf("status=%d code=%s error=%q, want 422 %s and %q, which name nothing of the first request",
+					response.Code, code, text, contracts.IdempotencyKeyReused, want)
 			}
 		})
 	}
@@ -778,84 +787,98 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	}
 }
 
-func TestAKeyedWriteBatchRunsTheCommitMark(t *testing.T) {
+func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		after      func(context.Context, pgx.Tx) error
-		roundTrips int
-		writes     []int32
+		name   string
+		ends   func(s *server, w http.ResponseWriter, r *http.Request, write rigWrite)
+		status int
 	}{
-		{name: "commit follows the batch", roundTrips: 2, writes: []int32{1}},
-		{name: "Exec", roundTrips: 4, writes: []int32{1}, after: func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, "select 1")
-			return err
-		}},
-		{name: "Query", roundTrips: 4, writes: []int32{1}, after: func(ctx context.Context, tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, "select 1")
-			if err != nil {
-				return err
+		{"it_commits_its_write", func(s *server, w http.ResponseWriter, r *http.Request, write rigWrite) {
+			if err := write(r.Context(), nil); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
 			}
-			rows.Close()
-			return rows.Err()
-		}},
-		{name: "QueryRow", roundTrips: 4, writes: []int32{1}, after: func(ctx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(ctx, "select 1").Scan(new(int))
-		}},
-		{name: "SendBatch", roundTrips: 4, writes: []int32{1}, after: func(ctx context.Context, tx pgx.Tx) error {
-			var batch pgx.Batch
-			batch.Queue("select 1")
-			return tx.SendBatch(ctx, &batch).Close()
-		}},
-		{name: "CopyFrom", roundTrips: 3, writes: []int32{1, 2}, after: func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"keyed_rig_writes"}, []string{"run"}, pgx.CopyFromRows([][]any{{2}}))
-			return err
-		}},
-		{name: "RunWrite", roundTrips: 4, writes: []int32{1, 2}, after: func(ctx context.Context, tx pgx.Tx) error {
-			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				b.Queue("", "insert into keyed_rig_writes values (2)")
-				return nil
-			})
-		}},
+			answerRun(1, w, r)
+		}, http.StatusConflict},
+		{"it_says_that_it_lost_its_key", func(s *server, w http.ResponseWriter, r *http.Request, _ rigWrite) {
+			s.writeHandlerError(w, r, errRequestKeyTakenOver)
+		}, http.StatusConflict},
+		{"it_answers_a_refusal_of_its_own", func(_ *server, w http.ResponseWriter, _ *http.Request, _ rigWrite) {
+			WriteJSON(w, http.StatusBadRequest, errorBody{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
+		}, http.StatusBadRequest},
+		{"it_fails", func(s *server, w http.ResponseWriter, r *http.Request, _ rigWrite) {
+			s.writeHandlerError(w, r, errors.New("the old holder fails"))
+		}, http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			trace := &expertPressRequestTrace{}
-			rig := newKeyedBatchRig(t, func(ctx context.Context, tx pgx.Tx, run int32) error {
-				ctx = context.WithValue(ctx, expertPressTraceKey{}, trace)
-				if err := runKeyedProbeBatch(ctx, tx, run); err != nil {
-					return err
+			t.Parallel()
+			const key = "released-since"
+			oldRuns, newHolds := make(chan struct{}), make(chan struct{})
+			endOld, letOldEnd := heldUntilReleased(t)
+			commitNew, letNewCommit := heldUntilReleased(t)
+			rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+				s := &server{}
+				var err error
+				switch run {
+				case 1:
+					close(oldRuns)
+					<-endOld
+					tc.ends(s, w, r, write)
+					return
+				case 2:
+					err = errors.New("the repeat fails before it writes")
+				case 3:
+					err = write(r.Context(), func() {
+						close(newHolds)
+						<-commitNew
+					})
+				default:
+					err = write(r.Context(), nil)
 				}
-				if tc.after != nil {
-					if err := tc.after(ctx, tx); err != nil {
-						return err
-					}
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
 				}
-				return tx.Commit(ctx)
+				answerRun(run, w, r)
 			})
-			handler := accesslog.Handler(keyedRigPattern, rig.handler, nil)
-			response := keyedRequest(t, handler, http.MethodPost, "/test/a/writes", nil, "alice", "batch")
-			if response.Code != http.StatusCreated || !committedAt(t, rig.database, "batch") {
-				t.Fatalf("keyed batch: status=%d body=%s, want 201 and a committed mark", response.Code, response.Body.String())
+			rig.server.requestKeyRenewal = pastTheRun
+			send := func() <-chan *httptest.ResponseRecorder {
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() { answered <- rig.send(t, "a", nil, "alice", key) }()
+				return answered
 			}
-			roundTrips := trace.roundTrips()
-			var marks []expertPressSpanKind
-			for _, event := range trace.events {
-				if strings.HasPrefix(strings.TrimSpace(event.sql), "with wrote as (") {
-					marks = append(marks, event.kind)
-				}
+
+			old := send()
+			testwait.Receive(t, "the old holder to run", oldRuns)
+			seedExec(t, rig.database, "lapse the old holder's lease", `update request_keys set leased_at = now() - interval '2 minutes'`)
+			if repeat := awaitResponse(t, send()); repeat.Code != http.StatusInternalServerError {
+				t.Fatalf("the repeat that fails: HTTP %d %s, want 500", repeat.Code, repeat.Body)
 			}
-			want := []expertPressSpanKind{"db_batch_statement_cumulative"}
-			if tc.after != nil {
-				want = append(want, expertPressQuery)
+			if rows := countRequestKeys(t, rig.database); rows != 0 {
+				t.Fatalf("the failed repeat left %d key rows, want its key released", rows)
 			}
-			if !slices.Equal(marks, want) {
-				t.Errorf("mark statements = %v, want %v", marks, want)
+			next := send()
+			testwait.Receive(t, "the next holder to hold its write", newHolds)
+			letOldEnd()
+			if ended := awaitResponse(t, old); ended.Code != tc.status {
+				t.Errorf("the old holder: HTTP %d %s, want %d", ended.Code, ended.Body, tc.status)
 			}
-			if roundTrips != tc.roundTrips {
-				t.Errorf("traced round trips after BEGIN = %d, want %d", roundTrips, tc.roundTrips)
+			beside := awaitResponse(t, send())
+			if code, _ := refusalOf(t, beside); beside.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
+				t.Errorf("a repeat beside the next holder: HTTP %d %s, want 409 %s", beside.Code, beside.Body, contracts.IdempotencyKeyInFlight)
 			}
-			if writes := rig.writes(t); !slices.Equal(writes, tc.writes) {
-				t.Errorf("stored writes = %v, want %v", writes, tc.writes)
+			letNewCommit()
+			landed := awaitResponse(t, next)
+			if landed.Code != http.StatusCreated || !strings.Contains(landed.Body.String(), `"run":3`) {
+				t.Errorf("the next holder: HTTP %d %s, want 201 of run 3", landed.Code, landed.Body)
+			}
+			again := awaitResponse(t, send())
+			if again.Code != http.StatusCreated || !replayed(again) || !bytes.Equal(again.Body.Bytes(), landed.Body.Bytes()) {
+				t.Errorf("a later repeat: HTTP %d %s (replayed=%t), want the next holder's answer replayed", again.Code, again.Body, replayed(again))
+			}
+			if writes := rig.writes(t); !slices.Equal(writes, []int32{3}) {
+				t.Errorf("the rig's writes = %v, want the next holder's alone", writes)
 			}
 		})
 	}
@@ -919,82 +942,22 @@ func TestASavepointRolledBackOverTheMarkingBatchLeavesTheKeyMarkedAtCommit(t *te
 	}
 }
 
-func TestAKeyedWriteBatchRefusesATakeoverBeforeCommit(t *testing.T) {
+func TestAnAnswerThatTheKeyWasLostIsNeverKept(t *testing.T) {
 	t.Parallel()
-	holding := make(chan struct{})
-	release, releaseOnce := heldUntilReleased(t)
-	batchErrors := make(chan error, 1)
-	rig := newKeyedBatchRig(t, func(ctx context.Context, tx pgx.Tx, run int32) error {
+	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		if run == 1 {
-			close(holding)
-			<-release
+			(&server{}).writeHandlerError(w, r, errRequestKeyTakenOver)
+			return
 		}
-		err := runKeyedProbeBatch(ctx, tx, run)
-		if run == 1 {
-			batchErrors <- err
-		}
-		if err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
+		answerRun(run, w, r)
 	})
-	rig.server.requestKeyRenewal = pastTheRun
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(t, "a", nil, "alice", "batch-takeover") }()
-	testwait.Receive(t, "the first attempt to open its transaction", holding)
-	if _, err := rig.database.Pool.Exec(t.Context(), `update request_keys set leased_at = now() - interval '2 minutes'`); err != nil {
-		t.Fatalf("lapse the lease: %v", err)
+	if first := rig.send(t, "a", nil, "alice", "said-lost"); first.Code != http.StatusConflict {
+		t.Fatalf("the run that says its key was lost: HTTP %d %s, want 409", first.Code, first.Body)
 	}
-	if takeover := rig.send(t, "a", nil, "alice", "batch-takeover"); takeover.Code != http.StatusCreated ||
-		!strings.Contains(takeover.Body.String(), `"run":2`) {
-		t.Fatalf("takeover: status=%d body=%s, want run 2 to succeed", takeover.Code, takeover.Body.String())
+	again := rig.send(t, "a", nil, "alice", "said-lost")
+	if again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2 {
+		t.Fatalf("a repeat: HTTP %d %s (replayed=%t) after %d runs, want the request run again", again.Code, again.Body, replayed(again), rig.runs.Load())
 	}
-	releaseOnce()
-	if err := testwait.Receive(t, "the old holder's batch result", batchErrors); !errors.Is(err, errRequestKeyTakenOver) {
-		t.Errorf("old holder's write batch returned %v, want %v", err, errRequestKeyTakenOver)
-	}
-	old := awaitResponse(t, answered)
-	if code, _ := refusalOf(t, old); old.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
-		t.Errorf("old holder's answer: status=%d body=%s, want 409 %s", old.Code, old.Body.String(), contracts.IdempotencyKeyInFlight)
-	}
-	if writes := rig.writes(t); !slices.Equal(writes, []int32{2}) || !committedAt(t, rig.database, "batch-takeover") {
-		t.Fatalf("stored writes = %v, want only run 2 and its committed mark", writes)
-	}
-}
-
-func newKeyedBatchRig(t *testing.T, write func(context.Context, pgx.Tx, int32) error) *keyedRig {
-	t.Helper()
-	var rig *keyedRig
-	rig = newKeyedRigWith(t, testServerOptions{tracer: expertPressTracer{}}, keyedRigPattern,
-		func(run int32, w http.ResponseWriter, r *http.Request) {
-			ctx := r.Context()
-			err := func() error {
-				tx, err := rig.database.Pool.Begin(ctx)
-				if err != nil {
-					return err
-				}
-				defer tx.Rollback(ctx)
-				return write(ctx, tx, run)
-			}()
-			if err != nil {
-				rig.server.writeHandlerError(w, r, err)
-				return
-			}
-			answerRun(run, w, r)
-		})
-	if _, err := rig.database.Pool.Exec(t.Context(), `create table keyed_rig_writes (run integer not null)`); err != nil {
-		t.Fatalf("create the rig's table: %v", err)
-	}
-	return rig
-}
-
-func runKeyedProbeBatch(ctx context.Context, tx pgx.Tx, run int32) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.QueueLast("probe write", run, func(values []any) (string, string, []any) {
-			return "", "insert into keyed_rig_writes values ($1)", values
-		})
-		return nil
-	})
 }
 
 func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
@@ -1244,8 +1207,11 @@ func TestACommentPostedAgainUnderItsKeyLandsOnce(t *testing.T) {
 func requestDigestOf(t *testing.T, request *http.Request, pattern string) string {
 	t.Helper()
 	digest := sha256.New()
-	limit, _ := routeBody(request.Method, pattern)
-	writeRequestFields(digest, request, request.Method, pattern, patternWildcards(pattern))
+	limit := jsonBodyLimit.Bytes
+	if declaration, declared := declaredRoute(request.Method + " " + pattern); declared {
+		limit = declaration.bodyLimit().Bytes
+	}
+	writeRequestFields(digest, request, request.Method, pattern, PatternWildcards(pattern))
 	body, err := readKeyedBody(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer body.close()
 	if err != nil {
@@ -1379,7 +1345,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			standIn.fake.answers(openPullAt(91, issue))
 			forgetCommitPullReads(t, served)
 			checks.set(headCommit, completedRun(91, ciCheckRun, "success"))
-			fault := &failingStatement{marker: "select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3"}
+			fault := &failingStatement{marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}
 			served.deps.Store = storetest.TracedStore(t, database, fault)
 			ctx := t.Context()
 			switch route {

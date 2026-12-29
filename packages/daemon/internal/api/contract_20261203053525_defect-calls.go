@@ -57,7 +57,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // issue whose close waits read before this entry gave the wait a word of its own, the one older
 // word of the field that stands another in for it (shaping.go's heldReasonStandIn). It is a value
 // strip that reads the word's arrival from answers.go's EnumeratedFields, to which this entry adds
-// it (`heldReasons`), and follows the contract the caller states, else its pod's lowest:
+// it (`heldReasons`), and follows the contract the caller states:
 // `withoutUnadmittedHeldWords`, 219's frozen row of shaping.go's `valueStrips`, so this entry adds
 // no row of its own. `at_work` arrived with the field at heldContract, so every reader that knows
 // `admission.held` admits it.

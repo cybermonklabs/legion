@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const workflowRunsPath = "/repos/" + gitHubRepository + "/actions/runs"
@@ -294,11 +297,34 @@ func TestTheSettlerAsksAWholeReadOfACarriedHead(t *testing.T) {
 	}
 }
 
+func TestAPassThatLostItsLeaseLeavesALaterWholeReadRequest(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	pull := head(67)
+	h.listHeads(pull)
+	h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-67")
+	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
+	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+	h.pass()
+	h.askWholeRead(pull)
+
+	h.passWhoseLeaseASuccessorTakes(runsOf(pull), h.replica().Pass, func() {
+		if asked := h.wholeReadAsked(pull); asked != "" {
+			t.Errorf("after the successor's whole read the request names %.7s, want it cleared", asked)
+		}
+		h.askWholeRead(pull)
+	})
+
+	if asked := h.wholeReadAsked(pull); asked != pull.sha {
+		t.Fatalf("after the late pass the request asked since is %q, want %.7s", asked, pull.sha)
+	}
+}
+
 // A whole read a settle asked for, whose writes change the head's record, marks the issues that
 // hold its pull request owed a settle of their check states (markPullRequest), so the settler
 // reads the record it asked for: the record watch marks a write that adds a suite's facts, not one
-// that makes the runs whole. The control is a whole read that marks nothing: the issue holds no
-// mark after it.
+// that makes the runs whole. The mark and the end of the request commit together. The control is a
+// whole read that marks nothing: the issue holds no mark after it.
 func TestAWholeReadMarksTheHeadsIssuesOwed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -314,13 +340,40 @@ func TestAWholeReadMarksTheHeadsIssuesOwed(t *testing.T) {
 	issue := h.issueInRepository(gitHubRepository, pull.number)
 	h.askWholeRead(pull)
 	after := h.lastMark()
+	marks := &markWitness{h: h, pull: pull, after: after}
+	h.reconciler.Pool = storetest.Traced(t, h.pool, marks, nil)
 
 	h.pass()
 
+	if marks.early != 0 || marks.seen == 0 {
+		t.Fatalf("the whole read marked the head's issues %d times, %d of them where a settle could read the mark while the request was still set: "+
+			"it would ask for nothing, and the clear would then remove the request", marks.seen, marks.early)
+	}
 	if record := h.recordOf(pull, pull.number); record == nil || !record.RunsWhole || !record.SuiteFacts["900"].Known() {
 		t.Fatalf("after the whole read the record is %+v, want its runs whole and suite 900's facts", record)
 	}
 	h.requireMarks(after, map[string]int{issue: 1}, "a whole read a settle asked for, which wrote the head's record")
+}
+
+type markWitness struct {
+	h           *harness
+	pull        fakePull
+	after       int64
+	seen, early int
+}
+
+func (w *markWitness) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, w, data.SQL == markHeadQuery)
+}
+
+func (w *markWitness) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if marks, _ := ctx.Value(w).(bool); !marks {
+		return
+	}
+	w.seen++
+	if len(w.h.marksSince(w.after)) != 0 && w.h.wholeReadAsked(w.pull) != "" {
+		w.early++
+	}
 }
 
 // A whole read a settle asked for marks the head's issues owed even where its write changes

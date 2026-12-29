@@ -23,11 +23,12 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 	entry.MachineLabel = strings.TrimSpace(body.MachineLabel)
 	entry.Plugin, entry.PluginVersion = strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion)
 	entry.ClientInstanceID, entry.Projects = strings.TrimSpace(body.ClientInstanceID), projects
-	entry.Delivery, entry.Epoch, entry.ConsumerStart = "", "", 0
+	entry.Delivery, entry.Epoch, entry.ConsumerStart, entry.ConfirmsGap = "", "", 0, false
 	if delivery.relayed() {
 		entry.Delivery = session.DeliveryConsumer
 		entry.Epoch = delivery.epoch
 		entry.ConsumerStart = delivery.answer.ConsumerStart
+		entry.ConfirmsGap = subscribeDelivery(body).ConfirmsGap
 		if delivery.toldResume != nil {
 			entry.ToldResumeGap = delivery.toldResume
 		}
