@@ -639,12 +639,6 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	copyLane := c.positionKey == bus.DispatchCICopiesPosition
-	if copyLane {
-		// The watch takes the copy position, then fetch rows, then owed marks; so does the apply.
-		if err := lockCopyPosition(ctx, tx, c.positionKey); err != nil {
-			return nil, err
-		}
-	}
 	var results []cievents.Result
 	if alone {
 		result, err := cievents.ApplyAlone(ctx, tx, c.registry, raws[0])
