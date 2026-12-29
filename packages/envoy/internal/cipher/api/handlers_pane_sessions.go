@@ -160,15 +160,16 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // the machine, the session, the machine that registered it first and the person it belongs to. So
 // is a write of a name whose live session binding an identity acting for another person holds, a
 // pod's among them, whatever its pane rows (oauth.Provider.RegisterPaneSession); the log line then
-// names that identity as the holder, with binding true. A name bound before names were bound to a
-// person belongs to the person its machine's entry names now, and one whose machine's entry names
-// none now is held by that machine alone, which the 409 names. The answer is always the
-// registration as stored after the write: a write of a lower generation than the machine's live
-// row's changes nothing, is answered the row unchanged and logged at Warn; an applied write is
-// logged at Info naming the machine, the session, the thumbprint and generation sent beside the
-// ones stored, and the thumbprint it replaced when it took a key off a live row, since the
-// registrar is the authority here and these lines are the one record of which pane may trade under
-// which name.
+// names that identity as the holder, with binding true, and the 409 says that the name's live
+// session binding refuses the write and refuses nothing once it lapses, not that the name belongs
+// to another person. A name bound before names were bound to a person belongs to the person its
+// machine's entry names now, and one whose machine's entry names none now is held by that machine
+// alone, which the 409 names. The answer is always the registration as stored after the write: a
+// write of a lower generation than the machine's live row's changes nothing, is answered the row
+// unchanged and logged at Warn; an applied write is logged at Info naming the machine, the
+// session, the thumbprint and generation sent beside the ones stored, and the thumbprint it
+// replaced when it took a key off a live row, since the registrar is the authority here and these
+// lines are the one record of which pane may trade under which name.
 func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 	machine, ok := s.paneMachine(w, r)
 	if !ok {
@@ -199,6 +200,8 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case held.Bound && held.Person == "":
 			refusal = fmt.Sprintf("the session name %s is held with no expiry by an identity whose person this broker cannot tell, so no pane registers it", held.Session)
+		case held.Bound:
+			refusal = fmt.Sprintf("the session name %s is held under its live session binding by an identity acting for another person, and that binding refuses no registration once it lapses", held.Session)
 		case held.Person == "":
 			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)
 		}

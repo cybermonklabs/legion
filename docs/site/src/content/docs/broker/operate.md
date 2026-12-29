@@ -995,7 +995,10 @@ another person: one whose exchange entry names that person, a pod's account amon
 person's own principal or Dispatch sign-in. A holder that last claimed the name through a pane's
 trade acts for the person the name's registration records, whatever its entry names now, since a
 pane's trade is admitted only while its machine acts for that person. The WARN line then names
-that identity as `holder`, with `binding` true. A binding that has lapsed refuses nothing. A pod
+that identity as `holder`, with `binding` true, and the `409` says that the name's live session
+binding refuses the registration, not that the name belongs to another person: no machine may
+have registered the name yet, or its registration may record the machine's own person. A binding
+that has lapsed refuses nothing. A pod
 whose account no `BROKER_EXCHANGE_ACCOUNTS` entry lists acts for no person the broker knows, so its
 binding refuses no registration: another person's machine can still register a pane for that
 pod's name, and that registration then binds the name to that other person, refusing the pod's
