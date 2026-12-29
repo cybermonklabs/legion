@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsgrant"
 
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -22,9 +23,10 @@ type silentStream struct {
 	stored                    *jetstream.ConsumerInfo
 	answeredGets              int
 	silentGets, silentUpdates int
+	silentCreates             int
 	updateLands               bool
 	settling                  error
-	gets, updates             int
+	gets, updates, creates    int
 }
 
 func (s *silentStream) Consumer(ctx context.Context, name string) (jetstream.Consumer, error) {
@@ -52,6 +54,38 @@ func (s *silentStream) UpdateConsumer(ctx context.Context, config jetstream.Cons
 	s.stored = &jetstream.ConsumerInfo{Config: config}
 	return infoConsumer{info: s.stored}, nil
 }
+
+func (s *silentStream) CreateConsumer(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	s.creates++
+	if s.creates <= s.silentCreates {
+		return nil, s.noAnswer(ctx)
+	}
+	s.stored = &jetstream.ConsumerInfo{Config: config}
+	return infoConsumer{info: s.stored}, nil
+}
+
+// silentStreamRead answers its first silent reads of a stream with no answer, on the asks of the
+// silentStream it holds, and later reads with a stream info of no identity.
+type silentStreamRead struct {
+	jetstream.JetStream
+	stream        *silentStream
+	silent, reads int
+}
+
+func (j *silentStreamRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	j.reads++
+	if j.reads <= j.silent {
+		return nil, j.stream.noAnswer(ctx)
+	}
+	return infoStream{info: &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: name}}}, nil
+}
+
+type infoStream struct {
+	jetstream.Stream
+	info *jetstream.StreamInfo
+}
+
+func (s infoStream) CachedInfo() *jetstream.StreamInfo { return s.info }
 
 func (s *silentStream) noAnswer(ctx context.Context) error {
 	s.asked <- struct{}{}
@@ -170,6 +204,48 @@ func TestAScopedLanesSeedAsksAgainAfterAReadThatGetsNoAnswer(t *testing.T) {
 			}
 			if config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || config.OptStartSeq != 42 || stream.gets != 3 {
 				t.Errorf("the lane starts by policy %v at %d after %d reads, want at sequence 42 after 3", config.DeliverPolicy, config.OptStartSeq, stream.gets)
+			}
+		})
+	}
+}
+
+// The project wake durable is created on a path of its own, after its committed boundary. Its read
+// of the stream and its create are asked again after a try that gets no answer, as each other
+// request of a durable's open is.
+func TestAProjectWakeCreateAsksAgainAfterATryThatGetsNoAnswer(t *testing.T) {
+	t.Parallel()
+	pool := testpg.ForProject(migratedPool(t))
+	for _, row := range []struct {
+		name                       string
+		silentReads, silentCreates int
+		wantReads, wantCreates     int
+	}{
+		{name: "an unanswered read of the stream", silentReads: 1, wantReads: 2, wantCreates: 1},
+		{name: "an unanswered create that did not land", silentCreates: 1, wantReads: 1, wantCreates: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(time.Now())
+			spec := ConsumerSpec{Project: "P", Clock: clk, WakeTrustFile: "wake-trust.json"}
+			config := jetstream.ConsumerConfig{Durable: "legion-go-P-wake-project", FilterSubject: "private.P.notifications.legion.p.wake",
+				AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Minute, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: 8}
+			stream := &silentStream{silentCreates: row.silentCreates}
+			js := &silentStreamRead{stream: stream, silent: row.silentReads}
+			step, cancel := clock.WithShownTimeout(clk, context.Background(), 30*time.Second)
+			defer cancel()
+			got := throughSilence(t, clk, stream, row.silentReads+row.silentCreates, func() opened {
+				consumer, err := openConsumer(step, js, stream, pool, spec, &remadeFailures{}, config)
+				return opened{consumer, err}
+			})
+			if got.err != nil {
+				t.Fatalf("the open = %v, want the project wake durable once a later try is answered", got.err)
+			}
+			if held := got.consumer.CachedInfo().Config; !consumerHolds(held, config) {
+				t.Errorf("the open created %+v, want %+v", held, config)
+			}
+			if js.reads != row.wantReads || stream.creates != row.wantCreates {
+				t.Errorf("the open read the stream %d times and created the durable %d times, want %d and %d",
+					js.reads, stream.creates, row.wantReads, row.wantCreates)
 			}
 		})
 	}

@@ -524,7 +524,7 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
 	if spec.WakeTrustFile != "" && config.Durable == projectWakeConsumerName(spec.Project) {
-		current, err := readNotificationStream(ctx, js)
+		current, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
 		if err != nil {
 			return nil, err
 		}
@@ -541,7 +541,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 			return nil, err
 		}
-		consumer, err := stream.CreateConsumer(ctx, config)
+		consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
 		eventline.APIError("createConsumer", "CONSUMER.CREATE", err)
 		return consumer, err
 	}
