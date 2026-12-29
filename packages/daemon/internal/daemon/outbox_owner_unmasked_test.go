@@ -136,7 +136,13 @@ func assertUnmaskedAge(t *testing.T, r *outbox, now *time.Time, id int64, before
 		t.Fatal("sweep did not finish")
 	}
 	if got := outboxSample(t, r, "owner_outbox_oldest_overdue_seconds"); got != 0 {
-		t.Fatalf("at %s, before the clear statement ran, oldest overdue = %g seconds, want 0", before, got)
+		rows, qerr := r.pool.Query(t.Context(), `select id::text || ' ' || kind || ' ' || issue || ' ' || payload::text || ' next_at=' || next_at::text ||
+			' failing=' || coalesce(failing_since::text, '-') || ' released=' || coalesce(hold_released_at::text, '-') || ' lease=' || coalesce(lease_until::text, '-') from outbox order by id`)
+		var dump []string
+		if qerr == nil {
+			dump, qerr = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		t.Fatalf("at %s, before the clear statement ran, oldest overdue = %g seconds, want 0 (PROBE row %d; fixture clock %s; outbox rows %q, read error %v)", before, got, id, r.now(), dump, qerr)
 	}
 	var stamped *time.Time
 	if err := r.pool.QueryRow(t.Context(), `select hold_released_at from outbox where id = $1`, id).Scan(&stamped); err != nil {
@@ -374,6 +380,7 @@ func reenterTheChildAt(t *testing.T, r *outbox, now *time.Time) time.Time {
 		}
 		fact := workflow.RecordedFact(*child)
 		fact.Status = "todo"
+		fact.StatusChanged = true
 		return engine.ReenterChild(ctx, tx, *child, fact)
 	}); err != nil {
 		t.Fatal(err)
