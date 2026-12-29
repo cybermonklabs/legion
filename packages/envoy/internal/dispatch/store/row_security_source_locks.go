@@ -19,7 +19,7 @@ func (l RowSecurityList) sourceLock(source stampSource, guardParent bool) source
 
 // copyRequires says that a stamp of name also refuses a missing required source when it copies its sources again.
 func (l RowSecurityList) copyRequires(name string, source stampSource) bool {
-	return l[name].Surface == "live" || name == "events" && source.Table == "events"
+	return name == "events" && source.Table == "events"
 }
 
 func (l RowSecurityList) lockCondition(name string, source stampSource, lock sourceLock) (string, error) {

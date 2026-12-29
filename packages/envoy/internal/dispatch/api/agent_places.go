@@ -302,7 +302,7 @@ func (s *server) hidePlacedAgents(ctx context.Context, r *http.Request, status i
 	if !viewerHidesRows(ctx) {
 		return encoded, false, nil
 	}
-	viewer := viewerFrom(ctx)
+	viewer := viewerOrNobody(ctx, true)
 	var found []placedAgent
 	for _, t := range answerTypes(ctx, status) {
 		var err error

@@ -102,8 +102,10 @@ func viewerHidesIssues(ctx context.Context) bool {
 	return !access.SeesEveryRow(viewer) && !viewer.EveryProject
 }
 
+// textsForViewer chooses before the statement's snapshot, so a project made in between can hide a parent from a reader who
+// saw every project. Only while nothing can be hidden is the text that looks past no hidden parent safe.
 func textsForViewer[T any](ctx context.Context, everyRow, limited T) T {
-	if !viewerHidesIssues(ctx) {
+	if access.SeesEveryRow(viewerFrom(ctx)) {
 		return everyRow
 	}
 	return limited
@@ -2089,7 +2091,7 @@ var (
 )
 
 func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
-	viewer := viewerFrom(ctx)
+	viewer := viewerOrNobody(ctx, true)
 	if access.SeesEveryRow(viewer) {
 		return issueRowStatementAt(ctx, progress), []any{key}
 	}

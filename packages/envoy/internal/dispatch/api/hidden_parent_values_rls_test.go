@@ -39,11 +39,12 @@ var relatedCheckPercentiles = []string{
 // hiddenRowsCounted names the numbers that count hidden rows where the server reads as the
 // owner. As the request role each may be lower by no more than hiddenAncestors.
 var hiddenRowsCounted = map[string][]string{
-	"GET /api/v1/priorities":          {".priorities[].work.by_status.triage"},
-	"GET /api/v2/priorities":          {".items[].work.by_status.triage"},
-	"GET /api/v2/projects":            {".total"},
-	"GET /api/v1/related-checks":      relatedCheckCounts,
-	"GET /api/v2/related-check-stats": relatedCheckCounts,
+	"GET /api/v1/priorities":           {".priorities[].work.by_status.triage"},
+	"GET /api/v2/priorities":           {".items[].work.by_status.triage"},
+	"GET /api/v2/priorities/{id}/acts": {".total"},
+	"GET /api/v2/projects":             {".total"},
+	"GET /api/v1/related-checks":       relatedCheckCounts,
+	"GET /api/v2/related-check-stats":  relatedCheckCounts,
 }
 
 var hiddenRowsMeasured = map[string][]string{
@@ -172,6 +173,8 @@ func newWorldBelowAnotherProject(t *testing.T) *driveWorld {
 	parked := create(driveProject, parkedBelowTheHidden, map[string]any{"advances": []string{"parked-goal"}})
 	moveTestIssue(t, handler, parked, "backlog", "alice")
 	seedExec(t, world.raw, "give every visible root the hidden parent", `update issues set parent_key = $1 where parent_key is null and project_key <> $2`, parent, hiddenAncestorsProject)
+	seedExec(t, world.raw, "settle the pull requests that the seed stored without a server",
+		`select settle_pull_request_item_claim_marks(repo, number) from (select distinct repo, number from pull_request_item_claim_marks) marked`)
 	seedExec(t, world.raw, "leave no visible issue a priority of its own", `update issues set priority = null where project_key <> $1`, hiddenAncestorsProject)
 	now := time.Now().UTC()
 	seedLegionObservation(t, world.raw, driveProject, boarded, legion.FieldPhase, `"`+legion.PhaseImplementing+`"`, now.Add(-time.Hour))

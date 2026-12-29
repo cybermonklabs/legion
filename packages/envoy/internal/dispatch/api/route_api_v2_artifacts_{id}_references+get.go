@@ -14,7 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"an ask citing it from an option or an answer among them; " +
 			"direction=out the items it cites, but a block of an ask, a comment or a message, " +
 			"which GET /api/v2/references lists; artifact is the cited document's row, or for a cited block the row of " +
-			"the document that holds it. limit 1 to 200 (default 50) and offset. " +
+			"the document that holds it. An address in the text that leads to no item, or to one the caller cannot see, " +
+			"is listed by its kind and to_id alone. limit 1 to 200 (default 50) and offset. " +
 			"GET /api/v2/references reads the edge kinds of one node, a page by position. 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.listArtifactReferencesV2,
 		Resource: "references", Kind: kindCollection,

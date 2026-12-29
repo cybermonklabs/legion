@@ -24,7 +24,6 @@ const (
 var writtenAgain = map[string]string{
 	"function dispatch_privacy_active":                      "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_role_for_build":                      "the release that made it answers its own servers by the first form",
-	"function session_content_visible":                      "servers of the release before read a transcript by the first form until the tables behind the last one stand",
 	"function agent_sessions_row_security_propagate":        passesKeysFurther,
 	"function artifact_versions_row_security_propagate":     keptFile + "in this form one version at a time passes its keys on below a file of a conversation",
 	"function artifacts_row_security_propagate":             passesKeysFurther,
@@ -55,13 +54,11 @@ var writtenAgain = map[string]string{
 	"function events_row_security_stamp":                    keptFile + "in this form an event about a repository takes the rule of its row",
 	"function handoffs_row_security_propagate":              passesKeysFurther,
 	"function messages_row_security_propagate":              passesKeysFurther,
-	"function messages_row_security_stamp":                  keptFile + "in this form a message also takes the keys of its undelivered events",
 	"function outbox_role_copy_expiries_row_security_stamp": takesNoMark,
 	"function word_questions_row_security_stamp":            takesNoMark,
 	"function write_suggestions_row_security_stamp":         keptFile + "in this form a suggestion for a component takes no lock on it",
 	"trigger zz_row_security_propagate on components":       keptFile + "in this form a component passes its keys on at its insert alone",
 	"trigger zz_row_security_stamp on events":               keptFile + "in this form the rule of its repository stamps an event as well",
-	"trigger zz_row_security_stamp on messages":             keptFile + "in this form its undelivered events stamp a message as well",
 	"trigger zz_row_security_stamp_unfilled on events":      keptFile + "in this form an event without the rule of its repository is not filled",
 }
 

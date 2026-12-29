@@ -11,6 +11,7 @@ body: |-
   A `check.state_changed` event leaves out the pull requests that its reader cannot see.
   A repeat of a keyed deploy, lens, finding, risk, constraint or pointer gives back the saved answer only while the caller sees what that answer names.
   A repeat of a keyed `PATCH /api/v2/me/marks/agent/{id}` answers `404` where the caller can no longer read a message that the mark counted, and `409 KEY_COMMITTED` where the mark was made while no project was private.
+  A pass no longer carries through a pull request that Dispatch has not read whole: `409 CHECK_CONTENDED` with `Retry-After` until it has, and `409 CHECK_CANNOT_BE_CARRIED` where GitHub does not let Dispatch read it. The command bar's short answer leaves out such a pull request.
 
   Dispatch now prunes the delivery change log also where no delivery settings are saved.
   Before you start the paused key fill, wait until the oldest row of `delivery_changes` is less than 25 hours old, as the store's README says. A server without a GitHub App key prunes nothing, so there the wait does not end.

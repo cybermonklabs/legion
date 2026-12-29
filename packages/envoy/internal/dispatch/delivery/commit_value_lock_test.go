@@ -18,10 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// foundByCommitAlone are the tables whose rows find their pull requests by a commit and name none by its number.
+// foundByCommitAlone are the tables whose rows find their pull requests by a commit alone. A deploy also has its run, and a
+// merge group the number in its branch.
 var foundByCommitAlone = []string{
 	"branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs", "ci_check_suites", "ci_commit_statuses",
-	"ci_workflow_jobs", "ci_workflow_runs", "commit_holds", "commit_pull_reads", "deploys",
+	"ci_workflow_jobs", "ci_workflow_runs", "commit_holds", "commit_pull_reads",
 }
 
 // needsHead is each table whose foreign key keeps its row from being stored before the head of its pull request.

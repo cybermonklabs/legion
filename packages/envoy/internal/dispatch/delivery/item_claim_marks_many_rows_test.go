@@ -17,7 +17,8 @@ func TestTheClaimsTriggersTakeManyRowsInOneStatement(t *testing.T) {
 	for _, tc := range []struct{ table, seed, trigger, change string }{
 		{"delivery_pull_requests", `insert into delivery_pull_requests (repo, number, title, url, author)
 			select 'acme/widgets', number, 'Work', 'https://github.com/acme/widgets/pull/' || number, 'bob' from generate_series(1, $1::integer) number`,
-			"delivery_pull_requests_item_claims_update", `attribution_title_keys = '{KEYS-1}'`},
+			"delivery_pull_requests_item_claims_update",
+			`attribution_title_keys = '{KEYS-1}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}'`},
 		{"pull_request_heads", `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
 			select 'acme/widgets', number, 'head-' || number, 'work', 'main', 'open' from generate_series(1, $1::integer) number`,
 			"pull_request_heads_item_claims_update", `head_sha = head_sha || '-pushed'`},

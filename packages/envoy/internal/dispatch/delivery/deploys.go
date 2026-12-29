@@ -105,14 +105,14 @@ func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 }
 
 func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
-	return RecordAdmittedDeploy(ctx, pool, broker, deploy, nil)
+	return RecordAdmittedDeploy(ctx, pool, broker, deploy, nil, nil)
 }
 
 // RecordAdmittedDeploy is RecordDeploy where admit, once the program's lock is held and before any
-// stored deploy is compared, can refuse the write.
+// stored deploy is compared, can refuse the write, and accept can refuse the row that it stored.
 func RecordAdmittedDeploy(
 	ctx context.Context, pool *store.Pool, broker *events.Broker, deploy displaymodel.Deploy,
-	admit func(ctx context.Context, tx pgx.Tx) error,
+	admit func(ctx context.Context, tx pgx.Tx) error, accept func(ctx context.Context, tx pgx.Tx, id int64) error,
 ) (displaymodel.Deploy, bool, error) {
 	return recordDeploy(ctx, pool, broker, deploy, func(tx pgx.Tx, write func(tx pgx.Tx) error) error {
 		if admit != nil {
@@ -121,7 +121,7 @@ func RecordAdmittedDeploy(
 			}
 		}
 		return write(tx)
-	})
+	}, accept)
 }
 
 // RecordConfiguredDeploy is RecordDeploy as the tables' owner. Its caller has matched the writer to
@@ -129,12 +129,12 @@ func RecordAdmittedDeploy(
 func RecordConfiguredDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
 	return recordDeploy(ctx, pool, broker, deploy, func(tx pgx.Tx, write func(tx pgx.Tx) error) error {
 		return store.AsOwner(ctx, tx, store.OwnerRecordsConfiguredDeploy, write)
-	})
+	}, nil)
 }
 
 func recordDeploy(
 	ctx context.Context, pool *store.Pool, broker *events.Broker, deploy displaymodel.Deploy,
-	run func(tx pgx.Tx, write func(tx pgx.Tx) error) error,
+	run func(tx pgx.Tx, write func(tx pgx.Tx) error) error, accept func(ctx context.Context, tx pgx.Tx, id int64) error,
 ) (displaymodel.Deploy, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -156,6 +156,11 @@ func recordDeploy(
 	}
 	if !created {
 		return stored, false, nil
+	}
+	if accept != nil {
+		if err := accept(ctx, tx, stored.ID); err != nil {
+			return displaymodel.Deploy{}, false, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return displaymodel.Deploy{}, false, err

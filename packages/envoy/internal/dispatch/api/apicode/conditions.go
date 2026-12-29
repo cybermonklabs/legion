@@ -386,6 +386,9 @@ var (
 	DeployRepositoryClosed = Condition{"caller is not the configured recorder and cannot read the records of the repository"}
 	// DeployProgramHoldsHiddenRow is a non-recorder post to a program with an inaccessible deploy.
 	DeployProgramHoldsHiddenRow = Condition{"caller is not the configured recorder and cannot see every deploy of the program"}
+	// DeployCommitNotKnown is a non-recorder post, by a caller from whom a project is hidden, of a commit that Dispatch knows
+	// neither on the default branch nor in a pull request.
+	DeployCommitNotKnown = Condition{"caller is not the configured recorder, cannot see every project, and names a commit that is neither on the default branch nor in a known pull request"}
 	// DirectThreadWithoutSession is a direct conversation read by a credential without the person
 	// scope that names no session.
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}
@@ -619,6 +622,9 @@ var (
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
+	CarryBeforePullRequestRead       = Condition{"carry through a pull request that Dispatch has not read from GitHub yet"}
+	CarryOfPassWithoutKeys           = Condition{"carry of a pass for which Dispatch has not stored yet who may read it"}
+	CarryOfUnreadablePullRequest     = Condition{"carry through a pull request that Dispatch could not read from GitHub"}
 	// ResultPassWithoutNegativeControl is a pass, of a check of any when, whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}

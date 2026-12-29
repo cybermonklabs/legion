@@ -39,7 +39,7 @@ var answeredReads = []string{
 	"Branches.ObserveCommitOnBranch",
 	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
-	"mergeLearnedOnBranch",
+	"MergeLearnedOnBranch",
 	"NewestPullRequestHead",
 	"ReadPullRequestItemUsesWithAnswers",
 	"readItemUsesWithAnswers",

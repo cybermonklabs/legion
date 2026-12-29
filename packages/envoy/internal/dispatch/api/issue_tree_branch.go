@@ -163,7 +163,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	asked, err := parseIssueTreeQuery(query, who, treeProjectScope(viewerFrom(r.Context())))
+	asked, err := parseIssueTreeQuery(query, who, treeProjectScope(viewerOrNobody(r.Context(), true)))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -191,7 +191,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r = r.WithContext(ctx)
-	asked, err = parseIssueTreeQuery(query, who, treeProjectScope(viewerFrom(r.Context())))
+	asked, err = parseIssueTreeQuery(query, who, treeProjectScope(viewerOrNobody(r.Context(), true)))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

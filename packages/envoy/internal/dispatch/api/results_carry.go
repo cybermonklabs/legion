@@ -1,17 +1,24 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -24,6 +31,8 @@ const resultCarryDescription = "Record a pass carried from an earlier commit. Se
 	"Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). " +
 	"The earlier commit must have a standing pass at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
+	"While a project is private or a person restricted, Dispatch must have read the whole pull request and stored who may read the pass: until then a carry is 409 CHECK_CONTENDED with Retry-After. " +
+	"It is 409 CHECK_CANNOT_BE_CARRIED where GitHub does not give the pull request, or where the earlier pass was itself carried before that read. " +
 	"Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. " +
 	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
@@ -93,6 +102,9 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
 		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
 		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},
+		{Condition: apicode.CarryOfUnreadablePullRequest, Code: apicode.CheckCannotBeCarried},
+		{Condition: apicode.CarryBeforePullRequestRead, Code: apicode.CheckContended},
+		{Condition: apicode.CarryOfPassWithoutKeys, Code: apicode.CheckContended},
 	}...), more...)
 }
 
@@ -115,10 +127,11 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 		q = tx
 	}
 	from := *input.CarriedFrom
-	repo, itemTargets, err := s.resultCarryRepository(ctx, q, check.IssueKey, from, input.Commit)
+	head, itemTargets, err := s.resultCarryHead(ctx, q, check.IssueKey, from, input.Commit)
 	if err != nil {
 		return nil, err
 	}
+	repo := head.Repo
 	if repo == "" {
 		return nil, errorf(apicode.CarrySourceNotInPullRequest,
 			"%s and %s are not known heads of the same open or merged pull request of %s; run the check and record a new result", from, input.Commit, check.IssueKey)
@@ -185,6 +198,9 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 	); err != nil {
 		return nil, err
 	}
+	if err := refuseCarryOfUnreadWords(ctx, q, check.BlockID, input, head, protection.TargetProjectKeys, itemTargets); err != nil {
+		return nil, err
+	}
 	input.carryProtection = goingCopyProtection{}
 	input.carryProtection.add(protection)
 	input.carryProtection.projects = append(input.carryProtection.projects, itemTargets...)
@@ -199,21 +215,142 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 	return nil, nil
 }
 
-func (s *server) resultCarryRepository(ctx context.Context, q queryer, issue, from, to string) (string, []string, error) {
+func (s *server) resultCarryHead(ctx context.Context, q queryer, issue, from, to string) (delivery.AttributedHead, []string, error) {
 	if !s.deps.Store.Pool.IsRequest() {
 		repo, err := s.deps.Attributor.SharedPullRequestHeadRepo(ctx, q, issue, from, to)
-		return repo, nil, err
+		return delivery.AttributedHead{Repo: repo}, nil, err
 	}
 	var head delivery.AttributedHead
 	var targets []string
-	var found bool
 	err := s.withRawItemViewer(ctx, q, func(readCtx context.Context) error {
 		var err error
-		head, targets, found, err = s.deps.Attributor.SharedPullRequestItem(readCtx, q, issue, from, to)
+		head, targets, _, err = s.deps.Attributor.SharedPullRequestItem(readCtx, q, issue, from, to)
 		return err
 	})
-	if err != nil || !found {
-		return "", nil, err
+	return head, targets, err
+}
+
+// hidesUnreadWords reports whether targets hold the key of a pull request whose words Dispatch has not read, while
+// something is hidden from somebody. Such words can name any project, and a copy keeps that key after they are read, so
+// nothing of the pull request is copied then.
+func hidesUnreadWords(ctx context.Context, q store.Queryer, targets []string) (bool, error) {
+	if !slices.Contains(targets, store.EveryProjectTarget) {
+		return false, nil
 	}
-	return head.Repo, targets, nil
+	return access.RecipientAccessRequired(ctx, q)
+}
+
+// The delivery reconcile reads the words that are still owed.
+const unreadWordsRetryAfter = int(delivery.ReconcileInterval / time.Second)
+
+// refuseCarryOfUnreadWords refuses a carry through head where hidesUnreadWords says so of source, the targets of the pass,
+// or of item, those of the pull request. Another try helps only while the words can still come: a pass that was itself
+// carried without them keeps their key for good. No refusal names the pull request, since the caller sent the commits.
+func refuseCarryOfUnreadWords(ctx context.Context, q store.Queryer, check string, input *resultWrite, head delivery.AttributedHead, source, item []string) error {
+	hides, err := hidesUnreadWords(ctx, q, slices.Concat(source, item))
+	if err != nil || !hides {
+		return err
+	}
+	from, to := *input.CarriedFrom, input.Commit
+	if slices.Contains(source, store.EveryProjectTarget) {
+		return errorf(apicode.CheckCannotBeCarried,
+			"the pass of check %s at %s was itself carried before Dispatch had read all of its pull request from GitHub, so it cannot be carried to %s; run the check at %s and record a new result",
+			check, from, to, to)
+	}
+	var gone bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsRepositoryReferences, func(q store.Queryer) error {
+		var err error
+		gone, err = delivery.PullRequestWordsGone(ctx, q, delivery.PullRequestKey{Repo: cmp.Or(head.PullRepo, head.Repo), Number: head.Number})
+		return err
+	}); err != nil {
+		return err
+	}
+	if gone {
+		return errorf(apicode.CheckCannotBeCarried,
+			"the pass of check %s at %s cannot be carried to %s, because Dispatch could not read all of their pull request from GitHub; run the check at %s and record a new result",
+			check, from, to, to)
+	}
+	refusal := errorf(apicode.CheckContended,
+		"the pass of check %s at %s cannot be carried to %s yet, because Dispatch has not read all of their pull request from GitHub, so nothing was recorded: retry",
+		check, from, to)
+	refusal.retryAfter = unreadWordsRetryAfter
+	return refusal
+}
+
+// unfilledPasses are the passes of check at commit that have no keys yet. The stamp of a carry takes its keys from each
+// pass there, not only from the one whose words it copies.
+func unfilledPasses(ctx context.Context, q store.Queryer, check checkBlockRef, commit string) ([]displaymodel.SearchProtection, error) {
+	var unfilled []displaymodel.SearchProtection
+	err := store.AsOwnerIn(ctx, q, store.OwnerFillsCopiedSources, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select id::text, project_key, target_project_keys from check_results
+			where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3 and verdict = 'pass'`, check.ArtifactID, check.BlockID, commit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var read displaymodel.SearchProtection
+			if err := rows.Scan(&id, &read.Project, &read.TargetProjectKeys); err != nil {
+				return err
+			}
+			if pass := store.SourceOf("check_results", id, read); pass.Unfilled {
+				unfilled = append(unfilled, pass)
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read which passes of a check have no keys: %w", err)
+	}
+	return unfilled, nil
+}
+
+// fillCarriedPasses gives the passes that a carry copies their keys, in transactions that end before the carry's begins.
+// For a pass that could not get them, the carry decides by what can be hidden (refuseHideableWithoutKeys). An error without
+// an answer ends the save: the route does not declare the rule, or the passes cannot be read, so each carry could stay without
+// keys unnoticed.
+func (s *server) fillCarriedPasses(ctx context.Context, check checkBlockRef, commit string) error {
+	unfilled, err := unfilledPasses(ctx, s.deps.Store.Pool, check, commit)
+	if err != nil {
+		return err
+	}
+	stand, err := s.deps.Store.FillSources(asof.WithoutCut(ctx), unfilled)
+	if err != nil && stand == nil {
+		return err
+	}
+	if err != nil {
+		slog.Warn("dispatch: the passes that a carry copies could not be given their keys", "error", err)
+	}
+	return nil
+}
+
+// refuseHideableWithoutKeys refuses a carry of a pass without keys once anything can be hidden from somebody, since every
+// full member reads a row without keys. Before that the copy is stored without them too, and the key fill gives it those
+// of its pass.
+func refuseHideableWithoutKeys(ctx context.Context, q store.Queryer, check checkBlockRef, from, to string) error {
+	unfilled, err := unfilledPasses(ctx, q, check, from)
+	if err != nil || len(unfilled) == 0 {
+		return err
+	}
+	hides, err := access.RecipientAccessRequired(ctx, q)
+	if err != nil || !hides {
+		return err
+	}
+	return refusedWithoutKeys(check, from, to)
+}
+
+func refusedWithoutKeys(check checkBlockRef, from, to string) error {
+	refusal := errorf(apicode.CheckContended,
+		"the pass of check %s at %s cannot be carried to %s yet, because Dispatch has not stored yet who may read it, so nothing was recorded: retry",
+		check.BlockID, from, to)
+	refusal.retryAfter = checkContendedRetryAfter
+	return refusal
+}
+
+// lacksResultKeys reports whether err is the database's refusal of a result without keys.
+func lacksResultKeys(err error) bool {
+	name, _, _ := store.RowSecurityKeyCheck(store.RowSecurityClasses, "check_results")
+	state := store.ReadSQLState(err)
+	return state.Is(pgerrcode.CheckViolation) && state.PgError().ConstraintName == name
 }

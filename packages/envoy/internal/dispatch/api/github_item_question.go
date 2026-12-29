@@ -21,7 +21,7 @@ import (
 //
 // unread is why GitHub gave no answer. err is a failure of Dispatch's own reads, which must not pass for one of GitHub's.
 func (s *server) askGitHub(ctx context.Context, repo string, item RepositoryItem, ask func(id string) error) (unread, err error) {
-	if viewer := viewerFrom(ctx); access.SeesEveryRow(viewer) || viewer.EveryProject {
+	if viewer := viewerOrNobody(ctx, true); access.SeesEveryRow(viewer) || viewer.EveryProject {
 		return ask(item.ID), nil
 	}
 	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -182,14 +183,25 @@ func (s *server) goingItemBodies(ctx context.Context, hits []going.Hit, runes in
 	if err != nil {
 		return nil, nil, goingCopyProtection{}, err
 	}
+	var held []string
+	for _, use := range uses {
+		held = append(held, use.TargetProjectKeys...)
+	}
+	// One refusal would fail the whole answer, so the unread pull request is left out, as it is for every reader who does
+	// not see each project.
+	leavesUnread, err := hidesUnreadWords(ctx, tx, held)
+	if err != nil {
+		return nil, nil, goingCopyProtection{}, err
+	}
 	repositories, numbers := []string{}, []int{}
 	var targets []string
 	for i, pull := range pulls {
-		if uses[i].Hidden || uses[i].UnobservedKind {
+		use := uses[i]
+		if use.Hidden || use.UnobservedKind || leavesUnread && slices.Contains(use.TargetProjectKeys, store.EveryProjectTarget) {
 			continue
 		}
 		repositories, numbers = append(repositories, pull.Repo), append(numbers, pull.Number)
-		targets = append(targets, uses[i].TargetProjectKeys...)
+		targets = append(targets, use.TargetProjectKeys...)
 	}
 	texts, counted, protection, err := goingItemTextProtected(ctx, tx, viewer, hits, runes, repositories, numbers, false)
 	if err != nil {

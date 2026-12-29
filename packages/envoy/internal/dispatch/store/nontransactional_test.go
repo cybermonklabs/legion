@@ -173,6 +173,44 @@ func TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild(t *
 	}
 }
 
+// TestAStartGoesOnOverAnInvalidIndexOfARecordedMigration holds that the runner reads only the index of its own build: one
+// that an earlier start recorded and left INVALID stops no later start, and is neither dropped nor built again.
+func TestAStartGoesOnOverAnInvalidIndexOfARecordedMigration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	set := fstest.MapFS{
+		"migrations/0001_things.up.sql": {Data: []byte("create table things (kind text)")},
+		"migrations/0002_index.up.sql":  {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
+	}
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pool.Exec(ctx, "update pg_index set indisvalid = false where indexrelid = 'things_kind'::regclass"); err != nil {
+		t.Fatal(err)
+	}
+	left, valid, found := indexValidity(t, store, "things_kind")
+	if !found || valid {
+		t.Fatalf("things_kind before the start: found %t, valid %t; want an INVALID index", found, valid)
+	}
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("a start over the INVALID index of a recorded migration = %v, want nil", err)
+	}
+	if oid, valid, found := indexValidity(t, store, "things_kind"); oid != left || valid || !found {
+		t.Fatalf("things_kind after the start: %d, valid %t, found %t; want the same INVALID index %d", oid, valid, found, left)
+	}
+
+	if _, err := store.Pool.Exec(ctx, "delete from schema_migrations where version = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("a start over the INVALID index of an unrecorded migration = %v, want nil", err)
+	}
+	if oid, valid, found := indexValidity(t, store, "things_kind"); oid == left || !valid || !found {
+		t.Fatalf("things_kind after the unrecorded start: %d, valid %t, found %t; want another index than %d, and valid", oid, valid, found, left)
+	}
+}
+
 func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T) {
 	t.Parallel()
 	store := openEmptyTestStore(t)

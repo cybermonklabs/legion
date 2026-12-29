@@ -169,7 +169,7 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 		}
 		var recipients *model.WriteRecipients
 		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
-			recipients = s.replayedWriteRecipients(r.Context(), s.visibleReplayRecipients(r.Context(), previous.Recipients))
+			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
 		} else {
 			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
 		}
@@ -1328,7 +1328,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
+		body, projected, withheld, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1344,21 +1344,28 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			withheld = true
 		}
 		headers := held.headers
-		if projected || !readable {
+		switch {
+		case withheld:
+			// The other saved headers and the link values belong to the answer that is withheld.
+			headers = http.Header{"Content-Type": {"application/json"}}
+			if wait := held.headers["Retry-After"]; wait != nil {
+				headers["Retry-After"] = wait
+			}
+			held.linkValues = nil
+		case projected:
 			headers = headers.Clone()
 			headers.Del("Content-Length")
-		}
-		if projected {
 			headers.Del("Location")
 			headers.Del("Link")
 			headers.Del("ETag")
 		}
-		body = s.refreshKeyedRecipients(r.Context(), body)
+		body = s.refreshWriteRecipients(r.Context(), body)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
-			recipients = s.replayedWriteRecipients(r.Context(), s.visibleReplayRecipients(r.Context(), recipients))
+			recipients = s.replayedWriteRecipients(r.Context(), recipients)
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		recordStoredSuccessorValues(r, held.linkValues)
@@ -1697,9 +1704,6 @@ func replayRecovered[T recoveryPoint](
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}
 		_ = json.Unmarshal(stored, &previous)
-		if previous.Recipients != nil {
-			previous.Recipients = s.visibleReplayRecipients(r.Context(), previous.Recipients)
-		}
 		s.nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
 			replay(w, r, point, stored)
 		}, previous.Recipients)(w, r)

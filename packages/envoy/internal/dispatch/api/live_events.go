@@ -372,7 +372,7 @@ func (d *socketEventDelivery) workflowRecordReader(event model.Event) (*eventRea
 func (d *socketEventDelivery) workflowRecordViewer(event model.Event) (model.Viewer, bool, error) {
 	caller, socket := model.SocketReader(d.ctx)
 	if !socket {
-		if viewer := viewerFrom(d.ctx); viewer.All {
+		if viewer := viewerOrNobody(d.ctx, true); viewer.All {
 			return viewer, true, nil
 		}
 		request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)

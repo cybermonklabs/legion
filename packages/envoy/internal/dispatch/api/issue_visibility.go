@@ -124,7 +124,7 @@ var unreadPriorities = map[string]string{"advances": `[]`, "advances_revision": 
 
 // hidesPriorities reports whether the priorities of an issue are kept from ctx's reader, which they are where ctx has none.
 func hidesPriorities(ctx context.Context) bool {
-	return !viewerFrom(ctx).Open
+	return !viewerOrNobody(ctx, true).Open
 }
 
 func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {

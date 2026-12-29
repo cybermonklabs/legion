@@ -30,7 +30,10 @@ var deployImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 const (
 	deployFingerprintMax = 128
-	hiddenDeployStands   = "a deploy of this program already stands at or past this point"
+	// hiddenDeployStands answers alike for a hidden deploy of the program, a closed repository and a commit that Dispatch
+	// does not know, so that it tells nobody which of them it is.
+	hiddenDeployStands = "this deploy can't be recorded: a deploy of this program stands at or past this point, or it concerns something that you can't see. " +
+		"If its commit is not on the default branch yet, try again once it is."
 )
 
 func validDeployGeneration(generation int64) bool { return generation >= 1 }
@@ -85,6 +88,10 @@ func deployRepository(value string) (string, error) {
 	return strings.ToLower(owner + "/" + repo), nil
 }
 
+// everyDeployProgram stands in a recorder's row for each program of the repository that has no row of its own. No program
+// has that name.
+const everyDeployProgram = "*"
+
 type deployRecorderRow struct{ repo, program string }
 type deployRecorderOwner struct{ service, session string }
 
@@ -92,7 +99,8 @@ type deployRecorderOwner struct{ service, session string }
 // Its zero value grants nothing.
 type DeployRecorderRows map[deployRecorderRow]deployRecorderOwner
 
-// ParseDeployRecorderRows parses whitespace-separated SERVICE=SESSION=REPO=PROGRAM entries.
+// ParseDeployRecorderRows parses whitespace-separated SERVICE=SESSION=REPO=PROGRAM entries, whose program can be
+// everyDeployProgram.
 func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
 	rows := make(DeployRecorderRows)
 	for i, entry := range strings.Fields(value) {
@@ -101,7 +109,7 @@ func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
 			return nil, fmt.Errorf("entry %d must be SERVICE=SESSION=REPO=PROGRAM", i+1)
 		}
 		repo, err := deployRepository(fields[2])
-		if err != nil || !deployProgram.MatchString(fields[3]) {
+		if err != nil || fields[3] != everyDeployProgram && !deployProgram.MatchString(fields[3]) {
 			return nil, fmt.Errorf("entry %d must name a valid repository and program", i+1)
 		}
 		row := deployRecorderRow{repo, fields[3]}
@@ -115,6 +123,9 @@ func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
 
 func (rows DeployRecorderRows) allows(actor model.Actor, repo, program string) bool {
 	owner, ok := rows[deployRecorderRow{repo, program}]
+	if !ok {
+		owner, ok = rows[deployRecorderRow{repo, everyDeployProgram}]
+	}
 	return ok && actor.Proven && actor.Service != nil && *actor.Service == owner.service && actor.ID == owner.session
 }
 
@@ -225,8 +236,15 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if recorder {
 		deploy, created, err = delivery.RecordConfiguredDeploy(ctx, pool, s.deps.Events, record)
 	} else {
-		deploy, created, err = delivery.RecordAdmittedDeploy(ctx, pool, s.deps.Events, record, func(ctx context.Context, tx pgx.Tx) error {
-			return s.admitDeployWriteAfterLock(ctx, tx, repo, input.Program)
+		if mayMissProject(viewerOrNobody(ctx, true)) {
+			s.branches.LearnOnDefaultBranch(ctx, pool, s.deps.GitHub, repo, input.Commit, s.resultsNow())
+		}
+		var viewer model.Viewer
+		deploy, created, err = delivery.RecordAdmittedDeploy(ctx, pool, s.deps.Events, record, func(ctx context.Context, tx pgx.Tx) (err error) {
+			viewer, err = s.admitDeployWriteAfterLock(ctx, tx, repo, input.Program)
+			return err
+		}, func(ctx context.Context, tx pgx.Tx, id int64) error {
+			return acceptDeployCommit(ctx, tx, viewer, id)
 		})
 	}
 	late := (*delivery.DeployNotNewest)(nil)
@@ -273,15 +291,35 @@ func (s *server) readRepeatedDeploy(ctx context.Context, pool *store.Pool, recor
 	return delivery.RepeatedDeploy(ctx, tx, record)
 }
 
-func (s *server) admitDeployWriteAfterLock(ctx context.Context, tx pgx.Tx, repo, program string) error {
+func (s *server) admitDeployWriteAfterLock(ctx context.Context, tx pgx.Tx, repo, program string) (model.Viewer, error) {
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil || access.SeesEveryRow(viewer) {
-		return err
+		return viewer, err
 	}
 	if err := store.SetViewer(ctx, tx, storeViewerOf(viewer)); err != nil {
-		return err
+		return viewer, err
 	}
-	return s.admitDeployWriteOn(ctx, tx, viewer, repo, program)
+	return viewer, s.admitDeployWriteOn(ctx, tx, viewer, repo, program)
+}
+
+func mayMissProject(viewer model.Viewer) bool {
+	return !access.SeesEveryRow(viewer) && !viewer.EveryProject
+}
+
+// acceptDeployCommit refuses a stored deploy whose commit Dispatch does not know. The row policy does so only where a
+// hidden project names the repository, and a caller who could tell the two apart would find those repositories.
+func acceptDeployCommit(ctx context.Context, tx pgx.Tx, viewer model.Viewer, id int64) error {
+	if !mayMissProject(viewer) {
+		return nil
+	}
+	var known bool
+	if err := tx.QueryRow(ctx, `select words_unread is false from deploys where id = $1`, id).Scan(&known); err != nil {
+		return fmt.Errorf("read whether the deploy's commit is known: %w", err)
+	}
+	if !known {
+		return errorf(apicode.DeployNotNewest, hiddenDeployStands)
+	}
+	return nil
 }
 
 // admitDeployWriteOn refuses alike whatever the post names: an answer that depended on a comparison

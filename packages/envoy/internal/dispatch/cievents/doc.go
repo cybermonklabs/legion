@@ -16,11 +16,12 @@
 //     kept and the newest 100 attempts of a run.
 //   - jobs.go is the workflow_job handler (WorkflowJobHandler, effect ci_workflow_job): one
 //     ci_workflow_jobs row a job, its latest state, never deleted.
-//   - head_locks.go locks the pull requests at the commits of the CI rows a transaction writes, before
-//     the first of those rows. A head's write locks the head, then the CI rows of its commits, and a CI
-//     row's stamp locks the heads of its commit (store.RowSecurityClasses, the targets of
-//     ci_check_runs), so the locks taken here are that stamp's: current and former heads, heads read
-//     through a fork, and retained heads. Each alternative of the stamp's predicate is a union arm of
+//   - head_locks.go locks the pull requests at the commits of the CI rows a transaction writes, and the
+//     merge groups and the stagings of those commits, before the first of those rows. A write of one of
+//     them locks it, then the CI rows of its commits, and a CI row's stamp locks those of its commit
+//     (store.RowSecurityClasses, the targets of ci_check_runs), so the locks taken here are that
+//     stamp's: current and former heads, heads read through a fork, retained heads, merge groups and
+//     stagings. Each alternative of the stamp's predicate is a union arm of
 //     its own, because no index serves them as one predicate and each commit would then read every pull
 //     request of its repository. A stored row keeps its repository and takes a message's commit where it
 //     holds none, so every repository of an object is paired with every commit of it. A head that

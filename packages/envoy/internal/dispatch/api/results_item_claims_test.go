@@ -1,17 +1,25 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const resultItemClaimCheck = ":::check{#item surface=\"api\" run=\"go test item\" negative_control=\"Remove item admission.\"}\n" +
@@ -175,6 +183,13 @@ func TestResultCarriesRequireAnAdmittedSharedPullRequest(t *testing.T) {
 			for _, number := range itemConsumerNumbers {
 				from, to := fmt.Sprintf("%040d", number+10000), fmt.Sprintf("%040d", number)
 				response := f.send(t, http.MethodPost, path, body(from, to), login)
+				if number == itemConsumerUnread && slices.Contains(want, number) {
+					// The fixture has a limited member from the start.
+					if response.Code != http.StatusConflict || responseCode(t, response) != "CHECK_CONTENDED" {
+						t.Errorf("carry through unread #%d as %s = %d %s; want 409 CHECK_CONTENDED", number, login, response.Code, response.Body)
+					}
+					continue
+				}
 				if slices.Contains(want, number) {
 					requireTaken(t, "preview a carry through an admitted item", response, http.StatusOK)
 					line := decodeBody[checkResultDryRun](t, response).Line
@@ -232,6 +247,197 @@ func TestResultCarriesRequireAnAdmittedSharedPullRequest(t *testing.T) {
 			result.Run != "go test item" || result.Surface != "api" {
 			t.Errorf("admitted carry lost copied source evidence: %+v", result)
 		}
+	}
+}
+
+// TestACarryOverUnreadWordsSaysWhetherAnotherTryHelps: with nothing hidden from anybody a pass carries through a pull
+// request whose words Dispatch has not read, and the copy keeps the key of what a reader of every project alone reads.
+// Once a project is private such a carry is refused: until the words are read, and for good where GitHub does not give
+// them or where the pass was itself carried without them. The dry run answers as the write does, and no refusal stores a
+// result or tells a member outside that project more than that the commits share no pull request. Controls: let
+// PullRequestWordsGone answer false, or leave out the case of the source's own key, and that refusal asks for another try.
+func TestACarryOverUnreadWordsSaysWhetherAnotherTryHelps(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	f := newItemConsumerFixture(t)
+	f.admitEveryone(t)
+	issue := f.linkUnreadPullRequest(t)
+	uploadDocument(t, f.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+	requireTaken(t, "record the first pass", f.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/results",
+		resultBody("k1", "pass", formerA, map[string]any{"role": "", "run": "go test source.go"}), accessOwner), http.StatusCreated)
+	carry := func(version, suffix, from, to, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.send(t, http.MethodPost, "/api/"+version+"/issues/"+issue+"/result-carries"+suffix,
+			map[string]any{"check": "k1", "commit": to, "carried_from": from, "reason": carryReason}, login)
+	}
+	requireTaken(t, "preview a carry while nothing is hidden", carry("v2", "/dry-run", formerA, formerB, accessOwner), http.StatusOK)
+	written := carry("v2", "", formerA, formerB, accessOwner)
+	requireTaken(t, "carry the pass while nothing is hidden", written, http.StatusCreated)
+	var kept []string
+	if err := f.database.Pool.QueryRow(t.Context(), `select copied_project_keys from check_results where id = $1::uuid`,
+		decodeBody[recordedResult](t, written).Result.ID).Scan(&kept); err != nil || !slices.Contains(kept, store.EveryProjectTarget) {
+		t.Fatalf("the carried pass keeps the projects %q (%v), want %q among them", kept, err, store.EveryProjectTarget)
+	}
+
+	requireRefusal := func(when, from, code, retryAfter, words string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			for _, suffix := range []string{"", "/dry-run"} {
+				refused := carry(version, suffix, from, formerC, accessOwner)
+				if refused.Code != http.StatusConflict || responseCode(t, refused) != code || refused.Header().Get("Retry-After") != retryAfter ||
+					!strings.Contains(refused.Body.String(), words) {
+					t.Errorf("%s, %s%s answers %d %s with Retry-After %q; want 409 %s with %q, saying %q", when, version, suffix,
+						refused.Code, refused.Body, refused.Header().Get("Retry-After"), code, retryAfter, words)
+				}
+				for _, private := range []string{"ITEMHIDE", fmt.Sprint(linkedUnread)} {
+					if strings.Contains(refused.Body.String(), private) {
+						t.Errorf("%s, %s%s names %s: %s", when, version, suffix, private, refused.Body)
+					}
+				}
+				outside, apart := carry(version, suffix, from, formerC, accessFull), carry(version, suffix, from, strings.Repeat("f", 40), accessFull)
+				if outside.Code != apart.Code || responseCode(t, outside) != "CARRY_SOURCE_NOT_IN_PULL_REQUEST" || responseCode(t, apart) != responseCode(t, outside) {
+					t.Errorf("%s, %s%s answers a member outside the private project %d %s, and for commits of no pull request %d %s", when, version, suffix,
+						outside.Code, outside.Body, apart.Code, apart.Body)
+				}
+			}
+		}
+		var stored int
+		if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from check_results where commit_sha = $1`, formerC).Scan(&stored); err != nil || stored != 0 {
+			t.Errorf("%s, the refused carries stored %d results (%v), want none", when, stored, err)
+		}
+	}
+	const carriedBefore = "was itself carried before"
+	again, waits := "run the check at "+formerC+" and record a new result", strconv.Itoa(unreadWordsRetryAfter)
+	f.makePrivate(t, "ITEMHIDE")
+	requireRefusal("while the words can still come", formerA, "CHECK_CONTENDED", waits, "retry")
+	requireRefusal("while the words can still come", formerB, "CHECK_CANNOT_BE_CARRIED", "", carriedBefore)
+	f.refuseWords(t)
+	requireRefusal("where GitHub does not give the words", formerA, "CHECK_CANNOT_BE_CARRIED", "", again)
+
+	f.deliver(t, delivery.DeliveryPullRequest{Number: linkedUnread, Title: "Unread work"})
+	f.settleClaims(t)
+	for _, suffix := range []string{"", "/dry-run"} {
+		if refused := carry("v2", suffix, formerB, formerC, accessOwner); refused.Code != http.StatusConflict || responseCode(t, refused) != "CHECK_CANNOT_BE_CARRIED" {
+			t.Errorf("once the words are read, a pass that was carried without them answers %d %s, want 409 CHECK_CANNOT_BE_CARRIED", refused.Code, refused.Body)
+		}
+	}
+	requireTaken(t, "carry the first pass once the words are read", carry("v2", "", formerA, formerC, accessOwner), http.StatusCreated)
+}
+
+// TestACarryThroughUnreadWordsIsForReadersOfEveryProject: the words of the pull request can name any project, and a
+// result has no link to it, so no fill finds that project later. A member outside the private project may see the project
+// of the result, and reads neither the carry nor the carry of that carry. The last step is the control: with the keys that
+// a fill finds, and without the mark, the same row is theirs to read.
+func TestACarryThroughUnreadWordsIsForReadersOfEveryProject(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	f := newItemConsumerFixture(t)
+	f.admitEveryone(t)
+	issue := f.linkUnreadPullRequest(t)
+	uploadDocument(t, f.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+	record := func(what, path string, body map[string]any) string {
+		t.Helper()
+		answer := f.send(t, http.MethodPost, "/api/v1/issues/"+issue+path, body, accessOwner)
+		requireTaken(t, what, answer, http.StatusCreated)
+		return decodeBody[recordedResult](t, answer).Result.ID
+	}
+	carry := func(from, to string) string {
+		t.Helper()
+		return record("carry "+from+" to "+to, "/result-carries", map[string]any{"check": "k1", "commit": to, "carried_from": from, "reason": carryReason})
+	}
+	pass := record("record the pass", "/results", resultBody("k1", "pass", formerA, map[string]any{"role": "", "run": "go test source.go"}))
+	first := carry(formerA, formerB)
+	second := carry(formerB, formerC)
+	requireCarries := func(when, login string, want int) {
+		t.Helper()
+		if got := f.countAs(t, login, `select count(*) from check_results where id = any($1::uuid[])`, []string{first, second}); got != want {
+			t.Errorf("%s, %s reads %d of the two carries, want %d", when, login, got, want)
+		}
+	}
+	requireCarries("while everything is public", accessFull, 2)
+
+	f.makePrivate(t, "ITEMHIDE")
+	requireCarries("once a project is private", accessOwner, 2)
+	requireCarries("once a project is private", accessFull, 0)
+	if got := f.countAs(t, accessFull, `select count(*) from check_results where id = $1::uuid`, pass); got != 1 {
+		t.Errorf("%s reads %d of the pass that names no pull request, want it", accessFull, got)
+	}
+	for commit, id := range map[string]string{formerB: first, formerC: second} {
+		read := f.send(t, http.MethodGet, "/api/v2/issues/"+issue+"/checks?at="+commit, nil, accessFull)
+		requireTaken(t, "read the checks at "+commit, read, http.StatusOK)
+		if strings.Contains(read.Body.String(), id) {
+			t.Errorf("the checks at %s show %s a carry through a pull request with unread words: %s", commit, accessFull, read.Body)
+		}
+	}
+	f.deliver(t, delivery.DeliveryPullRequest{Number: linkedUnread, Title: "Unread work"})
+	f.settleClaims(t)
+	stamp := func(id string) (marked bool) {
+		t.Helper()
+		if err := f.database.Pool.QueryRow(t.Context(), `update check_results set project_key = project_key where id = $1::uuid
+			returning $2 = any(target_project_keys)`, id, store.EveryProjectTarget).Scan(&marked); err != nil {
+			t.Fatal(err)
+		}
+		return marked
+	}
+	for _, id := range []string{first, second} {
+		if !stamp(id) {
+			t.Errorf("the next stamp of the carry %s took its mark", id)
+		}
+	}
+	requireCarries("once the words are read and each carry is stamped again", accessFull, 0)
+
+	rewriteStoredResult(t, f.database, first, `target_project_keys = null, copied_project_keys = array_remove(copied_project_keys, '`+store.EveryProjectTarget+`')`)
+	if stamp(first) {
+		t.Fatal("control: the carry got the mark from its sources")
+	}
+	requireCarries("control: without the mark", accessFull, 1)
+}
+
+// beforeResultIsStored runs run once, before the statement that stores a check result.
+type beforeResultIsStored struct {
+	armed, ran atomic.Bool
+	run        func() error
+	err        error
+}
+
+func (hook *beforeResultIsStored) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "insert into check_results") && hook.armed.CompareAndSwap(true, false) {
+		hook.err = hook.run()
+		hook.ran.Store(true)
+	}
+	return ctx
+}
+
+func (*beforeResultIsStored) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestACarryIsJudgedAgainWhereAProjectTurnsPrivateInIt: a project turns private after a carry has found that nothing is
+// hidden, and before its copy is kept. The carry answers as one that starts afterwards, and stores nothing. Control:
+// without the new attempt in recordResultUnderOwnerLocks it answers 500.
+func TestACarryIsJudgedAgainWhereAProjectTurnsPrivateInIt(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	hook := &beforeResultIsStored{}
+	f := newItemConsumerFixtureOn(t, testServerOptions{tracer: hook})
+	f.admitEveryone(t)
+	issue := f.linkUnreadPullRequest(t)
+	uploadDocument(t, f.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+	requireTaken(t, "record the first pass", f.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/results",
+		resultBody("k1", "pass", formerA, map[string]any{"role": "", "run": "go test source.go"}), accessOwner), http.StatusCreated)
+	hook.run = func() error {
+		_, err := f.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'ITEMHIDE'`)
+		return err
+	}
+	hook.armed.Store(true)
+	refused := f.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/result-carries",
+		map[string]any{"check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason}, accessOwner)
+	if !hook.ran.Load() || hook.err != nil {
+		t.Fatalf("the project did not turn private inside the carry: ran=%t error=%v", hook.ran.Load(), hook.err)
+	}
+	if refused.Code != http.StatusConflict || responseCode(t, refused) != "CHECK_CONTENDED" ||
+		refused.Header().Get("Retry-After") != strconv.Itoa(unreadWordsRetryAfter) {
+		t.Errorf("the carry answers %d %s with Retry-After %q, want 409 CHECK_CONTENDED with %d", refused.Code, refused.Body,
+			refused.Header().Get("Retry-After"), unreadWordsRetryAfter)
+	}
+	var stored int
+	if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from check_results where commit_sha = $1`, formerB).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("the refused carry stored %d results (%v), want none", stored, err)
 	}
 }
 

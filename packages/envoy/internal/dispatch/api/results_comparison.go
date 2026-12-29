@@ -1192,11 +1192,14 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
-	if compared, memoized := c.commits[memo]; memoized {
-		return compared.answer
+	if _, memoized := c.commits[memo]; !memoized {
+		c.learnBranchCommits(ctx, repo, branch, []string{sha})
 	}
-	c.learnBranchCommits(ctx, repo, branch, []string{sha})
-	if compared, judged := c.commits[memo]; judged {
+	if compared, held := c.commits[memo]; held {
+		// A read-only request can have learned from GitHub a merge that the stored no predates.
+		if compared.judged && delivery.MergeLearnedOnBranch(c.answers, repo, branch, sha) {
+			return delivery.BranchCarries
+		}
 		return compared.answer
 	}
 	var carry *delivery.BranchCarry

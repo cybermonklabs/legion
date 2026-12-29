@@ -3,8 +3,6 @@ drop trigger if exists pull_request_items_item_heads on public.pull_request_item
 drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;
 drop trigger if exists issue_external_links_value_lock on public.issue_external_links;
 drop trigger if exists issues_value_lock on public.issues;
-drop trigger if exists pull_request_item_heads_value_lock on public.pull_request_item_heads;
-drop trigger if exists pull_request_items_value_lock on public.pull_request_items;
 drop trigger if exists projects_item_claims_update on public.projects;
 drop trigger if exists issues_item_claims_insert on public.issues;
 drop trigger if exists issues_item_claims_update on public.issues;

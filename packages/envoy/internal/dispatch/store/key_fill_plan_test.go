@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -57,17 +58,10 @@ func TestNoKeyFillPlansToReadATableWhole(t *testing.T) {
 	}
 	statements := map[string]string{}
 	for _, fill := range rowSecurityKeyFills() {
-		if fill.run != nil {
-			continue
-		}
-		over, statement := fill.over, fill.statement
-		if over == "" {
-			over = fill.table
-		}
-		if statement == "" {
-			if statement, err = RowSecurityClasses.fillStatement(fill.table); err != nil {
-				t.Fatal(err)
-			}
+		over := cmp.Or(fill.over, fill.table)
+		statement, err := RowSecurityClasses.statementOf(fill)
+		if err != nil {
+			t.Fatal(err)
 		}
 		statements[statement] = over
 		store(over)

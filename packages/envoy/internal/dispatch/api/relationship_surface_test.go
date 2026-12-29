@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -74,7 +75,13 @@ func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 							}
 						}
 					}
-					if fields := leakedFields(scanned, f.hiddenMarkers(), scanCall); len(fields) != 0 {
+					markers := f.hiddenMarkers()
+					if route.Sight == sightPath && !call.short && response.Code == http.StatusForbidden && responseCode(t, response) == apicode.StepWriter.V1Name() {
+						// The refusal names the daemon of the project in the path, before Dispatch looks for the issue. The
+						// comparison with an issue that does not exist holds it below.
+						markers = slices.DeleteFunc(markers, func(marker string) bool { return marker == sightHidden })
+					}
+					if fields := leakedFields(scanned, markers, scanCall); len(fields) != 0 {
 						t.Errorf("%s as %s exposes %v: %d %s", call.target, login, fields, response.Code, response.Body.String())
 					}
 					if login == sightRestricted && (strings.Contains(route.Pattern, "/merge-bot/") || strings.Contains(route.Pattern, "/merge-window/")) {

@@ -25,6 +25,9 @@ func TestAnOutsiderReadsNoNodeOfAHiddenItem(t *testing.T) {
 			`insert into issues (key, project_key, number, title, rank, created_by) values ('HIDE-2', 'HIDE', 2, 'Private words', 'V', '` + writer + `')`},
 	} {
 		for _, passes := range []bool{true, false} {
+			if !passes && item.kind == "artifact" {
+				continue // The id of a document's node holds the project, so the node needs nothing of its item.
+			}
 			t.Run(item.name+map[bool]string{true: "/the insert passes its keys", false: "/the insert passes nothing"}[passes], func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)

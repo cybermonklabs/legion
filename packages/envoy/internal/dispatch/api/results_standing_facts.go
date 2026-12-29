@@ -556,7 +556,9 @@ func (compared comparedBranchCommit) stillCurrent(
 	ctx context.Context, facts *standingFacts, q store.Queryer, key [3]string, now time.Time,
 ) (bool, error) {
 	if !compared.judged {
-		return compared.stored.StillCurrent(ctx, q, key[0], key[2], now)
+		return standingRead(ctx, facts, q, key[0], func(q store.Queryer) (bool, error) {
+			return compared.stored.StillCurrent(ctx, q, key[0], key[2], now)
+		})
 	}
 	commits, err := facts.branchCommits(ctx, q, key[0], key[1], []string{key[2]})
 	commit, found := commits[key[2]]
@@ -571,12 +573,9 @@ func (c *comparisonReader) learnBranchCommits(ctx context.Context, repo, branch 
 	}
 	now := c.server.resultsNow()
 	for sha, commit := range commits {
-		answer := branchCommitAnswer(commit, true, now)
-		// A read-only request can have learned from GitHub a merge that the stored no predates.
-		if answer == delivery.BranchUnknown || answer == delivery.BranchDoesNotCarry && c.readOnly {
-			continue
+		if answer := branchCommitAnswer(commit, true, now); answer != delivery.BranchUnknown {
+			c.commits[[3]string{repo, branch, sha}] = comparedBranchCommit{answer: answer, judged: true}
 		}
-		c.commits[[3]string{repo, branch, sha}] = comparedBranchCommit{answer: answer, judged: true}
 	}
 }
 

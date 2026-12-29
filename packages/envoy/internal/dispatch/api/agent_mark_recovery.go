@@ -204,12 +204,12 @@ func agentMarkProtectionColumns() ([]string, store.RowSecurityMetadata, error) {
 	if err != nil {
 		return nil, metadata, err
 	}
-	columns := make([]string, 0, len(metadata.Columns)+len(metadata.CopyColumns)+3)
+	columns := make([]string, 0, len(metadata.Columns)+len(metadata.CopyColumns)+1)
 	for _, column := range metadata.Columns {
 		columns = append(columns, column.Name)
 	}
 	columns = append(columns, metadata.CopyColumns...)
-	columns = append(columns, "author", "undelivered_role", "undelivered_event_ids")
+	columns = append(columns, "author")
 	return columns, metadata, nil
 }
 

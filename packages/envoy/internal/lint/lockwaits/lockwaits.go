@@ -190,6 +190,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
+	"internal/dispatch/cievents/head_locks.go":                       {"lockHeadRows"},
 	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
 	"internal/dispatch/cievents/lanestart.go":                        {"laneControlLock", "lockLaneControls"},
 	"internal/dispatch/cievents/repair_receipts.go":                  {"lockReceiptObject"},
@@ -200,6 +201,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/dashboard/dashboard.go":                       {"lockAssets", "lockAssetsShared"},
 	"internal/dispatch/delivery/changes.go":                          {"lockChangesStatement", "queueLockChanges"},
 	"internal/dispatch/delivery/ci_merged_heads.go":                  {"lockMergedHeadCI"},
+	"internal/dispatch/delivery/store.go":                            {"lockRowsAheadOfDeliveries", "rowsAheadOfDeliveries"},
 	"internal/dispatch/delivery/stored_attribution.go":               {"lockStoredPullRequestHeads"},
 	"internal/dispatch/delivery/deploys.go":                          {"lockDeployProgram"},
 	"internal/dispatch/delivery/groups.go":                           {"lockSessionGroups"},
@@ -207,6 +209,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/delivery/window_facts.go":                     {"lockWindowBase"},
 	"internal/dispatch/delivery/window_github_readiness_events.go":   {"lockReadinessChecks"},
 	"internal/dispatch/delivery/window_github_readiness_policy.go":   {"lockReadinessPolicy", "lockReadinessPolicyShared"},
+	"internal/dispatch/delivery/window_queue.go":                     {"readWindowQueue"},
 	"internal/dispatch/delivery/window_reconcile.go":                 {"lockParkableLinkReadsOf", "lockWindowFacts", "windowFactsLock"},
 	"internal/dispatch/docs/conditional_edit_queue.go":               {"conditionalEditQueueLock", "lockConditionalEditQueue"},
 	"internal/dispatch/docs/copied_asks.go":                          {"lockProjectCopies", "projectCopiesLock"},
@@ -323,10 +326,12 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
-		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
-		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
-		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
-		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
+		"dropMoveEvents":            {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
+		"followHeadIssue":           {{"with moved as materialized ( select stored.repo, stored.number from delivery_pull_requests stored", lockInsideALargerStatement}},
+		"headIssueBefore":           {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
+		"keptHeadRead":              {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"readKeptHead":              {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"upsertPullRequestHeadInTx": {{"with moved as materialized ( select stored.repo, stored.number from delivery_pull_requests stored", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/stored_attribution.go": {
 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
@@ -498,10 +503,11 @@ var LockFunctions = []string{"priority_members_lock"}
 
 var scopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispatch/", "internal/pgmigrate/"}
 
-const generatedTriggers = "internal/dispatch/store/row_security_"
+var generatedTriggers = []string{"internal/dispatch/delivery/item_claim_marks_sql.go", "internal/dispatch/store/row_security_"}
 
 func inScope(rel string) bool {
-	if strings.HasPrefix(rel, generatedTriggers) || !slices.ContainsFunc(scopeRoots, func(root string) bool { return strings.HasPrefix(rel, root) }) {
+	under := func(root string) bool { return strings.HasPrefix(rel, root) }
+	if slices.ContainsFunc(generatedTriggers, under) || !slices.ContainsFunc(scopeRoots, under) {
 		return false
 	}
 	for _, directory := range strings.Split(path.Dir(rel), "/") {

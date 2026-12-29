@@ -8,10 +8,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -37,10 +40,15 @@ func newStandingFixture(t *testing.T) standingFixture {
 
 func newMeasuredStandingFixture(t *testing.T, registry *metrics.Registry) standingFixture {
 	t.Helper()
-	requireRelationshipSnapshotDatabase(t)
 	options := resultsGitHubOptions(t, map[string]bool{standingRepo: true, standingVault: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "behind" })
 	options.metrics = registry
+	return newStandingFixtureOn(t, options)
+}
+
+func newStandingFixtureOn(t *testing.T, options testServerOptions) standingFixture {
+	t.Helper()
+	requireRelationshipSnapshotDatabase(t)
 	f := standingFixture{accessFixture: newAccessFixture(t, options)}
 	f.visible, f.hidden = f.project(t, "CHKOPEN"), f.project(t, "CHKHIDE")
 	seedExec(t, f.database, "open one repository to each project", `update projects
@@ -361,6 +369,88 @@ func TestAMergeInARepositoryNoVisibleProjectOpensHoldsNoClose(t *testing.T) {
 			requireTaken(t, "close with only a hidden merge", closed, http.StatusOK)
 			closeCheckStatus(t, f.database, f.visible, "done", true)
 		})
+	}
+}
+
+func TestAStoredAnswerOnACommitCountsWhereItsRowIsClosed(t *testing.T) {
+	const hiddenHead, unknown = afterMergeC1, afterMergeC2
+	var compared, askedPulls atomic.Int32
+	f := newStandingFixtureOn(t, resultsGitHubOptions(t, map[string]bool{standingRepo: true, standingVault: true}, nil, "main",
+		func(string, string) (int, string) {
+			compared.Add(1)
+			return http.StatusOK, "diverged"
+		},
+		gitHubRoute{"GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+			askedPulls.Add(1)
+			fmt.Fprint(w, `[]`)
+		}}))
+	writeHeadOnBase(t, f.database, standingRepo, 102, hiddenHead, "open", f.hidden, "main")
+	f.settleClaims(t)
+	f.makePrivate(t, "CHKHIDE")
+	for _, login := range []string{accessFull, accessRestricted, accessOwner} {
+		for _, commit := range []struct{ name, sha string }{
+			{"the head of a hidden pull request", hiddenHead}, {"a commit of no stored pull request", unknown},
+		} {
+			t.Run(login+" at "+commit.name, func(t *testing.T) {
+				served := directServer(f.deps)
+				served.deps.Store = storetest.Request(t, f.database)
+				pool, facts, now := served.deps.Store.Pool, &standingFacts{server: served}, served.resultsNow()
+				ctx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor(login))
+				requireClosed := func(table string) {
+					t.Helper()
+					var rows int
+					if err := pool.QueryRow(ctx, `select count(*) from `+table+` where sha = $1`, commit.sha).Scan(&rows); err != nil {
+						t.Fatal(err)
+					}
+					if commit.sha == hiddenHead && (rows == 0) != (login != accessOwner) {
+						t.Fatalf("%s reads %d rows of %s at the hidden head", login, rows, table)
+					}
+				}
+
+				seedExec(t, f.database, "store no answer yet", `delete from branch_commits where sha = $1`, commit.sha)
+				compared.Store(0)
+				writer := newComparisonReader(served, noCommitNamed, false, map[string]repositoryAnswer{})
+				if answer := writer.onBranch(ctx, standingRepo, "main", commit.sha); answer != delivery.BranchDoesNotCarry || compared.Load() != 1 {
+					t.Fatalf("the first comparison answers %v after %d requests, want a no after one", answer, compared.Load())
+				}
+				requireClosed("branch_commits")
+				key := [3]string{standingRepo, "main", commit.sha}
+				if current, err := writer.commits[key].stillCurrent(ctx, facts, pool, key, now); err != nil || !current {
+					t.Errorf("the write that compared takes its own answer for changed: current=%t %v", current, err)
+				}
+				for _, readOnly := range []bool{false, true} {
+					again := newComparisonReader(served, noCommitNamed, readOnly, map[string]repositoryAnswer{})
+					if answer := again.onBranch(ctx, standingRepo, "main", commit.sha); answer != delivery.BranchDoesNotCarry || compared.Load() != 1 {
+						t.Errorf("read only %t: the stored no answers %v after %d requests, want a no and no further one", readOnly, answer, compared.Load())
+					}
+				}
+
+				learns := func() int32 {
+					askedPulls.Store(0)
+					fresh := directServer(f.deps)
+					fresh.deps.Store = served.deps.Store
+					reader := newComparisonReader(fresh, noCommitNamed, true, map[string]repositoryAnswer{})
+					reader.learn(ctx, []displaymodel.CheckBlock{{IssueKey: f.visible, BlockID: "k1", When: docs.CheckWhenBeforeMerge,
+						Results: []displaymodel.CheckResult{{CheckIssueKey: f.visible, CommitSHA: commit.sha}}}})
+					return askedPulls.Load()
+				}
+				seedExec(t, f.database, "store no answered read yet", `delete from commit_pull_reads where sha = $1`, commit.sha)
+				if asked := learns(); commit.sha == unknown && asked != 1 {
+					t.Fatalf("control, nothing stored: %d requests for the pull requests of the commit, want one", asked)
+				}
+				if err := delivery.RecordCommitPullAnswered(t.Context(), f.database.Pool, standingRepo, commit.sha,
+					now.Add(delivery.CommitPullReadStaleAfter), now, false); err != nil {
+					t.Fatal(err)
+				}
+				requireClosed("commit_pull_reads")
+				if answered, err := facts.answeredCommitPulls(ctx, pool, []string{commit.sha}, now); err != nil || len(answered) != 1 {
+					t.Errorf("the answered reads of the commit are %v, %v, want the stored one", answered, err)
+				}
+				if asked := learns(); asked != 0 {
+					t.Errorf("%d requests for the pull requests of a commit whose read is stored, want none", asked)
+				}
+			})
+		}
 	}
 }
 

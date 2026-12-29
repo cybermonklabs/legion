@@ -2452,6 +2452,8 @@ type commitPullsFake struct {
 	gone          map[string]bool
 	servesCommits bool
 	commitReads   map[string]int
+	// onMain holds the commits that a comparison finds on the default branch. While it is nil, no comparison is served.
+	onMain map[string]bool
 }
 
 func (f *commitPullsFake) fork(repo string) {
@@ -2476,6 +2478,32 @@ func (f *commitPullsFake) holdsCommits() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.servesCommits = true
+}
+
+func (f *commitPullsFake) lands(shas ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.onMain == nil {
+		f.onMain = map[string]bool{}
+	}
+	for _, sha := range shas {
+		f.onMain[sha] = true
+	}
+}
+
+func (f *commitPullsFake) serveComparison(w http.ResponseWriter, r *http.Request) {
+	_, sha, _ := strings.Cut(r.PathValue("basehead"), "...")
+	f.mu.Lock()
+	served, landed := f.onMain != nil, f.onMain[sha]
+	f.mu.Unlock()
+	switch {
+	case !served:
+		http.NotFound(w, r)
+	case landed:
+		fmt.Fprint(w, `{"status":"behind"}`)
+	default:
+		fmt.Fprint(w, `{"status":"ahead"}`)
+	}
 }
 
 func (f *commitPullsFake) commitAsks(sha string) int {
@@ -2652,6 +2680,7 @@ func newReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repo
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.serveCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", fake.serveComparison)
 	var records *listenerCIRig
 	if checks != nil {
 		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checks)

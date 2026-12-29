@@ -43,7 +43,7 @@ func newDeployReplayRig(t *testing.T) deployReplayRig {
 func newDeployReplayRigWithTrace(t *testing.T, tracer pgx.QueryTracer) deployReplayRig {
 	t.Helper()
 	f := newItemConsumerFixture(t)
-	standIn := newReadThroughStandIn(t, itemConsumerRepo, closedDeployRepo)
+	standIn := newReadThroughStandIn(t, itemConsumerRepo, closedDeployRepo, unnamedDeployRepo)
 	database := f.database
 	if tracer != nil {
 		database = storetest.TracedStore(t, database, tracer)
@@ -113,6 +113,7 @@ func TestADeployReplayAnswersOnlyWhileItsSavedDeployIsVisible(t *testing.T) {
 				t.Helper()
 				sent := savedDeployWrite{key: served.version + "-" + name, commit: strings.Repeat(served.hexDigit, 39) + last}
 				sent.body = deployBody(program+"-"+served.version, sent.commit)
+				rig.land(t, itemConsumerRepo, sent.commit)
 				sent.first = keyedRequest(t, rig.served, http.MethodPost, path, sent.body, accessFull, sent.key)
 				wantStatus(t, "record the "+name+" deploy", sent.first, status)
 				if asks := rig.github.commitAsks(sent.commit); asks != 1 {
@@ -239,6 +240,7 @@ func TestAFreshDeployWriteNamesNoFieldOfAHiddenDeploy(t *testing.T) {
 		served.commit = commit("1")
 		other, unknown := commit("2"), commit("f")
 		rig.github.goneAt(unknown)
+		rig.land(t, itemConsumerRepo, served.commit, commit("3"), commit("4"), commit("5"))
 
 		body := at(generationBody(fresh, served.commit, 5, "hidden-config-"+served.version), rig.at)
 		body["url"] = "https://ci.example/hidden-" + served.version
@@ -351,82 +353,104 @@ func TestAFreshDeployWriteNamesNoFieldOfAHiddenDeploy(t *testing.T) {
 
 func TestConfiguredDeployRecorderBypassesAffectedProgramRestriction(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			policy := deploysTokenService + "=" + deploysTokenSession + "=" + itemConsumerRepo + "=recorded"
-			rig := newBrokerTokenRigOn(t, testServerOptions{
-				deployRecorderRows: mustDeployRecorderRows(t, policy),
-			})
-			caller := newBrokerCaller(t)
-			const token = "deploy-recorder-affected-token"
-			rig.broker.Says(token, deploysOnlyToken(caller.jkt))
-			path := "/api/" + version + "/deploys"
-			seedMember(t, rig.database, rig.deps, accessOwner, "full", "")
-			seedMember(t, rig.database, rig.deps, accessFull, "full", "")
-			wantStatus(t, "create public project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
-				map[string]any{"key": "RECPUB", "name": "Recorder public", "default_assignee": accessOwner}, accessOwner), http.StatusCreated)
-			seedExec(t, rig.database, "open the repository for the public project",
-				`update projects set default_repo = $1 where key = 'RECPUB'`, itemConsumerRepo)
-			wantStatus(t, "create private project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
-				map[string]any{"key": "RECPRIV", "name": "Recorder private", "default_assignee": accessOwner}, accessOwner), http.StatusCreated)
-			issue := decodeBody[struct{ Key string }](t, wantStatus(t, "create private issue", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
-				map[string]any{"project": "RECPRIV", "title": "Private shipped issue"}, accessOwner), http.StatusCreated)).Key
-			baseAt := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-			hiddenCommit := strings.Repeat("c", 39) + "1"
-			hiddenResp := wantStatus(t, "record deploy to hide", dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{
-				"repo": itemConsumerRepo, "program": "recorded", "commit": hiddenCommit, "deployed_at": baseAt, "generation": 5,
-			}, accessOwner), http.StatusCreated)
-			hiddenID := deployIDIn(t, version, hiddenResp)
-			seedExec(t, rig.database, "seed hidden PR", `
+	type form struct {
+		name, program string
+		deploysOnly   bool
+	}
+	for _, form := range []form{{"a deploy token and its program", "recorded", true}, {"a job's token and every program", everyDeployProgram, false}} {
+		for _, version := range deployVersions {
+			t.Run(form.name+"/"+version, func(t *testing.T) {
+				policy := deploysTokenService + "=" + deploysTokenSession + "=" + itemConsumerRepo + "=" + form.program
+				rig := newBrokerTokenRigOn(t, testServerOptions{
+					deployRecorderRows: mustDeployRecorderRows(t, policy),
+				})
+				caller := newBrokerCaller(t)
+				const token = "deploy-recorder-affected-token"
+				recorder := deploysOnlyToken(caller.jkt)
+				if !form.deploysOnly {
+					recorder.ProjectScope, recorder.Scope = ciphertoken.ProjectScopePublic, ""
+				}
+				rig.broker.Says(token, recorder)
+				const otherToken = "another-workflow-token"
+				other := recorder
+				other.ProjectScope, other.Scope = ciphertoken.ProjectScopePublic, ""
+				other.Service, other.Session = "example-org/example-repo/.github/workflows/other.yaml@refs/heads/main", "another-workflow"
+				rig.broker.Says(otherToken, other)
+				path := "/api/" + version + "/deploys"
+				seedMember(t, rig.database, rig.deps, accessOwner, "full", "")
+				seedMember(t, rig.database, rig.deps, accessFull, "full", "")
+				wantStatus(t, "create public project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+					map[string]any{"key": "RECPUB", "name": "Recorder public", "default_assignee": accessOwner}, accessOwner), http.StatusCreated)
+				seedExec(t, rig.database, "open the repository for the public project",
+					`update projects set default_repo = $1 where key = 'RECPUB'`, itemConsumerRepo)
+				wantStatus(t, "create private project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+					map[string]any{"key": "RECPRIV", "name": "Recorder private", "default_assignee": accessOwner}, accessOwner), http.StatusCreated)
+				issue := decodeBody[struct{ Key string }](t, wantStatus(t, "create private issue", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": "RECPRIV", "title": "Private shipped issue"}, accessOwner), http.StatusCreated)).Key
+				baseAt := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+				hiddenCommit := strings.Repeat("c", 39) + "1"
+				hiddenResp := wantStatus(t, "record deploy to hide", dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+					"repo": itemConsumerRepo, "program": "recorded", "commit": hiddenCommit, "deployed_at": baseAt, "generation": 5,
+				}, accessOwner), http.StatusCreated)
+				hiddenID := deployIDIn(t, version, hiddenResp)
+				seedExec(t, rig.database, "seed hidden PR", `
 				insert into delivery_pull_requests (repo, number, title, url, author, issue_key)
 				values ($1, 8801, 'Hidden PR', 'https://github.com/' || $1 || '/pull/8801', 'alice', $2)
 			`, itemConsumerRepo, issue)
-			runID := 910000 + hiddenID
-			seedPipelineRun(t, rig.database.Pool, delivery.DeliveryRun{
-				RunID: runID, Kind: delivery.DeliveryRunKindDeploy, PRNumber: new(8801),
-				StartedAt: baseAt, CompletedAt: new(baseAt.Add(time.Minute)), HeadBranch: new("main"),
-			}, nil)
-			seedExec(t, rig.database, "attach hidden run to deploy",
-				`update deploys set source = 'delivery_run', run_id = $1 where id = $2`, runID, hiddenID)
-			fixture := accessFixture{handler: rig.handler, database: rig.database, deps: rig.deps}
-			fixture.makePrivate(t, "RECPRIV")
+				runID := 910000 + hiddenID
+				seedPipelineRun(t, rig.database.Pool, delivery.DeliveryRun{
+					RunID: runID, Kind: delivery.DeliveryRunKindDeploy, PRNumber: new(8801),
+					StartedAt: baseAt, CompletedAt: new(baseAt.Add(time.Minute)), HeadBranch: new("main"),
+				}, nil)
+				seedExec(t, rig.database, "attach hidden run to deploy",
+					`update deploys set source = 'delivery_run', run_id = $1 where id = $2`, runID, hiddenID)
+				fixture := accessFixture{handler: rig.handler, database: rig.database, deps: rig.deps}
+				fixture.makePrivate(t, "RECPRIV")
 
-			outsider := dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{
-				"repo": itemConsumerRepo, "program": "recorded", "commit": strings.Repeat("c", 39) + "2", "deployed_at": baseAt.Add(time.Hour), "generation": 6,
-			}, accessFull)
-			if code, text := refusalOf(t, outsider); outsider.Code != http.StatusConflict || code != "DEPLOY_NOT_NEWEST" || text != hiddenDeployStands {
-				t.Fatalf("outsider on affected program: %d %s, want neutral 409", outsider.Code, outsider.Body)
-			}
+				outsider := dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+					"repo": itemConsumerRepo, "program": "recorded", "commit": strings.Repeat("c", 39) + "2", "deployed_at": baseAt.Add(time.Hour), "generation": 6,
+				}, accessFull)
+				if code, text := refusalOf(t, outsider); outsider.Code != http.StatusConflict || code != "DEPLOY_NOT_NEWEST" || text != hiddenDeployStands {
+					t.Fatalf("outsider on affected program: %d %s, want neutral 409", outsider.Code, outsider.Body)
+				}
 
-			older := rig.serve(caller.presenting(t, http.MethodPost, path, token, map[string]any{
-				"repo": itemConsumerRepo, "program": "recorded", "commit": strings.Repeat("c", 39) + "3", "deployed_at": baseAt.Add(time.Hour), "generation": 4,
-			}))
-			if older.Code != http.StatusConflict || !strings.Contains(older.Body.String(), "the newest generation of the program is 5") {
-				t.Fatalf("recorder older generation = %d %s, want main's generation refusal", older.Code, older.Body)
-			}
+				refused := rig.serve(caller.presenting(t, http.MethodPost, path, otherToken, map[string]any{
+					"repo": itemConsumerRepo, "program": "recorded", "commit": strings.Repeat("c", 39) + "2", "deployed_at": baseAt.Add(time.Hour), "generation": 6,
+				}))
+				if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "DEPLOY_NOT_NEWEST" || text != hiddenDeployStands {
+					t.Fatalf("another workflow on affected program: %d %s, want neutral 409", refused.Code, refused.Body)
+				}
 
-			repeat := rig.serve(caller.presenting(t, http.MethodPost, path, token, map[string]any{
-				"repo": itemConsumerRepo, "program": "recorded", "commit": hiddenCommit, "deployed_at": baseAt, "generation": 5,
-			}))
-			if repeat.Code != http.StatusOK || !strings.Contains(repeat.Body.String(), hiddenCommit) {
-				t.Fatalf("recorder repeat = %d %s, want 200 naming %s", repeat.Code, repeat.Body, hiddenCommit)
-			}
+				older := rig.serve(caller.presenting(t, http.MethodPost, path, token, map[string]any{
+					"repo": itemConsumerRepo, "program": "recorded", "commit": strings.Repeat("c", 39) + "3", "deployed_at": baseAt.Add(time.Hour), "generation": 4,
+				}))
+				if older.Code != http.StatusConflict || !strings.Contains(older.Body.String(), "the newest generation of the program is 5") {
+					t.Fatalf("recorder older generation = %d %s, want main's generation refusal", older.Code, older.Body)
+				}
 
-			nextCommit := strings.Repeat("c", 39) + "4"
-			nextBody := map[string]any{
-				"repo": itemConsumerRepo, "program": "recorded", "commit": nextCommit, "deployed_at": baseAt.Add(2 * time.Hour), "generation": 6,
-			}
-			sendKeyed := func() *httptest.ResponseRecorder {
-				req := caller.presenting(t, http.MethodPost, path, token, nextBody)
-				req.Header.Set(contracts.IdempotencyKeyHeader, "recorder-affected-key-"+version)
-				return rig.serve(req)
-			}
-			created := wantStatus(t, "recorder records newer deploy", sendKeyed(), http.StatusCreated)
-			replayedAns := wantStatus(t, "recorder replays its own keyed deploy", sendKeyed(), http.StatusCreated)
-			if !replayed(replayedAns) || !strings.Contains(replayedAns.Body.String(), nextCommit) || replayedAns.Body.String() != created.Body.String() {
-				t.Fatalf("recorder keyed replay = %d replayed=%t %s, want replay of %s", replayedAns.Code, replayed(replayedAns), replayedAns.Body, created.Body)
-			}
-		})
+				repeat := rig.serve(caller.presenting(t, http.MethodPost, path, token, map[string]any{
+					"repo": itemConsumerRepo, "program": "recorded", "commit": hiddenCommit, "deployed_at": baseAt, "generation": 5,
+				}))
+				if repeat.Code != http.StatusOK || !strings.Contains(repeat.Body.String(), hiddenCommit) {
+					t.Fatalf("recorder repeat = %d %s, want 200 naming %s", repeat.Code, repeat.Body, hiddenCommit)
+				}
+
+				nextCommit := strings.Repeat("c", 39) + "4"
+				nextBody := map[string]any{
+					"repo": itemConsumerRepo, "program": "recorded", "commit": nextCommit, "deployed_at": baseAt.Add(2 * time.Hour), "generation": 6,
+				}
+				sendKeyed := func() *httptest.ResponseRecorder {
+					req := caller.presenting(t, http.MethodPost, path, token, nextBody)
+					req.Header.Set(contracts.IdempotencyKeyHeader, "recorder-affected-key-"+version)
+					return rig.serve(req)
+				}
+				created := wantStatus(t, "recorder records newer deploy", sendKeyed(), http.StatusCreated)
+				replayedAns := wantStatus(t, "recorder replays its own keyed deploy", sendKeyed(), http.StatusCreated)
+				if !replayed(replayedAns) || !strings.Contains(replayedAns.Body.String(), nextCommit) || replayedAns.Body.String() != created.Body.String() {
+					t.Fatalf("recorder keyed replay = %d replayed=%t %s, want replay of %s", replayedAns.Code, replayed(replayedAns), replayedAns.Body, created.Body)
+				}
+			})
+		}
 	}
 }
 
@@ -490,7 +514,11 @@ func TestDeployWriteRechecksHiddenDeploysAfterItsProgramLockWait(t *testing.T) {
 	}
 }
 
-const closedDeployRepo = "acme/closed"
+// ITEMHIDE's issue names closedDeployRepo where a test says so. No project names unnamedDeployRepo.
+const (
+	closedDeployRepo  = "acme/closed"
+	unnamedDeployRepo = "acme/unnamed"
+)
 
 func restrictDeploysToOpenRepositories(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -600,6 +628,7 @@ func TestDeployPostRefusesClosedRepositoryBeforeReadingDeploysOrGitHub(t *testin
 			}
 
 			openCommit := commit("4")
+			rig.land(t, itemConsumerRepo, openCommit)
 			openResp, _ := send(t, version, deployBody("open-"+version, openCommit), accessFull, "")
 			wantStatus(t, "open repository still records", openResp, http.StatusCreated)
 			if asks := rig.github.commitAsks(openCommit); asks != 1 {
@@ -841,6 +870,7 @@ func TestARecordedDeployReachesAProjectItsWriterDoesNotSee(t *testing.T) {
 				}
 			}
 			commit := strings.Repeat("b", 39) + "1"
+			rig.land(t, itemConsumerRepo, commit)
 			created := wantStatus(t, "record a deploy without seeing ITEMHIDE",
 				dispatchRequest(t, rig.served, http.MethodPost, path, deployBody("reaches", commit), accessFull), http.StatusCreated)
 			requireEach("the new deploy", "reaches", 1, 1)
@@ -908,6 +938,7 @@ func TestDeployShippingHiddenPullRequestInOpenRepositoryStaysReadable(t *testing
 		runProgram := "run-" + version
 		shippedCommit := strings.Repeat(digit, 39) + "1"
 		runCommit := strings.Repeat(digit, 39) + "2"
+		rig.land(t, itemConsumerRepo, shippedCommit, runCommit)
 		shippedResp := wantStatus(t, "record deploy that will ship a hidden PR",
 			dispatchRequest(t, rig.served, http.MethodPost, "/api/"+version+"/deploys", deployBody(shippedProgram, shippedCommit), accessOwner),
 			http.StatusCreated)

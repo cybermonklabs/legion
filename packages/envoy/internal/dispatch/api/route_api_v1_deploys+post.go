@@ -10,7 +10,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences, store.OwnerRecordsConfiguredDeploy, store.OwnerAppendsDeployWritten},
+	OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences, store.OwnerRecordsConfiguredDeploy, store.OwnerAppendsDeployWritten, store.OwnerStoresPullRequestHeads},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/deploys",
 	Caller:     callerRule{Kind: callerSignedIn},
@@ -32,7 +32,9 @@ var _ = declareRoute(routeDecl{
 		"If this caller cannot read the records of the repository, or cannot see every deploy of the program, " +
 		"the route returns one neutral 409 DEPLOY_NOT_NEWEST before any stored-deploy comparison or GitHub " +
 		"read. This includes repeats, and a program with no deploy where the repository's records are not " +
-		"readable. Nothing is written. The configured recorder for this repository and program is exempt.\n\n" +
+		"readable. Nothing is written. To a caller who cannot see every project, the same answer refuses, after " +
+		"the GitHub read and in every repository, a commit that Dispatch knows neither on the default branch " +
+		"nor in a pull request. The configured recorder for this repository and program is exempt.\n\n" +
 		"recorded_by comes from the credential, not the request body. An unbound personal token records its " +
 		"proved account and the token ID, name and scopes in act. A credential that proves a nonempty session " +
 		"keeps that session as the writer. This field records audit attribution and does not grant person " +

@@ -80,6 +80,7 @@ func TestRefusalDeployItemsKeepTheQuotedDeployNotItsReplacement(t *testing.T) {
 	rig := newDeployReplayRig(t)
 	rig.makePrivate(t, "ITEMHIDE")
 	rig.hiddenWork(t, "admit the quoted deploy's work", http.MethodPut)
+	rig.land(t, itemConsumerRepo, strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40))
 	for _, version := range []string{"v1", "v2"} {
 		for _, block := range []string{"current", "generation"} {
 			for _, hidesQuoted := range []bool{false, true} {

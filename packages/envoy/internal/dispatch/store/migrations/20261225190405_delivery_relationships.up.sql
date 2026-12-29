@@ -6,11 +6,11 @@
 --   delivery_pull_requests.deploy_id, deploy_merge_sha, deploy_attributed_at
 --                      the deploy that shipped the pull request, as pull_request_deploys holds it, in the
 --                      columns of 20261225190403_delivery_pull_request_deploys.
---                      delivery_fill_deploys copies the rows stored before this migration, in
---                      batches that its caller commits, before a build that reads the columns serves.
+--                      20261226224918_deploy_attributions_copied copies the rows stored before this
+--                      migration, before a build that reads the columns serves.
 --   merge_bot_marks    one row for each repository and kind of marker: the last accepted judgement
---                      (merge_bot_judgements) and the outcome, staging and tree claims
---                      (merge_bot_outcome_claims, merge_bot_staging_claims, merge_bot_tree_claims).
+--                      (merge_bot_judgements) and the outcome and staging claims
+--                      (merge_bot_outcome_claims, merge_bot_staging_claims).
 --                      A kind has a row of its own, so a claim never waits on the lock that
 --                      RecordGroup holds on the judgement.
 --   merge_bot_queue_reads.entries
@@ -24,7 +24,7 @@
 -- to read the other. A delete of a delivery row deletes its attribution once no other spelling of
 -- the repository's name holds the pull request.
 --
--- The four marker tables and merge_window_queues hold one row for each repository the merge window
+-- The three marker tables and merge_window_queues hold one row for each repository the merge window
 -- serves, so this migration copies them itself, after the triggers, whose creation holds off every
 -- writer until the commit.
 --
@@ -36,15 +36,14 @@
 -- The release before this one names its columns in every write and reads only the old tables, so it
 -- serves beside this one. The old tables stay; rolling back is an image rollback alone.
 lock table delivery_pull_requests, deploys, pull_request_deploys, merge_bot_judgements,
-    merge_bot_outcome_claims, merge_bot_staging_claims, merge_bot_tree_claims, merge_window_queues,
-    merge_bot_queue_reads
+    merge_bot_outcome_claims, merge_bot_staging_claims, merge_window_queues, merge_bot_queue_reads
 in share row exclusive mode nowait;
 alter table delivery_pull_requests
     add constraint delivery_pull_requests_deploy_id_fkey foreign key (deploy_id) references deploys (id) not valid;
 
 create table merge_bot_marks (
     repo text not null,
-    kind text not null check (kind in ('judgement', 'outcome', 'staging', 'tree')),
+    kind text not null check (kind in ('judgement', 'outcome', 'staging')),
     judgement bigint,
     claimed_at timestamptz,
     half_cursor_at timestamptz,
@@ -107,28 +106,6 @@ create trigger delivery_pull_requests_mirror
     after insert or update of deploy_id, deploy_merge_sha, deploy_attributed_at or delete on delivery_pull_requests
     for each row execute function delivery_mirror_attribution();
 
-create function delivery_fill_deploys(p_limit integer) returns bigint
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    filled bigint;
-begin
-    with batch as (
-        select pr.repo, pr.number, a.deploy_id, a.merge_sha, a.attributed_at
-        from public.delivery_pull_requests pr
-        join public.pull_request_deploys a on a.repo = lower(pr.repo) and a.number = pr.number
-        where (pr.deploy_id, pr.deploy_merge_sha, pr.deploy_attributed_at)
-            is distinct from (a.deploy_id, a.merge_sha, a.attributed_at)
-        order by pr.repo, pr.number
-        limit p_limit
-    )
-    update public.delivery_pull_requests pr
-    set deploy_id = batch.deploy_id, deploy_merge_sha = batch.merge_sha, deploy_attributed_at = batch.attributed_at
-    from batch where pr.repo = batch.repo and pr.number = batch.number;
-    get diagnostics filled = row_count;
-    return filled;
-end
-$$;
-
 create function merge_bot_mirror_mark() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -137,7 +114,6 @@ begin
             when 'judgement' then delete from public.merge_bot_judgements where repo = old.repo;
             when 'outcome' then delete from public.merge_bot_outcome_claims where repo = old.repo;
             when 'staging' then delete from public.merge_bot_staging_claims where repo = old.repo;
-            when 'tree' then delete from public.merge_bot_tree_claims where repo = old.repo;
         end case;
         return null;
     end if;
@@ -158,10 +134,6 @@ begin
                 half_cursor_id = excluded.half_cursor_id, half_cursor_ordinal = excluded.half_cursor_ordinal
             where (held.claimed_at, held.half_cursor_at, held.half_cursor_id, held.half_cursor_ordinal)
                 is distinct from (excluded.claimed_at, excluded.half_cursor_at, excluded.half_cursor_id, excluded.half_cursor_ordinal);
-        when 'tree' then
-            insert into public.merge_bot_tree_claims as held (repo, claimed_at) values (new.repo, new.claimed_at)
-            on conflict (repo) do update set claimed_at = excluded.claimed_at
-            where held.claimed_at is distinct from excluded.claimed_at;
     end case;
     return null;
 end
@@ -197,8 +169,6 @@ create trigger merge_bot_outcome_claims_mirror after insert or update or delete 
     for each row execute function merge_bot_mirror_marker('outcome');
 create trigger merge_bot_staging_claims_mirror after insert or update or delete on merge_bot_staging_claims
     for each row execute function merge_bot_mirror_marker('staging');
-create trigger merge_bot_tree_claims_mirror after insert or update or delete on merge_bot_tree_claims
-    for each row execute function merge_bot_mirror_marker('tree');
 
 create function merge_window_queue_groups(p_entries jsonb) returns jsonb
 language sql immutable parallel safe as $$
@@ -250,9 +220,7 @@ create trigger merge_bot_queue_reads_mirror after insert or update of entries or
 insert into merge_bot_marks (repo, kind, judgement)
 select repo, 'judgement', judgement from merge_bot_judgements;
 insert into merge_bot_marks (repo, kind, claimed_at)
-select repo, 'outcome', claimed_at from merge_bot_outcome_claims
-union all
-select repo, 'tree', claimed_at from merge_bot_tree_claims;
+select repo, 'outcome', claimed_at from merge_bot_outcome_claims;
 insert into merge_bot_marks (repo, kind, claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal)
 select repo, 'staging', claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal from merge_bot_staging_claims;
 insert into merge_bot_queue_reads (repo, read_at, groups, entries)
@@ -329,7 +297,7 @@ end $$;
 
 alter function delivery_settings_changed() security definer set search_path = pg_catalog, public, pg_temp;
 
-revoke execute on function delivery_mirror_deploy(), delivery_mirror_attribution(), delivery_fill_deploys(integer),
+revoke execute on function delivery_mirror_deploy(), delivery_mirror_attribution(),
     merge_bot_mirror_mark(), merge_bot_mirror_marker(), merge_window_mirror_queue(), merge_bot_mirror_queue_read(),
     delivery_pull_requests_changed(), delivery_runs_changed(), delivery_run_jobs_changed(),
     delivery_session_groups_changed(), delivery_settings_changed()

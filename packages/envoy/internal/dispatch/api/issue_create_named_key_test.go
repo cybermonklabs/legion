@@ -3,13 +3,15 @@ package api
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestANewIssueThatAHeadAlreadyNamesKeepsItsNumber creates the issue whose key the title of an open head write names. The
-// create waits for that write, since the head's claims have to find the issue. A create that is stopped there takes no number.
+// create waits for that write, since the head's claims have to find the issue. One that waits too long takes no number.
 func TestANewIssueThatAHeadAlreadyNamesKeepsItsNumber(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -18,8 +20,15 @@ func TestANewIssueThatAHeadAlreadyNamesKeepsItsNumber(t *testing.T) {
 	if first != "NAMED-1" {
 		t.Fatalf("the first issue is %s, want NAMED-1", first)
 	}
-	create := func() int {
-		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "NAMED", "title": "The named issue", "force": true}, "alice").Code
+	type written struct{ Next, Issues, Documents, Events int }
+	stored := func() (rows written) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select next_number, (select count(*) from issues where project_key = 'NAMED'),
+				(select count(*) from artifacts where issue_key like 'NAMED-%'), (select count(*) from events where issue_key like 'NAMED-%')
+			from projects where key = 'NAMED'`).Scan(&rows.Next, &rows.Issues, &rows.Documents, &rows.Events); err != nil {
+			t.Fatal(err)
+		}
+		return rows
 	}
 	open, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -33,27 +42,28 @@ func TestANewIssueThatAHeadAlreadyNamesKeepsItsNumber(t *testing.T) {
 		values ('acme/widgets', 98, 'head-98', 'work', 'main', 'open', 'NAMED-2: the work', 'none')`); err != nil {
 		t.Fatal(err)
 	}
-	stopped := make(chan int, 1)
-	go func() { stopped <- create() }()
-	testwait.Until(t, "the create to wait for the head write, and its statement to be cancelled", func() (int, bool) {
-		var cancelled int
-		if err := database.Pool.QueryRow(ctx, `select count(*) filter (where pg_cancel_backend(pid)) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory' and query like '%insert into issues%'`).Scan(&cancelled); err != nil {
-			t.Fatal(err)
-		}
-		return cancelled, cancelled > 0
-	})
-	if code := testwait.Receive(t, "the answer of the stopped create", stopped); code < http.StatusInternalServerError {
-		t.Errorf("the stopped create answers %d, want a server error", code)
+	const key = "named-create"
+	body := map[string]any{"project": "NAMED", "title": "The named issue", "force": true}
+	before, began := stored(), time.Now()
+	refused := keyedRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice", key)
+	took := time.Since(began)
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+		t.Fatalf("the create beside the open head write answers %d %s, want 503 TRANSACTION_TIMEOUT", refused.Code, refused.Body.String())
+	}
+	if took < store.SaveLockWait || took > store.SaveLockWait+2*time.Second {
+		t.Errorf("the create waited %s, want %s and the request's own work", took, store.SaveLockWait)
+	}
+	if after := stored(); after != before {
+		t.Errorf("the refused create left %+v, want %+v as before it", after, before)
 	}
 	if err := open.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if code := create(); code != http.StatusCreated {
-		t.Fatalf("the create after the head write answers %d, want 201", code)
+	if again := keyedRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice", key); again.Code != http.StatusCreated {
+		t.Fatalf("the create sent again under its key answers %d %s, want 201", again.Code, again.Body.String())
 	}
 	if issue := readTestIssue(t, handler, "NAMED-2"); issue.Title != "The named issue" {
-		t.Errorf("NAMED-2 is %q, want the issue that was stopped once", issue.Title)
+		t.Errorf("NAMED-2 is %q, want the issue that was refused once", issue.Title)
 	}
 	testwait.Until(t, "the head to claim the issue that it named first", func() (bool, bool) {
 		if err := database.SettleItemClaimMarks(ctx, ""); err != nil {

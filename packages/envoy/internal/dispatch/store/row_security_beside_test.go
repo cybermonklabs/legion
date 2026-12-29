@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/attributiontext"
 )
 
 // The link reads that seedLinkReads and seedHiddenNeighbours store, each named by its pull request.
@@ -27,7 +29,8 @@ type besideHead struct {
 	wordsUnread bool
 }
 
-// storeHeadsBesideLinkReads stores each head as it came, with the claims that it settles to, and a link read beside it. The
+// storeHeadsBesideLinkReads stores each head as it came, with the claims that it settles to and the words of a whole read,
+// and a link read beside it. A head with unread words is hidden wherever a hidden project names its repository. The
 // queue keeps a repository's name in lower case, and a head keeps the spelling that it came with.
 func storeHeadsBesideLinkReads(t *testing.T, tx pgx.Tx, heads ...besideHead) {
 	t.Helper()
@@ -40,9 +43,14 @@ func storeHeadsBesideLinkReads(t *testing.T, tx pgx.Tx, heads ...besideHead) {
 				attribution_complete, event_at, checked_at)
 			values ($1, $2, 'beside-' || $2::integer, 'work', 'main', 'open', $3, nullif($4, ''), $5, $6, now(), now())`,
 			head.repo, head.number, title, head.issue, source, !head.wordsUnread)
-		ownerExec(t, tx, `insert into pull_request_link_reads (repo, number, generation, due_at) values (lower($1), $2, $2, now())`, head.repo, head.number)
+		ownerExec(t, tx, `insert into pull_request_link_reads (repo, number, generation, due_at) values (lower($1), $2::integer, $2::integer, now())`, head.repo, head.number)
 	}
 	ownerExec(t, tx, `select settle_pull_request_item_claim_marks(repo, number) from (select distinct repo, number from pull_request_item_claim_marks) marked`)
+	ownerExec(t, tx, `update pull_request_items i set own_inputs = jsonb_build_object('version', $1::integer, 'head_sha', h.head_sha, 'base_ref', h.base_ref,
+			'head_ref', h.head_ref, 'title', h.title, 'url', h.url, 'inputs', jsonb_build_object('TitleKeys', to_jsonb(array_remove(array[h.issue_key], null)), 'CitedIssues', '[]'::jsonb,
+				'BranchKeys', '[]'::jsonb, 'CommitKeys', '[]'::jsonb, 'BodyTrailerKeys', '[]'::jsonb, 'CommitTrailerKeys', '[]'::jsonb, 'TitleOnlyKeys', '[]'::jsonb, 'HeadRepo', null))
+		from pull_request_heads h where lower(h.repo) = i.repo and h.number = i.number and h.attribution_complete`, attributiontext.Version)
+	ownerExec(t, tx, `select refresh_pull_request_item_claims(repo, number) from pull_request_items`)
 }
 
 func seedLinkReads(t *testing.T, tx pgx.Tx) {

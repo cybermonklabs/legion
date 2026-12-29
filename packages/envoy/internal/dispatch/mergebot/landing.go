@@ -307,15 +307,10 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if !l.restReady {
 		wait := false
 		for _, m := range rest {
-			if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
+			if named, err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
 				if errors.Is(err, errPeerReadPending) {
 					wait = true
 					continue
-				}
-				named := []int{}
-				if errors.Unwrap(err) != nil {
-					// The words of a failed read can name any pull request.
-					named = nil
 				}
 				return false, "", l.failFor(ctx, m, err.Error(), named)
 			}
@@ -697,8 +692,7 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 // not known.
 func (l *landing) failFor(ctx context.Context, member Member, reason string, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
-	left := stagingLeft(l.s, member, LeftNotReady, run, reason)
-	left.Named = named
+	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
 	if left.IssueKey == "" {
 		left.IssueKey = l.b.issueKeyOf(l.s.Repo, member.Number)
 	}

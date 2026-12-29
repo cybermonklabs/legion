@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -22,7 +23,8 @@ import (
 const keyedPullRequest = 3301
 
 // rowsAboutPullRequest stores a row in each table that takes the source rule, about pull request <number> of
-// acme/gadgets or about its head <commit>. Issue GDGT-48 is where each event of an issue stands.
+// acme/gadgets or about its head <commit>. A merge group has a commit of its own, <queued>, and so has a batch, <staged>.
+// Issue GDGT-48 is where each event of an issue stands.
 const rowsAboutPullRequest = `
 insert into delivery_pull_requests (repo, number, title, url, author, issue_key) values ('acme/gadgets', <number>, 'x', 'x', 'x', 'GDGT-48') on conflict do nothing;
 insert into ci_check_maps (repo, commit_sha, blob_sha, apps) values ('acme/gadgets', '<commit>', 'x', '{}');
@@ -48,26 +50,26 @@ insert into delivery_run_jobs (repo, run_id, name) values ('acme/gadgets', 1, 'x
 insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values ('acme/gadgets', 1, '{}', 'x');
 insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, recorded_by)
 	values ('acme/gadgets', 'web', '<commit>', now(), 'delivery_run', 1, '{}');
+insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/gadgets', 'main', 'x', '{}', now());
 insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
-	values ('acme/gadgets', '<commit>', 'gh-readonly-queue/main/pr-<number>-aa', 'x');
+	values ('acme/gadgets', '<queued>', 'refs/heads/gh-readonly-queue/main/pr-<number>-aa', 'x');
 insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
-	values ('acme/gadgets', '<staging>', '<group>', 'x', '[{"number":<number>,"lower":[]}]', '<commit>', '[]');
+	values ('acme/gadgets', '<staging>', '<group>', 'x', '[{"number":<number>,"lower":[]}]', '<staged>', '[]');
 insert into merge_bot_merges (repo, staging, action, layers) values ('acme/gadgets', '<staging>', 'merge', '[{"number":<number>}]');
 insert into merge_bot_outcomes (repo, number, head, kind, ended_at) values ('acme/gadgets', <number>, '<commit>', 'landed', now());
 insert into merge_bot_pull_request_claims (repo, number, head_sha, body_issue_key, head_in_repo) values ('acme/gadgets', <number>, '<commit>', '', false);
 insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled)
-	values ('acme/gadgets', 1, 1, '<commit>', now(), 'leaves', '{<number>}', '{}', false);
+	values ('acme/gadgets', 1, 1, '<queued>', now(), 'leaves', '{<number>}', '{}', false);
 insert into merge_bot_staging_cancels (repo, staging, n, run, work) values ('acme/gadgets', '<staging>', 1, 1, 'x');
 insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
 	values ('acme/gadgets', '<staging>', <number>, '<commit>', '', 'x', 1, 'x');
 insert into merge_bot_staging_pushes (repo, staging, n, ref, reason) values ('acme/gadgets', '<staging>', 1, 'x', 'x');
 insert into merge_bot_tells (repo, number, head, staging) values ('acme/gadgets', <number>, '<commit>', '<staging>');
 insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, state)
-	values ('acme/gadgets', '<group>', 'x', '<commit>', 'x', 'x', '[{"number":<number>,"lower":[]}]', 'x');
+	values ('acme/gadgets', '<group>', 'x', '<staged>', 'x', 'x', '[{"number":<number>,"lower":[]}]', 'x');
 insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at) values ('acme/gadgets', 'x', 'x', 'x', '', now());
 insert into merge_window_events (repo, number, kind, source, event_at) values ('acme/gadgets', <number>, 'x', 'github', now());
 insert into merge_window_label_writes (repo, number, head, action, outcome) values ('acme/gadgets', <number>, '<commit>', 'add', 'written');
-insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/gadgets', 'main', 'x', '{}', now());
 insert into merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
 	values ('acme/gadgets', <number>, 'GDGT-48', <number> + 1, 'GDGT-647', 1, 'main', now());
 insert into pull_request_attribution_moves (repo, number, from_key, to_key, source)
@@ -97,7 +99,7 @@ from (values
 `
 
 func rowsAbout(number int, commit string) string {
-	return strings.NewReplacer("<number>", strconv.Itoa(number), "<commit>", commit,
+	return strings.NewReplacer("<number>", strconv.Itoa(number), "<commit>", commit, "<queued>", "9999"+commit[4:], "<staged>", "8888"+commit[4:],
 		"<group>", "00000000-0000-4000-8000-0000000000aa", "<staging>", "00000000-0000-4000-8000-0000000000bb").Replace(rowsAboutPullRequest)
 }
 
@@ -475,8 +477,7 @@ func TestAWriteStampsEachRowAboutThePullRequestOnce(t *testing.T) {
 		{"a move to another project", func(tx pgx.Tx) error {
 			_, err := tx.Exec(m.ctx, `update pull_request_heads set issue_key = $1 where repo = $2 and number = $3`, movedToProject, gadgetsRepo, keyedPullRequest)
 			return err
-		}, map[string]int{"merge_bot_merges": 2, "merge_bot_stagings": 2, "merge_bot_tree_checks": 2, "merge_window_merge_groups": 2,
-			"merge_bot_staging_cancels": 5, "merge_bot_run_causes": 6}, true},
+		}, map[string]int{"deploys": 2, "merge_bot_merges": 2, "merge_bot_run_causes": 2, "merge_bot_staging_cancels": 3}, true},
 		// No row is about the pushed commit yet, and the rows about the replaced one keep their keys.
 		{"a push that moves nothing", func(tx pgx.Tx) error {
 			_, err := tx.Exec(m.ctx, `with replaced as (
@@ -575,18 +576,29 @@ var pushingCommit = crossingWriter{"the push", func(ctx context.Context, pool *s
 	})
 }}
 
-// crossing pushes to the pull request and queues it for a read of its words in two transactions at once. The one that
-// comes second waits until the other has written and only has to commit.
+// crossing pushes to the pull request and queues it for a read of its words in two transactions at once. A push that comes
+// second waits until the queued read has committed. A queued read that comes second gives up while the push is open, and is
+// asked for again once the push has ended.
 func crossing(queuedFirst bool) func(m *everyMove) {
 	return func(m *everyMove) {
 		m.t.Helper()
-		queue := crossingWriter{"the queued read", func(ctx context.Context, pool *store.Pool) error {
+		queue := func(ctx context.Context, pool *store.Pool) error {
 			return QueueObservedPullRequest(ctx, pool, gadgetsRepo, keyedPullRequest)
-		}}
+		}
 		if queuedFirst {
-			runCrossing(m.t, m.pool, queue, committing, pushingCommit)
-		} else {
-			runCrossing(m.t, m.pool, pushingCommit, committing, queue)
+			runCrossing(m.t, m.pool, crossingWriter{"the queued read", queue}, committing, pushingCommit)
+			return
+		}
+		var besideThePush error
+		runCrossing(m.t, m.pool, pushingCommit, committing, crossingWriter{"the queued read", func(ctx context.Context, pool *store.Pool) error {
+			besideThePush = queue(ctx, pool)
+			return nil
+		}})
+		if !store.ReadSQLState(besideThePush).Is(pgerrcode.LockNotAvailable) {
+			m.t.Fatalf("a queued read beside an open push ends with %v, want it refused", besideThePush)
+		}
+		if err := queue(m.ctx, m.pool); err != nil {
+			m.t.Fatalf("the queued read once the push has ended: %v", err)
 		}
 	}
 }
@@ -638,7 +650,8 @@ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head str
 	settling(m)
 	emptyStoredKeys(t, m.ctx, m.pool)
 	head = readHead(t, m.ctx, m.pool, gadgetsRepo, keyedPullRequest).HeadSHA
-	// A stored commit that no record holds hides its rows too, so only the keys tell a lost record.
+	// A stored commit that no record holds hides its rows too, and so does a commit that nothing names. So each commit is
+	// read as one of the default branch, which only the pull request that holds it can hide.
 	readUnrecordedCommits(t, m.ctx, m.pool, "ci_check_runs", "ci_workflow_jobs")
 	for _, step := range append(steps, closing, settling) {
 		step(m)
@@ -647,6 +660,9 @@ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head str
 	outsider := store.WithOwnerRules(store.WithViewer(m.ctx, store.Viewer{Person: "reader@example.com", Sees: []string{deliveryProject, "GDGT"}, Open: true}), "a stored delivery read", nil)
 	reads := func(commit string) bool {
 		t.Helper()
+		executing(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			select distinct lower(repo), 'main', '', '{}'::text[], now() from ci_check_runs on conflict do nothing`)(m)
+		executing(`insert into branch_commits (repo, branch, sha, on_branch) select distinct lower(repo), 'main', $1, true from ci_check_runs on conflict do nothing`, commit)(m)
 		executing(`update ci_check_runs set head_sha = $1`, commit)(m)
 		executing(`update ci_workflow_jobs set head_sha = $1`, commit)(m)
 		var role string

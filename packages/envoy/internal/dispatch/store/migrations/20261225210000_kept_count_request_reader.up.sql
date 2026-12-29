@@ -83,10 +83,10 @@ lock table only public.messages, only public.message_blocks, only public.graph_n
   only public.block_refs, only public.ask_block_refs, only public.comment_block_refs, only public.message_block_refs
 in share row exclusive mode nowait;
 create trigger dispatch_kept_source_messages_update after update on public.messages
-  for each row when (old.copied_owner_required is distinct from new.copied_owner_required) execute function public.dispatch_kept_count_source_changed();
+  for each row when (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false)) execute function public.dispatch_kept_count_source_changed();
 alter table public.messages enable always trigger dispatch_kept_source_messages_update;
 create trigger dispatch_kept_source_message_blocks_update after update on public.message_blocks
-  for each row when (old.copied_owner_required is distinct from new.copied_owner_required) execute function public.dispatch_kept_count_source_changed();
+  for each row when (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false)) execute function public.dispatch_kept_count_source_changed();
 alter table public.message_blocks enable always trigger dispatch_kept_source_message_blocks_update;
 create trigger dispatch_kept_source_graph_nodes_insert after insert on public.graph_nodes
   for each row when ((new.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (coalesce(new.copied_owner_required, false) or coalesce(cardinality(new.target_project_keys), 0) > 0))) execute function public.dispatch_kept_count_source_changed();
@@ -95,22 +95,22 @@ create trigger dispatch_kept_source_graph_nodes_update after update on public.gr
   for each row when ((old.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') or new.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block')) and (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false) or coalesce(old.target_project_keys, '{}') is distinct from coalesce(new.target_project_keys, '{}') or ((old.kind is distinct from new.kind or old.id is distinct from new.id) and ((old.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (coalesce(old.copied_owner_required, false) or coalesce(cardinality(old.target_project_keys), 0) > 0)) or (new.kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'interaction', 'message', 'message_block') and (coalesce(new.copied_owner_required, false) or coalesce(cardinality(new.target_project_keys), 0) > 0)))))) execute function public.dispatch_kept_count_source_changed();
 alter table public.graph_nodes enable always trigger dispatch_kept_source_graph_nodes_update;
 create trigger dispatch_kept_source_refs_update after update on public.refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false))) execute function public.dispatch_kept_count_source_changed();
 alter table public.refs enable always trigger dispatch_kept_source_refs_update;
 create trigger dispatch_kept_source_graph_tuples_update after update on public.graph_tuples
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false))) execute function public.dispatch_kept_count_source_changed();
 alter table public.graph_tuples enable always trigger dispatch_kept_source_graph_tuples_update;
 create trigger dispatch_kept_source_block_refs_update after update on public.block_refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false))) execute function public.dispatch_kept_count_source_changed();
 alter table public.block_refs enable always trigger dispatch_kept_source_block_refs_update;
 create trigger dispatch_kept_source_ask_block_refs_update after update on public.ask_block_refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false))) execute function public.dispatch_kept_count_source_changed();
 alter table public.ask_block_refs enable always trigger dispatch_kept_source_ask_block_refs_update;
 create trigger dispatch_kept_source_comment_block_refs_update after update on public.comment_block_refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false))) execute function public.dispatch_kept_count_source_changed();
 alter table public.comment_block_refs enable always trigger dispatch_kept_source_comment_block_refs_update;
 create trigger dispatch_kept_source_message_block_refs_update after update on public.message_block_refs
-  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (old.copied_owner_required is distinct from new.copied_owner_required)) execute function public.dispatch_kept_count_source_changed();
+  for each row when ((old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false))) execute function public.dispatch_kept_count_source_changed();
 alter table public.message_block_refs enable always trigger dispatch_kept_source_message_block_refs_update;
 
 create or replace function public.dispatch_kept_ask_counts_v1(text[], text, jsonb)

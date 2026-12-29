@@ -241,6 +241,7 @@ func (w *World) repository(repo string, standing Standing) {
 	unstored := w.list(repo, ListsUnstored, nil, []int{})
 	unstored.Members = []int{unstored.Number}
 	w.add(repo, NoPullRequest)
+	w.add(repo, UnknownCommit)
 }
 
 // Share is a part of the world that holds rows in every relation, so that two tests can divide the repositories.

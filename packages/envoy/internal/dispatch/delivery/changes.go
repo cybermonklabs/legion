@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -154,14 +155,15 @@ const pruneChangeBatch = `
 	with aged as materialized (
 		select ctid as place, at from delivery_changes
 		where at >= $1 and at < now() - $2::interval
-		order by at limit $3 for update skip locked
+		order by at limit $3 for update nowait
 	), pruned as (
 		delete from delivery_changes using aged where delivery_changes.ctid = aged.place returning aged.at
 	)
 	select count(*), max(at) from pruned`
 
-// PruneChanges deletes the changes older than ChangeRetention, the oldest first, in batches that each commit. It stops
-// after changePruneFor and leaves the rest, as it leaves a change that another transaction holds, to the next call.
+// PruneChanges deletes the changes older than ChangeRetention, the oldest first, in batches that each commit. It begins no
+// batch after changePruneFor, and it ends at a batch with a change that another transaction holds. The next call goes on
+// there: a prune that went past the held change would leave a gap in the log behind it.
 func PruneChanges(ctx context.Context, pool *store.Pool) (int64, error) {
 	return pruneChangesUntil(ctx, pool, changePruneBatch, time.Now().Add(changePruneFor))
 }
@@ -173,7 +175,11 @@ func pruneChangesUntil(ctx context.Context, pool *store.Pool, batch int64, end t
 	for {
 		var pruned int64
 		var newest *time.Time
-		if err := pool.QueryRow(ctx, pruneChangeBatch, from, ChangeRetention, batch).Scan(&pruned, &newest); err != nil {
+		err := pool.QueryRow(ctx, pruneChangeBatch, from, ChangeRetention, batch).Scan(&pruned, &newest)
+		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			return total, nil
+		}
+		if err != nil {
 			return total, err
 		}
 		total += pruned

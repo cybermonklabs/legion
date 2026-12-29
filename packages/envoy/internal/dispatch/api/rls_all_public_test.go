@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,6 +69,14 @@ var publicStates = []publicState{
 	{"once every key is filled", storetest.AsFilled, store.RequestRole},
 }
 
+// refusedToAPerson are the reads that are for the session that a credential proves, or for the author of a run. The runs of
+// the drives are a session's.
+var refusedToAPerson = map[string]apicode.Code{
+	latestReportReadRow:                      apicode.ActorKind,
+	receiptReportReadRow:                     apicode.ActorKind,
+	"GET /api/v2/going-requests/{id}/stream": apicode.GoingRequestNotFound,
+}
+
 // TestAllPublicDeploymentUnchanged takes one world through the states of a release. In each one two new servers, which
 // keep no answer of the state before, answer every read: one works as the tables' owner, whom no policy holds, and the
 // other as the state has it. The database takes the rights of a session and of a person from different settings, so each
@@ -120,12 +129,12 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 					baselines, requests := answer(pair.owner, asOwner), answer(pair.request, asRequest)
 					for index, caller := range callers {
 						baseline, request := baselines[index], requests[index]
-						if want := max(drive.status, http.StatusOK); drive.provenSession && caller.personal {
-							if baseline.Code != http.StatusUnauthorized && baseline.Code != http.StatusForbidden {
-								t.Errorf("%s, %s: current-source owner arm answered %d %s, want the refusal of a caller with no proven session",
-									caller.who, target, baseline.Code, cutBody(baseline.Body.String()))
+						if refusal, refused := refusedToAPerson[name]; refused && caller.personal {
+							if code, _ := refusalOf(t, baseline); code != refusal.Name() {
+								t.Errorf("%s, %s: current-source owner arm answered %d %s, want %s",
+									caller.who, target, baseline.Code, cutBody(baseline.Body.String()), refusal.Name())
 							}
-						} else if baseline.Code != want {
+						} else if want := max(drive.status, http.StatusOK); baseline.Code != want {
 							t.Errorf("%s, %s: current-source owner arm answered %d %s, want %d", caller.who, target, baseline.Code, cutBody(baseline.Body.String()), want)
 							continue
 						}

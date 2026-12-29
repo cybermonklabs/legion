@@ -90,7 +90,7 @@ func init() {
 	for _, name := range []string{"message_block_state", "message_blocks", "message_send_request_keys", "item_person_mentions", "kept_delivery_expiries", "post_body_history", "outbox_role_copy_expiries", "user_agent_thread_dismissed"} {
 		table := RowSecurityClasses[name]
 		table.Class, table.EachTarget = RowSecurityLink, true
-		table.Targets = secondProjectsOf(table.Parents)
+		table.giveTargets(name, secondProjectsOf(table.Parents))
 		RowSecurityClasses[name] = table
 	}
 	for _, name := range []string{"decision_keeps", "user_document_reads"} {
@@ -200,12 +200,12 @@ func init() {
 	for _, relation := range slices.Sorted(maps.Keys(identities)) {
 		replay.Parents = append(replay.Parents, copiedRowOf(rowOf(relation, "t.source_relation = '"+relation+"' and "+identities[relation])))
 	}
-	replay.Targets = append(copiedRowsOf(secondProjectsOf(replay.Parents)), secondProjectOf(rowOf("request_key_steps", "p.login = t.login and p.idempotency_key = t.idempotency_key")))
+	replay.giveTargets("request_keys", append(copiedRowsOf(secondProjectsOf(replay.Parents)), secondProjectOf(rowOf("request_key_steps", "p.login = t.login and p.idempotency_key = t.idempotency_key"))))
 	RowSecurityClasses["request_keys"] = replay
 	steps := RowSecurityClasses["request_key_steps"]
 	steps.Source, steps.EachTarget = true, true
 	steps.Parents = copiedRowsOf(from{rowOf("issues", "p.key = t.entry ->> 'key'")})
-	steps.Targets = steps.Parents
+	steps.giveTargets("request_key_steps", steps.Parents)
 	steps.Changes = from{rowOf("request_keys", "p.login = t.login and p.idempotency_key = t.idempotency_key")}
 	RowSecurityClasses["request_key_steps"] = steps
 	event := RowSecurityClasses["events"]
@@ -242,9 +242,9 @@ func init() {
 // those stages belong to a release of their own, so what they render has to stay as it is.
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
-	components, versions := classes["components"], classes["artifact_versions"]
-	components.FixedKeys, components.StoredAgain, versions.ConversationFileLock = "", false, false
-	classes["components"], classes["artifact_versions"] = components, versions
+	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]
+	components.FixedKeys, components.StoredAgain, versions.ConversationFileLock, suggestions.OneArtifactSearch = "", false, false, true
+	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions
 	return classes
 }
 

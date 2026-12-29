@@ -51,8 +51,8 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	written := secondProjectOf(lateRowOf("deploys", deployWritten+" and "+numberNamed("id", "t.payload ->> 'id'")))
 	written.Awaited, written.Lookup = deployWritten, eventNamedRow+" = p.id::text"
 
-	// The event names no id. A run that ends again moves its deploy's time, and a deploy takes its keys from its repository
-	// and commit alone, so the time selects nothing here.
+	// The event names neither its deploy nor the run, and a run that ends again moves its deploy's time. Several runs can
+	// deploy one commit, so the event takes the keys of each deploy of its program and commit.
 	recorded := secondProjectOf(lateRowOf("deploys", deployRecorded+" and lower(p.repo) = lower("+eventRepository+
 		") and p.program = t.payload ->> 'program' and p.commit_sha = t.payload ->> 'commit'"))
 	recorded.Awaited, recorded.Lookup = deployRecorded, eventNamedRow+" = p.commit_sha"

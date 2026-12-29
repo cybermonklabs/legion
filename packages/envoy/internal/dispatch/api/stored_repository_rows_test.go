@@ -648,6 +648,7 @@ func testDeployWhereNothingIsClosed(t *testing.T) {
 	seedExec(t, rig.database, "name the closed repository on the hidden issue", `update issues set repo = $1 where key = $2`, closedDeployRepo, rig.hidden)
 	rig.makePrivate(t, "ITEMHIDE")
 	body := map[string]any{"repo": closedDeployRepo, "program": "unused", "commit": strings.Repeat("d", 40)}
+	rig.land(t, closedDeployRepo, strings.Repeat("d", 40))
 	post := func(what string, status int) (wrote bool) {
 		t.Helper()
 		before := rig.stored(t).rows

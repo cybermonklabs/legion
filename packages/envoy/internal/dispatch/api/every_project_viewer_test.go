@@ -104,7 +104,7 @@ func TestTheRequestSettingsNameTheReservedTargetForAViewerOfEveryProjectAlone(t 
 			requireEveryProjectRead(t, ctx, pool, "an ordinary statement", row.settings, row.marked)
 			tx := beginEveryProjectSnapshot(t, ctx, pool)
 			requireEveryProjectRead(t, ctx, tx, "a repeatable-read snapshot", row.settings, row.marked)
-			if snapshot := viewerFrom(store.TransactionContext(tx)); !slices.Equal(snapshot.Sees, row.sees) {
+			if snapshot := viewerOrNobody(store.TransactionContext(tx), true); !slices.Equal(snapshot.Sees, row.sees) {
 				t.Errorf("the snapshot's projects = %v, want the real projects %v", snapshot.Sees, row.sees)
 			}
 		})
@@ -262,7 +262,7 @@ func TestTheVisibilityArgumentsReadersEnforceTheReservedTarget(t *testing.T) {
 			}
 			if row.hold != "" {
 				holdListedProject(ctx, viewer, row.hold)
-				viewer = viewerFrom(ctx)
+				viewer = viewerOrNobody(ctx, true)
 				if !slices.Equal(viewer.Sees, []string{brokerTestProject, privateTestProject}) {
 					t.Fatalf("the hold's projects = %v, want both", viewer.Sees)
 				}

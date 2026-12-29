@@ -235,7 +235,7 @@ var indexExceptions = append(slices.Concat(repositoryListReads(), givenUpRepairR
 		sizeBound: "one row for each project",
 	},
 	{
-		table: "ci_check_runs", sender: "internal/dispatch/cievents.readRecords", lost: "repo", kept: "head_sha",
+		table: "ci_check_runs", sender: "internal/dispatch/cievents.readRecordsIn", lost: "repo", kept: "head_sha",
 		reason:    "a commit is a commit of few repositories, and the policy keeps lower(repo) out of the search",
 		sizeBound: "one search for each repository; 300,000 runs of 26 repositories took 112 buffers",
 	},
@@ -263,6 +263,31 @@ var indexExceptions = append(slices.Concat(repositoryListReads(), givenUpRepairR
 		table: "pull_request_heads", sender: "internal/dispatch/delivery.(*Attributor).HeadsAttributedTo", lost: "repo", kept: "number",
 		reason:    "a repository holds a number once, or once for each spelling of its name",
 		sizeBound: "at most one row for each spelling of each repository; 47,764 heads of 26 repositories took 392 buffers",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/delivery.readMerged", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository; 85 answered heads among 48,701 of 5 repositories took 342 buffers, 340 as the owner",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/delivery.readMerged", lost: "repo", kept: "head_ref",
+		reason:    "few repositories have a branch of one name, and the policy keeps lower(repo) out of the search",
+		sizeBound: "one search for each repository with a merged pull request; 48,701 heads of 5 repositories took 35 buffers",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/delivery.HeadStoredAt", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/api.(*server).goingItemBodies", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/api.goingItemTextProtected", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository",
 	},
 	{
 		table: "pull_request_heads", sender: "internal/dispatch/api.(*server).visiblePullRequests", lost: "repo", kept: "number",

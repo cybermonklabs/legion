@@ -11,7 +11,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences, store.OwnerRecordsConfiguredDeploy, store.OwnerAppendsDeployWritten},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences, store.OwnerRecordsConfiguredDeploy, store.OwnerAppendsDeployWritten, store.OwnerStoresPullRequestHeads},
 		Method:     http.MethodPost, Pattern: "/deploys", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: "Record a program's deployed build: repo is the " +
@@ -32,6 +32,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the records of the repository, or cannot see every deploy of the program, the route returns one " +
 			"neutral 409 DEPLOY_NOT_NEWEST before any stored-deploy comparison or GitHub read, including repeats, " +
 			"and a program with no deploy where the repository's records are not readable. Nothing is written. " +
+			"To a caller who cannot see every project, the same answer refuses, after the GitHub read and in every " +
+			"repository, a commit that Dispatch knows neither on the default branch nor in a pull request. " +
 			"The configured recorder for this repository and program is exempt. A deploy is a deployment-wide " +
 			"fact, so a credential scoped to one project is refused it.",
 		Handler:  s.createDeployV2,
@@ -52,6 +54,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.DeployOlderThanCurrent, Code: apicode.DeployNotNewest},
 			{Condition: apicode.DeployRepositoryClosed, Code: apicode.DeployNotNewest},
 			{Condition: apicode.DeployProgramHoldsHiddenRow, Code: apicode.DeployNotNewest},
+			{Condition: apicode.DeployCommitNotKnown, Code: apicode.DeployNotNewest},
 		},
 	}
 })
