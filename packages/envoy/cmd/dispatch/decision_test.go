@@ -102,11 +102,11 @@ func decide(t *testing.T, decider *api.Decider) error {
 }
 
 func TestDecisionModelUnsetBootsAndDecidesNothing(t *testing.T) {
-	logged := capturedLog(t)
 	boot := resolveWith(t, nil)
 	if boot.Decision != (decisionConfig{}) {
 		t.Fatalf("no decision settings: Decision = %+v, want none", boot.Decision)
 	}
+	logged := capturedLog(t)
 	if decider := newDecider(boot.Decision); decider != nil {
 		t.Fatalf("no decision settings: newDecider built %q, want none", decider.Model())
 	}

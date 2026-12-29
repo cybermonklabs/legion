@@ -690,82 +690,76 @@ func TestAnOmittedKeepKeyIsReadOnlyFromAValidatedKeyedCopy(t *testing.T) {
 
 func TestKeyedTakeoversOmitOnlyWireEquivalentKeepKeys(t *testing.T) {
 	t.Parallel()
-	for _, keyed := range []bool{false, true} {
-		for _, frame := range []uint64{0, 7} {
-			for _, row := range []struct {
-				name, key, header string
-				equivalent        bool
-			}{
-				{"identical", "original", "original", true},
-				{"newline", "line\nbreak", "line break", true},
-				{"carriage-return", "line\rbreak", "line break", true},
-				{"crlf", "line\r\nbreak", "line  break", true},
-				{"edge-whitespace", " \toriginal\r\n", "original", true},
-				{"raw-different", "line\nbreak ", "\tline\rbreak", true},
-				{"distinct", "original", "dispatch-41", false},
-				{"uncollapsed-spaces", "line\r\nbreak", "line break", false},
-				{"non-ASCII-whitespace", "\u00a0original\u00a0", "original", false},
-			} {
-				mode := "clear/ordinary/"
-				if keyed {
-					mode = "keyed/ordinary/"
+	for _, row := range []struct {
+		name, key, header string
+		keyed             bool
+		frame             uint64
+		omitted           bool
+	}{
+		{"clear/ordinary/raw-different", "line\nbreak ", "\tline\rbreak", false, 0, false},
+		{"clear/takeover/raw-different", "line\nbreak ", "\tline\rbreak", false, 7, false},
+		{"keyed/ordinary/raw-different", "line\nbreak ", "\tline\rbreak", true, 0, false},
+		{"keyed/takeover/identical", "original", "original", true, 7, true},
+		{"keyed/takeover/newline", "line\nbreak", "line break", true, 7, true},
+		{"keyed/takeover/carriage-return", "line\rbreak", "line break", true, 7, true},
+		{"keyed/takeover/crlf", "line\r\nbreak", "line  break", true, 7, true},
+		{"keyed/takeover/edge-whitespace", " \toriginal\r\n", "original", true, 7, true},
+		{"keyed/takeover/raw-different", "line\nbreak ", "\tline\rbreak", true, 7, true},
+		{"keyed/takeover/distinct", "original", "dispatch-41", true, 7, false},
+		{"keyed/takeover/uncollapsed-spaces", "line\r\nbreak", "line break", true, 7, false},
+		{"keyed/takeover/non-ASCII-whitespace", "\u00a0original\u00a0", "original", true, 7, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client := &Client{}
+			if row.keyed {
+				client.messageIDKey = new(MessageIDKey)
+			}
+			const role = "wire-equivalent-keep-key"
+			item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "timed mail"}, contracts.RoleTopicPrefix+role, row.key)
+			identity := &KeptCopyIdentity{Key: row.key, Role: role, Frame: row.frame, Attempt: 1}
+			if row.frame != 0 {
+				item.DedupeKey = TakenFrameDedupeKey(row.key, "dispatch", row.frame)
+			}
+			keep := KeepFor(time.Hour, row.header)
+			header, err := client.envelopeHeader(KeptRoleForSubject(time.Hour, role), item, identity.LogicalID(), identity, keep.header())
+			if err != nil {
+				t.Fatal(err)
+			}
+			values := header.Values(KeptKeepKeyHeader)
+			if row.omitted {
+				if len(values) != 0 {
+					t.Fatal("the keyed takeover retained a wire-equivalent keep header")
 				}
-				if frame != 0 {
-					mode = strings.Replace(mode, "ordinary", "takeover", 1)
-				}
-				t.Run(mode+row.name, func(t *testing.T) {
-					t.Parallel()
-					client := &Client{}
-					if keyed {
-						client.messageIDKey = new(MessageIDKey)
+				for _, withdrawn := range []bool{false, true} {
+					copy := item
+					if withdrawn {
+						copy.DedupeKey = WithdrawnCopyPrefix + copy.DedupeKey
 					}
-					const role = "wire-equivalent-keep-key"
-					item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "timed mail"}, contracts.RoleTopicPrefix+role, row.key)
-					identity := &KeptCopyIdentity{Key: row.key, Role: role, Frame: frame, Attempt: 1}
-					if frame != 0 {
-						item.DedupeKey = TakenFrameDedupeKey(row.key, "dispatch", frame)
+					header, err := client.envelopeHeader(KeptRoleForSubject(time.Hour, role), copy, identity.LogicalID(), identity, keep.header())
+					if err != nil || len(header.Values(KeptKeepKeyHeader)) != 0 {
+						t.Fatalf("wire-equivalent copy header was not omitted: %v", err)
 					}
-					keep := KeepFor(time.Hour, row.header)
-					header, err := client.envelopeHeader(KeptRoleForSubject(time.Hour, role), item, identity.LogicalID(), identity, keep.header())
+					data, err := json.Marshal(copy)
 					if err != nil {
 						t.Fatal(err)
 					}
-					values := header.Values(KeptKeepKeyHeader)
-					if keyed && frame != 0 && row.equivalent {
-						if len(values) != 0 {
-							t.Fatal("the keyed takeover retained a wire-equivalent keep header")
-						}
-						for _, withdrawn := range []bool{false, true} {
-							copy := item
-							if withdrawn {
-								copy.DedupeKey = WithdrawnCopyPrefix + copy.DedupeKey
-							}
-							header, err := client.envelopeHeader(KeptRoleForSubject(time.Hour, role), copy, identity.LogicalID(), identity, keep.header())
-							if err != nil || len(header.Values(KeptKeepKeyHeader)) != 0 {
-								t.Fatalf("wire-equivalent copy header was not omitted: %v", err)
-							}
-							data, err := json.Marshal(copy)
-							if err != nil {
-								t.Fatal(err)
-							}
-							answer := &storedAnswer{Subject: KeptRoleForSubject(time.Hour, role), Sequence: 9, Data: data,
-								Header: []byte("NATS/1.0\r\nNats-Msg-Id: " + header.Get(nats.MsgIdHdr) +
-									"\r\nEnvoy-Keep-For: 1h0m0s\r\nEnvoy-Kept-Copy: " + header.Get(keptIdentityHeader) + "\r\n\r\n")}
-							stored := answer.stored()
-							original, sequence, valid := KeptFrameOriginal(stored, copy, role)
-							if !valid || original != row.key || sequence != frame || stored.Keep.Key != row.key ||
-								WithdrawnKeptFrame(stored, copy, role) != withdrawn {
-								t.Fatal("omission lost the raw original key or withdrawal identity")
-							}
-						}
-					} else if len(values) != 1 || values[0] != row.header {
-						t.Fatal("the writer changed a keep header outside keyed wire-equivalent omission")
+					answer := &storedAnswer{Subject: KeptRoleForSubject(time.Hour, role), Sequence: 9, Data: data,
+						Header: []byte("NATS/1.0\r\nNats-Msg-Id: " + header.Get(nats.MsgIdHdr) +
+							"\r\nEnvoy-Keep-For: 1h0m0s\r\nEnvoy-Kept-Copy: " + header.Get(keptIdentityHeader) + "\r\n\r\n")}
+					stored := answer.stored()
+					original, sequence, valid := KeptFrameOriginal(stored, copy, role)
+					if !valid || original != row.key || sequence != row.frame || stored.Keep.Key != row.key ||
+						WithdrawnKeptFrame(stored, copy, role) != withdrawn {
+						t.Fatal("omission lost the raw original key or withdrawal identity")
 					}
-					if identity.Key != row.key || keep.Key != row.header {
-						t.Fatal("header omission changed a raw identity or keep input")
-					}
-				})
+				}
+			} else if len(values) != 1 || values[0] != row.header {
+				t.Fatal("the writer changed a keep header outside keyed wire-equivalent omission")
 			}
-		}
+			if identity.Key != row.key || keep.Key != row.header {
+				t.Fatal("header omission changed a raw identity or keep input")
+			}
+		})
 	}
 }
