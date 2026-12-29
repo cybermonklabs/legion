@@ -596,7 +596,6 @@ func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHasRoom(t *testing.T) {
 	t.Parallel()
 	const (

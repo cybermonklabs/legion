@@ -15,7 +15,7 @@ import {
   SHELL_COMMAND_REPORT_SEPARATOR,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactNode, type Ref, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message } from "../../api/types";
 import {
@@ -51,6 +51,7 @@ import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { type SendTake, sendTakes } from "./send-takes";
 import { storedMessages } from "./stored-messages";
+import type { LineHold } from "./use-live-follow";
 import {
   placeSendRows,
   type ReconciledRows,
@@ -519,12 +520,14 @@ function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
 }
 
 export function AgentRuntimeThread({
+  activityShown,
   commands,
   conversation,
   empty,
   firstScreenReady,
   front,
   history,
+  lineHold,
   modes,
   notice,
   onPickMode,
@@ -544,12 +547,14 @@ export function AgentRuntimeThread({
   streamStatus,
   viewer,
 }: {
+  activityShown: boolean;
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
   empty: string;
   firstScreenReady: boolean;
   front: boolean;
   history: AgentHistoryView;
+  lineHold: Ref<LineHold>;
   modes: readonly MessageDeliveryMode[];
   notice: string | undefined;
   onPickMode: (mode: MessageDeliveryMode) => void;
@@ -707,6 +712,8 @@ export function AgentRuntimeThread({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
+        activity={conversation}
+        activityShown={activityShown}
         commands={commands}
         composer={runtime.thread.composer}
         contentIds={contentIds}
@@ -719,6 +726,7 @@ export function AgentRuntimeThread({
         held={sendDisabled}
         historyPages={history.pages + (revealed === undefined ? 0 : 1)}
         initialPlace={initialPlace}
+        lineHold={lineHold}
         modes={modes}
         notice={notice}
         onPickMode={onPickMode}

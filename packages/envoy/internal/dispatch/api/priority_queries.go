@@ -231,12 +231,12 @@ func backlogMoveLateral(issue, gate string) string {
 			and `
 	}
 	return `left join lateral (
-			select e.created_at, e.actor
-			from events e
-			where ` + gate + `e.issue_key = ` + issue + `.key and e.type = 'issue.updated'
-				and e.payload->'changed' @> '"status"'::jsonb
-				and e.payload->>'status' in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
-			order by e.seq desc
+			select backlog_move_event.created_at, backlog_move_event.actor
+			from events backlog_move_event
+			where ` + gate + `backlog_move_event.issue_key = ` + issue + `.key and backlog_move_event.type = 'issue.updated'
+				and backlog_move_event.payload->'changed' @> '"status"'::jsonb
+				and backlog_move_event.payload->>'status' in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
+			order by backlog_move_event.seq desc
 			limit 1
 		) moved on true`
 }

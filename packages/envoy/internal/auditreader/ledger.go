@@ -249,8 +249,8 @@ func (l *ledger) message(at time.Time, data []byte) (jsaudit.Event, bool) {
 	if !ok {
 		return jsaudit.Event{}, false
 	}
-	write, is, err := event.StreamWrite()
-	l.event(at, event, write, is, err)
+	found, err := event.Finding()
+	l.event(at, event, found, err)
 	return event, true
 }
 
@@ -263,7 +263,7 @@ func (l *ledger) decode(at time.Time, data []byte) (jsaudit.Event, bool) {
 	return event, true
 }
 
-func (l *ledger) event(at time.Time, event jsaudit.Event, write jsaudit.StreamWrite, is bool, err error) {
+func (l *ledger) event(at time.Time, event jsaudit.Event, found jsaudit.Finding, err error) {
 	if l.has(event.ID) {
 		l.protect(event.ID)
 		return
@@ -281,8 +281,11 @@ func (l *ledger) event(at time.Time, event jsaudit.Event, write jsaudit.StreamWr
 	}
 	l.eventsRead++
 	l.lastRead = at
-	if is {
-		l.write(newWriteLine(l.line(kindWrite), event, write, !write.ByAccount && l.makers.Has(event.Client.User)))
+	switch write := found.Write; {
+	case write != nil:
+		l.write(newWriteLine(l.line(kindWrite), event, *write, !write.ByAccount && l.makers.Has(event.Client.User)))
+	case found.Missing != nil:
+		l.write(newMissingLine(l.line(kindMissing), event, *found.Missing))
 	}
 }
 

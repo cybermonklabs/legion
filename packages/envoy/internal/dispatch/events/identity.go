@@ -2,12 +2,32 @@ package events
 
 import (
 	"context"
+	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// EnvelopeEventID formats the Envoy envelope event_id and dedupe_key of one Dispatch event row.
+func EnvelopeEventID(id int64) string {
+	return "dispatch-" + strconv.FormatInt(id, 10)
+}
+
+// ParseEnvelopeEventID parses an Envoy envelope event_id produced by EnvelopeEventID.
+func ParseEnvelopeEventID(raw string) (int64, bool) {
+	digits, ok := strings.CutPrefix(raw, "dispatch-")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || id < 1 || strconv.FormatInt(id, 10) != digits {
+		return 0, false
+	}
+	return id, true
+}
 
 func OpenedEventIDs(ctx context.Context, q store.Queryer, askIDs []string) (map[string]int64, error) {
 	result := make(map[string]int64, len(askIDs))

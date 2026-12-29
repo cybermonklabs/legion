@@ -80,13 +80,8 @@ func readTokens(path string) (personTokens, error) {
 }
 
 func (cfg *runConfig) requestIdentity(rt *route, r *rand.Rand) who {
-	switch {
-	case rt.Identity == identityPerson && rt.person != "":
-		return who{person: rt.person}
-	case rt.Identity == identityPerson:
-		return who{person: routePerson(r.IntN(routePeople))}
-	case rt.Identity == identityToken:
+	if rt.Identity == identityToken {
 		return who{token: cfg.tokens[routePerson(r.IntN(routePeople))]}
 	}
-	return who{}
+	return rt.reader(cfg.readers, r)
 }
