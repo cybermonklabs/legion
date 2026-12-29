@@ -176,9 +176,8 @@ func (l *AgentLogin) keygen(ctx context.Context) error {
 		Stderr: &said,
 	})
 	if err != nil {
-		if lines := strings.TrimSpace(said.String()); lines != "" {
-			l.say("launcher: agent-secrets: keygen --out %s said: %s", l.roleKeyDir, lines)
-		}
+		l.say("launcher: agent-secrets: keygen --out %s failed: %v; it wrote %d bytes of its own, which the launcher does not repeat",
+			l.roleKeyDir, err, said.Len())
 		return fmt.Errorf("agent-secrets keygen --out %s: %w", l.roleKeyDir, err)
 	}
 	thumbprint := strings.TrimSpace(printed.String())

@@ -102,6 +102,9 @@ func TestReviewKeygenFailureDoesNotEchoStderr(t *testing.T) {
 	if strings.Contains(err.Error(), fixture) {
 		t.Fatal("Open error contains the synthetic secret written to keygen stderr")
 	}
+	if strings.Contains(r.said.String(), fixture) {
+		t.Fatalf("the launcher's log holds the synthetic secret keygen wrote to its stderr:\n%s", r.said)
+	}
 }
 
 func TestReviewClosedLoginRefusesRequests(t *testing.T) {
