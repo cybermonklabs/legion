@@ -60,7 +60,7 @@ func TestTheMigrationReadsAMemberInAPhaseAsAGateThatOpened(t *testing.T) {
 		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, bootIssue(child, root, "in_progress", phase.Implementing), phase.Implementing); err != nil {
+		if err := seedLegacyBootIssue(ctx, tx, records, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)

@@ -24,13 +24,18 @@ func base(t *testing.T, runs rolemailruns.Runs, how string) func(rolemailruns.Sc
 	}
 }
 
-func read(t *testing.T) rolemailruns.Runs {
+func readFile(t *testing.T) []byte {
 	t.Helper()
 	raw, err := os.ReadFile("../../../contracts/fixtures/envoy-native/role-mail-runs.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs, err := rolemailruns.Read(raw)
+	return raw
+}
+
+func read(t *testing.T) rolemailruns.Runs {
+	t.Helper()
+	runs, err := rolemailruns.Read(readFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +217,14 @@ var brokenClients = []struct{ how, run, text string }{
 	{"releases its roles at the program's end", "the program ends/receipt a 4, connection_breaks", "the end: role * is released at the program's end"},
 	{"takes an old superseded for the present epoch", "the holder changes/catchup a 8, answer_late", "one at a time: a second read of *'s mail goes out while one has no answer"},
 	{"keeps a role that nobody wants", "the host gives a role up/claim a 2, request_twice", "the end: a read of *'s mail goes out after the host has given the role up"},
+	{"waits for its claim before it asks who holds the role", "an epoch that the library has not heard/claim b 2, answer_lost", "epoch: a call of role * was answered superseded, and * later nothing has asked who holds it"},
+	{"says lost on superseded alone", "an epoch that the library has not heard/claim b 2, answer_lost", "epoch: the host is told that role * is lost * after a superseded, and no answer has said who holds it"},
+	{"says lost although it holds the role", "an epoch that the library has not heard/claim b 2, answer_lost", "epoch: the host is told that role * is lost, and no answer has said so"},
+	{"asks who holds the role beside any claim", "start with waiting mail/as it stands", "one at a time: a read of * goes out while a claim has no answer"},
+	{"sends no claim for a role that it holds", "a loss that nobody has noticed/as it stands", "epoch: the host has asked for role *, no other call on its holder is open, and no claim has gone out for it"},
+	{"claims by force under new rights what the old ones refused", "a wish by force that the rights refuse/as it stands", "epoch: a claim of * goes out by force, and the host has not asked for that"},
+	{"hands back a role that the rights refuse", "a wish that the rights refuse/claim b 1, request_late", "the end: role * goes by *, and it should by *"},
+	{"says lost after the host gave the role up", "a release of a lost role/as it stands", "only what it has to hear: the host has given role * up, and is told that it is *"},
 	{"reads on after the host gave the role up", "the host gives a role up/as it stands", "the end: a read of *'s mail goes out after the host has given the role up"},
 	{"reads on after not_allowed", "the rights shrink/claim b 2, request_lost", "only what it may get: a read of *'s mail goes out after a not_allowed for the present rights"},
 	{"leaves the epoch out of a claim by force", "the holder changes/read b 2, request_lost", "epoch: a repeated claim by force takes role * from a holder that came after the host's word"},
