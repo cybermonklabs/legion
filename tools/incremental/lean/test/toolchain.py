@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 
-from run_edits import UNIT, built, compare
+from run_edits import UNIT, built, compare, settings
 
 # A message of Lean's own, in `libleanshared.so`, and a module that puts it into its outputs
 SAYS, SAYS_ELSE = b"declaration uses `", b"declaration USES `"
@@ -89,8 +89,7 @@ def main():
     work.mkdir(parents=True)
     toolchain = work / "toolchain"
     shutil.copytree(options.toolchain, toolchain, symlinks=True)
-    env = {name: os.environ[name] for name in ("TMPDIR", "LANG", "USER", "LAKESIDE") if name in os.environ}
-    env |= {"HOME": str(work), "PATH": f"{toolchain}/bin:/usr/bin:/bin", "LAKE_ARTIFACT_CACHE": "false"}
+    env = settings("LAKESIDE", HOME=str(work), PATH=f"{toolchain}/bin:/usr/bin:/bin", LAKE_ARTIFACT_CACHE="false")
 
     def build(tree, store="store"):
         """What became of each module, how the build ended, what it said, and how long it took."""
