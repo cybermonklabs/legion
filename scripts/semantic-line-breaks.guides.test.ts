@@ -152,7 +152,11 @@ test("runbook links to Kubernetes and rollback procedures resolve", () => {
       const [path, anchor] = url.split("#", 2);
       if (!path?.endsWith(".md")) continue;
       const file = join(dirname(source), path);
-      if (file !== `${KUBERNETES}.md` && !file.startsWith(`${KUBERNETES}/`)) {
+      if (
+        file !== `${KUBERNETES}.md` &&
+        !file.startsWith(`${KUBERNETES}/`) &&
+        !file.startsWith(`${ROLLBACKS}/`)
+      ) {
         continue;
       }
       checked++;
