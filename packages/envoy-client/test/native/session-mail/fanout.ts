@@ -21,7 +21,6 @@ import type {
   Message,
   StoredList,
 } from "./types";
-import { isSameEntry } from "./view";
 
 const bytes = new TextEncoder();
 
@@ -63,6 +62,7 @@ export class Fanout {
       first_at: clock.now(),
       log_id: state.log.id,
       log_seq: growLog(state, clock.now()),
+      since: ++state.writeSerial,
       origin_subject:
         input.origin_subject ?? `notifications.dispatch.${input.project ?? "ACME"}-1.changed`,
       publisher: input.publisher ?? "dispatch",
@@ -79,7 +79,7 @@ export class Fanout {
   }
 
   /** @internal Reads the log from fan-out's place to the end: a list goes into the session's row, and a message is copied by the
-   * list that stands there, unless the mailbox holds it already. A log that was set back under its own identity is read again only
+   * list that stood before it, unless the mailbox holds it already. A log that was set back under its own identity is read again only
    * above the place, so fan-out goes on by a list that the log has lost until a later one comes. In a log of a new identity it
    * takes each session's list wherever it stands, and copies what came after the restore and what it had not read before. How late
    * it reads changes nothing: what held when a message was stored decides on it. */
@@ -90,7 +90,7 @@ export class Fanout {
     const from = readThrough(fanout, log);
     for (const read of log.entries) {
       const row = fanout.rows.get(read.session);
-      if (read.kind === "list" && row !== undefined && isSameEntry(row, read.entry))
+      if (read.kind === "list" && row?.write_id === read.entry.write_id)
         row.writtenAt = Math.max(row.writtenAt, read.entry.writtenAt);
     }
     for (const read of log.entries) {
@@ -115,15 +115,8 @@ export class Fanout {
       (entry) => entry.kind === "message" && entry.message.id === id
     );
     if (read?.kind !== "message") throw new Error("no message in the log");
-    return this.copy(session, read.message);
-  }
-
-  /** @internal The list by which fan-out copies what was stored `at`: the last one that it has read. */
-  #list(session: string, at: number): FanoutRow | undefined {
-    const { fanout, settings } = this.ledger.state;
-    if (settings.isFanoutHeld) throw new Error("fan-out is held back");
-    const row = fanout.rows.get(session);
-    return row !== undefined && at - row.writtenAt < RETAIN_MS ? row : undefined;
+    const row = this.ledger.state.fanout.rows.get(session);
+    return row === undefined ? undefined : this.#copyBy(row, session, read.message);
   }
 
   #append(session: string, entry: Entry): Entry {
@@ -133,11 +126,18 @@ export class Fanout {
   }
 
   copy(session: string, message: Message): Entry | undefined {
-    const row = this.#list(session, message.first_at);
-    if (row === undefined) return undefined;
+    const row = this.ledger.state.fanout.rows.get(session);
+    const isWanted =
+      row !== undefined &&
+      row.since < message.since &&
+      message.first_at - row.writtenAt < RETAIN_MS;
+    return isWanted ? this.#copyBy(row, session, message) : undefined;
+  }
+
+  #copyBy(row: FanoutRow, session: string, message: Message): Entry {
     if (row.isGapDue) {
       row.isGapDue = false;
-      this.gap(session);
+      this.#gapBy(row, session);
     }
     const name = {
       session,
@@ -181,9 +181,13 @@ export class Fanout {
   }
 
   gap(session: string, last_lost_log_seq?: bigint): Entry {
-    const { state, clock } = this.ledger;
-    const row = this.#list(session, this.ledger.clock.now());
+    const row = this.ledger.state.fanout.rows.get(session);
     if (row === undefined) throw new Error("a gap entry needs a list");
+    return this.#gapBy(row, session, last_lost_log_seq);
+  }
+
+  #gapBy(row: FanoutRow, session: string, last_lost_log_seq?: bigint): Entry {
+    const { state, clock } = this.ledger;
     const before = this.ledger.entries(session).at(-1);
     return this.#append(session, {
       type: "gap",
@@ -242,9 +246,9 @@ export class Fanout {
   }
 
   frames(session: string, entry: Entry): Delivery[] {
-    const { state } = this.ledger;
-    const current = this.#list(session, this.ledger.clock.now());
-    if (current === undefined) return [];
+    const { state, clock } = this.ledger;
+    const current = state.fanout.rows.get(session);
+    if (current === undefined || clock.now() - current.writtenAt >= RETAIN_MS) return [];
     if (
       entry.type === "copy" &&
       entry.message.kind !== "project_removed" &&

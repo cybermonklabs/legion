@@ -21,7 +21,9 @@ function messageIn({ log }: Moment, id: string): Message | undefined {
  * before it. */
 function isWanted(moment: Moment, reader: Reader, log_seq: bigint, at: number): boolean {
   const list =
-    unreadLists(reader, moment).findLast((entry) => entry.log_seq < log_seq) ?? reader.row;
+    unreadLists(reader, moment)
+      .filter((entry) => entry.log_seq < log_seq)
+      .at(-1) ?? reader.row;
   return list !== undefined && !list.ended && at - renewedAt(list, moment) < RETAIN_MS;
 }
 
@@ -89,7 +91,7 @@ export class OwedMail {
     for (const entry of moment.mailboxes.entries.get(SESSION) ?? []) {
       if (entry.type !== "copy" || entry.seq <= copiedTo) continue;
       const before = this.#listsBefore.get(entry.message.id);
-      const writes = [...(this.#numbers.get(entry.copy.list_seq) ?? [])];
+      const writes = [...(this.#numbers.get(entry.copy.list_seq ?? 0n) ?? [])];
       if (before !== undefined && writes.length > 0 && !writes.some((write) => before.has(write)))
         return `message ${entry.log_seq} was copied by the later list ${entry.copy.list_seq}`;
     }

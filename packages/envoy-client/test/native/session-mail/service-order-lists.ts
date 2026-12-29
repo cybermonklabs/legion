@@ -63,6 +63,7 @@ export type ToldLosses = ReadonlyMap<string, ReadonlySet<string>>;
 
 export class ConfirmedLists {
   #watches: Watch[] = [];
+  readonly #restsOn = new Map<string, string>();
   /** @internal For each gap of the session's record the confirmed writes whose loss it tells. It comes back with the records. */
   told: ToldLosses = new Map();
 
@@ -104,9 +105,11 @@ export class ConfirmedLists {
     shown: ReadonlySet<Watch>,
     isNamed: boolean
   ): boolean {
-    for (const { log_seq, write_before, write_id } of listsIn(after))
-      if (log_seq > before.log.last && write_before !== undefined)
-        for (const { writes } of this.#watches) if (writes.has(write_before)) writes.add(write_id);
+    for (const { log_seq, write_before, write_id } of listsIn(after)) {
+      if (log_seq <= before.log.last || write_before === undefined) continue;
+      this.#restsOn.set(write_id, write_before);
+      for (const { writes } of this.#watches) if (writes.has(write_before)) writes.add(write_id);
+    }
     const [old, now] = [gapsIn(before), gapsIn(after)];
     const joined = [...old.keys()].filter((name) => !now.has(name));
     const isProven = (watch: Watch) =>
@@ -155,7 +158,9 @@ export class ConfirmedLists {
     const write = [row, counted(moment)].find((list) => list?.list.list_seq === list_seq)?.write_id;
     if (write === undefined) return;
     this.#watches = this.#watches.filter(({ writes }) => !writes.has(write));
-    this.#watches.push({ confirmed: write, writes: new Set([write]), isRenewed: false });
+    const writes = new Set([write]);
+    for (const [later, earlier] of this.#restsOn) if (writes.has(earlier)) writes.add(later);
+    this.#watches.push({ confirmed: write, writes, isRenewed: false });
   }
 
   isOpen(moment: Moment): boolean {
