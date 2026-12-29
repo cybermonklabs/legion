@@ -64,6 +64,16 @@ func (r awaitedRig) storeStatus(guid, sha string, seq int64, age time.Duration) 
 		sha, guid, awaitedStream, seq, cievidence.CopiesStream, age)
 }
 
+func (r awaitedRig) debt(guid string) (d receiptDebt, passedOver bool) {
+	r.t.Helper()
+	if err := r.pool.QueryRow(r.t.Context(), `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_seq, delivery_guid, recovery_checked
+		from ci_receipt_debts where delivery_guid = $1`, guid).Scan(&d.object.Repo, &d.object.HeadSHA, &d.object.Kind, &d.object.ID, &d.object.Name, &d.object.Attempt,
+		&d.epoch, &d.rawSeq, &d.delivery, &passedOver); err != nil {
+		r.t.Fatal(err)
+	}
+	return d, passedOver
+}
+
 func (r awaitedRig) lose(phase, reason string) {
 	r.t.Helper()
 	r.loseOf(awaitedStream, phase, reason)
@@ -84,7 +94,8 @@ func (r awaitedRig) park(guid string, reason string) {
 // Each uncovered receipt is either in the oldest unread head's age or in the count of those set
 // aside, and one set aside hides no newer one that waits. Each one that the repair lists
 // (receiptPage) and claims (claimExpiredReceipt) is in the age, and it takes none of those in the
-// count.
+// count. The claim by itself refuses each of those too, except one that the repair passed over, which
+// only the list leaves out.
 func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
@@ -219,6 +230,11 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			}
 			if claimed != row.claimed {
 				t.Errorf("the repair claims the receipt: %t, want %t", claimed, row.claimed)
+			}
+			if debt, passedOver := rig.debt(guid); !row.claimed && !passedOver {
+				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false); err != nil || claimed {
+					t.Errorf("the claim by itself takes the receipt: %t, %v; want false", claimed, err)
+				}
 			}
 		})
 	}
