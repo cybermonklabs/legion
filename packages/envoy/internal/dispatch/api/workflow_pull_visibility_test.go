@@ -260,17 +260,18 @@ func TestWorkflowPullVisibilityOnlyTheLaunchConfirmationKeepsTheDaemonsPull(t *t
 	}
 }
 
-// hidePull hides pull from every reader, or its whole repository. The private project makes the daemon a reader from whom
-// some row is withheld.
-func (rig taskWorkflowRig) hidePull(t *testing.T, pull workflowstore.PullReference, repository bool) {
+// hidePull hides a pull request from every reader, by its own rule or with its whole repository. The private project
+// makes the daemon a reader from whom some row is withheld.
+func (rig taskWorkflowRig) hidePull(t *testing.T, repository string, number int, sourceHidden bool) {
 	t.Helper()
+	pull := workflowstore.PullReference{Repository: repository, Number: number}
 	seedExec(t, rig.database, "a private project of another person",
 		`insert into projects (key, name, owner, visibility, default_assignee) values ('HIDE', 'Hidden', 'alice', 'private', 'alice')`)
 	rig.served.workflowPullVisibility = func(_ context.Context, _ store.Queryer, _ model.Viewer, asked []workflowstore.PullReference) (workflowPullSight, error) {
 		var sight workflowPullSight
 		if slices.Contains(asked, pull) {
 			sight.Hidden = []workflowstore.PullReference{pull}
-			if repository {
+			if sourceHidden {
 				sight.SourceHidden = sight.Hidden
 			}
 		}
@@ -291,7 +292,7 @@ func TestWorkflowPullVisibilityALaunchOnAHiddenPullIsRefusedAsOnAnUnknownOne(t *
 	for name, task := range tasksWithoutAPull {
 		t.Run(name, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, task)
-			f.hidePull(t, workflowstore.PullReference{Repository: settlementRepo, Number: settlementPull}, false)
+			f.hidePull(t, settlementRepo, settlementPull, false)
 			attempt := f.take(t, "work", f.team)
 			worker := f.worker(t, "session-refused-launch")
 			confirm := func(number int, revision string) *httptest.ResponseRecorder {
@@ -329,7 +330,7 @@ func TestWorkflowPullVisibilityARepeatedLaunchIsRefusedOnceSomethingIsHidden(t *
 		launch := "/runs/" + attempt + "/launches/1" + durableReportBind
 		wantStatus(t, "launch while nothing is hidden", f.call(t, http.MethodPut, launch, f.daemon, binding), http.StatusOK)
 		wantStatus(t, "repeat it while nothing is hidden", f.call(t, http.MethodPut, launch, f.daemon, binding), http.StatusOK)
-		f.hidePull(t, workflowstore.PullReference{Repository: settlementRepo, Number: settlementPull}, false)
+		f.hidePull(t, settlementRepo, settlementPull, false)
 		answer := f.call(t, http.MethodPut, launch, f.daemon, binding)
 		return answer.Code, answer.Body.String()
 	}
@@ -358,14 +359,13 @@ func TestWorkflowPullVisibilityAnUnknownPullLaunchesWhileNothingIsPrivate(t *tes
 }
 
 func TestWorkflowPullVisibilityAPreparedLaunchGoesOnBeforeItsPullIsRead(t *testing.T) {
-	prepared := workflowstore.PullReference{Repository: preparedFixtureRepo, Number: preparedPlacementNumber}
 	confirm := func(t *testing.T, f preparedPlacementFixture, launch string, binding report.Binding, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		return wantStatus(t, "confirm launch "+launch, f.call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/"+launch, f.daemon, binding), status)
 	}
 	t.Run("the pull is hidden", func(t *testing.T) {
 		f := newPreparedPlacementFixture(t)
-		f.hidePull(t, prepared, false)
+		f.hidePull(t, preparedFixtureRepo, preparedPlacementNumber, false)
 		f.importWorkflow(t, 1)
 		var saved report.Placement
 		if err := json.Unmarshal(f.readAttempt(t)["prepared_placement"], &saved); err != nil || saved != f.want {
@@ -394,7 +394,7 @@ func TestWorkflowPullVisibilityAPreparedLaunchGoesOnBeforeItsPullIsRead(t *testi
 	})
 	t.Run("the repository is hidden", func(t *testing.T) {
 		f := newPreparedPlacementFixture(t)
-		f.hidePull(t, prepared, true)
+		f.hidePull(t, preparedFixtureRepo, preparedPlacementNumber, true)
 		f.importWorkflow(t, 1)
 		if got := f.readAttempt(t)["prepared_placement"]; got != nil {
 			t.Errorf("the daemon reads %s in a repository hidden from it", got)
@@ -404,37 +404,23 @@ func TestWorkflowPullVisibilityAPreparedLaunchGoesOnBeforeItsPullIsRead(t *testi
 	})
 }
 
-func TestWorkflowPullVisibilityOtherUnknownPullsStayRefused(t *testing.T) {
+func TestWorkflowPullVisibilityAPlansUnknownPullWaitsWithoutAPreparedLaunch(t *testing.T) {
 	for _, hidden := range []bool{false, true} {
-		t.Run(fmt.Sprintf("hidden=%t/the plan's number without a prepared launch", hidden), func(t *testing.T) {
+		t.Run(fmt.Sprintf("hidden=%t", hidden), func(t *testing.T) {
 			f := newPreparedPlacementFixture(t)
 			delete(f.queued, "prepared_placement")
 			if hidden {
-				f.hidePull(t, workflowstore.PullReference{Repository: preparedFixtureRepo, Number: preparedPlacementNumber}, false)
+				f.hidePull(t, preparedFixtureRepo, preparedPlacementNumber, false)
 			}
 			f.importWorkflow(t, 1)
 			launch := "/runs/" + f.attempt + "/launches/1"
 			wantStatus(t, "refuse the plan's number before Dispatch reads it", f.call(t, http.MethodPut, launch, f.daemon, f.binding(t)), http.StatusConflict)
 			f.launchCount(t, 0)
 			f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &f.issue.Key, true)
+			seedExec(t, f.database, "bind the pull to its task", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ($1, $2, $3, $4)`,
+				preparedFixtureRepo, preparedPlacementNumber, f.issue.Key, "default/"+preparedPlacementTask)
 			wantStatus(t, "confirm it afterwards", f.call(t, http.MethodPut, launch, f.daemon, f.binding(t)), http.StatusOK)
-		})
-		t.Run(fmt.Sprintf("hidden=%t/a number that is not of the review's inputs", hidden), func(t *testing.T) {
-			const unknown = 999999
-			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
-			f.reportJoin(t, f.take(t, "join", f.team), taskWorkflowHead, taskWorkflowHead)
-			if hidden {
-				f.hidePull(t, workflowstore.PullReference{Repository: settlementRepo, Number: unknown}, false)
-			}
-			attempt, reviewer := f.take(t, "review", f.team), f.worker(t, "session-unknown-input")
-			confirm := func(number, status int) {
-				t.Helper()
-				wantStatus(t, fmt.Sprintf("confirm the review of pull request %d", number), f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
-					"team_run": f.team, "session": reviewer.Token, "binding_id": uuid.NewString(), "agent_key": reviewer.Token,
-					"repository": settlementRepo, "pull_request": number, "revision": taskWorkflowHead, "readiness_revision": f.launchRevision(t, attempt)}), status)
-			}
-			confirm(unknown, http.StatusConflict)
-			confirm(settlementPull, http.StatusOK)
+			f.launchCount(t, 1)
 		})
 	}
 }

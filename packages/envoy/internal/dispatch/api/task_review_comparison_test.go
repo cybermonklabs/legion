@@ -365,7 +365,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 func TestReviewerLaunchNamesThePullFromItsExactProducerReport(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"exact_producer", "released_producer_result", "missing_producer_launch",
-		"superseded_producer_launch", "wrong_pull", "moved_head", "replaced_pull_identity", "unattested_dependency"} {
+		"superseded_producer_launch", "wrong_pull", "wrong_pull_hidden", "moved_head", "replaced_pull_identity", "unattested_dependency"} {
 		t.Run(scenario, func(t *testing.T) {
 			checkReviewerLaunchPullFromProducer(t, scenario)
 		})
@@ -475,6 +475,9 @@ func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
 			f.issue.Key, work, uuid.NewString())
 	case "wrong_pull":
 		binding["pull_request"] = settlementPull + 1
+	case "wrong_pull_hidden":
+		binding["pull_request"] = otherPull
+		f.hidePull(t, settlementRepo, otherPull, false)
 	case "moved_head":
 		writeHead(t, f.database, settlementRepo, settlementPull, lifecycleNextHead, "open", f.issue.Key)
 		verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
@@ -488,7 +491,7 @@ func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
 	}
 	reply := f.call(t, http.MethodPut, path, f.daemon, binding)
 	switch scenario {
-	case "wrong_pull":
+	case "wrong_pull", "wrong_pull_hidden":
 		wantStatus(t, "refuse a different pull from the producer's", reply, http.StatusConflict)
 		return
 	case "missing_producer_launch":
