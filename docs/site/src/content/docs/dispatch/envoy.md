@@ -388,6 +388,10 @@ A Legion run's records go out on a family of their own:
 notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.recorded and plan.recorded
 ```
 
+A public project's records use that subject.
+A private project's use `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>` instead, with no copy on the public subject.
+The outbox reads the project's visibility with the record, so a record it read before the visibility changed can still go out on the earlier subject, and a record already sent stays where it is.
+
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.
 It carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload: the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, but with `plan_document` null, since a write does not read the plan), with `id` the workflow node's id and `changed` the fields of the record that write set.

@@ -66,7 +66,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		t.Fatalf("SetVisibility did not append the event to TT: %+v", visibility)
 	}
 	visibility.Project = *visibility.ProjectKey
-	if _, subjects, err := Envelope(visibility, ""); err != nil || !slices.Equal(subjects, []string{accessSubject}) {
+	if _, subjects, err := Envelope(visibility, "", model.ProjectPrivate); err != nil || !slices.Equal(subjects, []string{accessSubject}) {
 		t.Fatalf("SetVisibility owner subjects = %q, %v; want only %s", subjects, err, accessSubject)
 	}
 	projectDoc := appendEvent(t, database, broker, model.Event{

@@ -352,6 +352,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- The outbox sends a Legion plan or step record on exactly one record subject, chosen by the stored visibility of its issue's project: the public record subject for a public project, its private form for a private one.
+  A record whose project has no stored visibility is an error that is tried again, never a public send.
+  A record read before the visibility changed can finish on the earlier subject, and a subject already stored is not rewritten.
+  A plan record also sends the existing body-free task dependency wake, which carries no record payload.
+
 - The outbox sends a lane's consecutive publishes to its owner's topic family as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips, not one per event.
   The stream stores a batch in its order and never past a missing or refused message, and a lane has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the lane's next batch, so a failed send keeps the owner's order.
   A run of fewer than three sends goes one at a time, since a batch costs two round trips.
@@ -486,6 +491,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
   It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.
   Fast batches go only where the setting is on.
+
+- At startup, a shared listener logs ClickHouse's durable filters and the notification stream's subjects read from the server after its durable check, including a start that changes nothing.
+  The line reports whether the stream captures the private record family, and unread values remain `unknown`, including when the consumer grant is refused or unread.
+  Edge and host listeners do not manage that durable.
 
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.

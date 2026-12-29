@@ -2324,17 +2324,19 @@ func commentedDocument(event model.Event) string {
 // the bus carries it: a Legion record (a type of model.RecordEventTypes) names the issue its
 // payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
 // Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
-// a row whose issue the join cannot find has none.
+// a row whose issue the join cannot find has none. recordVisibility is the stored visibility of a
+// record's project, which picks the record's subject and is in no event; Envelope reads it for a
+// record alone.
 // An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
 // subscription.removed, the form in which a session's program takes it.
-func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
+func Envelope(event model.Event, slug, recordVisibility string) (contracts.Envelope, []string, error) {
 	event, _ = asPublished(event)
 	var record *recordIssue
 	if slices.Contains(model.RecordEventTypes, event.Type) {
 		if event.IssueKey == nil {
 			return contracts.Envelope{}, nil, fmt.Errorf("a %s names no issue, which its envelope carries", event.Type)
 		}
-		record = &recordIssue{key: *event.IssueKey, project: event.Project}
+		record = &recordIssue{key: *event.IssueKey, project: event.Project, visibility: recordVisibility}
 		event.IssueKey, event.Project = nil, ""
 	}
 	item, err := envelope(event, slug, record)
@@ -2408,21 +2410,6 @@ func topicPayload(payload any) (any, error) {
 	return fields, nil
 }
 
-// envelope builds the bus envelope of one event. Its payload is the event with one field the
-// event log does not hold: `quiet` (events.Quiet), whether the event carries nothing for a
-// reader following its owner topic. A reader takes it as the whole answer, where `notify` says
-// only whether the event wakes the route, so an agent's comment on an issue reaches the sessions
-// that subscribed to that issue's topic.
-//
-// A Legion record row (record, from readBatchSQL; nil for every other row) goes out on the record
-// family alone (contracts.DispatchRecordSubject), and the event it carries states the issue the
-// record is about as issue_key and project, which its row leaves null because no issue owns it.
-//
-// Every destination the event reaches carries the event id and the dedupe key dispatch-<event
-// id>, so a host handed one event on several subjects shows it once - except the copy of a new
-// comment sent to a session whose mention failed, which carries that mention's dedupe key
-// instead, whether that session is a destination of its own or the holder a role route reaches
-// (decidePostIntentCopy).
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
 	var err error
@@ -2446,6 +2433,13 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)
 		}
 		topic = contracts.DispatchRecordSubject(record.project, record.key, event.Type)
+		switch record.visibility {
+		case model.ProjectPublic:
+		case model.ProjectPrivate:
+			topic = contracts.PrivateSubject(record.project, topic)
+		default:
+			return contracts.Envelope{}, fmt.Errorf("record %s requires stored project visibility, got %q", record.key, record.visibility)
+		}
 	} else if event.ArtifactID != nil {
 		if event.Project == "" || slug == "" {
 			return contracts.Envelope{}, fmt.Errorf("document event requires project and slug")
