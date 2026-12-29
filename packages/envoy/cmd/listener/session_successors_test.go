@@ -289,7 +289,8 @@ func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 		bus.HandoverSubject("legion-infra-infra-2-tester", replaced, infra),
 	)
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
-	registerAs(t, rig.deps.known, "example-fleet", replaced, priv, infra)
+	registerScoped(t, rig.deps.known, "example-fleet", []string{"PRIV"}, replaced)
+	registerAs(t, rig.deps.known, "example-fleet", priv, infra)
 
 	if control, recorder := readSuccessors(t, rig.mux, replaced); recorder.Code != http.StatusOK || !slices.Equal(control.Successors, []string{infra, priv}) {
 		t.Fatalf("control: the successors of %s with no edge hold: status %d %s, want [%s %s]", replaced, recorder.Code, recorder.Body.String(), infra, priv)

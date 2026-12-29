@@ -1,0 +1,5 @@
+kind: Added
+body: An agent's program can ask Dispatch for the session's open unsubscribe requests, the oldest first, with GET /api/v2/agents/{session_id}/unsubscribe-requests, and report each one that it carried out with PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report. A request stays open until that report, and the subscriber lists mark a session that has one with unsubscribe_requested. A report goes to no agent.
+time: 2026-12-27T13:20:00Z
+custom:
+  Issue: INFRA-9377
