@@ -1337,6 +1337,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 							if pull.Head != next || pull.ChecksHead != next || len(pull.Approvals) != 1 || pull.Approvals[0].Commit != joinHead {
 								t.Fatalf("checks for #%d at %s and original GitHub approval at %s: %+v", joinPull, next, joinHead, pull)
 							}
+							snapshot.HeadCheckPriority = mergewindow.HeadCheckPriority{VerdictJob: contracts.CIOKJob, OwnCIJob: contracts.CIJob}
 							return mergebot.Ready(pull, mergewindow.Admission{Number: joinPull, Head: next, Kind: mergewindow.Free}, result, snapshot)
 						}
 					}
