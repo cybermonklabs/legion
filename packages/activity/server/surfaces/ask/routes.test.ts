@@ -3,7 +3,7 @@ import { type AskInput, type AskJob, askJobSchema } from "../../../shared/ask";
 import { errorSchema } from "../../../shared/contract";
 import { callerHeader, createHandler } from "../../http";
 import { openModel } from "../../model";
-import { issueTimelineVisibility } from "../../model/issue-timeline";
+import { issueTimelineReplayVisibility } from "../../model/issue-timeline";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
@@ -105,7 +105,8 @@ async function service(query: typeof runQuery, store: StoreReader = async functi
   const handle = createHandler(
     mainRoutes({
       spawnSurface,
-      issueTimelineVisibility: (projects) => issueTimelineVisibility(model.db, projects),
+      issueTimelineVisibility: (projects, saved) =>
+        issueTimelineReplayVisibility(model.db, projects, saved),
     })
   );
   return { handle, children, model };
@@ -149,9 +150,11 @@ type EventEvidence = Record<string, string | number | null>;
 
 async function issueEventsService({
   withdrawProject = "DEMO",
+  recordInitialWitness = true,
   onRows,
 }: {
   withdrawProject?: "DEMO" | "FORMER";
+  recordInitialWitness?: boolean;
   onRows?: (rows: EventEvidence[]) => Promise<void>;
 } = {}) {
   const query = createQuery({
@@ -180,20 +183,24 @@ async function issueEventsService({
   const signal = new AbortController().signal;
   const moved = withdrawProject === "FORMER";
   const witnesses = [
-    { project: "DEMO", issueKey: "DEMO-1" },
+    { project: "DEMO", issueKey: "DEMO-2" },
     { project: "OPEN", issueKey: "OPEN-1" },
     ...(moved ? [{ project: "FORMER", issueKey: "FORMER-1" }] : []),
   ];
   let withdrawn = false;
+  let witnessRecorded = recordInitialWitness;
+  let formerPullVisible = true;
   let pauseIssues: (() => Promise<void>) | undefined;
   const data = {
     async *issues() {
       await pauseIssues?.();
-      for (const { project, issueKey } of witnesses)
+      for (const { project, issueKey } of [{ project: "DEMO", issueKey: "DEMO-1" }, ...witnesses])
         yield { key: issueKey, project, title: issueKey, status: null, ancestors: [] };
     },
     async visibleProjects() {
-      return witnesses.filter(({ project }) => !withdrawn || project !== withdrawProject);
+      return witnesses.filter(
+        ({ project }) => project !== withdrawProject || (witnessRecorded && !withdrawn)
+      );
     },
     async *memberships() {},
     async *activity() {},
@@ -223,7 +230,7 @@ async function issueEventsService({
             version: "open",
             marks: [{ ...openEvent, at: time - 1000, kind: "stage.review" }],
           },
-          ...(moved
+          ...(moved && formerPullVisible
             ? [
                 {
                   project: "FORMER",
@@ -316,10 +323,22 @@ async function issueEventsService({
     start,
     withdraw,
     refuseReceipt,
-    returnWitness: () => {
-      withdrawn = false;
+    omitFormerPull() {
+      formerPullVisible = false;
     },
-    publish: () => model.refresh(data, nextCut, signal),
+    returnWitness(issueKey?: string) {
+      withdrawn = false;
+      witnessRecorded = true;
+      if (issueKey) {
+        const witness = witnesses.find(({ project }) => project === withdrawProject);
+        if (!witness) throw new Error("The fixture needs a project witness to replace.");
+        witness.issueKey = issueKey;
+      }
+    },
+    publish(keepWitnesses = true) {
+      const { visibleProjects: _visibleProjects, ...withoutWitnesses } = data;
+      return model.refresh(keepWitnesses ? data : withoutWitnesses, nextCut, signal);
+    },
   };
 }
 
@@ -336,13 +355,14 @@ function expectEventAnswer(job: AskJob, rows: readonly EventEvidence[], text: st
   return job.answer;
 }
 
-async function expectUnknownEvents(response: Response) {
-  expect(response.status).toBe(503);
+async function expectUnknownEvents(response: Response, code = "source_unavailable") {
+  expect(response.status).toBe(code === "source_unavailable" ? 503 : 409);
   const body = await response.text();
   const { error } = errorSchema.parse(JSON.parse(body));
-  expect(error.code).toBe("source_unavailable");
+  expect(error.code).toBe(code);
   expect(error.message).toMatch(/visibility/i);
   expect(error.message).toMatch(/unknown/i);
+  if (code !== "source_unavailable") expect(error.message).toMatch(/ask again/i);
   for (const event of [demoEvent, formerEvent]) {
     expect(body).not.toContain(event.id);
     expect(body).not.toContain(event.label);
@@ -463,8 +483,8 @@ test.each([...answerRoutes])(
   }
 );
 
-test.each(["refused", "certified"] as const)(
-  "issue events keep both old DEMO job IDs unknown after %s restoration",
+test.each(["refused", "identical", "changed"] as const)(
+  "issue events revalidate a saved Ask answer after %s restoration",
   async (restoration) => {
     const fixture = await issueEventsService();
     try {
@@ -478,20 +498,40 @@ test.each(["refused", "certified"] as const)(
       const openAnswer = expectEventAnswer(open, [openEvent], "OPEN review");
 
       await fixture.withdraw();
-      const duringHold = await fixture.replay(readDuringHold.id);
+      await expectUnknownEvents(await fixture.replay(readDuringHold.id));
       fixture.returnWitness();
       await fixture.refuseReceipt("missing");
-      if (restoration === "certified") {
+      for (const job of [readDuringHold, untouched, mixed])
+        await expectUnknownEvents(await fixture.replay(job.id));
+      if (restoration !== "refused") {
+        fixture.returnWitness(restoration === "changed" ? "DEMO-3" : undefined);
         const held = fixture.model.current()?.id;
         const restored = await fixture.publish();
         expect(restored.id).not.toBe(held);
         expectEventAnswer(await fixture.completed(demoEventsQuestion), [demoEvent], "DEMO review");
       }
-      const restoredReplies = await Promise.all(
-        [readDuringHold, untouched, mixed].map(({ id }) => fixture.replay(id))
-      );
-      expect(restoredReplies.map(({ status }) => status)).toEqual([503, 503, 503]);
-      for (const reply of [duringHold, ...restoredReplies]) await expectUnknownEvents(reply);
+      for (const [job, question] of [
+        [readDuringHold, demoEventsQuestion],
+        [untouched, demoEventsQuestion],
+        [mixed, mixedEventCountQuestion],
+      ] as const) {
+        if (restoration === "identical") {
+          for (const route of ["status", "cancel"] as const)
+            expect(await readAskJob(await fixture.replay(job.id, route))).toEqual(job);
+          const followed = await fixture.completed(question, { previous: job.id });
+          if (job.status !== "complete") throw new Error("The fixture needs a saved answer.");
+          expect(followed).toMatchObject({
+            status: "complete",
+            answer: { text: job.answer.text, queries: job.answer.queries },
+          });
+        } else if (restoration === "changed") {
+          for (const route of answerRoutes)
+            await expectUnknownEvents(
+              await fixture.replay(job.id, route, question),
+              "answer_visibility_unverified"
+            );
+        }
+      }
       expect(await readAskJob(await fixture.replay(open.id))).toMatchObject({
         status: "complete",
         answer: openAnswer,
@@ -501,6 +541,40 @@ test.each(["refused", "certified"] as const)(
     }
   }
 );
+
+test("issue events refuse replay after restoration when the original witness was not recorded", async () => {
+  const fixture = await issueEventsService({ recordInitialWitness: false });
+  try {
+    const saved = await fixture.completed(demoEventsQuestion);
+    expectEventAnswer(saved, [demoEvent], "DEMO review");
+    fixture.returnWitness();
+    await fixture.publish();
+    await fixture.withdraw();
+    await expectUnknownEvents(await fixture.replay(saved.id));
+    fixture.returnWitness();
+    await fixture.publish();
+    expectEventAnswer(await fixture.completed(demoEventsQuestion), [demoEvent], "DEMO review");
+    await expectUnknownEvents(await fixture.replay(saved.id), "answer_visibility_unverified");
+  } finally {
+    fixture.model.close();
+  }
+});
+
+test("issue events refuse replay after restoration with no current witness", async () => {
+  const fixture = await issueEventsService();
+  try {
+    const saved = await fixture.completed(demoEventsQuestion);
+    expectEventAnswer(saved, [demoEvent], "DEMO review");
+    await fixture.withdraw();
+    await expectUnknownEvents(await fixture.replay(saved.id));
+    fixture.returnWitness();
+    await fixture.publish(false);
+    expectEventAnswer(await fixture.completed(demoEventsQuestion), [demoEvent], "DEMO review");
+    await expectUnknownEvents(await fixture.replay(saved.id), "answer_visibility_unverified");
+  } finally {
+    fixture.model.close();
+  }
+});
 
 test.each(["DEMO", "OPEN"] as const)(
   "issue events scope a FORMER-origin withdrawal for the saved %s answer",
@@ -519,6 +593,32 @@ test.each(["DEMO", "OPEN"] as const)(
             answer: openAnswer,
           });
       });
+    } finally {
+      fixture.model.close();
+    }
+  }
+);
+
+test.each(["identical", "changed witness", "missing pull"] as const)(
+  "issue events revalidate moved-issue evidence after %s restoration",
+  async (restoration) => {
+    const fixture = await issueEventsService({ withdrawProject: "FORMER" });
+    try {
+      const saved = await fixture.completed(demoEventsQuestion);
+      const rows = [formerEvent, demoEvent];
+      const text = "FORMER pull opened, DEMO review";
+      expectEventAnswer(saved, rows, text);
+      await fixture.withdraw();
+      await expectUnknownEvents(await fixture.replay(saved.id));
+      fixture.returnWitness(restoration === "changed witness" ? "FORMER-2" : undefined);
+      if (restoration === "missing pull") fixture.omitFormerPull();
+      await fixture.publish();
+      const fresh = await fixture.completed(demoEventsQuestion);
+      if (restoration === "missing pull") expectEventAnswer(fresh, [demoEvent], "DEMO review");
+      else expectEventAnswer(fresh, rows, text);
+      const replay = await fixture.replay(saved.id);
+      if (restoration === "identical") expect(await readAskJob(replay)).toEqual(saved);
+      else await expectUnknownEvents(replay, "answer_visibility_unverified");
     } finally {
       fixture.model.close();
     }
@@ -775,7 +875,8 @@ test("a cancelled question discards an answer that arrives after the cancel", as
   const handle = createHandler(
     mainRoutes({
       spawnSurface,
-      issueTimelineVisibility: (projects) => issueTimelineVisibility(model.db, projects),
+      issueTimelineVisibility: (projects, saved) =>
+        issueTimelineReplayVisibility(model.db, projects, saved),
     })
   );
   const job = askJobSchema.parse(
@@ -1134,7 +1235,12 @@ test("a named session over stale session spans fails as unknown", async () => {
 test("a question whose process cannot start fails at once and frees its place", async () => {
   const handle = createHandler(
     mainRoutes({
-      issueTimelineVisibility: () => ({ held: false, revision: "unused" }),
+      issueTimelineVisibility: () => ({
+        held: false,
+        revision: "unused",
+        witnesses: null,
+        restored: false,
+      }),
       spawnSurface: () => {
         throw new Error("spawn failed");
       },

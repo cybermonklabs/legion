@@ -143,7 +143,12 @@ processRow(
 
 test("main routes take no read model, sources or store in their dependency type", () => {
   const deps: MainRouteDependencies = {
-    issueTimelineVisibility: () => ({ held: false, revision: "unused" }),
+    issueTimelineVisibility: () => ({
+      held: false,
+      revision: "unused",
+      witnesses: null,
+      restored: false,
+    }),
     spawnSurface() {
       throw new Error("Not used");
     },
@@ -165,7 +170,15 @@ processRow(
     try {
       const to = Date.now();
       const saved = await writer.refresh(
-        empty,
+        {
+          ...empty,
+          async visibleProjects() {
+            return [
+              { project: "DEMO", issueKey: "DEMO-1" },
+              { project: "OPEN", issueKey: "OPEN-1" },
+            ];
+          },
+        },
         { from: to - 3_600_000, to, observedAt: to },
         new AbortController().signal
       );
@@ -184,7 +197,11 @@ processRow(
       for (const project of ["DEMO", "OPEN"]) {
         const main = await service.get(`/api/probe/main?project=${project}`);
         expect(main.status).toBe(200);
-        expect(await main.json()).toEqual({ ...expected, held: project === "DEMO" });
+        expect(await main.json()).toEqual({
+          ...expected,
+          held: project === "DEMO",
+          witnessIssue: project === "OPEN" ? "OPEN-1" : null,
+        });
       }
     } finally {
       await service.stop();

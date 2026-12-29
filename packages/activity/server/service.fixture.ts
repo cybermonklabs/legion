@@ -125,15 +125,18 @@ const probe: SurfaceModule = {
           canLaunchChild: z.boolean(),
           extraDependencies: z.array(z.string()),
           held: z.boolean(),
+          witnessIssue: z.string().nullable(),
         }),
         handle({ url }) {
           const { dispatchOrigin, spawnSurface, issueTimelineVisibility, ...extra } = deps;
+          const visibility = issueTimelineVisibility([url.searchParams.get("project") ?? ""]);
           return {
             pid: process.pid,
             originConfigured: Object.hasOwn(deps, "dispatchOrigin") && dispatchOrigin === undefined,
             canLaunchChild: typeof spawnSurface === "function",
             extraDependencies: Object.keys(extra),
-            held: issueTimelineVisibility([url.searchParams.get("project") ?? ""]).held,
+            held: visibility.held,
+            witnessIssue: visibility.witnesses?.[0]?.issueKey ?? null,
           };
         },
       }),

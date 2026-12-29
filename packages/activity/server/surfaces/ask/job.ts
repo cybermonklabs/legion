@@ -7,7 +7,12 @@ import {
   askInputSchema,
   askResultSchema,
 } from "../../../shared/ask";
-import { issueKeySchema, type Selection, selectionSchema } from "../../../shared/contract";
+import {
+  issueKeySchema,
+  projectKeySchema,
+  type Selection,
+  selectionSchema,
+} from "../../../shared/contract";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { withSelection } from "../../selection";
@@ -55,7 +60,14 @@ export const updateSchema = z.discriminatedUnion("type", [
     sessionHost: z.string().min(1).nullable(),
     followable: z.boolean(),
     issueEventsProof: z
-      .strictObject({ projects: z.array(z.string()), revision: z.string() })
+      .strictObject({
+        projects: z.array(z.string()),
+        revision: z.string(),
+        witnesses: z
+          .array(z.strictObject({ project: projectKeySchema, issueKey: issueKeySchema }))
+          .nullable(),
+        eventRows: z.string().nullable(),
+      })
       .optional(),
   }),
   z.strictObject({

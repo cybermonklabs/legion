@@ -177,12 +177,17 @@ export function mainRoutes(deps: MainRouteDependencies) {
       const { projects, revision } = job.issueEventsProof;
       let visibility: ReturnType<MainRouteDependencies["issueTimelineVisibility"]>;
       try {
-        visibility = deps.issueTimelineVisibility(projects);
+        visibility = deps.issueTimelineVisibility(projects, job.issueEventsProof);
       } catch {
         throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
       }
-      if (visibility.held || visibility.revision !== revision)
-        throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
+      if (visibility.held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
+      if (visibility.revision !== revision && !visibility.restored)
+        throw new HttpError(
+          409,
+          "answer_visibility_unverified",
+          "Visibility for this saved answer is unknown. Start a new conversation and ask again."
+        );
     }
     return job;
   }

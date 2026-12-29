@@ -83,6 +83,13 @@ function isRunning(job: AskJob) {
   return job.status === "planning" || job.status === "reading";
 }
 
+function isUnavailableJob(error: unknown) {
+  return (
+    error instanceof ActivityReadError &&
+    (error.code === "ask_not_found" || error.code === "answer_visibility_unverified")
+  );
+}
+
 function failure(error: unknown, message: string) {
   return error instanceof Error ? error.message : message;
 }
@@ -230,8 +237,7 @@ export function AskDrawer({
                 : updateLast(current, { checkAgain: Date.now() })
             );
           } else if (!controller.signal.aborted) {
-            const unavailable =
-              error instanceof ActivityReadError && error.code === "ask_not_found";
+            const unavailable = isUnavailableJob(error);
             if (unavailable && document.activeElement === cancelButton.current)
               send.current?.focus();
             update(key, (current) =>
@@ -332,7 +338,7 @@ export function AskDrawer({
         send.current?.focus();
       update(key, (current) => updateLast(current, { job: next, cancelling: false }));
     } catch (error) {
-      const unavailable = error instanceof ActivityReadError && error.code === "ask_not_found";
+      const unavailable = isUnavailableJob(error);
       if (unavailable && document.activeElement === cancelButton.current) send.current?.focus();
       update(key, (current) =>
         updateLast(current, {

@@ -1,5 +1,10 @@
 import type { Database } from "bun:sqlite";
-import type { IssueTimelineCheckpoint, IssueTimelineRead, ReadCut } from "../sources/types";
+import type {
+  IssueTimelineCheckpoint,
+  IssueTimelineRead,
+  ReadCut,
+  VisibleProject,
+} from "../sources/types";
 import type { WriteGeneration } from "./surface-steps";
 
 export const issueTimelineRefusal = "The issue timeline visibility receipt ";
@@ -65,6 +70,74 @@ export function issueTimelineVisibility(
     held: legacy?.active === 1 || holds.some(({ active }) => active === 1),
     revision: JSON.stringify([legacy?.revision ?? null, holds.map(({ revision }) => revision)]),
   };
+}
+
+export type IssueTimelineReplayProof = {
+  revision: string;
+  witnesses: VisibleProject[] | null;
+  eventRows: string | null;
+};
+
+export type IssueTimelineReplayVisibility = IssueTimelineVisibility & {
+  witnesses: VisibleProject[] | null;
+  restored: boolean;
+};
+
+function sameWitnesses(saved: VisibleProject[] | null, current: VisibleProject[] | null) {
+  return (
+    saved !== null &&
+    current !== null &&
+    saved.length === current.length &&
+    saved.every(({ project, issueKey }, index) => {
+      const witness = current[index];
+      return witness?.project === project && witness.issueKey === issueKey;
+    })
+  );
+}
+
+function confirmsIssueEvents(db: Database, rows: string) {
+  return (
+    db
+      .query<{ confirmed: number }, [string]>(
+        `SELECT NOT EXISTS (
+       SELECT 1 FROM json_each(?) saved
+       WHERE NOT EXISTS (
+         SELECT 1 FROM ${issueTimelineMarkerTable(db)} m
+         WHERE m.issue_key = saved.value ->> '$.issue_key' AND m.id = saved.value ->> '$.id'
+           AND strftime('%Y-%m-%dT%H:%M:%fZ', m.at / 1000.0, 'unixepoch') IS saved.value ->> '$.at'
+           AND m.kind IS saved.value ->> '$.kind' AND m.label IS saved.value ->> '$.label'
+           AND m.href IS saved.value ->> '$.href' AND m.host IS saved.value ->> '$.host'
+           AND m.session_id IS saved.value ->> '$.session_id'
+       )
+     ) AS confirmed`
+      )
+      .get(rows)?.confirmed === 1
+  );
+}
+
+/** Checks committed witnesses and copied events inside the caller's snapshot. */
+export function issueTimelineReplayVisibility(
+  db: Database,
+  projects: readonly string[],
+  saved?: IssueTimelineReplayProof
+): IssueTimelineReplayVisibility {
+  const visibility = issueTimelineVisibility(db, projects);
+  if (visibility.held || !hasModelObject(db, "visible_projects"))
+    return { ...visibility, witnesses: null, restored: false };
+  const rows = db
+    .query<VisibleProject, [string]>(
+      `SELECT project, issue_key AS issueKey FROM visible_projects
+       WHERE project IN (SELECT value FROM json_each(?)) ORDER BY project`
+    )
+    .all(JSON.stringify(projects));
+  const witnesses = rows.length === new Set(projects).size ? rows : null;
+  const restored =
+    saved !== undefined &&
+    saved.revision !== visibility.revision &&
+    sameWitnesses(saved.witnesses, witnesses) &&
+    saved.eventRows !== null &&
+    confirmsIssueEvents(db, saved.eventRows);
+  return { ...visibility, witnesses, restored };
 }
 
 /** `selected` names the issues whose saved evidence the caller reads. */
