@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
@@ -30,7 +30,7 @@ func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
 	testserver.AwaitQuietDatabase(t, f.Database, false)
 
-	report := measureIssueAskRepair(t, f, tracer, func(repair api.IssueAskRepair) bool { return repair.Withdrawn == len(asks) })
+	report := measureIssueAskRepair(t, f, tracer, func(repair core.IssueAskRepair) bool { return repair.Withdrawn == len(asks) })
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
 }
 
@@ -57,13 +57,13 @@ func TestXidWindowIssueAskRepairRestoration(t *testing.T) {
 	testserver.ReopenWithoutRestoring(t, f, issue.Key, "in_progress", apitest.RepairActor("session-reopener"))
 	testserver.AwaitQuietDatabase(t, f.Database, false)
 
-	report := measureIssueAskRepair(t, f, tracer, func(repair api.IssueAskRepair) bool { return repair.Restored == len(asks) })
+	report := measureIssueAskRepair(t, f, tracer, func(repair core.IssueAskRepair) bool { return repair.Restored == len(asks) })
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
 }
 
-func measureIssueAskRepair(t *testing.T, f testserver.RepairFixture, tracer *xidwindowtest.XidTracer, repaired func(api.IssueAskRepair) bool) *xidwindowtest.XidReport {
+func measureIssueAskRepair(t *testing.T, f testserver.RepairFixture, tracer *xidwindowtest.XidTracer, repaired func(core.IssueAskRepair) bool) *xidwindowtest.XidReport {
 	t.Helper()
-	var repair api.IssueAskRepair
+	var repair core.IssueAskRepair
 	var err error
 	report := tracer.Measure(t, f.Database.Pool, func() {
 		repair, err = testserver.RepairIssueAsks(xidwindowtest.MarkXid(context.Background()), f.Deps, nil)

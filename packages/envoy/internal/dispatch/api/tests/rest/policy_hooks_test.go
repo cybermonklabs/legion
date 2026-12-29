@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
@@ -49,10 +50,10 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"ApproveApprovalAsks":    "stamped by applyApprovePolicy",
 		"Delegation":             "stamped by applyDelegationPolicy",
 		"DelegationState":        "stamped by applyDelegationPolicy",
-		"storesNothing":          "computed by routes() across rows",
-		"columns":                "which kind of declaration mounted the route",
-		"ref":                    "the declaration's reference",
-		"handlerKey":             "the declaration's handler key, which binds its handler",
+		"StoresNothing":          "computed by routes() across rows",
+		"Columns":                "which kind of declaration mounted the route",
+		"Ref":                    "the declaration's reference",
+		"HandlerKey":             "the declaration's handler key, which binds its handler",
 		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which no layer reads",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
@@ -61,7 +62,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
 	}
 	var undecided []string
-	for _, field := range routeFieldsOf(reflect.TypeFor[api.ApiRouteForTest]()) {
+	for _, field := range routeFieldsOf(reflect.TypeFor[core.ApiRouteForTest]()) {
 		if _, skipped := excluded[field]; !compared[field] && !skipped {
 			undecided = append(undecided, field)
 		}
@@ -70,9 +71,9 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		t.Fatalf("apiRoute fields neither compared nor excluded by name: %s", strings.Join(undecided, ", "))
 	}
 
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{TestHooksEnabled: true}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
 	walked := 0
-	hold := func(mounted api.ApiRouteForTest, policy api.Policy, query any, body api.RequestBodyForTest, response any) {
+	hold := func(mounted core.ApiRouteForTest, policy core.Policy, query any, body core.RequestBodyForTest, response any) {
 		walked++
 		built := api.RouteFromPolicyForTest(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
 		name := mounted.Method + " " + mounted.Pattern
@@ -87,9 +88,9 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		}
 	}
 	renamed := map[string]string{"WriteClass": "Scope", "ID": "IDs"}
-	mountsAsStated := func(mounted api.ApiRouteForTest, declaration api.RouteDeclForTest) {
+	mountsAsStated := func(mounted core.ApiRouteForTest, declaration core.RouteDeclForTest) {
 		stated, got := reflect.ValueOf(declaration), reflect.ValueOf(mounted)
-		for field := range reflect.TypeFor[api.RouteDeclForTest]().Fields() {
+		for field := range reflect.TypeFor[core.RouteDeclForTest]().Fields() {
 			name, value := cmp.Or(renamed[field.Name], field.Name), stated.FieldByIndex(field.Index)
 			if name == "Pattern" || !compared[name] || value.IsZero() {
 				continue
@@ -98,24 +99,24 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 				t.Errorf("%s %s: its declaration states %s %#v, and the table mounts %#v", mounted.Method, mounted.Pattern, field.Name, value, mounts)
 			}
 		}
-		if mounts := slices.Contains(mounted.Refusals, api.RefPrefixAmbiguousRefusalForTest); mounts != declaration.ResolvesQueryIDPrefix {
+		if mounts := slices.Contains(mounted.Refusals, core.RefPrefixAmbiguousRefusalForTest); mounts != declaration.ResolvesQueryIDPrefix {
 			t.Errorf("%s %s: its declaration states ResolvesQueryIDPrefix %t, and the table mounts its refusal: %t",
 				mounted.Method, mounted.Pattern, declaration.ResolvesQueryIDPrefix, mounts)
 		}
 	}
-	for _, declaration := range api.RouteRegistriesDeclarationsForTest(api.PackageRegistriesForTest()) {
-		mounted := []api.ApiRouteForTest{api.V1RouteForTest(served, declaration)}
+	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
+		mounted := []core.ApiRouteForTest{api.V1RouteForTest(served, declaration)}
 		if declaration.TestHook {
 			mounted = api.TestHookRoutesForTest(served, declaration)
 		}
 		for _, route := range mounted {
 			mountsAsStated(route, declaration)
-			hold(route, api.ApiRoutePolicyForTest(route), nil, api.RequestBodyForTest{}, declaration.Shape.Response)
+			hold(route, core.ApiRoutePolicyForTest(route), nil, core.RequestBodyForTest{}, declaration.Shape.Response)
 		}
 	}
 	for _, row := range api.ServerRouteRowsForTest(served) {
 		for _, route := range api.MountRowForTest(row) {
-			hold(route, api.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
+			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
 		}
 	}
 	if walked == 0 {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
@@ -41,12 +42,12 @@ func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
 		return r, file
 	}
 	warm, _ := request(4096)
-	if _, err := api.RepeatedUploadActorForTest(warm, api.ArtifactUploadMediaTypeForTest(warm)); err != nil {
+	if _, err := api.RepeatedUploadActorForTest(warm, core.ArtifactUploadMediaTypeForTest(warm)); err != nil {
 		t.Fatalf("warm upload inspection: %v", err)
 	}
 	for _, size := range []int64{256 << 10, 20 << 20} {
 		r, file := request(size)
-		media := api.ArtifactUploadMediaTypeForTest(r)
+		media := core.ArtifactUploadMediaTypeForTest(r)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		actor, err := api.RepeatedUploadActorForTest(r, media)
@@ -84,12 +85,12 @@ func TestArtifactMultipartEligibilityStopsAtOrdinaryMetadataBudget(t *testing.T)
 	body := &apitest.CountingBody{Reader: io.MultiReader(readers...)}
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", body)
 	r.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-	_, err := api.RepeatedUploadActorForTest(r, api.ArtifactUploadMediaTypeForTest(r))
-	var refusal *api.ApiErrorForTest
+	_, err := api.RepeatedUploadActorForTest(r, core.ArtifactUploadMediaTypeForTest(r))
+	var refusal *core.ApiErrorForTest
 	if !errors.As(err, &refusal) {
 		t.Fatalf("metadata inspection error=%v, want an ordinary parser refusal", err)
 	}
-	code, status, _ := api.CodePairForTest(api.ApiV1ForTest, api.ApiErrorCodeForTest(refusal))
+	code, status, _ := core.CodePairForTest(core.ApiV1ForTest, core.ApiErrorCodeForTest(refusal))
 	if status != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" {
 		t.Errorf("metadata inspection=%d %s, want 413 CAP_EXCEEDED", status, code)
 	}

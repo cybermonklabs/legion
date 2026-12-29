@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/collaborators",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: "Everyone who worked an issue, running or not, as {issue_key, people, agents, legion_registry}. people (kind user) is one row per canonical login: the assignee, everyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks. agents (kind session) is one row per session id: the same event actors that are sessions (the Legion daemon's legion-daemon:<PROJECT> writer left out), merged with every session that holds or held a role of the issue, which adds legion {role, role_token, started_at, replaced_by, replaced_at}." +
 		" Those sessions are Dispatch's own records: each pair of a role and a session that the issue's stored role holders by" +
 		" session (issue_role_session_holders, two sessions of one role among them) or one of its issue.role_holders_changed" +
@@ -25,8 +27,10 @@ var _ = declareRoute(routeDecl{
 		" row also carries the newest title the session stamped on what it wrote. The route asks no listener, so legion_registry" +
 		" is ok; a server of an earlier release answers unavailable when its listener did not answer, with only the sessions" +
 		" the events name. An unknown issue returns 404 NOT_FOUND.",
-	Handler:   (*server).getIssueCollaborators,
-	Successor: successorIs(http.MethodGet, "/issues/{key}/collaborators"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: issueCollaborators{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getIssueCollaborators(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/collaborators"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: issueCollaborators{}},
 })

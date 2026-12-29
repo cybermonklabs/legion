@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -340,7 +341,7 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 	r.h = mergewindowtest.NewHarness(t, f.Database)
 	repo := mergewindowtest.Repo
 	rig.ServeTaskPullIdentity(repo, apitest.SettlementPull)
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 	r.forward = r.h.Origin.SHA("m_apart")
 	r.worktree = r.h.Origin.Clone(t)
 	r.reported = r.git(t, "rev-parse", r.forward+"^2")
@@ -368,11 +369,11 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 	}
 	transport.ContentsToken = token
 	r.gate = api.NewGateReader(deps, r.h.Evaluator.Worker)
-	r.settler = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, api.CheckStatesHooksForTest{})
+	r.settler = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	if (*api.CheckStatesSettlerTaskGateForTest(r.settler)) == nil {
 		t.Fatal("the settler has no task gate")
 	}
-	r.publisher = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, api.CheckStatesHooksForTest{})
+	r.publisher = api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	(*api.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
 
 	// The tester's check set: one ordinary Verification check, which the settler publishes from
@@ -385,7 +386,7 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 
 	r.owner = f.Worker(t, "session-approval-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: r.owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: r.owner.Token}}}), http.StatusOK)
 	r.join = f.Take(t, "join", f.Team)
 	r.receipt = r.Run(t, r.join, f.Worker(t, "session-approval-joiner"), r.reported, true, "").ID
 	r.review = f.Take(t, "review", f.Team)

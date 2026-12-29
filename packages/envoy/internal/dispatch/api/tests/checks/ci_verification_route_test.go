@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,13 +31,13 @@ type countedCIStamps struct {
 	calls  atomic.Int64
 }
 
-func (records *countedCIStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
+func (records *countedCIStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (core.CIStamp, bool, error) {
 	records.calls.Add(1)
 	state, found, err := records.reader.Head(ctx, owner, repo, number, sha)
 	if err != nil || !found {
-		return api.CIStamp{}, false, err
+		return core.CIStamp{}, false, err
 	}
-	return api.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
+	return core.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
 }
 
 type ciVerificationRig struct {

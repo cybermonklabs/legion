@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -41,7 +42,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			if _, err := rig.Database.Pool.Exec(t.Context(), `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())
@@ -156,9 +157,9 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 			// repository's write records it for the project as production does.
 			rig.ServeRepositoryRead(repo)
 			f.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
-				api.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
+				core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": repo, "default_branch": "main"})
 			})
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 			if tc.unidentified {
 				f.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -175,7 +176,7 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 			url := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
 			now := time.Now().UTC()
 			answer := func(status int, body any) http.HandlerFunc {
-				return func(w http.ResponseWriter, _ *http.Request) { api.WriteJSON(w, status, body) }
+				return func(w http.ResponseWriter, _ *http.Request) { core.WriteJSON(w, status, body) }
 			}
 			f.Github.Answer(http.MethodGet, "/repos/"+repo+"/installation", answer(http.StatusOK,
 				map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"pull_requests": "read"}}))
@@ -194,7 +195,7 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				if tc.replaced {
 					id++
 				}
-				api.WriteJSON(w, http.StatusOK, map[string]any{
+				core.WriteJSON(w, http.StatusOK, map[string]any{
 					"id": apitest.TestPullID(id, number), "number": number, "state": "open", "html_url": url, "title": f.Issue.Key + ": source",
 					"created_at": now, "updated_at": now,
 					"base": map[string]any{"ref": "main", "repo": map[string]any{"id": id, "full_name": repo}},
@@ -421,7 +422,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				rig := testserver.NewTaskWorkflowRig(t)
 				f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 				f.ServeTaskPullIdentity(repo, number)
-				testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+				testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 				apitest.SeedExec(t, f.Database, "record the protected default branches", `insert into merge_window_repositories
 					(repo, default_branch, base_sha, required_checks, read_at)
 					values ($1, 'main', 'base', '{}', now()), ($2, 'main', 'base', '{}', now())`, repo, renamed)
@@ -544,7 +545,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					t.Errorf("receipt %s: delivered=%t dependent ready=%t, want both %t", receipt.ID, source.Delivered, ready, wantDelivered)
 				}
 				if wantDelivered {
-					testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+					testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 					apitest.WantStatus(t, "take the released dependent", take, http.StatusOK)
 					if close.Status(t) != "done" || close.Events(t, "issue.closed") != 1 {
 						t.Fatal("verified close did not close the issue exactly once")
@@ -591,7 +592,7 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 			apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
 				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, apitest.SettlementRepo)
 			if tc.provider {
@@ -624,12 +625,12 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 				if tc.staleAtLaunch {
 					currentID++
 				}
-				api.WriteJSON(w, http.StatusOK, map[string]any{"id": currentID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
+				core.WriteJSON(w, http.StatusOK, map[string]any{"id": currentID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
 			})
 			pullPath := fmt.Sprintf("%s/pulls/%d", repoPath, apitest.SettlementPull)
 			servePullAs := func(id int64) {
 				f.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, _ *http.Request) {
-					api.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestPullID(id, apitest.SettlementPull), "number": apitest.SettlementPull,
+					core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestPullID(id, apitest.SettlementPull), "number": apitest.SettlementPull,
 						"base": map[string]any{"repo": map[string]any{"id": id, "full_name": apitest.SettlementRepo}}})
 				})
 			}
@@ -692,7 +693,7 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 					http.Redirect(w, r, githubtest.URL(r, renamedPath), http.StatusMovedPermanently)
 				})
 				f.Github.Answer(http.MethodGet, renamedPath, func(w http.ResponseWriter, _ *http.Request) {
-					api.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": apitest.SettlementPull,
+					core.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": apitest.SettlementPull,
 						"base": map[string]any{"repo": map[string]any{"id": repositoryID, "full_name": renamedRepo}}})
 				})
 				apitest.SeedExec(t, f.Database, "GitHub moved the original pull and kept its identity",

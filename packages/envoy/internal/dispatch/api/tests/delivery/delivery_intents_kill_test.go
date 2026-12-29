@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -139,13 +140,13 @@ func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, EnvoyURL: marker.Listener, EnvoyTimeout: apitest.PastAnyRun,
 	})
-	(*api.ServerBeforeDeliveryCommitForTest(served)) = func(ctx context.Context, tx pgx.Tx, write api.DeliveryWriteForTest) error {
+	(*api.ServerBeforeDeliveryCommitForTest(served)) = func(ctx context.Context, tx pgx.Tx, write core.DeliveryWriteForTest) error {
 		intents, err := testserver.ReadDeliveryIntents(ctx, tx, `post_id = $1`, write.PostID)
 		if err != nil || len(intents) == 0 {
 			if _, printErr := fmt.Fprintf(os.Stdout, "%s%v (%d intents of comment %s)\n", killCopyRefused, err, len(intents), write.PostID); printErr != nil {
 				return fmt.Errorf("print the refusal for the parent: %w", printErr)
 			}
-			return api.ErrorfForTest(apicode.DatabaseUnavailable, "the write held no delivery intent before its commit")
+			return core.ErrorfForTest(apicode.DatabaseUnavailable, "the write held no delivery intent before its commit")
 		}
 		ids := make([]string, 0, len(intents))
 		for _, intent := range intents {

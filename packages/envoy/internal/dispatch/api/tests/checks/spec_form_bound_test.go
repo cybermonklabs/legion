@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestARefusalOfMoreFindingsThanItHoldsNamesWhatTheReadRouteLists(t *testing.T) {
@@ -19,13 +20,13 @@ func TestARefusalOfMoreFindingsThanItHoldsNamesWhatTheReadRouteLists(t *testing.
 	if response.Code != http.StatusConflict {
 		t.Fatalf("request: status=%d body=%.300s, want 409", response.Code, response.Body.String())
 	}
-	refused := apitest.DecodeBody[api.SpecFormErrorForTest](t, response)
-	if refused.FindingsTotal <= api.SpecFormFindingsHeldForTest || len(refused.Findings) != api.SpecFormFindingsHeldForTest {
+	refused := apitest.DecodeBody[core.SpecFormErrorForTest](t, response)
+	if refused.FindingsTotal <= core.SpecFormFindingsHeldForTest || len(refused.Findings) != core.SpecFormFindingsHeldForTest {
 		t.Errorf("the refusal holds %d of %d findings, want %d of more than %d",
-			len(refused.Findings), refused.FindingsTotal, api.SpecFormFindingsHeldForTest, api.SpecFormFindingsHeldForTest)
+			len(refused.Findings), refused.FindingsTotal, core.SpecFormFindingsHeldForTest, core.SpecFormFindingsHeldForTest)
 	}
 	read := apitest.DecodeBody[api.SpecFormReadForTest](t, apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice"))
-	if len(read.Findings) != api.SpecFormFindingsHeldForTest || read.FindingsTotal != refused.FindingsTotal {
-		t.Errorf("the read route answers %d findings and findings_total %d, want %d and %d", len(read.Findings), read.FindingsTotal, api.SpecFormFindingsHeldForTest, refused.FindingsTotal)
+	if len(read.Findings) != core.SpecFormFindingsHeldForTest || read.FindingsTotal != refused.FindingsTotal {
+		t.Errorf("the read route answers %d findings and findings_total %d, want %d and %d", len(read.Findings), read.FindingsTotal, core.SpecFormFindingsHeldForTest, refused.FindingsTotal)
 	}
 }

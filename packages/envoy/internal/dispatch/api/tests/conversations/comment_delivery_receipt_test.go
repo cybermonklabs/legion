@@ -16,7 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -117,7 +118,7 @@ func requirePinnedAtCreation(t *testing.T, database *store.Store, comment apites
 	settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 	pinned := make(map[string]string, len(settled))
 	for _, delivery := range settled {
-		pinned[delivery.Target] = api.DerefForTest(delivery.SessionID)
+		pinned[delivery.Target] = core.DerefForTest(delivery.SessionID)
 	}
 	if len(settled) != len(sessions) || !maps.Equal(pinned, sessions) {
 		t.Fatalf("the comment's attempts settled pinned to %v (%d attempts), want one per mention pinned to %v",

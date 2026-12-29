@@ -11,7 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -46,7 +47,7 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			const pull = 73
 			rig := testserver.NewTaskWorkflowRig(t)
 			rig.ServeTaskPullIdentity(apitest.DispositionRepo, pull)
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.DispositionRepo)
 			const prior = ":::plan_task{#obsolete}\nImplement the original work.\n:::\n\n"
 			const keep = ":::plan_task{#keeper}\nReview the remaining work.\n:::\n"
 			const reason = "A different implementation supersedes this work."

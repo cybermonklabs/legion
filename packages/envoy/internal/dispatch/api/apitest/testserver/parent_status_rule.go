@@ -8,8 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -17,7 +17,7 @@ import (
 type RuleRig struct {
 	Handler  http.Handler
 	Database *store.Store
-	Deps     api.Deps
+	Deps     core.Deps
 }
 
 func (rig RuleRig) File(t *testing.T, title, status, parent string) string {

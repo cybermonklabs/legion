@@ -9,42 +9,43 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // ComposedRoute is one route of the composed list, with the module of the line that composed it.
 type ComposedRoute struct {
 	Module string
-	api.Route
+	core.Route
 }
 
 // Key is the route as the server registers it: its method, a space and the pattern it is served
 // at.
 func (route ComposedRoute) Key() string { return route.Method() + " " + route.Pattern() }
 
-var boundHandlers = map[api.HandlerKey]http.HandlerFunc{}
+var boundHandlers = map[core.HandlerKey]http.HandlerFunc{}
 
 // MountAPI composes the module list and mounts what it composed on mux: package api's table, whose
 // route indexes and going catalogue read the composed routes, and whose rows that share a /api/v1
 // route's core read that route's class through the composition. It refuses to mount routes the
 // composition cannot serve (Compose).
-func MountAPI(mux api.RouteMux, lifetime context.Context, deps api.Deps) api.Background {
+func MountAPI(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
 	return MountModules(modules)(mux, lifetime, deps)
 }
 
 // MountModules is MountAPI over modules in place of the module list.
-func MountModules(modules []Module) func(api.RouteMux, context.Context, api.Deps) api.Background {
-	return func(mux api.RouteMux, lifetime context.Context, deps api.Deps) api.Background {
+func MountModules(modules []Module) func(api.RouteMux, context.Context, core.Deps) api.Background {
+	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
 		deps.BoundHandlers = boundHandlers
 		composed, faults := Compose(modules, deps)
 		if len(faults) > 0 {
 			panic("app.MountAPI: the composed routes cannot be served: " + strings.Join(faults, "; "))
 		}
 		deps.Routes = routesOf(composed)
-		reads := make(map[string]api.Read, len(composed))
+		reads := make(map[string]core.Read, len(composed))
 		for _, route := range composed {
 			reads[route.Key()] = route.Policy().Read
 		}
-		deps.Reads = func(name string) api.Read { return reads[name] }
+		deps.Reads = func(name string) core.Read { return reads[name] }
 		return api.Register(mux, lifetime, deps)
 	}
 }
@@ -54,7 +55,7 @@ func MountModules(modules []Module) func(api.RouteMux, context.Context, api.Deps
 // server from serving them: a route two modules declare, a route a line serves that is another
 // module's, a route with no handler, a v1legacy declaration whose handler key no module binds, and
 // a route whose policy leaves its read class or its write scope undecided.
-func Compose(modules []Module, deps api.Deps) ([]ComposedRoute, []string) {
+func Compose(modules []Module, deps core.Deps) ([]ComposedRoute, []string) {
 	deps.BoundHandlers = boundHandlers
 	var composed []ComposedRoute
 	var faults []string
@@ -86,7 +87,7 @@ func Compose(modules []Module, deps api.Deps) ([]ComposedRoute, []string) {
 func policyFaults(route ComposedRoute) []string {
 	policy := route.Policy()
 	switch {
-	case route.Method() == http.MethodGet && (policy.Read == api.Read{}):
+	case route.Method() == http.MethodGet && (policy.Read == core.Read{}):
 		return []string{fmt.Sprintf("%s: %s is a GET with no read class", route.Module, route.Key())}
 	case route.Method() != http.MethodGet && policy.Scope == "":
 		return []string{fmt.Sprintf("%s: %s is a write with no write scope", route.Module, route.Key())}
@@ -94,8 +95,8 @@ func policyFaults(route ComposedRoute) []string {
 	return nil
 }
 
-func routesOf(composed []ComposedRoute) []api.Route {
-	routes := make([]api.Route, len(composed))
+func routesOf(composed []ComposedRoute) []core.Route {
+	routes := make([]core.Route, len(composed))
 	for index, route := range composed {
 		routes[index] = route.Route
 	}
@@ -107,7 +108,7 @@ func routesOf(composed []ComposedRoute) []api.Route {
 // /api/v1's, version 2 GET /api/v2's, and any other is refused. `envoy-dispatch routes` prints
 // it, and the docs site's API reference is generated from that output.
 func WriteRouteIndex(w io.Writer, version int) error {
-	composed, faults := Compose(modules, api.Deps{})
+	composed, faults := Compose(modules, core.Deps{})
 	if len(faults) > 0 {
 		return errors.New("the composed routes cannot be served: " + strings.Join(faults, "; "))
 	}

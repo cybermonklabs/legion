@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,13 +60,13 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 	const project, other = "AOLR", "AOLQ"
 	cut, _ := writeListingPlanWorld(t, handler, database, settle, project, other, 1500)
 	byRank := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})
-	mainUnpaged := mainListingAtCut(api.IssueListProjectFilterForTest, api.IssueListOrderForTest, false)
+	mainUnpaged := mainListingAtCut(api.IssueListProjectFilterForTest, core.IssueListOrderForTest, false)
 	texts := []struct {
 		name, text, main string
 		args             []any
 	}{
-		{"the page of one project", api.ListingTextsPagedAtCutForTest(&api.ListingTextsV1ForTest), mainListingAtCut(api.IssueListProjectFilterForTest, api.IssueListOrderForTest, true), listingAtCutPageArgs(project, 50, 0)},
-		{"the page of every project", api.ListingTextsPagedAtCutForTest(&api.ListingTextsV1ForTest), mainListingAtCut(api.IssueListProjectFilterForTest, api.IssueListOrderForTest, true), listingAtCutPageArgs("", 50, 0)},
+		{"the page of one project", api.ListingTextsPagedAtCutForTest(&api.ListingTextsV1ForTest), mainListingAtCut(api.IssueListProjectFilterForTest, core.IssueListOrderForTest, true), listingAtCutPageArgs(project, 50, 0)},
+		{"the page of every project", api.ListingTextsPagedAtCutForTest(&api.ListingTextsV1ForTest), mainListingAtCut(api.IssueListProjectFilterForTest, core.IssueListOrderForTest, true), listingAtCutPageArgs("", 50, 0)},
 		{"the page of one project in the board order", api.ListingTextsPagedAtCutForTest(&api.RankProjectListingsV1ForTest), mainListingAtCut(`(i.project_key = $1::text)`, byRank, true), listingAtCutPageArgs(project, 50, 0)},
 		{"the page of every project in the board order", api.ListingTextsPagedAtCutForTest(&api.RankListingsV1ForTest), mainListingAtCut(`($1::text = '')`, byRank, true), listingAtCutPageArgs("", 50, 0)},
 	}
@@ -83,7 +84,7 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 	}
 
 	unpaged := listingAtCutPageArgs("", 0, 0)[:api.IssueListFiltersParametersForTest]
-	lateral := strings.Replace(mainUnpaged, mainListingProgressGrouped, api.IssueProgressLateralAtCutForTest, 1)
+	lateral := strings.Replace(mainUnpaged, mainListingProgressGrouped, core.IssueProgressLateralAtCutForTest, 1)
 	if lateral == mainUnpaged {
 		t.Fatal("the control found no grouped read in main's unpaged listing at a cut to put the lateral in")
 	}

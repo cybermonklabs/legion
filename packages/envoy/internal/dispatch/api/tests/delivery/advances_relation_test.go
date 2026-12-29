@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -189,15 +190,15 @@ func TestAdvancesRelation(t *testing.T) {
 	if got := apitest.AdvanceEntries(written.Advances); !slices.Equal(got, []string{priority + " own"}) {
 		t.Fatalf("the child advances %v, want its own relation to %s", got, priority)
 	}
-	if !api.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
+	if !apiMoveCore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
 		t.Fatalf("the write moved the parent to %v and the blockers to %v, want %v and %v",
 			written.Parent, written.BlockedBy, child.Parent, child.BlockedBy)
 	}
-	if !api.StringPointersEqualForTest(written.Repo, child.Repo) || !api.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
+	if !apiMoveCore.StringPointersEqualForTest(written.Repo, child.Repo) || !apiMoveCore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
 		t.Fatalf("the write moved the repository to %v (resolved %v), want %v (%v)",
 			written.Repo, written.ResolvedRepo, child.Repo, child.ResolvedRepo)
 	}
-	if !api.IssueComponentsEqualForTest(written.Components, child.Components) {
+	if !apiMoveCore.IssueComponentsEqualForTest(written.Components, child.Components) {
 		t.Fatalf("the write moved the components to %+v, want %+v", written.Components, child.Components)
 	}
 	kind, payload := newestIssueEvent(t, database, child.Key)
@@ -291,17 +292,17 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 		t.Fatalf("open a transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	err = api.WriteIssueAdvancesForTest(ctx, tx, "CORE-9999", nil, []string{priority},
+	err = apiMoveCore.WriteIssueAdvancesForTest(ctx, tx, "CORE-9999", nil, []string{priority},
 		model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())
-	var refusal *api.ApiErrorForTest
+	var refusal *apiMoveCore.ApiErrorForTest
 	if !errors.As(err, &refusal) {
 		t.Fatalf("a relation on an issue nobody has answered %v, want a refusal", err)
 	}
-	if api.ApiErrorCodeForTest(refusal).V1Name() != apicode.AdvancesInput.V1Name() || api.ApiErrorCodeForTest(refusal).V1Status() != http.StatusBadRequest {
-		t.Fatalf("the refusal = %d %s %q, want 400 %s", api.ApiErrorCodeForTest(refusal).V1Status(), api.ApiErrorCodeForTest(refusal).V1Name(), api.ApiErrorMessageForTest(refusal), apicode.AdvancesInput.V1Name())
+	if apiMoveCore.ApiErrorCodeForTest(refusal).V1Name() != apicode.AdvancesInput.V1Name() || apiMoveCore.ApiErrorCodeForTest(refusal).V1Status() != http.StatusBadRequest {
+		t.Fatalf("the refusal = %d %s %q, want 400 %s", apiMoveCore.ApiErrorCodeForTest(refusal).V1Status(), apiMoveCore.ApiErrorCodeForTest(refusal).V1Name(), apiMoveCore.ApiErrorMessageForTest(refusal), apicode.AdvancesInput.V1Name())
 	}
-	if !strings.Contains(api.ApiErrorMessageForTest(refusal), "CORE-9999") {
-		t.Fatalf("the refusal %q does not name the issue", api.ApiErrorMessageForTest(refusal))
+	if !strings.Contains(apiMoveCore.ApiErrorMessageForTest(refusal), "CORE-9999") {
+		t.Fatalf("the refusal %q does not name the issue", apiMoveCore.ApiErrorMessageForTest(refusal))
 	}
 }
 

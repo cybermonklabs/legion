@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,7 +23,7 @@ func TestReopeningFoldedIssuePreservesPlanGrantOwnership(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			source := testserver.NewTaskWorkflowRig(t)
-			project := api.LegionProjectOfForTest(source.Issue.Key)
+			project := core.LegionProjectOfForTest(source.Issue.Key)
 			person := testserver.TourPerson("alice")
 			parent := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the issue's Legion parent",
 				apitest.DispatchRequest(t, source.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -72,7 +73,7 @@ func TestReopeningFoldedIssuePreservesPlanGrantOwnership(t *testing.T) {
 			}
 			edit := func(text string) *httptest.ResponseRecorder {
 				t.Helper()
-				return source.Serve(source.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{
+				return source.Serve(source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
 					Method: http.MethodPost, Pattern: "/api/v1/artifacts/" + document.ID + "/edits",
 				}}), testserver.TourRequest{As: architect, Body: map[string]any{
 					"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}},
@@ -91,7 +92,7 @@ func TestReopeningFoldedIssuePreservesPlanGrantOwnership(t *testing.T) {
 				map[string]any{"status": "testing"}), http.StatusOK)
 			before := read()
 			outside := mode == "outside"
-			held, err := api.ReadTaskPlanHolderForTest(t.Context(), source.Database.Pool, source.Issue.Key)
+			held, err := core.ReadTaskPlanHolderForTest(t.Context(), source.Database.Pool, source.Issue.Key)
 			if err != nil || !held.Recorded || held.Attempt != custody.Attempt || held.TeamIssue != holder.Issue.Key || held.TeamRun != team ||
 				!before.Open || before.Plan == nil || before.Plan.ID != original.ID || before.PlanCustody == nil ||
 				held.Current != outside || before.PlanCustody.ReleaseRequired == outside || before.PlanCustody.ClosedAt != nil {

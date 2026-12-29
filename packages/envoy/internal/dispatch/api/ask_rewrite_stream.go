@@ -11,27 +11,26 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-const draftStreamPoll = 200 * time.Millisecond
-
 func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+	if !core.RequireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.readsProjectOf(w, r, s.projectOfAsk, errorf(apicode.NotFound, "no ask has the id %s", id)) {
+	if !s.ReadsProjectOf(w, r, s.projectOfAsk, core.Errorf(apicode.NotFound, "no ask has the id %s", id)) {
 		return
 	}
-	person, _ := personLogin(actor)
-	options := draftstream.Options{Poll: draftStreamPoll, Bound: askRewriteBound(), Clock: s.clock()}
+	person, _ := core.PersonLogin(actor)
+	options := draftstream.Options{Poll: core.DraftStreamPoll, Bound: core.AskRewriteBound(), Clock: s.Clock()}
 	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
 		return s.askRewriteDraft(ctx, id, person)
 	})
@@ -39,7 +38,7 @@ func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
 
 var askRewriteDraftStatement = `
 	select case when running and r.asked_by->>'kind' = 'user' and r.asked_by->>'id' = $2 then r.draft end, running
-	from ask_rewrites r, lateral (select r.state = 'rewriting' and not ` + stoppedRun("r", askRewriteBound()) + ` as running) l
+	from ask_rewrites r, lateral (select r.state = 'rewriting' and not ` + core.StoppedRun("r", core.AskRewriteBound()) + ` as running) l
 	where r.ask_id = $1`
 
 func (s *server) askRewriteDraft(ctx context.Context, id, person string) (json.RawMessage, bool, error) {
@@ -47,7 +46,7 @@ func (s *server) askRewriteDraft(ctx context.Context, id, person string) (json.R
 		draft   *string
 		running bool
 	)
-	err := s.deps.Store.Pool.QueryRow(ctx, askRewriteDraftStatement, id, person).Scan(&draft, &running)
+	err := s.Deps.Store.Pool.QueryRow(ctx, askRewriteDraftStatement, id, person).Scan(&draft, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, true, nil
@@ -62,8 +61,6 @@ func (s *server) askRewriteDraft(ctx context.Context, id, person string) (json.R
 	return encoded, false, err
 }
 
-const rewriteDraftPeriod = 150 * time.Millisecond
-
 type askRewriteDrafts struct {
 	writer *modelrun.Drafts
 
@@ -73,13 +70,13 @@ type askRewriteDrafts struct {
 
 func (s *server) newAskRewriteDrafts(run askRewriteRun) *askRewriteDrafts {
 	d := &askRewriteDrafts{}
-	d.writer = modelrun.NewDrafts(rewriteDraftPeriod, s.clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
+	d.writer = modelrun.NewDrafts(core.RewriteDraftPeriod, s.Clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
 		var body *string
 		if err := json.Unmarshal(draft, &body); err != nil {
 			return err
 		}
 		var firstText *time.Time
-		err := s.deps.Store.Pool.QueryRow(ctx, `
+		err := s.Deps.Store.Pool.QueryRow(ctx, `
 			update ask_rewrites set draft = $3,
 				first_text_at = case when $4 then coalesce(first_text_at, now()) else first_text_at end
 			where ask_id = $1 and run = $2 and state = 'rewriting'

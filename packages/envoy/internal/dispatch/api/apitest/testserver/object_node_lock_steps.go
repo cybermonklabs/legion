@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -98,14 +99,14 @@ func (r *StoreWriterRig) BroadcastCopy() apitest.StoreWriter {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			return apitest.StoreWriterRun{Write: func() error {
 				_, _, err := api.ServerWriteBroadcastForTest(r.Direct, ctx, actor, "A broadcast the lock steps hold.", "btw",
-					[]api.BroadcastTargetForTest{*api.NewBroadcastTargetForTest(api.BroadcastTargetFieldsForTest{SessionID: "s1", Title: "planner"})}, []api.BroadcastExclusionForTest{})
+					[]api.BroadcastTargetForTest{*api.NewBroadcastTargetForTest(api.BroadcastTargetFieldsForTest{SessionID: "s1", Title: "planner"})}, []core.BroadcastExclusionForTest{})
 				return err
 			}}
 		},
 	}
 }
 
-const attemptRowStatement = "select " + api.MessageDeliveryColumnsForTest + " from message_deliveries where message_id = $1 and attempt = $2 for update"
+const attemptRowStatement = "select " + core.MessageDeliveryColumnsForTest + " from message_deliveries where message_id = $1 and attempt = $2 for update"
 
 func (r *StoreWriterRig) SessionReply() apitest.StoreWriter {
 	var parent string
