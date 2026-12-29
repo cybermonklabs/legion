@@ -582,8 +582,9 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        "^TestAnAgentViewRelaysTenTimesTheBusiestMinuteWithinASecond$",
+        anchored(["TestAnAgentViewRelaysTenTimesTheBusiestMinuteWithinASecond"]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     shared = True,
     tags = [
