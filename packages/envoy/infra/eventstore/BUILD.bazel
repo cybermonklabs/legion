@@ -17,7 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/reader",
     ],
 )
 
