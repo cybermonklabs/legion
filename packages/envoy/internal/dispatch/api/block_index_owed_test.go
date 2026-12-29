@@ -662,6 +662,25 @@ func (r owedSpecRig) insertIn(artifactID, after, markdown string) *httptest.Resp
 	}, "alice")
 }
 
+func (r owedSpecRig) uploadChecks(markdown string) *httptest.ResponseRecorder {
+	r.t.Helper()
+	return r.post("/artifacts", map[string]any{
+		"name": "checks.md", "content": markdown,
+		"precondition": uploadBaseNamed(r.t, r.handler, "/api/v1/issues/"+r.issue+"/artifacts", "checks.md"),
+	}, "alice")
+}
+
+func (r owedSpecRig) checksID() string {
+	r.t.Helper()
+	var id string
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		select coalesce((select id::text from artifacts where issue_key = $1 and slug = 'checks-md'), '')
+	`, r.issue).Scan(&id); err != nil {
+		r.t.Fatalf("read checks.md: %v", err)
+	}
+	return id
+}
+
 func requireNoDocumentHolds(t *testing.T, name string, response *httptest.ResponseRecorder, code, address string) {
 	t.Helper()
 	expectRefusal(t, name, response, http.StatusBadRequest, code, `"serves"`, address+", which no document holds")
@@ -675,7 +694,7 @@ func TestAPointerAtANewBlockOfAnOwedDocumentAsksForARetry(t *testing.T) {
 	rig := newOwedSpecRig(t)
 	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "Notes.\n").Artifact.ID
 	serving := checkServing("c1", rig.address("r1"))
-	upload := func() *httptest.ResponseRecorder { return uploadChecks(t, rig.handler, rig.issue, serving) }
+	upload := func() *httptest.ResponseRecorder { return rig.uploadChecks(serving) }
 	edit := func() *httptest.ResponseRecorder { return rig.insertIn(notes, "end", serving) }
 	create := func() *httptest.ResponseRecorder {
 		return createIssueRequest(t, rig.handler, map[string]any{
@@ -693,8 +712,8 @@ func TestAPointerAtANewBlockOfAnOwedDocumentAsksForARetry(t *testing.T) {
 	words, issues := documentMarkdown(t, rig.handler, notes), countIssues()
 
 	rig.requireOwed("an upload whose check serves the owed version's requirement r1", upload())
-	if state := readChecks(t, rig.database, rig.issue); state.ID != "" {
-		t.Fatalf("the refused upload left checks.md %+v, want no document", state)
+	if id := rig.checksID(); id != "" {
+		t.Fatalf("the refused upload left checks.md %s, want no document", id)
 	}
 	rig.requireOwed("an edit that inserts a check serving r1", edit())
 	if after := documentMarkdown(t, rig.handler, notes); after != words {
@@ -723,16 +742,16 @@ func TestAPointerAtABlockThatNoIndexedDocumentHoldsIsRefusedAsBefore(t *testing.
 		"a block that the indexed notes.md does not hold": refs.BlockRef(document+"notes-md", "nowhere"),
 		"a block of a document that does not exist":       refs.BlockRef(document+"absent-md", "r1"),
 	} {
-		requireNoDocumentHolds(t, "an upload serving "+name, uploadChecks(t, rig.handler, rig.issue, checkServing("c1", address)), "INVALID_MARKDOWN", address)
+		requireNoDocumentHolds(t, "an upload serving "+name, rig.uploadChecks(checkServing("c1", address)), "INVALID_MARKDOWN", address)
 	}
-	if state := readChecks(t, rig.database, rig.issue); state.ID != "" {
-		t.Fatalf("the refused uploads left checks.md %+v, want no document", state)
+	if id := rig.checksID(); id != "" {
+		t.Fatalf("the refused uploads left checks.md %s, want no document", id)
 	}
 
 	rig.reconcile()
 	address := rig.address("nowhere")
 	requireNoDocumentHolds(t, "an upload serving a block that the spec does not hold once indexed",
-		uploadChecks(t, rig.handler, rig.issue, checkServing("c1", address)), "INVALID_MARKDOWN", address)
+		rig.uploadChecks(checkServing("c1", address)), "INVALID_MARKDOWN", address)
 }
 
 func TestAPointerIntoAnOwedDocumentTheCallerMayNotSeeIsRefusedAsBefore(t *testing.T) {
@@ -750,8 +769,8 @@ func TestAPointerIntoAnOwedDocumentTheCallerMayNotSeeIsRefusedAsBefore(t *testin
 func TestAnEditBesideAStandingPointerIntoAnOwedDocumentLands(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
-	wantStatus(t, "an upload serving r9, whose row version 1 left", uploadChecks(t, rig.handler, rig.issue, checkServing("c1", rig.address("r9"))), http.StatusCreated)
-	checks := readChecks(t, rig.database, rig.issue).ID
+	wantStatus(t, "an upload serving r9, whose row version 1 left", rig.uploadChecks(checkServing("c1", rig.address("r9"))), http.StatusCreated)
+	checks := rig.checksID()
 	rig.reconcile()
 	rig.owed = uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "spec.md", rig.secondVersion("k2")).Version.Number
 	if indexed := blockIndexVersion(t, rig.database, rig.specID); indexed != nil {
