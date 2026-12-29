@@ -31,7 +31,7 @@ The runtime names no plugin pair, so no start installs one, and every pod root l
 The daemon runs the shipped limits, `prompt_failure_limit` 3 and `prompt_retire_limit` 2, on its real clock.
 The driver sets `worker_rpc_timeout_seconds` to 8, which is also the daemon's wait for an acknowledged prompt's turn, `probe_interval_seconds` to 2, the sweep that sends a task again after a charge or a refusal, and `worker_wakes_per_minute` to 12 at a burst of 1, which paces each relaunch as a deployment does; it prints each value it sets.
 Nothing hooks the daemon's budgets, timers or launches: only the agent's inputs to the protocol are scripted.
-The script starts one nats-server with JetStream and HTTP monitoring for the rig, `LEGION_E2E_NATS_BIN`'s or v2.15.4, the version `packages/envoy` pins, built into a directory of the run's own, and names its client and monitoring endpoints to the driver in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`, as [`forward-count-control.sh`](./forward-count-control.md) does.
+The script starts one nats-server with JetStream and HTTP monitoring for the rig, `LEGION_E2E_NATS_BIN`'s or v2.15.4, the version `packages/envoy` pins, built into a directory of the run's own, and names its client and monitoring endpoints to the driver in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`.
 `internal/testnats` lends the rig that server and refuses one older than nats-server 2.15.3, and the driver prints the version it connected to.
 [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts its own broker beside it, which this driver does not use.
 
