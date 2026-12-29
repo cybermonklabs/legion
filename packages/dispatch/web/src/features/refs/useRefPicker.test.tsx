@@ -189,14 +189,16 @@ afterEach(() => {
 });
 
 function Host({
+  extraRows,
   issueKey,
   onRows,
 }: {
+  extraRows?: readonly RefPickerRow[];
   issueKey?: string;
   onRows?: (rows: readonly RefPickerRow[]) => void;
 }): ReactNode {
   const [draft, setDraft] = useState({ caret: 0, text: "" });
-  const picker = useRefPicker({ caret: draft.caret, issueKey, text: draft.text });
+  const picker = useRefPicker({ caret: draft.caret, extraRows, issueKey, text: draft.text });
   onRows?.(picker.rows);
   const write = (insertion: RefPickerInsertion) => {
     const next = applyInsertion(draft.text, insertion);
@@ -230,12 +232,14 @@ const answerSearch = async (query: string): Promise<SearchResponse> =>
 
 function renderHost({
   agents = [planner, worker],
+  extraRows,
   noIssue = false,
   noTooltips = false,
   onRows,
   searchAnswer = answerSearch,
 }: {
   agents?: Agent[];
+  extraRows?: readonly RefPickerRow[];
   noIssue?: boolean;
   noTooltips?: boolean;
   onRows?: (rows: readonly RefPickerRow[]) => void;
@@ -251,7 +255,9 @@ function renderHost({
   const listAgentArtifacts = spyOn(api, "listAgentArtifacts").mockResolvedValue([shot]);
   const search = spyOn(api, "search").mockImplementation(searchAnswer);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const host = <Host issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />;
+  const host = (
+    <Host extraRows={extraRows} issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />
+  );
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -662,9 +668,26 @@ async function openBlocks(user: UserEvent, kind: RefPickerKind) {
   );
 }
 
+const TREE_ROWS: readonly RefPickerRow[] = [
+  {
+    detail: "Requirement",
+    id: "tree-row-rule",
+    kind: "requirement",
+    label: "Each reader reads its own lease",
+    reference: "dispatch://requirement/lease-rule",
+  },
+  {
+    detail: "Check",
+    id: "tree-row-check",
+    kind: "check",
+    label: "A reader without a lease is refused",
+    reference: "dispatch://check/lease-check",
+  },
+];
+
 test("each row has its own kind's icon in the flat list", async () => {
   const user = userOnFakeClock();
-  renderHost({ searchAnswer: async () => searchResponse(everyKindHits) });
+  renderHost({ extraRows: TREE_ROWS, searchAnswer: async () => searchResponse(everyKindHits) });
   const seen: DrawnIcon[] = [];
 
   const comment = await field();
@@ -693,6 +716,14 @@ test("each row has its own kind's icon in the flat list", async () => {
     );
     seen.push(...drawnIcons());
   }
+
+  await user.clear(comment);
+  await user.keyboard(`${BRACKETS}lease`);
+  await waitFor(() =>
+    expect(drawnRows()).toContain("Requirements: Each reader reads its own lease")
+  );
+  expect(drawnRows()).toContain("Checks: A reader without a lease is refused");
+  seen.push(...drawnIcons());
 
   const worn = new Map<RefPickerKind, { glyphs: Set<string>; labels: Set<string> }>();
   for (const { glyph, kind, label } of seen) {

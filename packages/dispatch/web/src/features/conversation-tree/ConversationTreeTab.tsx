@@ -72,6 +72,9 @@ import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
+/** The address of a row of this tree, which stands in no page of its own. */
+const NODE_LINK = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u;
+
 const TAP_TWICE = "(max-width: 79.99rem)";
 
 interface Editing {
@@ -920,6 +923,19 @@ export default function ConversationTreeTab({
     if (picked != null) {
       event.preventDefault();
       select(picked);
+      return;
+    }
+    /** A link to a row of this tree has no page of its own: the press goes to the row, which the
+        tree selects and brings to the middle, as the outline the person chose does. */
+    const cited = target.closest<HTMLElement>("[data-dispatch-ref]");
+    const address = cited?.getAttribute("data-dispatch-ref")?.match(NODE_LINK);
+    if (address != null) {
+      event.preventDefault();
+      const id = tree.byAddress.get(`dispatch://${address[1]}/${address[2]}`);
+      if (id !== undefined) {
+        select(id);
+        document.getElementById(rowDomId(id))?.scrollIntoView({ block: "center" });
+      }
       return;
     }
     const rowElement = target.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`);

@@ -753,3 +753,32 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
     }
   });
 });
+
+test("a row that cites another row of this tree draws the words and the press goes to that row", async () => {
+  const given = server();
+  given.page = {
+    ...given.page,
+    nodes: given.page.nodes.map((node) =>
+      node.id === IDS.r3
+        ? {
+            ...node,
+            text: `It follows [the first rule](dispatch://requirement/${IDS.r1}) above.`,
+            text_tree: undefined,
+          }
+        : node
+    ),
+  };
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const cited = await waitFor(() => {
+      const found = row(R3).querySelector<HTMLElement>(
+        `[data-dispatch-ref="dispatch://requirement/${IDS.r1}"]`
+      );
+      if (found === null) throw new Error("the row drew no link to the other row");
+      return found;
+    });
+    expect(cited.textContent).toContain("the first rule");
+    await user.click(cited);
+    await waitFor(() => expect(row(R1).getAttribute("aria-selected")).toBe("true"));
+  });
+});

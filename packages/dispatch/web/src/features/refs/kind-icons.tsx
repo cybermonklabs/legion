@@ -95,5 +95,16 @@ function kindShapes(kind: RefPickerKind): ReactNode {
       </>
     );
   }
+  if (kind === "requirement") {
+    return (
+      <>
+        <rect height="14" rx="2.5" width="14" x="5" y="5" />
+        <path d="M8.5 10h7M8.5 14h4" />
+      </>
+    );
+  }
+  if (kind === "check") {
+    return <path d="M4.5 12.5 9 17 19.5 6" />;
+  }
   return <path d="M6 4v16M9 7.5h9M9 12h9M9 16.5h5" />;
 }

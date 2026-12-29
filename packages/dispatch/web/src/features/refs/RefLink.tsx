@@ -569,13 +569,17 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     const reference = buildDispatchReference(route);
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
-    if (path === undefined && (reads === "words" || !namedWithoutPage(route))) {
+    /** A row of a conversation tree has no page of its own: the tree it stands in takes the press
+        and goes to the row, so the words keep an element that names the row. */
+    const inTree = route.kind === "requirement" || route.kind === "check";
+    if (path === undefined && !inTree && (reads === "words" || !namedWithoutPage(route))) {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
     let link: HTMLElement = anchor;
     if (path === undefined) {
       link = document.createElement("span");
+      if (inTree) link.setAttribute("data-dispatch-ref", reference);
       link.append(...anchor.childNodes);
       anchor.replaceWith(link);
     } else {
