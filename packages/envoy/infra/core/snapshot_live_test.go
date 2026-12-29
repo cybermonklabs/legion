@@ -36,6 +36,9 @@ var hostWithheld = []string{
 	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
 	"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
 	"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
+	"$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
+	"$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
 }
 
 func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []apiRequest {
@@ -83,7 +86,7 @@ type apiRequest struct {
 
 var apiVerbs = []string{
 	"INFO", "STREAM.NAMES", "STREAM.LIST",
-	"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.LEADER.STEPDOWN.",
+	"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.MSG.DELETE.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.LEADER.STEPDOWN.",
 	"CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.DELETE.", "CONSUMER.PAUSE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.",
 	"CONSUMER.LEADER.STEPDOWN.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "DIRECT.GET.",
 }
@@ -181,6 +184,16 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 			kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.MemoryStorage})
 			require.NoError(t, err, "the bucket %s", bucket)
+			if bucket == bus.WaitingItemsBucket {
+				waiting, err := js.Stream(ctx, stream)
+				require.NoError(t, err)
+				info, err := waiting.Info(ctx)
+				require.NoError(t, err)
+				config := info.Config
+				config.DenyDelete = false
+				_, err = js.UpdateStream(ctx, config)
+				require.NoError(t, err)
+			}
 			for _, key := range append([]string{"fixture"}, keys[stream]...) {
 				_, err := kv.Put(ctx, key, []byte("value of "+key))
 				require.NoError(t, err, "the key %s of %s", key, bucket)
@@ -315,7 +328,19 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 	succeeded := func(t *testing.T, c *rigClient, requests []apiRequest) {
 		t.Helper()
 		for _, r := range requests {
-			t.Run(r.subject, func(t *testing.T) { requireSucceeded(t, c.Conn, r) })
+			t.Run(r.subject, func(t *testing.T) {
+				if r.verb != "STREAM.MSG.DELETE." {
+					requireSucceeded(t, c.Conn, r)
+					return
+				}
+				sequence := storeOn(t, store.Conn, "$KV."+strings.TrimPrefix(r.stream, "KV_")+".delete-fixture", "deleted")
+				answer := requireAPIAnswer(t, c.Conn, r.subject, fmt.Appendf(nil, `{"seq":%d}`, sequence))
+				require.True(t, succeeded(t, answer), "%s: %s", r.subject, answer.Data)
+				stream, err := rigJetStream(t, store.Conn).Stream(rigContext(t), r.stream)
+				require.NoError(t, err)
+				_, err = stream.GetMsg(rigContext(t), sequence)
+				require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
+			})
 		}
 	}
 	for _, id := range identities {

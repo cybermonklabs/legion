@@ -473,6 +473,53 @@ No grant subscribes `_INBOX_envoy.>` as a whole, which would hold every reply fo
 The [session-access grant tests](../../natsgrant/session_access_live_test.go) exercise each allowed and refused request and reply, and a broken-in edge user, which asks as itself alone and reads no answer but its own.
 [Stored privacy answer](../../deploy/README.md#stored-privacy-answer) says when to roll the grants out.
 
+### Waiting-items store
+
+`envoy_waiting_items` holds an item while a listener cannot judge its receiver because a session-access answer is missing.
+The [topology guide](topology.md#waiting-items) gives its limits and immutable-create contract.
+No listener in this build opens it.
+
+`natsgrant.WaitingItems()` grants these publishes:
+
+| Subject | Operation |
+| --- | --- |
+| `$KV.envoy_waiting_items.>` | Store one item on its opaque key |
+| `$JS.API.STREAM.INFO.KV_envoy_waiting_items` | Open the existing bucket, count items and list keys |
+| `$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items` | Read one item from the leader |
+| `$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items` | Delete one item by sequence |
+
+All requests use reply subjects under `_INBOX_envoy._waiting_items.` (`bus.WaitingItemsReplyPrefix`).
+For nats.go, pass `nats.CustomInboxPrefix("_INBOX_envoy._waiting_items")` on the connection.
+The ordinary `_INBOX.>` is not private: host and Dispatch users subscribe to it.
+No grant publishes on the dedicated waiting-items reply subjects.
+Only cluster listener grants subscribe to them.
+A permitted JetStream request makes the server answer there.
+
+| Hub user or grant | Access to waiting items |
+| --- | --- |
+| `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost` | Store, leader read, list and physical delete, plus the dedicated replies |
+| `Host`, including a listener sharing its host's user | None |
+| `Edge`, `Session`, `SessionPattern`, `Daemon` and project-scoped daemon users | None |
+| `Dispatch`, `ClickHouse`, intake receiver, probes, capture/audit readers and drill users, consumer-age/drill users, OSS Verify users and proof-frontier users | None |
+| `JSRead`, `Measure` | Stream metadata only; no item body or dedicated reply subscription |
+| `Topology` | Stream info, create and update; no item body, key publish or single-item delete |
+| Released/preparing operator | None |
+| Held operator, including `OperatorHeldIn` | Existing stream/consumer deletion and consumer listing authority; no item body or key publish |
+| Held session/daemon/API grants | No additional access |
+
+No grant here gives a direct get, consumer creation, pull, snapshot, restore or purge on this stream.
+An operator's held authority can destroy the stream, so it is not a diagnostic credential.
+Explicit custom administrator permissions remain the deployment's responsibility.
+The live [grant table and takeover controls](../../natsgrant/waiting_items_live_test.go) exercise every grant and subject on a real server.
+A session with the listener's grant added can read the item.
+The same session without it cannot read the item or see the dedicated reply.
+
+Before the account split, a host can make the server store host-chosen text on a free waiting-item subject by naming it as a direct-get reply.
+It cannot replace an occupied key.
+At containment the key's wildcard service import keeps that copy out of `STORE`.
+Use the store for private delivery only after that split.
+Do not infer a trusted writer from an arbitrary message or a create header in the unsplit account.
+
 ### Session grant
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes

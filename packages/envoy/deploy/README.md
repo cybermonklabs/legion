@@ -476,6 +476,38 @@ A listener that reads it must hold Dispatch's messages while the hub refuses tha
 Rely on the answer for a private project only once the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)).
 Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../infra/docs/nats-permissions.md#dispatch-session-access-service)).
 
+### Waiting-items store
+
+The hub declares `envoy_waiting_items` for items that must survive a missing session-access answer.
+No listener in this build uses it, so deploying this support alone changes no delivery.
+Before deploying a listener that uses it:
+
+1. Update the hub configuration and NATS auth service with the [waiting-items grants](../infra/docs/nats-permissions.md#waiting-items-store).
+   Give every cluster listener a dedicated user, not its host's or Dispatch's user.
+   Reconnect auth-service clients after the grant update.
+
+2. Reserve the [topology's file-store capacity](../infra/docs/topology.md#waiting-items) on every replica.
+   Apply with `envoy-infra topology apply`, then require `envoy-infra topology check` to report no difference.
+
+3. Complete the hub's account containment split before trusting stored items for private delivery.
+   A host can insert text on a free key through a server reply while the hub uses one account.
+   The [account-layout guide](../infra/docs/nats-hub.md#the-account-layout) describes the split.
+
+4. Set the clustered hub's `waitingItemsMetricsImage` to the digest-pinned Envoy image that contains the metadata collector.
+   Check that the [waiting-items metrics](../infra/docs/nats-hub.md#waiting-items-monitoring) are scraped, including the empty-store case.
+   Install the matching near-full, old-item and unreadable-metadata rules from `packages/envoy/alerts/delivery.rules.yaml`.
+   The deployment supplies the alert-policy resources, notification destinations and any threshold overrides.
+
+5. Deploy the listener consumer only after the stream, grants, account routes and alarms are live.
+   It must use the immutable-create, dedicated-reply and physical-delete contract in the [topology guide](../infra/docs/topology.md#waiting-items).
+
+The grant change rewrites a VM hub's cloud-config when it has a dedicated listener user.
+Updating such a hub replaces its VM and causes the [documented NATS outage](../infra/docs/nats-hub.md#updating-a-hub).
+Host-only and Dispatch-only users gain nothing.
+A clustered hub reloads the allow-list changes without a server restart.
+Adding or changing the metadata collector changes the pod template and rolls its pods one at a time.
+Growing a disk follows the protected StatefulSet's procedure.
+
 ### Listener settings
 
 | Var | Required | Notes |

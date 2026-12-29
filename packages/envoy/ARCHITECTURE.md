@@ -402,6 +402,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- The topology declares `envoy_waiting_items` for items whose receivers a listener cannot judge while an access answer is missing.
+  No listener in this build uses it.
+  It keeps one immutable message per opaque item key, without expiry, on three file-backed replicas.
+  A full 4 GiB stream refuses new items rather than evicting existing ones.
+  Only dedicated cluster listener users can store, read, list and physically delete items, with replies outside the host-visible inbox prefix.
+  The account containment split prevents an untrusted client's server reply from inserting text through the key import.
+  The metadata collector reads no body and exposes counts, bytes and oldest age for deployment-owned alerts.
+
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
