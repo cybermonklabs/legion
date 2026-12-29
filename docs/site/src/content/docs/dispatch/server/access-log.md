@@ -106,9 +106,13 @@ The existing line keeps the sent status and records `"aborted":true`.
 The line reads one outcome of the answer: of the ones that happened, the highest in this list, whatever their order.
 
 1. a panic recovered to the fixed 500: `"status":500` and `"aborted":true`, even if its 500 is then cut;
+
 2. a write-deadline cut: the sent status, `"cut":"write_deadline"` and `"aborted":true`;
+
 3. a panic after header commitment or a socket upgrade: the sent status and `"aborted":true`;
+
 4. a client close the handler marked: `499`, with no `aborted`;
+
 5. an abort with `http.ErrAbortHandler` or a failed write: the sent status and `"aborted":true`.
 
 So an unexpected panic or a cut outranks a client close, never `499`, while a client close outranks the abort it causes.
