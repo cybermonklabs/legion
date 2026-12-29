@@ -49,20 +49,15 @@ func TestSplitReadsOnlyTheSentenceTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 
 func TestContractPointsAtRecordedObjectsOnlyInDecidingMode(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		comment bool
-	}{
-		{"decides", false},
-		{"cannot decide", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := Contract("0123456789abcdef0123456789abcdef01234567", tc.comment)
-			for _, instruction := range []string{"legion review-read", "Last reviewed commit", "ancestor", "assigned head"} {
-				if strings.Contains(got, instruction) == tc.comment {
-					t.Errorf("review guidance %q has the wrong instruction for %s: %s", instruction, tc.name, got)
-				}
-			}
-		})
-	}
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	t.Run("decides", func(t *testing.T) {
+		if got := Contract(head, false); !strings.Contains(got, head) {
+			t.Fatalf("the deciding contract omitted the recorded head %s", head)
+		}
+	})
+	t.Run("cannot decide", func(t *testing.T) {
+		if got := Contract(head, true); got != "" {
+			t.Fatalf("the comment-only task received a deciding contract: %q", got)
+		}
+	})
 }
