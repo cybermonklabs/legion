@@ -1,0 +1,457 @@
+"""Capture Bun registrations from public Bazel test actions at two Git snapshots."""
+
+import argparse
+from contextlib import ExitStack, contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path, PurePosixPath
+import runpy
+import stat
+import subprocess
+import sys
+import tempfile
+from urllib.parse import unquote, urlsplit
+from uuid import uuid4
+
+
+DRIVER = "bazel/casecap/capture_bun_registrations.py"
+GRAPH_READER = "bazel/bazel_patterns.py"
+BUN_VERSION = "1.4.4"
+OUTPUT = "test.outputs/registrations.json"
+RECORDER = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
+LEGACY_DIGESTS = {
+    "bazel/bun/runner.sh": "0982136ddf2211c102f3b10fd6234365b53238c6b59993aeec7d2d0992476076",
+    "bazel/bun/defs.bzl": "4918e37d80f547bb7f4312be7ccf96d1363f149acc2524cea7bff371c4f9e718",
+    "bazel/bun/BUILD.bazel": "1885b669dbb4c778b781bb8a71715298a5483dfff0b9c1c8d482f08140cb1188",
+}
+MODE_CALL = (b'  source "${case_preload%/*}/case-timeout.sh"\n', b'  capped_command "$@" || exit $?\n')
+BRIDGE_REGIONS = {
+    "bazel/bun/runner.sh": (
+        (b'  echo "runner.sh: --check reads the run\'s JUnit report, so it takes --junit" >&2\n  exit 2\nfi\n',
+         b'  [[ -x "$case_checker" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||\n'),
+        (b'  excludes=()\n  if [ "$junit" = true ]; then\n',
+         b'      if [[ "$path" == "$TEST_SRCDIR/_main/"* ]]; then\n'),
+        (b'  (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")\nfi\n\n', b'cd "$ws/$directory"\n'),
+        MODE_CALL,
+    ),
+    "bazel/bun/defs.bzl": (
+        (b'    if junit:\n        for key in ', b'    if before:\n        env["BUN_RUNNER_BEFORE"]'),
+        (b'    named = {}\n', b'    case_data.append("//bazel/bun:case-hook.ts")\n'),
+    ),
+    "bazel/bun/BUILD.bazel": (
+        (b'        "proof_sdk_offline.bzl",\n',
+         b'        "testdata/registry.mjs",\n    ],\n    visibility = ["//visibility:public"],\n'),
+    ),
+}
+RUNNER = "//bazel/bun:runner.sh"
+BUN = "$(rlocationpath @bun//:bun)"
+PUBLIC_LABEL = "LEGION_CASE_CAP_TARGET"
+
+
+class CaptureError(Exception):
+    """Evidence is absent, inconsistent, or outside the supported capture protocol."""
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", root, *args])
+
+
+def git_id(root, revision, kind):
+    return git(root, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{{kind}}}").decode().strip()
+
+
+def read_blob(root, commit, name):
+    entry = git(root, "ls-tree", commit, "--", name)
+    if not entry:
+        raise CaptureError(f"{name} is missing at {commit}")
+    if entry.split()[0] not in (b"100644", b"100755"):
+        raise CaptureError(f"{name} at {commit} is not a regular file")
+    return git(root, "show", f"{commit}:{name}")
+
+
+def region(source, before, after, name):
+    if source.count(before) != 1 or source.count(after) != 1:
+        raise CaptureError(f"{name} does not have the supported instrumentation anchors")
+    start = source.index(before) + len(before)
+    end = source.index(after)
+    if start > end:
+        raise CaptureError(f"{name} has out-of-order instrumentation anchors")
+    return start, end
+
+
+def packages_at(root, commit):
+    paths = git(root, "ls-tree", "-r", "--name-only", "-z", commit).split(b"\0")
+    return {os.fsdecode(path.rpartition(b"/")[0]) for path in paths
+            if path.rsplit(b"/", 1)[-1] in (b"BUILD", b"BUILD.bazel")}
+
+
+def changed_packages(root, base, head, package_sets):
+    changed = git(root, "diff", "--name-only", "--no-renames", "-z", base, head)
+    packages = set()
+    for path in filter(None, changed.split(b"\0")):
+        directory = PurePosixPath(os.fsdecode(path)).parent
+        for known in package_sets:
+            for parent in (directory, *directory.parents):
+                package = "/".join(parent.parts)
+                if package in known:
+                    packages.add(package)
+                    break
+    return packages
+
+
+def query_packages(reader, tree, startup, packages, query_file):
+    if not packages:
+        return reader(())
+    patterns = " ".join(json.dumps(f"//{package}:all") for package in sorted(packages))
+    query_file.write_text(f"set({patterns})\n", encoding="utf-8")
+    flags = (flag + ",local" if flag.startswith("--proto:output_rule_attrs=") else flag
+             for flag in reader.FLAGS)
+    lines = subprocess.check_output([
+        *startup, "query", "--output=streamed_jsonproto", *flags, f"--query_file={query_file}",
+    ], cwd=tree, text=True)
+    graph = reader(line for line in lines.splitlines() if line.strip())
+    for label in graph.rules:
+        if not label.startswith("//") or label[2:].partition(":")[0] not in packages:
+            raise CaptureError(f"scoped rule graph returned {label} outside the requested packages")
+    return graph
+
+
+def bridge(name, plain, instrumented):
+    if sha256(plain).hexdigest() != LEGACY_DIGESTS[name]:
+        raise CaptureError(f"{name} does not match the checked legacy preimage")
+    for before, after in BRIDGE_REGIONS[name]:
+        old_start, old_end = region(plain, before, after, name)
+        new_start, new_end = region(instrumented, before, after, name)
+        trusted_region = instrumented[new_start:new_end]
+        if plain[old_start:old_end] == trusted_region:
+            raise CaptureError(f"{name} has an incomplete legacy registration bridge")
+        plain = plain[:old_start] + trusted_region + plain[old_end:]
+    return plain
+
+
+def checked_path(tree, name):
+    path = tree / name
+    if path.parent.resolve(strict=True) != path.parent or path.is_symlink():
+        raise CaptureError(f"unsafe instrumentation path {name}")
+    return path
+
+
+def install_recorder(root, tree, trusted, recorder, side, *, legacy):
+    for name, anchors in BRIDGE_REGIONS.items():
+        path = checked_path(tree, name)
+        source = path.read_bytes()
+        instrumented = read_blob(root, trusted, name)
+        if legacy:
+            path.write_bytes(bridge(name, source, instrumented))
+        else:
+            for before, after in anchors:
+                start, end = region(source, before, after, name)
+                trusted_start, trusted_end = region(instrumented, before, after, name)
+                trusted_region = instrumented[trusted_start:trusted_end]
+                if source[start:end] == trusted_region:
+                    continue
+                if (before, after) != MODE_CALL:
+                    raise CaptureError(f"{name} has an incompatible registration interface on {side}")
+                source = source[:start] + trusted_region + source[end:]
+                path.write_bytes(source)
+    for name, source in zip(RECORDER, recorder):
+        path = checked_path(tree, name)
+        if legacy and path.exists():
+            raise CaptureError(f"the legacy base already contains {name}")
+        if not path.is_file() or path.read_bytes() != source:
+            path.write_bytes(source)
+
+
+def public_targets(graph, only, packages):
+    targets = set()
+    for label in graph.tests():
+        if ((only is not None and label != only)
+                or (packages is not None and label[2:].partition(":")[0] not in packages)):
+            continue
+        tags = set(graph.values(label, "tags"))
+        if tags & {"ci-inner", "ci-service-inner"}:
+            continue
+        rule = graph.rules[label]
+        args = graph.values(label, "args")
+        runner = label
+        if rule.kind == "timed_service_test" and BUN in args:
+            service = graph.values(label, "service")
+            if len(service) != 1 or service[0] not in graph.rules or graph.rules[service[0]].kind != "service_test_binary":
+                raise CaptureError(f"{label} has no declared Bun service launcher")
+            runner = service[0]
+        runner_attrs = graph.rules[runner].attrs
+        env = {row["key"]: row["value"] for row in runner_attrs.get("env", {}).get("stringDictValue", ())}
+        if ("bun-case-cap" not in tags and PUBLIC_LABEL not in env
+                and not (BUN in args and "--junit" in args)):
+            continue
+        options = ()
+        if BUN in args:
+            start = args.index(BUN) + 3
+            if "--" in args[start:]:
+                options = args[start:args.index("--", start)]
+        if env.get(PUBLIC_LABEL) != label or "--junit" not in options or RUNNER not in graph.deps((label,)):
+            raise CaptureError(f"{label} does not have a complete public JUnit Bun action")
+        if not label.startswith("//") or not all(label[2:].partition(":")[1:]):
+            raise CaptureError(f"invalid public JUnit Bun label {label!r}")
+        if ("--checkout" in options or tags & {"no-sandbox", "local"}
+                or env.get("LEGION_BUN_REGISTRATIONS_UNSANDBOXED") == "1"
+                or rule.attrs.get("local", {}).get("booleanValue")):
+            raise CaptureError(f"{label} cannot record registrations outside the test sandbox")
+        targets.add(label)
+    return targets
+
+
+def resolve_selections(graphs, only, packages):
+    base, head = (public_targets(graph, only, packages) for graph in graphs)
+    for name, other, graph, side in ((base, head, graphs[0], "base"), (head, base, graphs[1], "head")):
+        if only is not None and only not in name:
+            raise CaptureError(f"{only} is not an eligible public JUnit Bun action on {side}")
+        missing = (other - name) & graph.rules.keys()
+        if missing:
+            raise CaptureError(f"{side} graph lacks the public JUnit action for {', '.join(sorted(missing))}")
+        if not name and packages is None:
+            raise CaptureError(f"{side} graph has no eligible public JUnit Bun actions")
+    return sorted(base), sorted(head)
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise CaptureError("duplicate JSON field")
+    return fields
+
+
+def invalid_constant(value):
+    raise CaptureError(f"invalid JSON constant {value}")
+
+
+def decode_json(data):
+    return json.loads(data, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+
+
+def events_for(path, invocation, tree, targets):
+    starts, finishes, completions, results, summaries = [], [], {}, {}, {}
+    last = False
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            if last or not line.endswith("\n"):
+                raise CaptureError("truncated build-event stream or data after its final event")
+            event = decode_json(line)
+            last = event.get("lastMessage") is True
+            identifier = event["id"]
+            if "started" in identifier:
+                starts.append(event["started"])
+            if "buildFinished" in identifier:
+                finishes.append(event["finished"])
+            for kind, table in (("targetCompleted", completions), ("testResult", results), ("testSummary", summaries)):
+                if kind not in identifier:
+                    continue
+                event_id = identifier[kind]
+                label = event_id["label"]
+                if label not in targets:
+                    if kind == "targetCompleted":
+                        continue
+                    raise CaptureError(f"unexpected {kind} for {label}")
+                if label in table:
+                    raise CaptureError(f"duplicate {kind} for {label}")
+                table[label] = (event_id, event)
+
+    if (not last or len(starts) != 1 or starts[0].get("uuid") != invocation
+            or starts[0].get("command") != "test" or starts[0].get("workspaceDirectory") != str(tree)):
+        raise CaptureError("build events do not identify the completed capture invocation")
+    if len(finishes) != 1 or finishes[0].get("exitCode", {}).get("name") != "SUCCESS":
+        raise CaptureError("Bazel did not finish the capture successfully")
+
+    for label in sorted(targets):
+        if label not in completions or label not in results or label not in summaries:
+            raise CaptureError(f"{label} lacks a completed test result in this invocation")
+        completed_id, completed = completions[label]
+        result_id, result = results[label]
+        summary_id, summary = summaries[label]
+        configuration = completed_id.get("configuration")
+        if (not configuration or not configuration.get("id")
+                or result_id.get("configuration") != configuration or summary_id.get("configuration") != configuration
+                or any(type(result_id.get(name)) is not int or result_id[name] != 1
+                       for name in ("run", "shard", "attempt"))
+                or {"testResult": result_id} not in completed.get("children", ())
+                or {"testSummary": summary_id} not in completed.get("children", ())):
+            raise CaptureError(f"{label} has an unexpected test configuration, run, shard or attempt")
+        detail = result.get("testResult", {})
+        if (completed.get("completed", {}).get("success") is not True or detail.get("status") != "PASSED"
+                or summary.get("testSummary", {}).get("overallStatus") != "PASSED"):
+            raise CaptureError(f"{label} did not record a successful test result")
+        outputs = [item for item in detail.get("testActionOutput", ()) if item.get("name") == OUTPUT]
+        if len(outputs) != 1:
+            raise CaptureError(f"{label} did not declare exactly one {OUTPUT} in this invocation")
+        yield label, outputs[0]
+
+
+def local_receipt(output, output_base, label):
+    uri = urlsplit(output.get("uri", ""))
+    package, _, name = label[2:].partition(":")
+    rel_output = Path("testlogs", package, name, OUTPUT)
+    root = output_base / "execroot/_main/bazel-out"
+    path = Path(unquote(uri.path, errors="strict"))
+    if uri.scheme != "file" or uri.netloc or uri.query or uri.fragment or not path.is_relative_to(root):
+        raise CaptureError(f"{label} did not declare a local receipt in this invocation's Bazel output tree")
+    rel_path = path.relative_to(root)
+    if (len(rel_path.parts) != len(rel_output.parts) + 1 or rel_path.parts[1:] != rel_output.parts
+            or path.resolve(strict=True) != path or not stat.S_ISREG(path.stat().st_mode)):
+        raise CaptureError(f"{label} declared a receipt outside its own test outputs")
+    data = path.read_bytes()
+    if (("length" in output and str(output["length"]) != str(len(data)))
+            or ("digest" in output and output["digest"] != sha256(data).hexdigest())):
+        raise CaptureError(f"{label} receipt bytes disagree with the Bazel output declaration")
+    return data
+
+
+def check_receipt(data, label):
+    receipt = decode_json(data)
+    if (receipt.keys() != {"format", "target", "bun", "entries", "rows"}
+            or type(receipt["format"]) is not int or receipt["format"] != 1
+            or receipt["target"] != label or receipt["bun"] != BUN_VERSION):
+        raise CaptureError(f"{label} receipt names the wrong format, target or Bun version")
+    entries = receipt["entries"]
+    if (not isinstance(entries, list) or not entries or any(
+            not isinstance(entry, str) or not entry or entry == "." or "\0" in entry or "\\" in entry
+            or PurePosixPath(entry).is_absolute() or ".." in PurePosixPath(entry).parts
+            or str(PurePosixPath(entry)) != entry for entry in entries
+    ) or len(set(entries)) != len(entries) or not isinstance(receipt["rows"], list)):
+        raise CaptureError(f"{label} receipt has no valid observed entries or rows")
+
+
+@contextmanager
+def disposable_tree(root, tree, commit):
+    git(root, "worktree", "add", "--quiet", "--detach", tree, commit)
+    try:
+        yield
+    finally:
+        git(root, "worktree", "remove", "--force", tree)
+
+
+def bazel_path(value):
+    return str(Path(value).resolve()) if "/" in value else value
+
+
+def capture_side(root, work, bundle, side, commit, trusted, recorder, labels, tree, output_base, startup, *, legacy):
+    event_file = work / f"{side}.bep.json"
+    (bundle / side).mkdir()
+    files = {}
+    invocation = None
+    if labels:
+        invocation = str(uuid4())
+        install_recorder(root, tree, trusted, recorder, side, legacy=legacy)
+        subprocess.run([
+            *startup, "test", "--config=ci",
+            "--remote_cache=", "--remote_executor=", "--remote_download_outputs=all",
+            "--strategy=TestRunner=linux-sandbox", "--test_env=LEGION_BUN_REGISTRATIONS=1",
+            "--zip_undeclared_test_outputs=false", f"--invocation_id={invocation}",
+            f"--build_event_json_file={event_file}", *labels,
+        ], cwd=tree, check=True)
+        for label, output in events_for(event_file, invocation, tree, set(labels)):
+            data = local_receipt(output, output_base, label)
+            check_receipt(data, label)
+            relative = f"{side}/{sha256(label.encode()).hexdigest()}.json"
+            (bundle / relative).write_bytes(data)
+            files[label] = {"file": relative, "digest": sha256(data).hexdigest()}
+    return {
+        "snapshot": git_id(root, commit, "tree"),
+        "side": side,
+        "invocation": invocation,
+        "recorder_digest": sha256(b"\0".join(recorder)).hexdigest(),
+        "targets": files,
+    }
+
+
+def capture(args):
+    root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n"))
+    base, head = (git_id(root, revision, "commit") for revision in (args.base, args.head))
+    out = args.out.absolute()
+    if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
+        raise CaptureError("the output directory must be absent or empty")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    protocol_files = git(root, "ls-tree", "--name-only", "-z", base, "--", DRIVER, *RECORDER)
+    present = set(protocol_files.rstrip(b"\0").split(b"\0")) if protocol_files else set()
+    if present and present != {os.fsencode(name) for name in (DRIVER, *RECORDER)}:
+        raise CaptureError("the comparison base has a partial Bun registration protocol")
+    trusted = base if present else head
+    recorder = tuple(read_blob(root, trusted, name) for name in RECORDER)
+    bazel = bazel_path(os.environ.get("BAZEL", "bazel"))
+    base_bazel = bazel_path(os.environ.get("LEGION_TARGET_BAZEL") or bazel)
+    with tempfile.TemporaryDirectory(prefix="bun-registration-", dir=out.parent.resolve()) as scratch, ExitStack() as trees:
+        work = Path(scratch)
+        bundle = work / "bundle"
+        bundle.mkdir(mode=0o700)
+        graph_reader = work / "bazel_patterns.py"
+        graph_reader.write_bytes(read_blob(root, base, GRAPH_READER))
+        reader = runpy.run_path(str(graph_reader))["RuleGraph"]
+        sides = (("base", base, base_bazel), ("head", head, bazel))
+        packages = None
+        known = ()
+        if args.changed_packages_out is not None or args.base_rules is None:
+            known = tuple(packages_at(root, commit) for _, commit, _ in sides)
+            packages = (changed_packages(root, base, head, known) if args.changed_packages_out is not None
+                        else {args.target[2:].partition(":")[0]})
+            print(f"Bun registration capture scope: {json.dumps(sorted(packages))}", flush=True)
+        snapshots, graphs = [], []
+        for index, (side, commit, executable) in enumerate(sides):
+            tree = work / f"{side}-tree"
+            trees.enter_context(disposable_tree(root, tree, commit))
+            scratch_output = tempfile.TemporaryDirectory(prefix=f"{side}-bazel-", dir=work)
+            output_base = Path(trees.enter_context(scratch_output))
+            startup = (executable, "--batch", f"--output_base={output_base}")
+            snapshots.append((tree, scratch_output, output_base, startup))
+            if args.base_rules is not None:
+                with (args.base_rules, args.head_rules)[index].open(encoding="utf-8") as stream:
+                    graphs.append(reader(line for line in stream if line.strip()))
+            else:
+                graphs.append(query_packages(reader, tree, startup, packages & known[index], work / f"{side}.query"))
+        base_labels, head_labels = resolve_selections(graphs, args.target, packages)
+        manifest = {"format": 1}
+        for (side, commit, _), (tree, scratch_output, output_base, startup), labels in zip(
+            sides, snapshots, (base_labels, head_labels)
+        ):
+            print(f"Bun registration capture on {side}: {len(labels)} public test actions", flush=True)
+            manifest[side] = capture_side(root, work, bundle, side, commit, trusted, recorder, labels,
+                                          tree, output_base, startup, legacy=not present and side == "base")
+            scratch_output.cleanup()
+        (bundle / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+        bundle.replace(out)
+        for item in out.rglob("*"):
+            item.chmod(0o500 if item.is_dir() else 0o400)
+        out.chmod(0o500)
+        if args.changed_packages_out is not None:
+            with args.changed_packages_out.open("x", encoding="utf-8") as scope:
+                scope.write(json.dumps(sorted(packages)) + "\n")
+            args.changed_packages_out.chmod(0o400)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--head", required=True)
+    parser.add_argument("--base-rules", type=Path)
+    parser.add_argument("--head-rules", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    capture_scope = parser.add_mutually_exclusive_group()
+    capture_scope.add_argument("--target", help="capture one exact eligible public Bazel label on both sides")
+    capture_scope.add_argument("--changed-packages-out", type=Path, metavar="FILE",
+                               help="capture the packages touched by the Git diff and write the package scope to FILE")
+    args = parser.parse_args()
+    if (args.base_rules is None) != (args.head_rules is None):
+        parser.error("--base-rules and --head-rules must be supplied together")
+    if args.base_rules is None and args.target is None and args.changed_packages_out is None:
+        parser.error("supply both saved graphs, --target, or --changed-packages-out")
+    if args.target is not None and (not args.target.startswith("//") or ":" not in args.target):
+        parser.error("--target must be an exact public label, such as //scripts:bun_test_same_code")
+    try:
+        capture(args)
+    except (CaptureError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
+        print(f"Bun registration capture UNKNOWN: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -77,6 +77,11 @@ if [ -n "$check" ] && [ "$junit" != true ]; then
   echo "runner.sh: --check reads the run's JUnit report, so it takes --junit" >&2
   exit 2
 fi
+if [ "${LEGION_BUN_REGISTRATIONS:-}" = 1 ] &&
+  { [ "$junit" != true ] || [ "$checkout" = true ] || [ "${LEGION_BUN_REGISTRATIONS_UNSANDBOXED:-}" = 1 ]; }; then
+  echo "Bun registrations: UNKNOWN: recording requires a sandboxed JUnit Bun action" >&2
+  exit 2
+fi
 if [ "$junit" = true ]; then
   [[ -x "$case_checker" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||
     { echo "runner.sh: Bun case-cap instrumentation runfiles or public label missing" >&2; exit 2; }
@@ -119,7 +124,8 @@ else
   mkdir -p "$ws"
   excludes=()
   if [ "$junit" = true ]; then
-    for path in "$case_checker" "$case_script" "$case_preload" "${case_preload%/*}/case-timeout.sh" "$caps"; do
+    for path in "$case_checker" "$case_script" "$case_preload" "${case_preload%/*}/case-timeout.sh" "$caps" \
+      "$TEST_SRCDIR/_main/bazel/bun/registrations.ts" "$TEST_SRCDIR/_main/bazel/bun/registration-mode.sh"; do
       if [[ "$path" == "$TEST_SRCDIR/_main/"* ]]; then
         excludes+=("--exclude=./${path#"$TEST_SRCDIR/_main/"}")
       fi
@@ -238,9 +244,10 @@ if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
 
-capped_command() {
+resolve_bun_command() {
   local script literal_bun blackhole
-  local -a launch=("$bun") words script_lines
+  local -a words script_lines
+  bun_launch=("$bun")
   [ "$1" = bun ] || { echo "runner.sh: expected bun test" >&2; return 2; }
   case "${2:-}" in
     test)
@@ -254,7 +261,7 @@ capped_command() {
       script=${script_lines[1]}
       blackhole='bash e2e/__tests__/with-blackhole-network.sh '
       if [[ "$script" == "$blackhole"* ]]; then
-        launch=(bash e2e/__tests__/with-blackhole-network.sh "$bun")
+        bun_launch=(bash e2e/__tests__/with-blackhole-network.sh "$bun")
         script=${script#"$blackhole"}
       fi
       literal_bun="^[[:blank:]]*bun[[:blank:]]+test([[:blank:]]+[^[:space:];&|<>()\`\\$'\"\\\\]+)*[[:blank:]]*$"
@@ -266,9 +273,14 @@ capped_command() {
       ;;
     *) echo "runner.sh: expected bun test or bun run <test script>" >&2; return 2 ;;
   esac
-  local -a capped_args
-  bun_case_timeout_args "$@" || return "$?"
-  command=("${launch[@]}" test "${capped_args[@]}")
+  bun_args=("$@")
+}
+
+capped_command() {
+  local -a bun_launch bun_args capped_args
+  resolve_bun_command "$@" || return "$?"
+  bun_case_timeout_args "${bun_args[@]}" || return "$?"
+  command=("${bun_launch[@]}" test "${capped_args[@]}")
 }
 
 cd "$ws/$directory"
@@ -282,6 +294,15 @@ if [ "$junit" = true ]; then
   fi
   # shellcheck source=bazel/bun/case-timeout.sh
   source "${case_preload%/*}/case-timeout.sh"
+  if [ "${LEGION_BUN_REGISTRATIONS:-}" = 1 ]; then
+    # shellcheck source=bazel/bun/registration-mode.sh
+    if ! source "$TEST_SRCDIR/_main/bazel/bun/registration-mode.sh"; then
+      echo "Bun registrations: UNKNOWN: registration mode runfile is unavailable" >&2
+      exit 2
+    fi
+    bun_registration_mode "$@"
+    exit $?
+  fi
   capped_command "$@" || exit $?
   command+=(--preload "$case_preload" --reporter=junit "--reporter-outfile=$report")
   export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"

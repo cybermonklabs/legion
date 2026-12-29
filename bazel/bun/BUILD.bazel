@@ -16,6 +16,8 @@ exports_files(
         "output.sh",
         "proof-sdk-offline.sh",
         "proof_sdk_offline.bzl",
+        "registration-mode.sh",
+        "registrations.ts",
         "runner.sh",
         "testdata/registry.mjs",
     ],
@@ -46,6 +48,26 @@ tool_harness_test(
     env = {
         "BUN_CAP_TEST_BUN": "$(rlocationpath @bun//:bun)",
         "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
+    },
+    tools = ["tar"],
+)
+
+tool_harness_test(
+    name = "registration_record_test",
+    size = "small",
+    src = "registration-record.test.sh",
+    data = [
+        "case-caps.ts",
+        "case-timeout.sh",
+        "registration-mode.sh",
+        "registrations.ts",
+        "runner.sh",
+        "//bazel/casecap:check",
+        "@bun",
+    ],
+    env = {
+        "BUN_REGISTRATION_TEST_BUN": "$(rlocationpath @bun//:bun)",
+        "BUN_REGISTRATION_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
     },
     tools = ["tar"],
 )

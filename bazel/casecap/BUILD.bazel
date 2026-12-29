@@ -11,6 +11,7 @@ exports_files(
         "bun_timeouts.py",
         "go_census.py",
         "graph.py",
+        "registrations.py",
         "stale.py",
     ],
     visibility = [
@@ -73,6 +74,7 @@ tool_harness_test(
         "bun_exports_test.py",
         "bun_timeouts.py",
         "graph.py",
+        "registrations.py",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
     ],
@@ -87,12 +89,15 @@ tool_harness_test(
     args = [
         "bazel",
         "casecap.bun_timeouts_test",
+        "casecap.registrations_test",
     ],
     data = [
         "bun-timeout-ast.cjs",
         "bun_timeouts.py",
         "bun_timeouts_test.py",
         "graph.py",
+        "registrations.py",
+        "registrations_test.py",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
         "//bazel/bun:typescript",

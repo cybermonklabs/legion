@@ -32,6 +32,7 @@ _CASECAP = [
     "//bazel/casecap:bun_timeouts.py",
     "//bazel/casecap:go_census.py",
     "//bazel/casecap:graph.py",
+    "//bazel/casecap:registrations.py",
     "//bazel/casecap:stale.py",
 ]
 
