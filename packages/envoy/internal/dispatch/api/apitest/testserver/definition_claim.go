@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -22,7 +23,7 @@ func (rig *RewriteRig) StoppedDefinition() string {
 	if _, err := rig.Database.Pool.Exec(context.Background(), `
 		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval,
 			finished_at = null, definitions = '[]' where id = $1::uuid`,
-		defined.ID, api.IntervalOfForTest(api.RunHeartbeatLapseForTest+time.Second)); err != nil {
+		defined.ID, core.IntervalOfForTest(core.RunHeartbeatLapseForTest+time.Second)); err != nil {
 		rig.T.Fatalf("stop definition %s's run: %v", defined.ID, err)
 	}
 	return defined.ID

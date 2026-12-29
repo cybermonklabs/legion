@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -379,7 +380,7 @@ func TestTheCommittedOrderUsesTheBlockersVerifiedClose(t *testing.T) {
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
 	rig.PassStands(t, "d1", model.PassStandsYes)
 	testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the reopened blocker", "CORE", 1, waiting, active)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
 		t.Fatalf("the verified close left mark %+v", mark)
 	}

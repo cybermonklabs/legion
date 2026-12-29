@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -85,14 +86,14 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 		{Query: "advances=" + apitest.CutChainB + "&own=true", Advances: apitest.CutChainB, Own: true},
 	}
 	sorts := []struct {
-		order   api.V2OrderForTest
+		order   core.V2OrderForTest
 		sort    string
 		compare func(a, b apitest.StoredIssueMeta) int
 	}{
-		{api.V2OrderStatusForTest, "status", oracleCompareIssues},
-		{api.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-		{api.V2OrderRankForTest, "rank", oracleCompareRank},
-		{api.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+		{core.V2OrderStatusForTest, "status", oracleCompareIssues},
+		{core.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+		{core.V2OrderRankForTest, "rank", oracleCompareRank},
+		{core.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 	}
 	routes := []struct{ path, project, prefix string }{
 		{"/api/v2/issues", "", "plain"}, {"/api/v2/projects/SEEN/issues", "SEEN", "plain_project"},
@@ -127,9 +128,9 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 							decided[reader.login+" "+query] = true
 						}
 					}
-					sides := []api.PrioritySideForTest{api.PrioritySideOfStatisticsForTest}
+					sides := []core.PrioritySideForTest{core.PrioritySideOfStatisticsForTest}
 					if read.Advances == "" {
-						sides = []api.PrioritySideForTest{api.PrioritySideKeepForTest, api.PrioritySideDropForTest}
+						sides = []core.PrioritySideForTest{core.PrioritySideKeepForTest, core.PrioritySideDropForTest}
 					}
 					for _, sort := range sorts {
 						slices.SortStableFunc(want, sort.compare)
@@ -150,12 +151,12 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 							if got := v2ItemKeys(continued); !slices.Equal(got, wantKeys) || total != len(wantKeys) {
 								t.Errorf("GET %s with continuation=true as %s (side %d) keeps %v of total %d, want the same list without it, %v", target, reader.login, side, got, total, wantKeys)
 							}
-							name := storedKeyStatementName(route.prefix, list.pinned, side == api.PrioritySideDropForTest, list.routes) + api.V2OrderNameForTest(sort.order)
+							name := storedKeyStatementName(route.prefix, list.pinned, side == core.PrioritySideDropForTest, list.routes) + core.V2OrderNameForTest(sort.order)
 							if !slices.ContainsFunc(sent, func(s apitest.SpeedStatement) bool { return names[s.Sql] == name }) {
 								t.Errorf("GET %s with continuation=true as %s sent no %s, so it does not read the stored membership", target, reader.login, name)
 							}
 						}
-						(*api.ServerPrioritySideForTest(served)) = api.PrioritySideOfStatisticsForTest
+						(*api.ServerPrioritySideForTest(served)) = core.PrioritySideOfStatisticsForTest
 					}
 				}
 			}

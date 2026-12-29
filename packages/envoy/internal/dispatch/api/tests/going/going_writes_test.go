@@ -9,14 +9,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-func composedWritesAtV1(t *testing.T) (map[string]string, []api.Route) {
+func composedWritesAtV1(t *testing.T) (map[string]string, []core.Route) {
 	t.Helper()
 	server := apptest.New(t, apptest.WithoutTestHooks())
-	routes := make([]api.Route, len(server.Composed))
+	routes := make([]core.Route, len(server.Composed))
 	writes := map[string]string{}
 	for index, route := range server.Composed {
 		routes[index] = route.Route

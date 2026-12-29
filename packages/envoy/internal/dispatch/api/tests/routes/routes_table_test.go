@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestWholeDurationUnits(t *testing.T) {
@@ -37,7 +38,7 @@ func TestWholeDurationUnits(t *testing.T) {
 					}
 				}()
 			}
-			if got := api.WholeDurationUnitsForTest(tt.duration, time.Minute); !tt.wantPanic && got != tt.want {
+			if got := core.WholeDurationUnitsForTest(tt.duration, time.Minute); !tt.wantPanic && got != tt.want {
 				t.Errorf("wholeDurationUnits(%s, %s) = %d, want %d", tt.duration, time.Minute, got, tt.want)
 			}
 		})
@@ -47,7 +48,7 @@ func TestWholeDurationUnits(t *testing.T) {
 func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	api.Register(mux, t.Context(), api.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
+	api.Register(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1", nil))
@@ -105,27 +106,27 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 // states an ID with no id to name, and fails on each.
 func TestEveryIDRouteIsNamed(t *testing.T) {
 	t.Parallel()
-	withID := func(pattern string, entry *api.IdRouteForTest) api.ApiRouteForTest {
-		return *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, IDs: entry}})
+	withID := func(pattern string, entry *core.IdRouteForTest) core.ApiRouteForTest {
+		return *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, IDs: entry}})
 	}
 
 	t.Run("a route that states no ID fails this walk", func(t *testing.T) {
-		undecided := api.UndecidedIDRoutesForTest([]api.ApiRouteForTest{withID("/api/v1/widgets", nil), withID("/api/v1/widgets/{id}", nil)})
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets", nil), withID("/api/v1/widgets/{id}", nil)})
 		if len(undecided) != 1 || !strings.HasPrefix(undecided[0], "GET /api/v1/widgets/{id}:") {
 			t.Fatalf("the walk answered %q, want the unnamed id route named and the other left alone", undecided)
 		}
 	})
 
 	t.Run("a row that resolves nothing and gives no reason fails it too", func(t *testing.T) {
-		undecided := api.UndecidedIDRoutesForTest([]api.ApiRouteForTest{withID("/api/v1/widgets/{block_id}", &api.IdRouteForTest{})})
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets/{block_id}", &core.IdRouteForTest{})})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "gives no reason") {
 			t.Fatalf("the walk answered %q, want the reasonless row named", undecided)
 		}
 	})
 
 	t.Run("a row that resolves a kind and gives a reason fails it too", func(t *testing.T) {
-		undecided := api.UndecidedIDRoutesForTest([]api.ApiRouteForTest{
-			withID("/api/v1/widgets/{id}", &api.IdRouteForTest{Kind: "ask", NotFound: apicode.NotFound, Reason: "and also not"}),
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{
+			withID("/api/v1/widgets/{id}", &core.IdRouteForTest{Kind: "ask", NotFound: apicode.NotFound, Reason: "and also not"}),
 		})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "a reason not to") {
 			t.Fatalf("the walk answered %q, want the contradictory row named", undecided)
@@ -133,15 +134,15 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 	})
 
 	t.Run("a row that resolves an id and names no 404 of its own fails it too", func(t *testing.T) {
-		undecided := api.UndecidedIDRoutesForTest([]api.ApiRouteForTest{withID("/api/v1/widgets/{id}", &api.IdRouteForTest{Kind: "ask"})})
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets/{id}", &core.IdRouteForTest{Kind: "ask"})})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "what 404 the route answers") {
 			t.Fatalf("the walk answered %q, want the row with no not-found answer named", undecided)
 		}
 	})
 
 	t.Run("a row that resolves a block and names no 404 for it fails it too", func(t *testing.T) {
-		undecided := api.UndecidedIDRoutesForTest([]api.ApiRouteForTest{
-			withID("/api/v1/widgets/{id}/blocks/{block_id}", &api.IdRouteForTest{Kind: "artifact", NotFound: apicode.ArtifactNotFound, Blocks: true}),
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{
+			withID("/api/v1/widgets/{id}/blocks/{block_id}", &core.IdRouteForTest{Kind: "artifact", NotFound: apicode.ArtifactNotFound, Blocks: true}),
 		})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "the document does not hold") {
 			t.Fatalf("the walk answered %q, want the row with no block not-found answer named", undecided)
@@ -149,7 +150,7 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 	})
 
 	t.Run("a route with no id that states an ID fails it too", func(t *testing.T) {
-		undecided := api.UndecidedIDRoutesForTest([]api.ApiRouteForTest{withID("/api/v1/widgets", &api.IdRouteForTest{Reason: "a widget id"})})
+		undecided := api.UndecidedIDRoutesForTest([]core.ApiRouteForTest{withID("/api/v1/widgets", &core.IdRouteForTest{Reason: "a widget id"})})
 		if len(undecided) != 1 || !strings.Contains(undecided[0], "its pattern carries no id") {
 			t.Fatalf("the walk answered %q, want the route with no id to name named", undecided)
 		}

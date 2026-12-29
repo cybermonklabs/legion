@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,7 +33,7 @@ func SeedAuthorOnlyComment(t *testing.T, database *store.Store, issue string, au
 	}); err != nil {
 		t.Fatalf("seed the comment's node: %v", err)
 	}
-	encoded, err := api.EncodeJSONForTest(author)
+	encoded, err := core.EncodeJSONForTest(author)
 	if err != nil {
 		t.Fatalf("encode the comment's author: %v", err)
 	}

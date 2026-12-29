@@ -11,7 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -72,7 +73,7 @@ func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
 				t.Fatalf("%d deploys owe their deploy.recorded events (read error %v), want the one recorded", owed, err)
 			}
 			if recipients := apitest.DecodeBody[struct {
-				api.WriteRecipientFieldsForTest
+				core.WriteRecipientFieldsForTest
 			}](t, first).Recipients; recipients == nil || recipients.Known {
 				t.Errorf("POST %s of a new deploy answered the recipients %+v, want an unknown audience", path, recipients)
 			}
@@ -81,7 +82,7 @@ func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
 				t.Fatalf("POST %s repeated under its key: %d replayed=%t %s, want the stored 201 replayed", path, again.Code, apitest.Replayed(again), again.Body)
 			}
 			if recipients := apitest.DecodeBody[struct {
-				api.WriteRecipientFieldsForTest
+				core.WriteRecipientFieldsForTest
 			}](t, again).Recipients; recipients == nil || recipients.Known {
 				t.Errorf("POST %s repeated under its key answered the recipients %+v, want the unknown audience its first answer named", path, recipients)
 			}
@@ -90,7 +91,7 @@ func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
 				t.Fatalf("POST %s of the current build again: %d %s, want 200", path, same.Code, same.Body)
 			}
 			if recipients := apitest.DecodeBody[struct {
-				api.WriteRecipientFieldsForTest
+				core.WriteRecipientFieldsForTest
 			}](t, same).Recipients; recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
 				t.Errorf("POST %s of the current build again answered the recipients %+v, want a known empty audience", path, recipients)
 			}

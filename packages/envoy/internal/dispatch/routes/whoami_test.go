@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -219,7 +220,7 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	// The replay follows the events_start out of what the subscription read before sending it,
 	// with no wait on the horizon between them (feedEvents).
 	replayed := readFrame(t, conn, "the change committed while the page loaded")
-	var frame api.LiveEventFrame
+	var frame core.LiveEventFrame
 	if err := json.Unmarshal(replayed.Data, &frame); err != nil || replayed.Type != "event" {
 		t.Fatalf("second frame = %s (%v), want an event", replayed.Data, err)
 	}

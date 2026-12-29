@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -118,7 +119,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	cookie := authProbe{name: "cookie caller", header: "X-Dispatch-User", value: "alice"}
 	bearer := authProbe{name: "shared bearer", header: "Authorization", value: "Bearer agent-token", personless: true}
 	daemon := bearer
-	daemon.name, daemon.session = "shared bearer naming the daemon of the path's project", api.LegionDaemonSessionOfForTest("TEST-1")
+	daemon.name, daemon.session = "shared bearer naming the daemon of the path's project", core.LegionDaemonSessionOfForTest("TEST-1")
 	another := bearer
 	another.name, another.session = "shared bearer naming a session other than the path's", "s2"
 	token := func(name string, scopes ...string) authProbe {
@@ -139,7 +140,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	worker.Session, worker.Projects = "ses_route_auth_work01", []string{"AUTH"}
 	broker.Says(provenWorker.brokerToken, worker)
 	policyPath := strings.NewReplacer("{key}", issue, "{run}", "00000000-0000-0000-0000-000000000002", "{task}", "missing-task")
-	sendProbe := func(t *testing.T, route api.ApiRouteForTest, caller authProbe, target, body string) *httptest.ResponseRecorder {
+	sendProbe := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, target, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
@@ -157,19 +158,19 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		}()
 		return testwait.Receive(t, fmt.Sprintf("the %s's probe of %s %s to answer", caller.name, route.Method, route.Pattern), answered)
 	}
-	probe := func(t *testing.T, route api.ApiRouteForTest, caller authProbe) *httptest.ResponseRecorder {
+	probe := func(t *testing.T, route core.ApiRouteForTest, caller authProbe) *httptest.ResponseRecorder {
 		t.Helper()
 		body := testserver.RouteProbeBody(route)
 		if caller.session != "" {
 			body = testserver.RouteProbeBodyAs(route, caller.session)
 		}
 		target := apitest.RouteProbePath(route.Pattern)
-		if route.Caller.Kind == api.CallerSubscriptionRemoverForTest && api.PatternNames(route.Pattern, "id") {
+		if route.Caller.Kind == core.CallerSubscriptionRemoverForTest && core.PatternNames(route.Pattern, "id") {
 			target = strings.Replace(target, "00000000-0000-0000-0000-000000000001", document.ID, 1)
 		}
 		return sendProbe(t, route, caller, target, body)
 	}
-	expectAdmitted := func(t *testing.T, route api.ApiRouteForTest, caller authProbe) {
+	expectAdmitted := func(t *testing.T, route core.ApiRouteForTest, caller authProbe) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, why := testserver.AuthRefusal(response, route.Caller); refused {
@@ -179,14 +180,14 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Body.String())
 		}
 	}
-	expectRefused := func(t *testing.T, route api.ApiRouteForTest, caller authProbe) {
+	expectRefused := func(t *testing.T, route core.ApiRouteForTest, caller authProbe) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, _ := testserver.AuthRefusal(response, route.Caller); !refused {
 			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Code, response.Body.String())
 		}
 	}
-	expectAnswer := func(t *testing.T, route api.ApiRouteForTest, caller authProbe, response *httptest.ResponseRecorder, status int, code apicode.Code) {
+	expectAnswer := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, response *httptest.ResponseRecorder, status int, code apicode.Code) {
 		t.Helper()
 		var body struct {
 			Code string `json:"code"`
@@ -197,27 +198,27 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				response.Code, response.Body.String(), status, code)
 		}
 	}
-	expectRefusedWith := func(t *testing.T, route api.ApiRouteForTest, caller authProbe, status int, code apicode.Code) {
+	expectRefusedWith := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, status int, code apicode.Code) {
 		t.Helper()
 		expectAnswer(t, route, caller, probe(t, route, caller), status, code)
 	}
-	expectPolicyAnswer := func(t *testing.T, route api.ApiRouteForTest, caller authProbe, body string, status int, code apicode.Code) {
+	expectPolicyAnswer := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, body string, status int, code apicode.Code) {
 		t.Helper()
 		target := apitest.RouteProbePath(policyPath.Replace(route.Pattern))
 		expectAnswer(t, route, caller, sendProbe(t, route, caller, target, body), status, code)
 	}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			rule := route.Caller
-			if rule.Kind == api.CallerNoneForTest {
+			if rule.Kind == core.CallerNoneForTest {
 				expectAdmitted(t, route, anonymous)
 				return
 			}
 			expectRefused(t, route, anonymous)
 			switch rule.Kind {
-			case api.CallerSignedInForTest, api.CallerOwnSessionForTest:
+			case core.CallerSignedInForTest, core.CallerOwnSessionForTest:
 				expectAdmitted(t, route, cookie)
-				if slices.ContainsFunc(route.Authorities, func(rule api.AuthorityRuleForTest) bool { return rule.Absent }) {
+				if slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool { return rule.Absent }) {
 					expectRefusedWith(t, route, bearer, http.StatusForbidden, apicode.OAuthScopeRequired)
 					expectAdmitted(t, route, personal)
 					expectAdmitted(t, route, withP0)
@@ -225,33 +226,33 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 				expectAdmitted(t, route, bearer)
 				expectAdmitted(t, route, withP0)
-			case api.CallerPersonForTest, api.CallerPersonApproveForTest, api.CallerThePersonForTest:
+			case core.CallerPersonForTest, core.CallerPersonApproveForTest, core.CallerThePersonForTest:
 				expectAdmitted(t, route, cookie)
 				expectRefusedWith(t, route, bearer, http.StatusForbidden, apicode.OAuthScopeRequired)
-				if rule.Kind == api.CallerPersonApproveForTest {
+				if rule.Kind == core.CallerPersonApproveForTest {
 					expectRefusedWith(t, route, personOnly, http.StatusForbidden, apicode.OAuthScopeRequired)
 				}
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
-			case api.CallerBearerForTest:
-				expectRefusedWith(t, route, cookie, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+			case core.CallerBearerForTest:
+				expectRefusedWith(t, route, cookie, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				expectAdmitted(t, route, bearer)
-			case api.CallerLegionDaemonForTest, api.CallerRoleHolderDaemonForTest:
+			case core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
 				expectAdmitted(t, route, daemon)
-			case api.CallerStepWriterForTest:
+			case core.CallerStepWriterForTest:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, daemon} {
 					expectAdmitted(t, route, caller)
 				}
-				expectRefusedWith(t, route, bearer, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
-			case api.CallerProjectDaemonForTest, api.CallerReportSessionForTest, api.CallerReportDaemonForTest:
-				expectRefusedWith(t, route, cookie, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
+			case core.CallerProjectDaemonForTest, core.CallerReportSessionForTest, core.CallerReportDaemonForTest:
+				expectRefusedWith(t, route, cookie, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusBadRequest, apicode.ActorKind)
 				}
-			case api.CallerIssuePlanForTest:
+			case core.CallerIssuePlanForTest:
 				const positional = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":1,"source":"default","tasks":[{"id":"legacy","steps":["tester"]}]}`
 				const task = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":2,"source":"default","tasks":[{"id":"review","role":"reviewer"}]}`
 				const taskWithoutRole = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":2,"source":"default","tasks":[{"id":"review","attests":[]}]}`
@@ -268,10 +269,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectPolicyAnswer(t, route, bearer, taskWithoutRole, http.StatusForbidden, apicode.StepWriter)
 				expectPolicyAnswer(t, route, provenDaemon, taskWithoutRole, http.StatusBadRequest, apicode.PlanInput)
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
 				expectAdmitted(t, route, daemon)
-			case api.CallerTaskExecutionDaemonForTest:
+			case core.CallerTaskExecutionDaemonForTest:
 				const body = `{"binding_id":"00000000-0000-0000-0000-000000000003","team_run":"00000000-0000-0000-0000-000000000004","execution_model":"probe"}`
 				expectPolicyAnswer(t, route, anonymous, body, http.StatusUnauthorized, apicode.NoIdentity)
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer, provenWorker} {
@@ -279,24 +280,24 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 				expectPolicyAnswer(t, route, provenDaemon, body, http.StatusNotFound, apicode.RunReportMissing)
 				for _, caller := range []authProbe{cookie, bearer, daemon, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case api.CallerIssueCloserForTest:
+			case core.CallerIssueCloserForTest:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0} {
 					expectAdmitted(t, route, caller)
 				}
 				const verified = `{"request_id":"00000000-0000-4000-8000-000000000003","expected_revision":0}`
 				for _, caller := range []authProbe{bearer, provenWorker} {
-					expectPolicyAnswer(t, route, caller, verified, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectPolicyAnswer(t, route, caller, verified, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
 				const reasoned = `{"request_id":"00000000-0000-4000-8000-000000000003","expected_revision":0,"reason":"Cancel the unfinished work."}`
-				expectPolicyAnswer(t, route, provenWorker, reasoned, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+				expectPolicyAnswer(t, route, provenWorker, reasoned, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				otherDaemon := authProbe{name: "broker-proven daemon of TEST", brokerToken: "route-auth-close-other-daemon"}
 				broker.Says(otherDaemon.brokerToken, testserver.LiveDaemonTokenOf(signed.Jkt, "TEST"))
-				expectPolicyAnswer(t, route, otherDaemon, reasoned, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+				expectPolicyAnswer(t, route, otherDaemon, reasoned, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				const malformed = `{"request_id":"not-a-uuid","expected_revision":0}`
 				expectPolicyAnswer(t, route, provenDaemon, malformed, http.StatusBadRequest, apicode.CloseInput)
-			case api.CallerTaskReleaseForTest:
+			case core.CallerTaskReleaseForTest:
 				var body string
 				switch route.Pattern {
 				case "/api/v2/issues/{key}/tasks/{task}/release/close":
@@ -314,13 +315,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectPolicyAnswer(t, route, provenDaemon, body, http.StatusNotFound, apicode.RunReportMissing)
 				expectAdmitted(t, route, cookie)
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case api.CallerResultsTokenForTest:
+			case core.CallerResultsTokenForTest:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case api.CallerResultSupersession:
+			case core.CallerResultSupersession:
 				const check = "route-auth-result"
 				apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.CiCheckBlock(check, ""))
 				recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the result whose annotation gate is under test",
@@ -347,85 +348,85 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					http.StatusBadRequest, apicode.ResultSupersessionInput)
 				expectAnswer(t, route, cookie, sendProbe(t, route, cookie, target, legacy),
 					http.StatusBadRequest, apicode.ResultSupersessionInput)
-			case api.CallerAuthorForTest:
-				expectRefusedWith(t, route, bearer, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+			case core.CallerAuthorForTest:
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
-			case api.CallerFollowerForTest:
+			case core.CallerFollowerForTest:
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
 				expectAdmitted(t, route, bearer)
-				expectRefusedWith(t, route, another, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
-			case api.CallerSubscriptionRemoverForTest:
+				expectRefusedWith(t, route, another, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
+			case core.CallerSubscriptionRemoverForTest:
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
-				if !api.PatternNames(route.Pattern, "key") {
-					expectRefusedWith(t, route, bearer, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
-					expectRefusedWith(t, route, another, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+				if !core.PatternNames(route.Pattern, "key") {
+					expectRefusedWith(t, route, bearer, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, another, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case api.CallerNamedSessionForTest:
-				expectRefusedWith(t, route, cookie, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+			case core.CallerNamedSessionForTest:
+				expectRefusedWith(t, route, cookie, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectAdmitted(t, route, caller)
 				}
 				if route.Method != http.MethodGet {
-					expectRefusedWith(t, route, another, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, another, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case api.CallerPersonalCredentialForTest:
-				expectRefusedWith(t, route, bearer, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+			case core.CallerPersonalCredentialForTest:
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
-			case api.CallerSignInPersonForTest, api.CallerSignInApproveForTest:
+			case core.CallerSignInPersonForTest, core.CallerSignInApproveForTest:
 				expectAdmitted(t, route, cookie)
 				for _, caller := range []authProbe{bearer, personOnly, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, apicode.OAuthScopeRequired)
 				}
-			case api.CallerBrowserForTest:
+			case core.CallerBrowserForTest:
 				for _, caller := range []authProbe{bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case api.CallerBrowserSignInForTest:
+			case core.CallerBrowserSignInForTest:
 				expectAdmitted(t, route, cookie)
 				for _, caller := range []authProbe{bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case api.CallerProvenSessionForTest, api.CallerProjectRepositoryReaderForTest, api.CallerAccessAccountForTest, api.CallerServiceAloneForTest, api.CallerExclusionRosterReaderForTest,
-				api.CallerSessionMoveConsumerForTest, api.CallerBoxSessionForTest, api.CallerPrivacyStoreForTest, api.CallerWorkflowWaitSessionForTest, api.CallerNoticeDaemonForTest:
+			case core.CallerProvenSessionForTest, core.CallerProjectRepositoryReaderForTest, core.CallerAccessAccountForTest, core.CallerServiceAloneForTest, core.CallerExclusionRosterReaderForTest,
+				core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest, core.CallerPrivacyStoreForTest, core.CallerWorkflowWaitSessionForTest, core.CallerNoticeDaemonForTest:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case api.CallerUnscopedForTest:
+			case core.CallerUnscopedForTest:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectAdmitted(t, route, caller)
 				}
-			case api.CallerProjectControllerForTest:
+			case core.CallerProjectControllerForTest:
 				for _, caller := range []authProbe{cookie, personal, withP0} {
 					expectAdmitted(t, route, caller)
 				}
 				for _, caller := range []authProbe{bearer, daemon} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-			case api.CallerIssueCreatorForTest:
+			case core.CallerIssueCreatorForTest:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectAdmitted(t, route, caller)
 				}
-			case api.CallerSettingsForTest, api.CallerSettingsOrControllerForTest:
+			case core.CallerSettingsForTest, core.CallerSettingsOrControllerForTest:
 				expectAdmitted(t, route, cookie)
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, apicode.OAuthScopeRequired)
 				}
 				expectAdmitted(t, route, withSettings)
-			case api.CallerAdminForTest, api.CallerAdminApproveForTest:
+			case core.CallerAdminForTest, core.CallerAdminApproveForTest:
 				expectRefusedWith(t, route, bearer, http.StatusForbidden, apicode.OAuthScopeRequired)
-				if rule.Kind == api.CallerAdminApproveForTest {
+				if rule.Kind == core.CallerAdminApproveForTest {
 					expectRefusedWith(t, route, personOnly, http.StatusForbidden, apicode.OAuthScopeRequired)
 				}
 				for _, caller := range []authProbe{cookie, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, api.CallerRuleRefusalCodeForTest(rule))
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
 			default:
 				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, api.CallerKindNameForTest(rule.Kind))

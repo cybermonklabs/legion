@@ -7,13 +7,13 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func BareIssue(t *testing.T, handler http.Handler, database *store.Store, deps api.Deps) string {
+func BareIssue(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps) string {
 	t.Helper()
 	bare := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "BATCH", "title": "Nothing to read",

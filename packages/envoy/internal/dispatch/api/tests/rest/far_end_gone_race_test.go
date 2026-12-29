@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -40,7 +41,7 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 	later := rig.Invoke(rig.Spec, "botec", "alice", nil)
 	pointed := testserver.HoldGone(t, rig, "a triggered_by at "+earlier.Address, testserver.LensTarget(earlier), func() *httptest.ResponseRecorder {
 		return rig.Post(apitest.NodePath(later.Address, "pointers"), map[string]any{
-			"kind": graphstore.TupleTriggeredBy, "action": api.PointerAppendForTest, "to": earlier.Address,
+			"kind": graphstore.TupleTriggeredBy, "action": core.PointerAppendForTest, "to": earlier.Address,
 		}, "alice")
 	})
 	apitest.RequireRefusedNaming(t, "a triggered_by at "+earlier.Address+" as it is taken gone", pointed, http.StatusNotFound, "NOT_FOUND", earlier.Address)
@@ -51,10 +52,10 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 		t.Fatalf("write the constraint: status=%d body=%s", written.Code, written.Body.String())
 	}
 	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, written)
-	target := *api.NewStateTargetForTest(api.StateTargetFieldsForTest{Kind: graphstore.KindConstraint, Address: constraint.Address, End: *api.NewStoredEndForTest(api.StoredEndFieldsForTest{Kind: graphstore.KindConstraint, Id: constraint.ID})})
+	target := *api.NewStateTargetForTest(core.StateTargetFieldsForTest{Kind: graphstore.KindConstraint, Address: constraint.Address, End: *core.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindConstraint, Id: constraint.ID})})
 	constrained := testserver.HoldGone(t, rig, "a constrained_by at "+constraint.Address, target, func() *httptest.ResponseRecorder {
 		return rig.Post(apitest.NodePath(rig.Requirement, "pointers"), map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": api.PointerAppendForTest, "to": constraint.Address,
+			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint.Address,
 		}, "alice")
 	})
 	apitest.RequireRefusedNaming(t, "a constrained_by at "+constraint.Address+" as it is taken gone", constrained, http.StatusNotFound, "NOT_FOUND", constraint.Address)

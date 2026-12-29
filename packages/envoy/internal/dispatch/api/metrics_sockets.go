@@ -16,8 +16,8 @@ func (s *server) registerInstruments(registry *metrics.Registry) {
 }
 
 func (s *server) openSockets() []metrics.GaugeSample {
-	samples := []metrics.GaugeSample{{Labels: [][2]string{{"kind", "live"}}, Value: s.upgradedLiveSockets.Load()}}
-	if documents, ok := s.deps.Docs.(interface{ DocumentSockets() int64 }); ok {
+	samples := []metrics.GaugeSample{{Labels: [][2]string{{"kind", "live"}}, Value: s.UpgradedLiveSockets.Load()}}
+	if documents, ok := s.Deps.Docs.(interface{ DocumentSockets() int64 }); ok {
 		samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"kind", "document"}}, Value: documents.DocumentSockets()})
 	}
 	return samples

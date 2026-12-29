@@ -3,7 +3,7 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var SearchKeywordLegsSQL = api.SearchKeywordLegsForTest(api.SearchKeywordRankForTest)
+var SearchKeywordLegsSQL = core.SearchKeywordLegsForTest(core.SearchKeywordRankForTest)

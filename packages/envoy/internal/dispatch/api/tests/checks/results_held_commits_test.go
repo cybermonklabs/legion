@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -78,7 +79,7 @@ func (r heldRig) requireReadOnlyAsks(t *testing.T, handler http.Handler, what st
 	credential.ReadOnly = true
 	actor.Credential = &credential
 	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+r.issue.Key+"/results", nil, "")
-	request = request.WithContext(context.WithValue(request.Context(), api.ResolvedCallerKeyForTest{}, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: actor, Human: true})))
+	request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: true})))
 	spent := r.standIn.Fake.Asks("acme/widgets")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

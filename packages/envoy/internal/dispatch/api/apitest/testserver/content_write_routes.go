@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -25,7 +26,7 @@ func noteContentWrite(ctx context.Context, document, entry string) {
 	apitest.RecordedContentWrites.Lock()
 	defer apitest.RecordedContentWrites.Unlock()
 	apitest.RecordedContentWrites.Seen++
-	route := api.RouteNameForTest(ctx)
+	route := core.RouteNameForTest(ctx)
 	if route == "" {
 		return
 	}
@@ -59,7 +60,7 @@ func (recorder ContentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 
 func DeclaredContentWriteRoutes() map[string]bool {
 	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{TestHooksEnabled: true}}))) {
+	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
 		if route.WritesContent {
 			declared[route.Method+" "+route.Pattern] = true
 		}
@@ -137,7 +138,7 @@ func DocumentServiceOf(documents docs.API) (*docs.Service, bool) {
 func unreachedUndeclaredWrites() (unreached []string, undeclared, reached int) {
 	apitest.ReachedRoutes.Lock()
 	defer apitest.ReachedRoutes.Unlock()
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}

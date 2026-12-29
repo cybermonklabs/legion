@@ -14,9 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,7 +101,7 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					if prefix == "/api/v1" {
 						rows = apitest.DecodeBody[[]displaymodel.IssueSummary](t, response)
 					} else {
-						rows = apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response).Items
+						rows = apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response).Items
 					}
 					if len(rows) != 1 || rows[0].Key != key || !slices.Equal(apitest.IssueLabels(t, database, key), []string{strings.TrimSpace(sent)}) {
 						t.Fatalf("label filter %q returned %+v or changed its stored label", sent, rows)

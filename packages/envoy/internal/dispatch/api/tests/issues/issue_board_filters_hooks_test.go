@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -33,7 +33,7 @@ func TestIssueListUnreadComparesTheCallersReadMark(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s as %s: %d %s", path+test.suffix, test.login, response.Code, response.Body.String())
 		}
-		answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 		if answer.Total != test.total || len(answer.Items) != test.total {
 			t.Errorf("%s as %s: got %d rows, total %d; want %d", path+test.suffix, test.login, len(answer.Items), answer.Total, test.total)
 		}
@@ -55,7 +55,7 @@ func TestIssueListOpenAsksKeepsIssuesWithAnOpenAsk(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("list open asks: %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 	if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Key != asked.Key {
 		t.Errorf("got %+v; want only %s", answer, asked.Key)
 	}

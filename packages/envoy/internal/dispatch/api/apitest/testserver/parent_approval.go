@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -62,8 +63,8 @@ func (f parentApprovalFixture) PublishArchitect(t *testing.T, issue, session str
 	apitest.RequireTaken(t, "bind the architect of "+issue+" with the daemon's credential", bind, http.StatusOK)
 }
 
-func ParentApprovalArchitectHolder(issue, session string) []api.IssueRoleHolderSetEntryForTest {
-	return []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session, Claim: ClaimTokenOf(issue, "architect"), WorksStep: true}}
+func ParentApprovalArchitectHolder(issue, session string) []core.IssueRoleHolderSetEntryForTest {
+	return []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session, Claim: ClaimTokenOf(issue, "architect"), WorksStep: true}}
 }
 
 func (f parentApprovalFixture) Child(t *testing.T, serves string) model.Issue {
@@ -136,7 +137,7 @@ func (f parentApprovalFixture) RequireReviewHistory(t *testing.T, child string, 
 	t.Helper()
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/me/reviews?root="+child+"&through_token=yes", nil, "alice")
 	apitest.RequireTaken(t, "read Alice's delegated reviews on the child", read, http.StatusOK)
-	page := apitest.DecodeBody[api.MyReviewsReadForTest](t, read)
+	page := apitest.DecodeBody[core.MyReviewsReadForTest](t, read)
 	if len(page.Rows) != len(wantVersions) || page.Total != len(wantVersions) {
 		t.Fatalf("delegated history = %s, want one review of each child document", read.Body)
 	}

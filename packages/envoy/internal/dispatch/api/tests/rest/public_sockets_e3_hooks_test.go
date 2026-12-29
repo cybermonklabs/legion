@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -88,7 +89,7 @@ func publicEventsUseSharedRead(t *testing.T) {
 	}
 	before := len(recorder.Statements())
 	head := apitest.SeedEvents(t, database, issue, 6, 0)
-	var frames []api.LiveEventFrame
+	var frames []core.LiveEventFrame
 	for id := head - 5; id <= head; id++ {
 		a, event := testserver.NextEvent(t, alice, "events")
 		b := testserver.EventFeedEvent(t, bob, "events")
@@ -157,18 +158,18 @@ func publicDeliveryUsesOneView(t *testing.T) {
 	alice.Send(t, testserver.DeliverySubscribe("timeline", view))
 	bob.Send(t, testserver.DeliverySubscribe("timeline", view))
 	first, second := alice.Snapshot(t, "timeline"), bob.Snapshot(t, "timeline")
-	for _, snapshot := range []api.DeliveryLiveSnapshot{first, second} {
+	for _, snapshot := range []core.DeliveryLiveSnapshot{first, second} {
 		if _, ok := snapshot.Revs.Items["prs"]["acme/widgets#1"]; !ok {
 			t.Fatalf("snapshot revisions %v omit the seeded pull request", snapshot.Revs.Items)
 		}
 	}
 	hub := api.ServerDeliveryHubForTest(rig.Served)
-	api.DeliveryHubMuForTest(hub).Lock()
-	count := len(api.HubGenerationViewsForTest(api.DeliveryHubGenerationForTest(hub)))
-	api.DeliveryHubMuForTest(hub).Unlock()
+	core.DeliveryHubMuForTest(hub).Lock()
+	count := len(core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(hub)))
+	core.DeliveryHubMuForTest(hub).Unlock()
 	if count != 1 {
 		t.Errorf("two public subscribers to one timeline created %d delivery views, want one", count)
 	}
 	apitest.RequireSameBody(t, "two public subscribers to one timeline", first.Body, second.Body)
-	apitest.RequireSameBody(t, "the shared timeline snapshot", second.Body, testserver.FreshViewBody(t, rig.Handler, rig.Database, api.DeliveryLiveTimelineForTest, second.Body, ""))
+	apitest.RequireSameBody(t, "the shared timeline snapshot", second.Body, testserver.FreshViewBody(t, rig.Handler, rig.Database, core.DeliveryLiveTimelineForTest, second.Body, ""))
 }

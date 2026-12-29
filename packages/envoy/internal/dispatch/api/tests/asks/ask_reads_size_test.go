@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -46,7 +47,7 @@ func TestAskReadsAtProductionSize(t *testing.T) {
 			where type = 'ask.edited' group by payload->>'id'
 			union all
 			select 'answers', id, count(*) from (`+
-		api.AnswerEventsQueryForTest(`e.payload->>'id' as id`, `events e`, `true`)+`
+		core.AnswerEventsQueryForTest(`e.payload->>'id' as id`, `events e`, `true`)+`
 			) answers group by id
 			union all
 			select 'backlinks', to_id, count(*) from graph_edges
@@ -83,10 +84,10 @@ func TestAskReadsAtProductionSize(t *testing.T) {
 		order by cohort, md5(id::text), id`)
 	const inboxSize = 158
 	open := b.ids("open Inbox asks", `select a.id::text `+inboxsql.AskReadFrom+`
-		where `+api.AskStateConditionForTest("open", true)+` order by md5(a.id::text), a.id limit $1`, inboxSize)
+		where `+core.AskStateConditionForTest("open", true)+` order by md5(a.id::text), a.id limit $1`, inboxSize)
 	var project string
 	if err := b.conn.QueryRow(t.Context(), `select coalesce(i.project_key, ar.project_key) `+inboxsql.AskReadFrom+`
-		where `+api.AskStateConditionForTest("open", true)+` and coalesce(i.project_key, ar.project_key) is not null
+		where `+core.AskStateConditionForTest("open", true)+` and coalesce(i.project_key, ar.project_key) is not null
 		group by 1 order by abs(count(*) - $1::bigint), 1 limit 1`, inboxSize).Scan(&project); err != nil {
 		t.Fatalf("find the Inbox project nearest %d open asks: %v", inboxSize, err)
 	}
@@ -144,10 +145,10 @@ func (b *readSize) singleAsk(call askSizeCall) {
 	ids := []string{id}
 	b.Stage(call, "askRowStatement", api.AskRowStatementForTest(ctx), id, refs.VisibilityArg(call.who))
 	b.askCountsAndParts(call, ids)
-	sql := fmt.Sprintf(api.ReplyChainQueryForTest, "ask_id")
+	sql := fmt.Sprintf(core.ReplyChainQueryForTest, "ask_id")
 	b.Stage(call, "replyChainQuery(ask_id)", sql, id)
 	b.Stage(call, "askEditsAndRewriteStatement", api.AskEditsAndRewriteStatementForTest, id)
-	b.Stage(call, "askAnswersStatement", api.AskAnswersStatementForTest(ctx), ids)
+	b.Stage(call, "askAnswersStatement", core.AskAnswersStatementForTest(ctx), ids)
 	var followers pgx.Batch
 	asks.QueueFollowers(&followers, id, nil)
 	q := followers.QueuedQueries[0]
@@ -156,46 +157,46 @@ func (b *readSize) singleAsk(call askSizeCall) {
 	b.replySides(call, b.replyRows(sql, false, id))
 
 	call.route = apitest.V2AskRoute
-	read := *api.NewAskV2ReadForTest(api.AskV2ReadFieldsForTest{Order: "a.id", ScopeFor: &call.who})
-	api.AskV2ReadWhereForTest(&read, "a.id = "+api.AskV2ReadArgumentForTest(&read, id))
-	sql, args := api.AskV2RowsQueryForTest(read, nil)
+	read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: "a.id", ScopeFor: &call.who})
+	core.AskV2ReadWhereForTest(&read, "a.id = "+core.AskV2ReadArgumentForTest(&read, id))
+	sql, args := core.AskV2RowsQueryForTest(read, nil)
 	b.Stage(call, "askV2RowsQuery(by id)", sql, args...)
 }
 
 func (b *readSize) issueAskLists(call askSizeCall) {
 	key := call.subject
-	b.Stage(call, "readerIssueAsksQueryAll", api.ReaderIssueAsksQueryAllForTest, key, refs.VisibilityArg(call.who))
+	b.Stage(call, "readerIssueAsksQueryAll", core.ReaderIssueAsksQueryAllForTest, key, refs.VisibilityArg(call.who))
 	ids := b.ids("the issue's ask IDs", `select id::text from asks where issue_key = $1 order by created_at, id`, key)
 	b.askDetails(call, ids)
 	call.route = apitest.IssueAsksRoute + "?thread=1"
 	b.listedAskThreads(call, ids, true)
 
 	call.route = apitest.IssueAsksRoute + "?thread=1&order=activity"
-	page, err := api.ParseThreadPageForTest(url.Values{"order": {"activity"}})
+	page, err := core.ParseThreadPageForTest(url.Values{"order": {"activity"}})
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	b.Stage(call, "askThreadPageQueryAll", api.AskThreadPageQueryAllForTest, api.ThreadPageArgsForTest(*page, key)...)
-	selected, err := api.SelectThreadsForTest(b.t.Context(), b.conn, api.AskThreadPageQueryAllForTest, api.ThreadPageArgsForTest(*page, key)...)
+	b.Stage(call, "askThreadPageQueryAll", api.AskThreadPageQueryAllForTest, core.ThreadPageArgsForTest(*page, key)...)
+	selected, err := core.SelectThreadsForTest(b.t.Context(), b.conn, api.AskThreadPageQueryAllForTest, core.ThreadPageArgsForTest(*page, key)...)
 	if err != nil {
 		b.t.Fatalf("read activity page of %s: %v", key, err)
 	}
-	if ids := api.SelectedThreadsIdsForTest(selected); len(ids) > 0 {
+	if ids := core.SelectedThreadsIdsForTest(selected); len(ids) > 0 {
 		b.Stage(call, "askThreadRowsQuery", api.AskThreadRowsQueryForTest, ids, refs.VisibilityArg(call.who))
 		b.askDetails(call, ids)
 		b.listedAskThreads(call, ids, true)
 	}
 
 	call.route = apitest.V2IssueAsksRoute
-	b.Stage(call, "issueHeldQuery", api.IssueHeldQueryForTest, key)
-	read := *api.NewAskV2ReadForTest(api.AskV2ReadFieldsForTest{Order: "a.created_at, a.id", ScopeFor: &call.who})
-	api.AskV2ReadWhereForTest(&read, "a.issue_key = "+api.AskV2ReadArgumentForTest(&read, key))
-	b.Stage(call, "askV2Read.ownerCountQuery(issue)", api.AskV2ReadOwnerCountQueryForTest(read), api.AskV2ReadArgumentsForTest(&read)...)
-	_, fallback, _ := api.V2AskListForTest.Limits()
+	b.Stage(call, "issueHeldQuery", core.IssueHeldQueryForTest, key)
+	read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: "a.created_at, a.id", ScopeFor: &call.who})
+	core.AskV2ReadWhereForTest(&read, "a.issue_key = "+core.AskV2ReadArgumentForTest(&read, key))
+	b.Stage(call, "askV2Read.ownerCountQuery(issue)", core.AskV2ReadOwnerCountQueryForTest(read), core.AskV2ReadArgumentsForTest(&read)...)
+	_, fallback, _ := core.V2AskListForTest.Limits()
 	for _, form := range []struct {
 		thread bool
 		limit  int
-	}{{false, fallback}, {true, api.IncludedPageDefaultForTest(api.V2AskListForTest)}} {
+	}{{false, fallback}, {true, core.IncludedPageDefaultForTest(core.V2AskListForTest)}} {
 		call.route = apitest.V2IssueAsksRoute
 		if form.thread {
 			call.route += "?include=thread"
@@ -208,12 +209,12 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 	}
 }
 
-func (b *readSize) v2AskPage(call askSizeCall, form string, read api.AskV2ReadForTest, limit int) []string {
+func (b *readSize) v2AskPage(call askSizeCall, form string, read core.AskV2ReadForTest, limit int) []string {
 	b.t.Helper()
-	page := api.PageQueryForTest{Limit: limit}
-	sql, args := api.AskV2RowsQueryForTest(read, &page)
+	page := core.PageQueryForTest{Limit: limit}
+	sql, args := core.AskV2RowsQueryForTest(read, &page)
 	b.Stage(call, "askV2RowsQuery("+form+")", sql, args...)
-	rows, err := api.ServerAskV2RowsForTest((&api.ServerForTest{}), b.t.Context(), b.conn, read, &page)
+	rows, err := api.ServerAskV2RowsForTest((&api.ServerForTest{Server: &core.Server{}}), b.t.Context(), b.conn, read, &page)
 	if err != nil {
 		b.t.Fatalf("read %s ask page of %s: %v", form, call.subject, err)
 	}
@@ -233,7 +234,7 @@ func (b *readSize) askDetails(call askSizeCall, ids []string) {
 	q := batch.QueuedQueries[0]
 	b.Stage(call, "openedEventIDsStatement", q.SQL, q.Arguments...)
 	b.askCountsAndParts(call, ids)
-	b.Stage(call, "inboxsql.AskRewrites", inboxsql.AskRewrites, ids, api.IntervalOfForTest(api.AskRewriteBoundForTest()))
+	b.Stage(call, "inboxsql.AskRewrites", inboxsql.AskRewrites, ids, core.IntervalOfForTest(core.AskRewriteBoundForTest()))
 }
 
 func (b *readSize) askCountsAndParts(call askSizeCall, ids []string) {
@@ -259,7 +260,7 @@ func (b *readSize) listedAskThreads(call askSizeCall, ids []string, answers bool
 	b.Stage(call, "inboxsql.AskFollowers", inboxsql.AskFollowers, ids)
 	b.Stage(call, "inboxsql.AskReaches", inboxsql.AskReaches, ids)
 	if answers {
-		b.Stage(call, "askAnswersStatement", api.AskAnswersStatementForTest(ctx), ids)
+		b.Stage(call, "askAnswersStatement", core.AskAnswersStatementForTest(ctx), ids)
 	}
 	b.replySides(call, b.replyRows(inboxsql.AskReplyChains, true, ids))
 }
@@ -273,9 +274,9 @@ func (b *readSize) replyRows(sql string, listed bool, arg any) []model.Comment {
 	replies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) {
 		if listed {
 			var askID string
-			return api.ScanCommentForTest(row, &askID)
+			return core.ScanCommentForTest(row, &askID)
 		}
-		return api.ScanCommentForTest(row)
+		return core.ScanCommentForTest(row)
 	})
 	if err != nil {
 		b.t.Fatalf("scan reply rows: %v", err)
@@ -292,13 +293,13 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 	for i, reply := range replies {
 		ids[i] = reply.ID
 		if reply.RepliesToBlock != nil {
-			owner := api.ReplyBlockOwnerForTest(*reply.RepliesToBlock)
+			owner := core.ReplyBlockOwnerForTest(*reply.RepliesToBlock)
 			blocks[owner] = append(blocks[owner], reply.ID)
 		}
 	}
-	b.Stage(call, "scopedCommentSideTablesQuery", api.ScopedCommentSideTablesQueryForTest,
+	b.Stage(call, "scopedCommentSideTablesQuery", core.ScopedCommentSideTablesQueryForTest,
 		append([]any{ids, (*time.Time)(nil), refs.VisibilityArg(call.who)}, refs.CommentScopeArgs(replies)...)...)
-	times, timesArguments := api.FailedAttemptTimesQueryForTest(b.t.Context(), ids, `target`, model.IntentPostComment)
+	times, timesArguments := core.FailedAttemptTimesQueryForTest(b.t.Context(), ids, `target`, model.IntentPostComment)
 	b.Stage(call, "failedAttemptTimesSQL(target)", times, timesArguments...)
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
@@ -336,7 +337,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 	keys := b.ids("the open asks' issues",
 		`select distinct issue_key from asks where id = any($1::uuid[]) and issue_key is not null`, open)
 	var gates pgx.Batch
-	api.QueueApprovalGatesForTest(b.t.Context(), &gates, keys)
+	core.QueueApprovalGatesForTest(b.t.Context(), &gates, keys)
 	gateNames := map[string]string{
 		inboxsql.GateReviews: "inboxsql.GateReviews", inboxsql.GateOpenAsks: "inboxsql.GateOpenAsks",
 		inboxsql.GateVersions: "inboxsql.GateVersions",
@@ -348,7 +349,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		}
 		b.Stage(call, name, q.SQL, q.Arguments...)
 	}
-	b.Stage(call, "routeRosterQuery", api.RouteRosterQueryForTest, (*time.Time)(nil))
+	b.Stage(call, "routeRosterQuery", core.RouteRosterQueryForTest, (*time.Time)(nil))
 
 	for _, mode := range []string{"all", "me"} {
 		if mode == "me" && call.reader != "person" {
@@ -356,16 +357,16 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		}
 		call.route = apitest.V2AsksRoute + "?state=open&include=thread"
 		call.subject = "first page"
-		read := *api.NewAskV2ReadForTest(api.AskV2ReadFieldsForTest{Order: api.AskListOrderForTest(api.QuerySort{}), ScopeFor: &call.who})
-		api.AskV2ReadWhereForTest(&read, api.AskStateConditionForTest("open", true))
+		read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: api.AskListOrderForTest(core.QuerySort{}), ScopeFor: &call.who})
+		core.AskV2ReadWhereForTest(&read, core.AskStateConditionForTest("open", true))
 		if mode == "me" {
 			call.route += "&waiting_on=me"
-			api.AskV2ReadWhereForTest(&read, inboxsql.AskedOfPersonExpression+" = "+api.AskV2ReadArgumentForTest(&read, call.who.ID))
+			core.AskV2ReadWhereForTest(&read, inboxsql.AskedOfPersonExpression+" = "+core.AskV2ReadArgumentForTest(&read, call.who.ID))
 		}
-		api.AskV2ReadWhereForTest(&read, inboxsql.InboxAskVisible(access.ResolveArgumentSQL(api.AskV2ReadArgumentForTest(&read, string(credential)))))
+		core.AskV2ReadWhereForTest(&read, inboxsql.InboxAskVisible(access.ResolveArgumentSQL(core.AskV2ReadArgumentForTest(&read, string(credential)))))
 		b.Stage(call, "askSnapshotV2Query", api.AskSnapshotV2QueryForTest)
-		b.Stage(call, "askV2Read.countsQuery("+mode+")", api.AskV2ReadCountsQueryForTest(read), api.AskV2ReadArgumentsForTest(&read)...)
-		ids := b.v2AskPage(call, mode, read, api.IncludedPageDefaultForTest(api.V2AskListForTest))
+		b.Stage(call, "askV2Read.countsQuery("+mode+")", core.AskV2ReadCountsQueryForTest(read), core.AskV2ReadArgumentsForTest(&read)...)
+		ids := b.v2AskPage(call, mode, read, core.IncludedPageDefaultForTest(core.V2AskListForTest))
 		b.askDetails(call, ids)
 		b.listedAskThreads(call, ids, true)
 	}
@@ -373,9 +374,9 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 
 func (b *readSize) commentThread(call askSizeCall) {
 	id := call.subject
-	b.Stage(call, "commentRowQuery", api.CommentRowQueryForTest, id)
+	b.Stage(call, "commentRowQuery", core.CommentRowQueryForTest, id)
 	b.Stage(call, "commentThreadRepliesQuery", api.CommentThreadRepliesQueryForTest, id)
-	root, err := api.ScanCommentForTest(b.conn.QueryRow(b.t.Context(), api.CommentRowQueryForTest, id))
+	root, err := core.ScanCommentForTest(b.conn.QueryRow(b.t.Context(), core.CommentRowQueryForTest, id))
 	if err != nil {
 		b.t.Fatalf("read comment %s: %v", id, err)
 	}
@@ -404,7 +405,7 @@ func (b *readSize) commentThread(call askSizeCall) {
 }
 
 func (b *readSize) personalReplies(call askSizeCall) {
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	ctx := b.t.Context()
 	b.Stage(call, "clock", api.SelectNowQueryForTest)
 	who := call.who
@@ -429,7 +430,7 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	if err != nil {
 		b.t.Fatalf("read personal replies for %s: %v", call.reader, err)
 	}
-	args := api.MyRepliesPageArgsForTest(api.UnreadDirectRepliesArgsForTest(call.who.ID, nil), &reach, nil)
+	args := api.MyRepliesPageArgsForTest(core.UnreadDirectRepliesArgsForTest(call.who.ID, nil), &reach, nil)
 	agentQuery := api.MyAgentPageQueryForTest(api.MyRepliesStateUnreadForTest, nil, true)
 	b.Stage(call, "myAgentPageQuery", agentQuery, args...)
 	agentRows, err := b.conn.Query(ctx, agentQuery, args...)

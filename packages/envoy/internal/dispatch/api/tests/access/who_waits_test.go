@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func inboxRowsOf(rows []api.InboxAskForTest, askID string) int {
+func inboxRowsOf(rows []core.InboxAskForTest, askID string) int {
 	listed := 0
 	for _, row := range rows {
 		if row.ID == askID {
@@ -230,7 +231,7 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			documentUnhanded:   "alice",
 			handedToTheDefault: "alice",
 		}
-		rows := map[string]api.InboxAskForTest{}
+		rows := map[string]core.InboxAskForTest{}
 		for _, row := range testserver.InboxFor(t, handler, "alice", "") {
 			rows[row.ID] = row
 		}

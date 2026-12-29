@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,7 +28,7 @@ import (
 func TestAPlanHoldersUploadWaitsBrieflyForTheHoldersIssue(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	const original = "The original plan paragraph."
 	official := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "plan.md", original)
 	selected := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "workflow.md", original+"\n\n:::plan_task{#work}\nCarry out the work.\n:::\n")
@@ -46,7 +47,7 @@ func TestAPlanHoldersUploadWaitsBrieflyForTheHoldersIssue(t *testing.T) {
 
 	upload := func(t *testing.T, text string) *http.Request {
 		t.Helper()
-		return source.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/issues/" + source.Issue.Key + "/artifacts"}}),
+		return source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/issues/" + source.Issue.Key + "/artifacts"}}),
 			testserver.TourRequest{As: architect, Body: map[string]any{
 				"name": "plan.md", "content": original + "\n\n" + text + "\n", "precondition": apitest.UploadBase(t, source.Handler, official.ID),
 			}}, "")
@@ -100,7 +101,7 @@ func TestAPlanHoldersUploadWaitsBrieflyForTheHoldersIssue(t *testing.T) {
 		response := testwait.Receive(t, "the holder's upload to answer once the holder's issue is free", answered)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("the holder's upload while another request held the holder's issue for less than %s got %d, want 201 (seen waiting on the lock: %t): %s",
-				api.PlanHolderIssueLockWaitForTest, response.Code, waited, response.Body.String())
+				core.PlanHolderIssueLockWaitForTest, response.Code, waited, response.Body.String())
 		}
 		if stored := apitest.StoredDocumentText(t, source.Database, official.ID); !strings.Contains(stored, text) {
 			t.Fatalf("the stored plan after the holder's upload = %q, want it to hold %q", stored, text)
@@ -124,7 +125,7 @@ func TestAPlanHoldersUploadWaitsBrieflyForTheHoldersIssue(t *testing.T) {
 		refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
 		if response.Code != http.StatusConflict || refusal.Code != "STATE_STALE" || refusal.Error != "the plan holder's issue is changing" {
 			t.Fatalf("the holder's upload while the holder's issue stayed held past %s got %d %+v, want 409 STATE_STALE %q",
-				api.PlanHolderIssueLockWaitForTest, response.Code, refusal, "the plan holder's issue is changing")
+				core.PlanHolderIssueLockWaitForTest, response.Code, refusal, "the plan holder's issue is changing")
 		}
 		if after := apitest.UploadedVersionCount(t, source.Database, official.ID); after != before {
 			t.Fatalf("the refused upload left %d versions of the plan, want the %d before it", after, before)

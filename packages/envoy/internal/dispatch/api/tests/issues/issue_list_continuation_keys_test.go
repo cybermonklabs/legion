@@ -16,7 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -52,20 +53,20 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 	for place := range list {
 		list[place] = fmt.Sprintf("KEEP-%06d", place+1)
 	}
-	param := api.NextParametersForTest(0)
+	param := core.NextParametersForTest(0)
 	limit := param()
-	text := `with ` + api.IssueContinuedFilteredForTest(`generate_series(1, `+strconv.Itoa(keptKeysListSize)+`) as n`, "",
+	text := `with ` + core.IssueContinuedFilteredForTest(`generate_series(1, `+strconv.Itoa(keptKeysListSize)+`) as n`, "",
 		`'KEEP-' || lpad(n::text, 6, '0') as key, 'todo'::text as status, 'U'::text as rank,
 		       timestamptz '2026-12-01 00:00:00+00' as created_at`, "") + `, ` +
-		api.IssueContinuedKeyWriteForTest(param, limit, api.V2OrderStatusForTest)
-	row := *api.NewIssueContinuationRowForTest(api.IssueContinuationRowFieldsForTest{
+		core.IssueContinuedKeyWriteForTest(param, limit, core.V2OrderStatusForTest)
+	row := *core.NewIssueContinuationRowForTest(core.IssueContinuationRowFieldsForTest{
 		Id: uuid.New(), Owner: issuelistseed.Login(1), Route: "GET /api/v2/issues", Path: "",
 		Filters: continuation.FilterDigest(url.Values{}), Projects: []string{"KEEP"},
 	})
 	var total int
 	var firstKeys []string
 	var expires *time.Time
-	if err := database.Pool.QueryRow(ctx, text, append([]any{continuation.ChunkSize}, api.IssueContinuationRowArgumentsForTest(row)...)...).Scan(&total, &firstKeys, &expires); err != nil {
+	if err := database.Pool.QueryRow(ctx, text, append([]any{continuation.ChunkSize}, core.IssueContinuationRowArgumentsForTest(row)...)...).Scan(&total, &firstKeys, &expires); err != nil {
 		t.Fatalf("run the key write over %d generated keys: %v", keptKeysListSize, err)
 	}
 	if total != keptKeysListSize || !slices.Equal(firstKeys, list[:continuation.ChunkSize]) || expires == nil {
@@ -73,7 +74,7 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 			total, keptKeysEnds(firstKeys), expires, keptKeysListSize, keptKeysEnds(list[:continuation.ChunkSize]))
 	}
 
-	stored := readStoredContinuation(t, database, api.IssueContinuationRowIdForTest(&row))
+	stored := readStoredContinuation(t, database, core.IssueContinuationRowIdForTest(&row))
 	if stored.total != keptKeysListSize || !slices.Equal(stored.projects, []string{"KEEP"}) {
 		t.Errorf("the continuation keeps total %d of projects %v, want %d of [KEEP]", stored.total, stored.projects, keptKeysListSize)
 	}
@@ -99,7 +100,7 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 
 	for _, place := range []int{2375, 19875, 39875, keptKeysListSize - 130} {
 		end := min(place+continuation.ChunkSize, keptKeysListSize)
-		keys, err := api.ReadKeptKeysForTest(ctx, database.Pool, api.IssueContinuationRowIdForTest(&row), place, continuation.ChunkSize, end)
+		keys, err := core.ReadKeptKeysForTest(ctx, database.Pool, core.IssueContinuationRowIdForTest(&row), place, continuation.ChunkSize, end)
 		if err != nil {
 			t.Errorf("read the kept keys at place %d: %v", place, err)
 			continue
@@ -269,8 +270,8 @@ func TestALaterPageWhoseKeyRowIsGoneAnswersThatItsListExpired(t *testing.T) {
 			label := fmt.Sprintf("the later page once key row %d is gone", row.gone)
 			resp := send(t, later)
 			requireListRefusal(t, label, resp, http.StatusGone, apicode.PageTokenExpired)
-			if message := apitest.DecodeBody[api.ErrorBodyForTest](t, resp).Error; message != api.PageTokenExpiredMessageForTest {
-				t.Errorf("%s: answers the message %q, want %q", label, message, api.PageTokenExpiredMessageForTest)
+			if message := apitest.DecodeBody[core.ErrorBodyForTest](t, resp).Error; message != core.PageTokenExpiredMessageForTest {
+				t.Errorf("%s: answers the message %q, want %q", label, message, core.PageTokenExpiredMessageForTest)
 			}
 		})
 	}
@@ -329,7 +330,7 @@ func TestALaterPageWhoseKeptIssueIsGoneAnswersThatItsListLostIt(t *testing.T) {
 	label := "the second page once its issue " + gone + " is gone"
 	resp := send(t, second)
 	requireListRefusal(t, label, resp, http.StatusGone, apicode.PageTokenExpired)
-	if message := apitest.DecodeBody[api.ErrorBodyForTest](t, resp).Error; message != api.PageTokenLostMessageForTest {
-		t.Errorf("%s: answers the message %q, want %q", label, message, api.PageTokenLostMessageForTest)
+	if message := apitest.DecodeBody[core.ErrorBodyForTest](t, resp).Error; message != core.PageTokenLostMessageForTest {
+		t.Errorf("%s: answers the message %q, want %q", label, message, core.PageTokenLostMessageForTest)
 	}
 }

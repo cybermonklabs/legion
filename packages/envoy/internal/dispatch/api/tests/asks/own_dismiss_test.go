@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -71,10 +72,10 @@ func requireOwnAgentReplyReadMarks(t *testing.T, f *testserver.OwnDismissFixture
 	apitest.RequireOwnWriteStatus(t, followed, http.StatusCreated)
 	second := apitest.DecodeBody[model.Message](t, followed)
 	otherRoot, otherReply := apitest.AgentThread(t, f.Handler, "btw", "Can you check the canary too?", "Still checking.")
-	state := func() api.UserAgentStateForTest {
+	state := func() core.UserAgentStateForTest {
 		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/me/agents/state", nil, "alice")
 		apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
-		return apitest.DecodeBody[map[string]api.UserAgentStateForTest](t, response)["s1"]
+		return apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, response)["s1"]
 	}
 	before := state()
 	if before.ReadThrough != nil || before.UnreadReplies < 3 {

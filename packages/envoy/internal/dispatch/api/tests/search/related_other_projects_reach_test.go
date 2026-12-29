@@ -9,7 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -25,13 +26,13 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 		`update asks set kind = 'question', state = 'answered', answer = '{"text":"A settled answer."}'`); err != nil {
 		t.Fatal(err)
 	}
-	walkSettings := append(api.SearchScanSettingsForTest((*api.SearchMeaningScanForTest), api.SearchStatementBoundForTest), searchPlanSettings...)
+	walkSettings := append(core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	exactSettings := append(api.SearchScanSettingsForTest((*api.SearchMeaningScanForTest), api.SearchStatementBoundForTest), "set local statement_timeout = 0",
+	exactSettings := append(core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
-	arguments := api.RelatedOtherProjectsArgumentsForTest(fixture.embedder.Vectors["quokka"], "OTHER", fixture.embedder.Identity(), apitest.EveryProjectViewer)
+	arguments := core.RelatedOtherProjectsArgumentsForTest(fixture.embedder.Vectors["quokka"], "OTHER", fixture.embedder.Identity(), apitest.EveryProjectViewer)
 	var raw []byte
-	apitest.RunSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+api.RelatedOtherProjectsSQLForTest, arguments, walkSettings,
+	apitest.RunSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+core.RelatedOtherProjectsSQLForTest, arguments, walkSettings,
 		func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 	nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 	countMeaningDistanceReads(t, nodes)
@@ -47,7 +48,7 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 
 	countAsks := func(settings []string) int {
 		n := 0
-		apitest.RunSearchStatement(t, ctx, fixture.database, api.RelatedOtherProjectsSQLForTest, arguments, settings,
+		apitest.RunSearchStatement(t, ctx, fixture.database, core.RelatedOtherProjectsSQLForTest, arguments, settings,
 			func(row pgx.CollectableRow) error { n++; return nil })
 		return n
 	}

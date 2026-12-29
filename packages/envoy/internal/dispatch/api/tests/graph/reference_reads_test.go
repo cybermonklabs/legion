@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -97,7 +98,7 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 				t.Errorf("%s: the answer holds %q, the text of a deleted post", version, withdrawn)
 			}
 		}
-		answer := apitest.DecodeBody[api.PageForTest[api.ReferenceReadForTest]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
 		if answer.Total != len(reads) || len(answer.Items) != len(reads) {
 			t.Fatalf("%s: the answer holds %d of %d members, want one per read: %s", version, len(answer.Items), answer.Total, response.Body.String())
 		}
@@ -136,7 +137,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the read answered status=%d body=%s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[api.PageForTest[api.ReferenceReadForTest]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
 	if len(answer.Items) != len(refused)+1 {
 		t.Fatalf("the answer holds %d members, want %d: %s", len(answer.Items), len(refused)+1, response.Body.String())
 	}
@@ -145,7 +146,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	}
 	for index, read := range refused {
 		member := answer.Items[index+1]
-		var body api.ErrorBodyForTest
+		var body core.ErrorBodyForTest
 		if err := json.Unmarshal(member.Body, &body); err != nil {
 			t.Fatalf("%q answered no error body: %s", read, member.Body)
 		}
@@ -155,15 +156,15 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	}
 
 	if none := testserver.ListRead(t, handler, "/api/v1/reference-reads", apitest.ListReadOptions{}); none.Code != http.StatusBadRequest ||
-		apitest.DecodeBody[api.ErrorBodyForTest](t, none).Code != "INVALID_QUERY" {
+		apitest.DecodeBody[core.ErrorBodyForTest](t, none).Code != "INVALID_QUERY" {
 		t.Errorf("a read of no record answered status=%d body=%s, want 400 INVALID_QUERY", none.Code, none.Body.String())
 	}
-	past := make([]string, api.ReferenceTargetsMaxForTest+1)
+	past := make([]string, core.ReferenceTargetsMaxForTest+1)
 	for index := range past {
 		past[index] = summary
 	}
 	if over := testserver.ListRead(t, handler, apitest.ReferenceReadsOf("v1", past...), apitest.ListReadOptions{}); over.Code != http.StatusBadRequest ||
-		apitest.DecodeBody[api.ErrorBodyForTest](t, over).Code != "CAP_EXCEEDED" {
+		apitest.DecodeBody[core.ErrorBodyForTest](t, over).Code != "CAP_EXCEEDED" {
 		t.Errorf("%d reads answered status=%d body=%s, want 400 CAP_EXCEEDED", len(past), over.Code, over.Body.String())
 	}
 }
@@ -182,7 +183,7 @@ func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"comment":{"id":"fine"}}`))
 	})
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/reference-reads", nil)
 
@@ -216,7 +217,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	logged := apitest.CaptureDebugLog(t)
 	ctx, closeRequest := context.WithCancel(context.Background())
 	defer closeRequest()
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
 		closeRequest()
@@ -224,7 +225,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = api.ReferenceReadsQueryForTest{}, api.ListBoundsForTest{Default: api.ReferenceTargetsMaxForTest, Max: api.ReferenceTargetsMaxForTest}
+	row.Query, row.List = api.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -234,7 +235,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 		}
 		api.ServerListReferenceReadsForTest(s, w, decoded)
 	}, nil)
-	caller := context.WithValue(ctx, api.ResolvedCallerKeyForTest{}, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: api.ScopelessCredentialForTest}}))
+	caller := context.WithValue(ctx, core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: core.ScopelessCredentialForTest}}))
 	request := httptest.NewRequest(http.MethodGet, apitest.ReferenceReadsOf("v2", "/api/v1/comments/first", "/api/v1/comments/second"), nil).WithContext(caller)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -245,7 +246,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	if closed, failures := apitest.HandlerErrorLines(logged); len(failures) != 0 || len(closed) == 0 {
 		t.Errorf("logged %q and %q, want no ERROR line and a debug line for a request its client closed", failures, closed)
 	}
-	answer := apitest.DecodeBody[api.PageForTest[api.ReferenceReadForTest]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
 	if len(answer.Items) != 2 {
 		t.Fatalf("answered %s, want both members", response.Body.String())
 	}
@@ -317,7 +318,7 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 				version, got.Status, apitest.AbbreviateAnswer(got.Body))
 			continue
 		}
-		var answer api.PageForTest[api.ReferenceReadForTest]
+		var answer core.PageForTest[api.ReferenceReadForTest]
 		if err := json.Unmarshal(got.Body, &answer); err != nil || len(answer.Items) != len(reads) {
 			t.Fatalf("%s: the answer %s holds no member per read (%v)", version, apitest.AbbreviateAnswer(got.Body), err)
 		}
@@ -347,7 +348,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		{panicked: "the member's read broke", aborts: api.ReferenceReadsAtOnceForTest},
 	} {
 		panicked := c.panicked
-		s := &api.ServerForTest{}
+		s := &api.ServerForTest{Server: &core.Server{}}
 		var calmRead atomic.Bool
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -364,7 +365,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		})
 		(*api.ServerReferenceReadsForTest(s)) = mux
 		row := testserver.MadeUpRow()
-		row.Query, row.List = api.ReferenceReadsQueryForTest{}, api.ListBoundsForTest{Default: api.ReferenceTargetsMaxForTest, Max: api.ReferenceTargetsMaxForTest}
+		row.Query, row.List = api.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 		route := testserver.MadeUpV2Route(row)
 		handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 			decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -374,7 +375,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			}
 			api.ServerListReferenceReadsForTest(s, w, decoded)
 		}, nil)
-		caller := context.WithValue(context.Background(), api.ResolvedCallerKeyForTest{}, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: api.ScopelessCredentialForTest}}))
+		caller := context.WithValue(context.Background(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: core.ScopelessCredentialForTest}}))
 		reads := make([]string, 0, c.aborts+2)
 		for index := range c.aborts {
 			reads = append(reads, fmt.Sprintf("/api/v1/comments/aborts-%d", index))
@@ -448,7 +449,7 @@ func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	logged := apitest.CaptureDebugLog(t)
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -461,7 +462,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = api.ReferenceReadsQueryForTest{}, api.ListBoundsForTest{Default: api.ReferenceTargetsMaxForTest, Max: api.ReferenceTargetsMaxForTest}
+	row.Query, row.List = api.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-of-the-reads")
@@ -472,7 +473,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 		}
 		api.ServerListReferenceReadsForTest(s, w, decoded)
 	}, nil)
-	caller := context.WithValue(context.Background(), api.ResolvedCallerKeyForTest{}, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: api.ScopelessCredentialForTest}}))
+	caller := context.WithValue(context.Background(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: core.ScopelessCredentialForTest}}))
 	request := httptest.NewRequest(http.MethodGet, apitest.ReferenceReadsOf("v2", "/api/v1/comments/busy?view=full", "/api/v1/comments/fine"), nil).WithContext(caller)
 	request.Header.Set("User-Agent", "reference-reads-test/1")
 	response := httptest.NewRecorder()

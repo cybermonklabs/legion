@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
@@ -25,7 +26,7 @@ const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive) {
 	t.Helper()
 	only := map[string]bool{}
-	if class == api.ReadWritesNothingForTest {
+	if class == core.ReadWritesNothingForTest {
 		for name := range strings.SplitSeq(os.Getenv(driveRowsVariable), ",") {
 			if name = strings.TrimSpace(name); name != "" {
 				only[name] = true
@@ -146,7 +147,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, api.ReadWritesNothingForTest)
+	rows, drives := drivenRows(t, core.ReadWritesNothingForTest)
 	worlds := max(1, min(len(rows), driveWorlds))
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
@@ -189,7 +190,7 @@ const driveWorlds = 2
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, api.ReadWritesStateForTest)
+	rows, drives := drivenRows(t, core.ReadWritesStateForTest)
 	worlds := map[string]*testserver.DriveWorld{}
 	stored := func(t *testing.T, world *testserver.DriveWorld, drive apitest.RowDrive) int {
 		t.Helper()
