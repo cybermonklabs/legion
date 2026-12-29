@@ -600,6 +600,46 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
+test("the outline frame draws the question as plain rows: no header, quiet options, a one-line answer and small controls", async () => {
+  const outline = draw(<Body ask={openAsk()} frame="outline" />);
+  try {
+    const body = bodyOf(outline.container);
+    const ship = await within(body).findByRole("radio", { name: "Ship" });
+    expect(body.querySelector("[data-ask-header]")).toBe(null);
+    expect(ship.className).toContain("size-3");
+    expect(body.querySelector("[data-ask-answer]")?.getAttribute("rows")).toBe("1");
+    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[26px]");
+  } finally {
+    outline.unmount();
+  }
+  const block = draw(<Body ask={openAsk()} frame="block" />);
+  try {
+    const body = bodyOf(block.container);
+    const ship = await within(body).findByRole("radio", { name: "Ship" });
+    expect(body.querySelector("[data-ask-header]")).not.toBe(null);
+    expect(ship.className).toContain("size-4");
+    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[42px]");
+  } finally {
+    block.unmount();
+  }
+});
+
+test("an answered question in the outline frame draws no record card; the block frame keeps it", async () => {
+  const block = draw(<Body ask={answeredAsk()} frame="block" />);
+  try {
+    await waitFor(() => expect(block.container.querySelector("[data-ask-record]")).not.toBe(null));
+  } finally {
+    block.unmount();
+  }
+  const outline = draw(<Body ask={answeredAsk()} frame="outline" />);
+  try {
+    await act(async () => {});
+    expect(outline.container.querySelector("[data-ask-record]")).toBe(null);
+  } finally {
+    outline.unmount();
+  }
+});
+
 test("inside NoTooltips no time carries a title", async () => {
   const outside = draw(<Body ask={approvalAsk()} />);
   try {
