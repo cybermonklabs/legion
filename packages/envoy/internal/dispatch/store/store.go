@@ -36,7 +36,6 @@ type Store struct {
 	SearchItemsWorkerIdle          time.Duration
 	searchIndexStepTimeout         time.Duration
 	searchIndexStepLockTimeout     time.Duration
-	searchIndexStepIdleTimeout     time.Duration
 	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	recipientsCatchUp              recipientsCatchUp
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
