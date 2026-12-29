@@ -4,6 +4,11 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.invalid
 export GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.invalid
 
+git_local_env=$(git rev-parse --local-env-vars)
+while IFS= read -r name; do
+  unset "$name"
+done <<<"$git_local_env"
+
 release_push=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/release-push.sh
 repo=$(mktemp -d)
 trap 'rm -rf -- "$repo"' EXIT
