@@ -982,7 +982,6 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_prerequisite_edges_test	medium	moderate	120
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_private_repository_migration_test	medium	moderate	300
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_reference_columns_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_review_rounds_read_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_farm_issue_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_figures_test	medium	moderate	300
