@@ -18,7 +18,7 @@ afterEach(() => {
 
 const WEB_PICTURE = "https://ci.example.test/flip-rate.png";
 const STORED_PICTURE = "/api/v1/issues/CORE-1/artifacts/rollout-png/versions/1";
-const FRAME_SIZE = ["size-20", "overflow-hidden"];
+const FRAME_SIZE = ["h-48", "w-full", "overflow-hidden"];
 
 function draw(node: ReactNode) {
   const queryClient = new QueryClient({
@@ -64,7 +64,7 @@ test("a web picture in the card's question keeps a fixed frame, and a click open
     expect(picture).toHaveAttribute("src", WEB_PICTURE);
     expect(frameOf(picture).className.split(" ")).toEqual(expect.arrayContaining(FRAME_SIZE));
     expect(picture.className.split(" ")).toEqual(
-      expect.arrayContaining(["size-full", "object-cover"])
+      expect.arrayContaining(["size-full", "object-contain"])
     );
 
     await user.click(picture);
@@ -122,7 +122,7 @@ test("a stored picture in the card's question keeps the same frame and opens at 
     expect(picture).toHaveAttribute("src", STORED_PICTURE);
     expect(frameOf(picture).className.split(" ")).toEqual(expect.arrayContaining(FRAME_SIZE));
     expect(picture.className.split(" ")).toEqual(
-      expect.arrayContaining(["size-full", "object-cover"])
+      expect.arrayContaining(["size-full", "object-contain"])
     );
 
     await user.click(picture);

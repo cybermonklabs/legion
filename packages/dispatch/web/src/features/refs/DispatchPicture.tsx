@@ -22,9 +22,9 @@ export type PictureAnchor =
 
 export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom ${borderDefault}`;
 
-export const pictureFrameClassName = `not-prose inline-block size-20 overflow-hidden rounded border align-bottom ${borderDefault}`;
+export const pictureFrameClassName = `not-prose inline-block h-48 w-full max-w-md overflow-hidden rounded border align-bottom ${borderDefault}`;
 
-const framedPictureClassName = "block size-full cursor-zoom-in object-cover";
+const framedPictureClassName = "block size-full cursor-zoom-in object-contain object-left";
 
 const framedCaptionClassName = "block size-full overflow-hidden p-1 text-left text-xs break-all";
 
