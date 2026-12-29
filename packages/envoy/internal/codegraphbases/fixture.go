@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/iterator"
@@ -27,25 +28,47 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	if !ValidGeneration(generation) || (repo != "" && !ValidRepo(repo)) {
 		return FixturePublication{}, errors.New("invalid test generation or repository")
 	}
+	if err := ctx.Err(); err != nil {
+		return FixturePublication{}, err
+	}
 	if repo == "" {
-		matches, err := filepath.Glob(filepath.Join(engineStore, "*", "*", "*", "bases", generation, "manifest.json"))
-		if err != nil || len(matches) != 1 {
+		repos, err := engineRepos(engineStore)
+		if err != nil {
+			return FixturePublication{}, fmt.Errorf("enumerate sealed fixture repositories: %w", err)
+		}
+		var matches []string
+		for _, candidate := range repos {
+			if err := ctx.Err(); err != nil {
+				return FixturePublication{}, err
+			}
+			bases := filepath.Join(engineStore, candidate, "bases")
+			generations, err := generationDirs(bases)
+			if err != nil {
+				return FixturePublication{}, err
+			}
+			if slices.Contains(generations, generation) {
+				matches = append(matches, candidate)
+			}
+		}
+		if len(matches) != 1 {
 			return FixturePublication{}, fmt.Errorf("expected one sealed generation named %s under the engine store, found %d", generation, len(matches))
 		}
-		manifest, err := readJSONFile[Manifest](matches[0])
-		if err != nil {
-			return FixturePublication{}, err
-		}
-		repo = manifest.Repo
-		if !ValidRepo(repo) {
-			return FixturePublication{}, errors.New("invalid repository in sealed generation")
-		}
+		repo = matches[0]
 	}
-	dir := filepath.Join(engineStore, repo, "bases", generation)
-	manifest, entry, err := fixtureEntry(dir, "fixture-"+generation, 1)
+	bases, err := marksBaseDir(engineStore, repo)
 	if err != nil {
 		return FixturePublication{}, err
 	}
+	dir := filepath.Join(bases, generation)
+	if _, err := storeDirectory(dir); err != nil {
+		return FixturePublication{}, err
+	}
+	archive, err := PrepareGeneration(ctx, dir)
+	if err != nil {
+		return FixturePublication{}, err
+	}
+	defer archive.Close()
+	manifest := archive.manifest
 	if manifest.Repo != repo || manifest.Generation != generation {
 		return FixturePublication{}, errors.New("sealed generation does not match the requested repository and generation")
 	}
@@ -55,6 +78,21 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	}
 	if row != nil && row.Hash != hash {
 		return FixturePublication{}, fmt.Errorf("engine row hash %q does not match sealed generation engine %s", row.Hash, hash)
+	}
+	kind := "full"
+	if manifest.Parent != nil {
+		kind = "update"
+	}
+	entry := Entry{
+		RepositoryID: manifest.RepositoryID,
+		Generation:   generation,
+		Parent:       manifest.Parent,
+		Commit:       manifest.Commit,
+		Tree:         manifest.Tree,
+		Created:      time.Now().UTC(),
+		Run:          "fixture-" + generation,
+		RunSequence:  1,
+		Kind:         kind,
 	}
 	var engine Engine
 	for _, region := range c.Buckets.Regions() {
@@ -86,11 +124,6 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		return FixturePublication{}, errors.New("fixture engine row requires a release and settings object")
 	}
 	publication := FixturePublication{Generation: generation, Engine: hash, Repo: repo, Buckets: make(map[string]string, len(c.Buckets))}
-	archive, err := PrepareGeneration(ctx, dir)
-	if err != nil {
-		return publication, err
-	}
-	defer archive.Close()
 	var failures []error
 	for _, region := range c.Buckets.Regions() {
 		bucket := c.Buckets[region]

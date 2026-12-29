@@ -2,7 +2,9 @@ package codegraphbases
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"os"
@@ -88,6 +90,117 @@ func TestPublishFixturePreservesEngineRowAndManifest(t *testing.T) {
 				t.Fatalf("published manifest bytes = %q, want %q", got, manifestBytes)
 			}
 		})
+	}
+}
+
+func TestPublishFixtureDiscoveryRequiresReadableInventory(t *testing.T) {
+	const hiddenRepo = "github.com/restricted/widget"
+	const hiddenRepositoryID = 987654321
+	engineStore := t.TempDir()
+	golden := readObjectGolden(t, "manifest")
+	hiddenManifest := bytes.ReplaceAll(golden, []byte(objectTestRepo), []byte(hiddenRepo))
+	hiddenManifest = bytes.ReplaceAll(hiddenManifest, []byte(strconv.Itoa(objectTestRepositoryID)), []byte(strconv.Itoa(hiddenRepositoryID)))
+	for _, fixture := range []struct {
+		repo         string
+		repositoryID int64
+		manifest     []byte
+	}{
+		{objectTestRepo, objectTestRepositoryID, golden},
+		{hiddenRepo, hiddenRepositoryID, hiddenManifest},
+	} {
+		dir := filepath.Join(engineStore, fixture.repo, "bases", objectTestGeneration)
+		lifecycleWrite(t, filepath.Join(dir, "manifest.json"), string(fixture.manifest))
+		lifecycleWrite(t, filepath.Join(dir, "codegraph.db"), "sealed database fixture data")
+		got, _, err := ReadSealedGeneration(dir)
+		if err != nil || got.Repo != fixture.repo || got.RepositoryID != fixture.repositoryID || got.Generation != objectTestGeneration {
+			t.Fatalf("sealed discovery fixture for %s: %+v, %v", fixture.repo, got, err)
+		}
+	}
+	hiddenOwner := filepath.Join(engineStore, filepath.Dir(hiddenRepo))
+	visibleManifest := filepath.Join(engineStore, objectTestRepo, "bases", objectTestGeneration, "manifest.json")
+	pattern := filepath.Join(engineStore, "*", "*", "*", "bases", objectTestGeneration, "manifest.json")
+
+	for _, state := range []string{"readable_ambiguity", "unreadable_discovery", "explicit_repo"} {
+		t.Run(state, func(t *testing.T) {
+			if state == "unreadable_discovery" && os.Geteuid() == 0 {
+				t.Skip("requires an unprivileged worker to deny directory enumeration")
+			}
+			if state != "readable_ambiguity" {
+				if err := os.Chmod(hiddenOwner, 0100); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Chmod(hiddenOwner, 0700); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			if state == "unreadable_discovery" {
+				if _, err := os.ReadDir(hiddenOwner); !errors.Is(err, os.ErrPermission) {
+					t.Fatalf("fixture os.ReadDir(%s) as UID %d = %v, want permission denied", hiddenOwner, os.Geteuid(), err)
+				}
+				if matches, err := filepath.Glob(pattern); err != nil || !slices.Equal(matches, []string{visibleManifest}) {
+					t.Fatalf("legacy filepath.Glob = %v, %v, want only %s", matches, err, visibleManifest)
+				}
+				t.Logf("UID %d: os.ReadDir denied at %s and legacy filepath.Glob found only %s", os.Geteuid(), hiddenOwner, visibleManifest)
+			}
+
+			fake, store := newObjectTestStore(t)
+			fake.putJSON(objectTestIndexName(), Index{Engine: objectTestEngine()})
+			consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+			repo := ""
+			if state == "explicit_repo" {
+				repo = objectTestRepo
+			}
+			result, err := consumer.PublishFixture(t.Context(), repo, engineStore, objectTestGeneration, nil)
+			switch state {
+			case "readable_ambiguity":
+				if err == nil || !strings.Contains(err.Error(), "found 2") {
+					t.Errorf("PublishFixture with two readable matches = %+v, %v, want a two-match ambiguity", result, err)
+				}
+			case "unreadable_discovery":
+				if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), hiddenOwner) {
+					t.Errorf("PublishFixture lost discovery permission error for %s: publication=%+v, err=%v", hiddenOwner, result, err)
+				}
+			case "explicit_repo":
+				if err != nil || result.Repo != objectTestRepo || result.Engine != objectTestEngineHash ||
+					result.Generation != objectTestGeneration || !maps.Equal(result.Buckets, map[string]string{fixtureTestRegion: "ok"}) {
+					t.Fatalf("explicit PublishFixture = %+v, %v, want a published fixture", result, err)
+				}
+				index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
+				if err != nil || len(index.Entries) != 1 || index.Entries[0].Generation != objectTestGeneration ||
+					index.Entries[0].RepositoryID != objectTestRepositoryID {
+					t.Fatalf("explicitly published fixture index = %+v, %v", index, err)
+				}
+				return
+			}
+			if history := fake.history(); len(history) != 0 {
+				t.Errorf("PublishFixture reached object storage after incomplete or ambiguous discovery: %v", history)
+			}
+		})
+	}
+}
+
+func TestPublishFixtureReportsCancellationBeforeDatabaseRead(t *testing.T) {
+	engineStore := t.TempDir()
+	dir := filepath.Join(engineStore, objectTestRepo, "bases", objectTestGeneration)
+	lifecycleWrite(t, filepath.Join(dir, "manifest.json"), string(readObjectGolden(t, "manifest")))
+	if err := os.Mkdir(filepath.Join(dir, "codegraph.db"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fake, objects := newObjectTestStore(t)
+	c := Consumer{Objects: objects, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+	_, err := c.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestGeneration, nil)
+	if err == nil || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "codegraph.db") {
+		t.Fatalf("live fixture did not reach its unreadable database: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.PublishFixture(ctx, objectTestRepo, engineStore, objectTestGeneration, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled fixture read reported a database failure: %v", err)
+	}
+	if requests := fake.history(); len(requests) != 0 {
+		t.Errorf("unreadable fixture performed object requests: %v", requests)
 	}
 }
 

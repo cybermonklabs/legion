@@ -54,7 +54,7 @@ const (
 // ReadIndex returns the complete chain index and its Cloud Storage generation.
 // Administrative callers use this reader before rewriting the index or deleting objects.
 func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, int64, error) {
-	index, generation, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexAdministrative)
+	index, generation, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexAdministrative, "")
 	return index, generation, err
 }
 
@@ -68,11 +68,11 @@ func (s Store) ReadParentCandidates(ctx context.Context, bucket, repo string, re
 
 // readCandidateIndex also reports whether it could use every listed entry.
 func (s Store) readCandidateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (index Index, complete bool, err error) {
-	index, _, complete, err = s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexConsumer)
+	index, _, complete, err = s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexConsumer, "")
 	return index, complete, err
 }
 
-func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, mode indexReadMode) (Index, int64, bool, error) {
+func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, mode indexReadMode, requiredGeneration string) (Index, int64, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
 	defer cancel()
 	name, err := IndexObjectName(repo, repositoryID, engineHash)
@@ -88,13 +88,24 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: index requires entries, withdrawn, retired and engine settings", bucket, name, ErrObjectIntegrity)
 	}
 	if index.Engine.Hash != engineHash {
-		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: index engine hash is %q, expected %q", bucket, name, index.Engine.Hash, engineHash)
+		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: index engine hash is %q, expected %q", bucket, name, ErrObjectIntegrity, index.Engine.Hash, engineHash)
 	}
 	index.Entries = make([]Entry, 0, len(stored.Entries))
+	complete := true
+	omit := func(generation string) {
+		if requiredGeneration == "" || generation == requiredGeneration {
+			complete = false
+		}
+	}
 	for i, raw := range stored.Entries {
 		var entry indexedEntry
 		if err := decodeStoreRecord(raw, &entry); err != nil {
 			if mode == indexConsumer {
+				id := indexEntryGeneration(raw)
+				if id == "" {
+					complete = false
+				}
+				omit(id)
 				if id := canonicalWithdrawal(raw, repositoryID); id != "" {
 					index.Withdrawn = append(index.Withdrawn, id)
 				}
@@ -105,25 +116,32 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 		err := decodeStoreRecord(entry.Generation, &entry.Entry.Generation)
 		if err != nil || !ValidGeneration(entry.Entry.Generation) {
 			if mode != indexAdministrative {
+				omit("")
 				continue
 			}
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: entry %d has an invalid generation", bucket, name, ErrObjectIntegrity, i)
 		}
 		if entry.Withdrawn == nil {
 			if mode == indexConsumer {
+				omit(entry.Entry.Generation)
 				continue
 			}
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: generation %s requires withdrawn", bucket, name, ErrObjectIntegrity, entry.Entry.Generation)
 		}
 		entry.Entry.Withdrawn = *entry.Withdrawn
-		if err := validateIndexEntry(entry.Entry, repositoryID); err != nil {
+		validationErr := validateIndexEntry(entry.Entry, repositoryID)
+		if mode == indexConsumer && validationErr == nil && !entry.Entry.Withdrawn {
+			validationErr = validateObjectDigest(entry.Entry.Raw, "raw database")
+		}
+		if validationErr != nil {
 			if mode == indexConsumer {
+				omit(entry.Entry.Generation)
 				if entry.Entry.Withdrawn && entry.Entry.RepositoryID == repositoryID {
 					index.Withdrawn = append(index.Withdrawn, entry.Entry.Generation)
 				}
 				continue
 			}
-			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, validationErr)
 		}
 		if mode == indexReporting {
 			if err := validateEntryObjects(repo, repositoryID, engineHash, entry.Entry); err != nil {
@@ -140,7 +158,7 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 		}
 	}
-	return index, generation, len(index.Entries) == len(stored.Entries), nil
+	return index, generation, complete, nil
 }
 
 // ReadSources returns the source list and the Cloud Storage generation of the payload it read.
@@ -328,7 +346,7 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 	}
 	defer func() { err = errors.Join(err, r.Close()) }()
 	if r.Attrs.Generation <= 0 {
-		return result, 0, fmt.Errorf("read gs://%s/%s: response omitted the object generation", bucket, name)
+		return result, 0, fmt.Errorf("read gs://%s/%s: %w: response omitted the object generation", bucket, name, ErrObjectIntegrity)
 	}
 	if objectGeneration > 0 && r.Attrs.Generation != objectGeneration {
 		return result, 0, fmt.Errorf("%w: gs://%s/%s returned generation %d, expected %d", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, objectGeneration)
@@ -341,7 +359,7 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 		return result, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
 	if len(body) > maxObjectJSON {
-		return result, 0, fmt.Errorf("read gs://%s/%s: exceeds %d JSON bytes", bucket, name, maxObjectJSON)
+		return result, 0, fmt.Errorf("read gs://%s/%s: %w: exceeds %d JSON bytes", bucket, name, ErrObjectIntegrity, maxObjectJSON)
 	}
 	if err := decodeStoreRecord(body, &result); err != nil {
 		return result, 0, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
@@ -404,14 +422,21 @@ func canonicalWithdrawal(raw jsontext.Value, repositoryID int64) string {
 }
 
 func indexEntryLabel(raw jsontext.Value, row int) string {
+	if generation := indexEntryGeneration(raw); generation != "" {
+		return "generation " + generation
+	}
+	return fmt.Sprintf("entry %d", row)
+}
+
+func indexEntryGeneration(raw jsontext.Value) string {
 	var members map[string]jsontext.Value
 	if jsonv2.Unmarshal(raw, &members) == nil {
 		var generation string
 		if jsonv2.Unmarshal(members["generation"], &generation) == nil && ValidGeneration(generation) {
-			return "generation " + generation
+			return generation
 		}
 	}
-	return fmt.Sprintf("entry %d", row)
+	return ""
 }
 
 func (s Store) exactReader(ctx context.Context, bucket string, ref ObjectRef) (*storage.Reader, error) {

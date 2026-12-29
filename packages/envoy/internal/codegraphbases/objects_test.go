@@ -558,3 +558,82 @@ func TestRunResultFetchProbeRecordsWholeJobFailure(t *testing.T) {
 		t.Fatal("fetch-probe was accepted in place of the test chain engine hash")
 	}
 }
+
+func TestSourcesDistinguishesMalformedObjectResponseFromInitial404(t *testing.T) {
+	for _, state := range []string{"initial 404", "size limit", "oversized", "omitted generation"} {
+		t.Run(state, func(t *testing.T) {
+			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			const mirrorBucket = "example-bases-mirror"
+			fake, objects := newObjectTestStore(t)
+			mirror := publicationTimestampBucket(t, fake, mirrorBucket)
+			putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+			primary := `{"revision":9,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}]}`
+			switch state {
+			case "size limit":
+				fake.put(SourcesObjectName, []byte(primary+strings.Repeat(" ", maxObjectJSON-len(primary))))
+			case "oversized":
+				fake.put(SourcesObjectName, []byte(primary+strings.Repeat(" ", maxObjectJSON+1-len(primary))))
+			}
+			var omittedSent bool
+			route := fake.handleRequest
+			fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				if route(w, r) {
+					return true
+				}
+				if state == "omitted generation" && r.URL.Path == "/storage/v1/b/"+objectTestBucket+"/o/"+SourcesObjectName {
+					w.Header().Set("Content-Length", strconv.Itoa(len(primary)))
+					_, _ = w.Write([]byte(primary))
+					return true
+				}
+				return false
+			}
+			if state == "omitted generation" {
+				_, _, err := objects.ReadSources(t.Context(), objectTestBucket)
+				omittedSent = err != nil && strings.Contains(err.Error(), "omitted the object generation")
+			}
+			c := Consumer{Objects: objects, Buckets: BucketPair{"fixture-a": objectTestBucket, "fixture-b": mirrorBucket}}
+			got, err := c.Sources(t.Context(), true)
+			if state != "omitted generation" && !consumerAuditReadMedia(fake, SourcesObjectName) || state == "omitted generation" && !omittedSent {
+				t.Fatal("missing exact malformed-source response control")
+			}
+			switch state {
+			case "size limit":
+				if err != nil || got.Revision != 9 {
+					t.Errorf("exact maximum source object did not retain authority: %+v, %v", got, err)
+				}
+			case "initial 404":
+				if err != nil || got.Revision != 1 {
+					t.Errorf("true absent source object did not use mirror: %+v, %v", got, err)
+				}
+			default:
+				if !errors.Is(err, ErrObjectIntegrity) || got.Sources != nil {
+					t.Errorf("malformed primary response disappeared behind a healthy mirror: %+v, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCandidateIndexWithholdsInvalidRawMetadata(t *testing.T) {
+	for _, zeroSize := range []bool{false, true} {
+		t.Run(fmt.Sprintf("zero_size=%t", zeroSize), func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			fixture := seedObjectTestGeneration(t, fake)
+			if zeroSize {
+				fixture.entry.Raw.Size = 0
+			}
+			prepareFixtureIndex(t, fake, fixture, fixture.entry)
+			index, complete, err := store.readCandidateIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if zeroSize {
+				if complete || len(index.Entries) != 0 {
+					t.Errorf("invalid raw metadata scored a complete candidate index: complete=%t, rows=%d", complete, len(index.Entries))
+				}
+			} else if !complete || len(index.Entries) != 1 {
+				t.Errorf("valid raw metadata rejected: complete=%t, rows=%d", complete, len(index.Entries))
+			}
+		})
+	}
+}

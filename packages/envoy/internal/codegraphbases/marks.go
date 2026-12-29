@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"cloud.google.com/go/storage"
 )
 
 type marksPass int
@@ -37,15 +39,16 @@ func (w *marksLogWriter) Write(data []byte) (int, error) {
 type marksRead map[string]map[string]int64
 
 type repoMarksResult struct {
-	reads marksRead
-	err   error
+	reads       marksRead
+	unavailable error
+	err         error
 }
 
 // Marks refreshes withdrawals from the bucket that supplied each installed base.
 func (c Consumer) Marks(ctx context.Context) error {
-	engines, err := c.storeEngines()
-	if err != nil || len(engines) == 0 {
-		return err
+	engines, inventoryErr := storeEngines(c.Root)
+	if len(engines) == 0 {
+		return errors.Join(inventoryErr, ctx.Err())
 	}
 	if c.Log != nil {
 		c.Log = &marksLogWriter{output: c.Log}
@@ -70,7 +73,7 @@ func (c Consumer) Marks(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("optional marks for engine %s: %w", engine, err))
 		}
 	}
-	return errors.Join(append(failures, sourceErr)...)
+	return errors.Join(append(failures, inventoryErr, sourceErr)...)
 }
 
 func (c Consumer) markSources(ctx context.Context) (Sources, bool, error) {
@@ -100,7 +103,7 @@ func (c Consumer) markSources(ctx context.Context) (Sources, bool, error) {
 	sources, err := latestSources(installed, image, fetched)
 	if err != nil {
 		c.log("resolve source identities for marks: %v", err)
-		return installed, installed.Sources == nil, nil
+		return installed, installed.Sources == nil, err
 	}
 	return sources, readErr != nil, nil
 }
@@ -115,10 +118,7 @@ func (c Consumer) markEngine(ctx context.Context, engine string, sources Sources
 	if ok, err := storeDirectory(dir); !ok || err != nil {
 		return err
 	}
-	repos, err := engineRepos(dir)
-	if err != nil {
-		return err
-	}
+	repos, walkErr := engineRepos(dir)
 	ids := make(map[string]int64, len(repos))
 	for _, repo := range repos {
 		ids[repo] = 0
@@ -139,8 +139,7 @@ func (c Consumer) markEngine(ctx context.Context, engine string, sources Sources
 				return
 			}
 			defer lock.Close()
-			reads, err := c.readRepoMarks(ctx, engine, repo, ids[repo], allowInstalled, pass)
-			results[i] = repoMarksResult{reads, err}
+			results[i] = c.readRepoMarks(ctx, engine, repo, ids[repo], allowInstalled, pass)
 		}
 		if pass == supplyingMarks {
 			suppliers.Go(refresh)
@@ -154,58 +153,75 @@ func (c Consumer) markEngine(ctx context.Context, engine string, sources Sources
 	suppliers.Wait()
 
 	times := make(marksRead)
-	var failures []error
+	failures := []error{walkErr}
+	var unavailable []error
 	for _, result := range results {
 		if result.err != nil {
 			failures = append(failures, result.err)
 		}
+		if result.unavailable != nil {
+			unavailable = append(unavailable, result.unavailable)
+		}
 		maps.Copy(times, result.reads)
 	}
 	if len(times) > 0 {
-		failures = append(failures, updateMarksRead(ctx, dir, times))
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexReadTimeout)
+		defer cancel()
+		failures = append(failures, updateMarksRead(flushCtx, dir, times))
+	} else if pass == supplyingMarks {
+		failures = append(failures, unavailable...)
 	}
 	return errors.Join(failures...)
 }
 
 func (c Consumer) applyMarks(ctx context.Context, engineHash, repo string, repositoryID int64) error {
-	_, err := c.readRepoMarks(ctx, engineHash, repo, repositoryID, false, selectionMarks)
-	return err
+	result := c.readRepoMarks(ctx, engineHash, repo, repositoryID, false, selectionMarks)
+	return errors.Join(result.err, ctx.Err())
 }
 
-func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, repositoryID int64, allowInstalled bool, pass marksPass) (marksRead, error) {
+func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, repositoryID int64, allowInstalled bool, pass marksPass) repoMarksResult {
 	dir, err := marksBaseDir(filepath.Join(c.Root, engine), repo)
-	if dir == "" || err != nil {
-		return nil, err
-	}
-	if pass == selectionMarks {
-		if ok, err := storeDirectory(dir); !ok || err != nil {
-			return nil, err
-		}
-	}
-	generations, err := listDirs(dir)
 	if err != nil {
-		return nil, err
+		return repoMarksResult{err: err}
+	}
+	generations, err := generationDirs(dir)
+	if err != nil {
+		return repoMarksResult{err: err}
+	}
+	if pass == selectionMarks && len(generations) == 0 {
+		return repoMarksResult{}
 	}
 	suppliers := make(map[int64]map[string]bool)
 	if repositoryID > 0 {
 		suppliers[repositoryID] = make(map[string]bool)
 	}
+	var unavailable []error
 	for _, generation := range generations {
 		if !ValidGeneration(generation) {
 			continue
 		}
 		base := filepath.Join(dir, generation)
-		manifest, err := installedManifest(base, repo, engine, generation)
+		manifest, err := installedManifestIdentity(base, repo, engine, generation)
+		if errors.Is(err, errUnboundInstalledManifest) {
+			continue
+		}
 		if err != nil {
-			c.log("read installed identity for %s engine %s generation %s: %v", repo, engine, generation, err)
+			failure := fmt.Errorf("UNKNOWN: installed identity for %s engine %s generation %s: %w", repo, engine, generation, err)
+			c.log("%v", failure)
+			unavailable = append(unavailable, failure)
 			continue
 		}
 		if manifest.RepositoryID != repositoryID && pass != supplyingMarks && !allowInstalled {
 			continue
 		}
 		bucket, err := readSourceBucket(filepath.Join(base, "source-bucket"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
-			c.log("read source bucket for %s engine %s generation %s: %v", repo, engine, generation, err)
+			failure := fmt.Errorf("UNKNOWN: source bucket for %s engine %s generation %s: %w", repo, engine, generation, err)
+			c.log("%v", failure)
+			unavailable = append(unavailable, failure)
 			continue
 		}
 		if suppliers[manifest.RepositoryID] == nil {
@@ -215,6 +231,10 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 	}
 	reads := make(marksRead)
 	var failures []error
+	configured := make(map[string]bool, len(c.Buckets))
+	for _, bucket := range c.Buckets {
+		configured[bucket] = true
+	}
 	for _, id := range slices.Sorted(maps.Keys(suppliers)) {
 		buckets := suppliers[id]
 		var observed map[string]int64
@@ -222,7 +242,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			observed = make(map[string]int64, len(buckets))
 		}
 		if pass != supplyingMarks {
-			for _, bucket := range c.Buckets {
+			for bucket := range configured {
 				if _, known := buckets[bucket]; !known {
 					buckets[bucket] = false
 				}
@@ -234,12 +254,27 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			}
 			index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, id, engine)
 			readAt := time.Now().UnixMilli()
+			if errors.Is(err, storage.ErrObjectNotExist) {
+				continue
+			}
 			if err != nil {
-				c.log("read index for %s engine %s from %s: %v", repo, engine, bucket, err)
+				failure := fmt.Errorf("UNKNOWN: read index for %s engine %s from %s: %w", repo, engine, bucket, err)
+				c.log("%v", failure)
+				unavailable = append(unavailable, failure)
+				if pass == selectionMarks && !configured[bucket] {
+					failures = append(failures, failure)
+				}
 				continue
 			}
 			if !complete {
-				c.log("read index for %s engine %s from %s: skipped malformed entries", repo, engine, bucket)
+				failure := fmt.Errorf("UNKNOWN: read index for %s engine %s from %s: %w: skipped malformed entries", repo, engine, bucket, ErrObjectIntegrity)
+				c.log("%v", failure)
+				if len(index.Entries) == 0 && len(index.Withdrawn) == 0 {
+					unavailable = append(unavailable, failure)
+				}
+				if pass == selectionMarks && !configured[bucket] {
+					failures = append(failures, failure)
+				}
 			}
 			onlyFromBucket := bucket
 			if pass == selectionMarks {
@@ -256,16 +291,20 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 		if len(observed) > 0 {
 			prefix, err := RepositoryObjectPrefix("", repo, id)
 			if err != nil {
-				return nil, err
+				failures = append(failures, err)
+				continue
 			}
 			reads[strings.TrimSuffix(prefix, "/")] = observed
 		}
 	}
-	return reads, errors.Join(failures...)
+	return repoMarksResult{reads: reads, unavailable: errors.Join(unavailable...), err: errors.Join(failures...)}
 }
 
 func marksBaseDir(engineDir, repo string) (string, error) {
 	bases := filepath.Join(engineDir, repo, "bases")
+	if exists, err := storeDirectory(engineDir); !exists || err != nil {
+		return bases, err
+	}
 	current := engineDir
 	for leaf := range strings.SplitSeq(repo+"/bases", "/") {
 		current = filepath.Join(current, leaf)

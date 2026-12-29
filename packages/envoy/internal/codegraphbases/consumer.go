@@ -314,12 +314,14 @@ func writeJSONFile(filename string, value any) error {
 	return atomicWrite(filename, append(body, '\n'), 0600)
 }
 
+const atomicWritePrefix = ".writing-"
+
 func atomicWrite(name string, data []byte, mode fs.FileMode) error {
 	dir := filepath.Dir(name)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(dir, ".writing-*")
+	file, err := os.CreateTemp(dir, atomicWritePrefix+"*")
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var errNamedWithdrawal = errors.New("named generation withdrawn")
+
 type reservation struct {
 	dir  string
 	file *os.File
@@ -126,15 +128,12 @@ func (u *storeUsage) add(raw int64) {
 }
 
 func inspectUsage(root, repo string) (storeUsage, error) {
-	engines, err := listDirs(root)
+	engines, err := storeEngines(root)
 	if err != nil {
 		return storeUsage{}, err
 	}
 	var result storeUsage
 	for _, engine := range engines {
-		if !ValidEngineHash(engine) {
-			continue
-		}
 		repoDir, err := storeRepoDir(filepath.Join(root, engine), repo)
 		if err != nil {
 			return storeUsage{}, err
@@ -142,7 +141,7 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 		if repoDir == "" {
 			continue
 		}
-		bases, err := listDirs(filepath.Join(repoDir, "bases"))
+		bases, err := generationDirs(filepath.Join(repoDir, "bases"))
 		if err != nil {
 			return storeUsage{}, err
 		}
@@ -167,7 +166,7 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 			}
 			result.add(info.Size())
 		}
-		stages, err := listDirs(filepath.Join(repoDir, "staging"))
+		stages, err := generationDirs(filepath.Join(repoDir, "staging"))
 		if err != nil {
 			return storeUsage{}, err
 		}
@@ -245,13 +244,15 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 		return Prepared{}, false, err
 	}
 	stageName := filepath.Join(repoDir, "staging", best.id)
-	if _, err := os.Stat(stageName); err == nil {
+	staged, err := storeDirectory(stageName)
+	if err != nil {
+		return Prepared{}, false, err
+	}
+	if staged {
 		stage := stagingLocation{dir: stageName, engine: engine}
 		result, err := c.waitForStage(ctx, checkout, repo, repositoryID, engine, regionalBucket, stage, lock)
 		recovery := usage.recovery != nil && usage.recovery.dir == stageName
 		return result, !recovery && errors.Is(err, ErrBaseMissing), err
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Prepared{}, false, err
 	}
 	if usage.recovery != nil {
 		if local.id != "" {
@@ -300,9 +301,13 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	defer stage.close()
 	if errors.Is(err, unix.ENOSPC) {
 		if local.id != "" {
-			if _, err := localManifest(filepath.Join(repoDir, "bases", local.id), repo, repositoryID, engine, local.id); err == nil {
+			_, localErr := localManifest(filepath.Join(repoDir, "bases", local.id), repo, repositoryID, engine, local.id)
+			if localErr == nil {
 				result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, local)
 				return result, false, err
+			}
+			if !errors.Is(localErr, ErrBaseMissing) {
+				return Prepared{}, false, fmt.Errorf("verify local fallback after failed download (%v): %w", err, localErr)
 			}
 		}
 		return Prepared{}, false, fmt.Errorf("%w: %v", ErrDiskLow, err)
@@ -310,7 +315,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	if err != nil {
 		return Prepared{}, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded), err
 	}
-	index, _, err := c.Objects.readCandidateIndex(ctx, best.bucket, repo, repositoryID, engine)
+	index, _, complete, err := c.Objects.readIndex(ctx, best.bucket, repo, repositoryID, engine, indexConsumer, best.id)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Prepared{}, false, ctx.Err()
@@ -326,6 +331,9 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	}
 	if indexWithdraws(index, best.id) || withdrawn {
 		return Prepared{}, true, fmt.Errorf("%s: %w", best.id, errWithdrawnDuringDownload)
+	}
+	if !complete {
+		return Prepared{}, true, fmt.Errorf("%w: incomplete final index for generation %s in %s", ErrObjectIntegrity, best.id, best.bucket)
 	}
 	if err := confirmDownloadedEntry(index, best.entry, best.bucket); err != nil {
 		return Prepared{}, true, err
@@ -388,7 +396,7 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 	return c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, candidate{id: id, entry: entry, local: true})
 }
 
-func baseReadLease(ctx context.Context, base string) (*os.File, error) {
+func baseReadLease(ctx context.Context, base string) (_ *os.File, err error) {
 	path := filepath.Join(base, "lease")
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -398,15 +406,33 @@ func baseReadLease(ctx context.Context, base string) (*os.File, error) {
 		return nil, err
 	}
 	file := os.NewFile(uintptr(fd), path)
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, file.Close())
+		}
+	}()
 	if err := awaitLockMode(ctx, file, unix.LOCK_SH); err != nil {
-		file.Close()
 		return nil, err
 	}
-	before, heldErr := file.Stat()
-	after, pathErr := os.Lstat(path)
-	if heldErr != nil || pathErr != nil || !before.Mode().IsRegular() || !os.SameFile(before, after) {
-		file.Close()
+	before, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	after, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: lease for %s is gone", ErrBaseMissing, filepath.Base(base))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || !after.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: lease %s is not a regular file", ErrObjectIntegrity, path)
+	}
+	if !os.SameFile(before, after) {
 		return nil, fmt.Errorf("%w: lease for %s changed during selection", ErrBaseMissing, filepath.Base(base))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return file, nil
 }
@@ -445,6 +471,9 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 		return Prepared{}, err
 	}
 	defer lock.Close()
+	if _, err := marksBaseDir(filepath.Join(c.Root, engine), repo); err != nil {
+		return Prepared{}, err
+	}
 	var failures []error
 	var incomplete []error
 	var candidates []candidate
@@ -483,6 +512,9 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 			break
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return Prepared{}, err
+	}
 	if len(incomplete) != 0 {
 		return Prepared{}, fmt.Errorf("fetch generation %s: %w", generation, errors.Join(incomplete...))
 	}
@@ -493,6 +525,9 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 		}
 		if ctx.Err() != nil {
 			return Prepared{}, ctx.Err()
+		}
+		if errors.Is(err, errNamedWithdrawal) || errors.Is(err, ErrObjectIntegrity) {
+			return Prepared{}, err
 		}
 		failures = append(failures, err)
 	}
@@ -514,6 +549,9 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		return Prepared{}, err
 	}
 	defer lock.Close()
+	if _, err := marksBaseDir(store, repo); err != nil {
+		return Prepared{}, err
+	}
 	withdrawn, err := withdrawalStatus(repoDir, entry.Generation, repositoryID)
 	if err != nil {
 		return Prepared{}, err
@@ -532,6 +570,9 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		}
 		defer lease.Close()
 		if err := verifyFetchedBase(ctx, base, repo, repositoryID, engine, entry); err != nil {
+			return Prepared{}, err
+		}
+		if err := c.verifyInstalledSupplier(ctx, repoDir, base, repo, repositoryID, engine, entry.Generation); err != nil {
 			return Prepared{}, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -559,7 +600,7 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 	}
 	if indexWithdraws(index, entry.Generation) {
 		err := markWithdrawal(repoDir, repo, engine, entry.Generation, repositoryID, allWithdrawalSuppliers)
-		return Prepared{}, errors.Join(fmt.Errorf("%w: generation %s was withdrawn during download from %s", ErrBaseMissing, entry.Generation, bucket), err)
+		return Prepared{}, errors.Join(fmt.Errorf("%w: %w: generation %s was withdrawn during download from %s", ErrBaseMissing, errNamedWithdrawal, entry.Generation, bucket), err)
 	}
 	if !complete {
 		return Prepared{}, fmt.Errorf("%w: incomplete index for %s in %s after download", ErrObjectIntegrity, repo, bucket)
@@ -574,6 +615,34 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		return Prepared{}, err
 	}
 	return Prepared{Generation: entry.Generation, Store: store, DownloadedBytes: count}, nil
+}
+
+func (c Consumer) verifyInstalledSupplier(ctx context.Context, repoDir, base, repo string, repositoryID int64, engine, generation string) error {
+	path := filepath.Join(base, "source-bucket")
+	supplier, err := readSourceBucket(path)
+	if err != nil {
+		return fmt.Errorf("%w: read %s: %w", ErrObjectIntegrity, path, err)
+	}
+	for _, bucket := range c.Buckets {
+		if bucket == supplier {
+			return nil
+		}
+	}
+	index, _, complete, err := c.Objects.readIndex(ctx, supplier, repo, repositoryID, engine, indexConsumer, generation)
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("recheck installed supplier %s for generation %s: %w", supplier, generation, err)
+	}
+	if indexWithdraws(index, generation) {
+		err := markWithdrawal(repoDir, repo, engine, generation, repositoryID, allWithdrawalSuppliers)
+		return errors.Join(fmt.Errorf("%w: %w: generation %s is withdrawn in installed supplier %s", ErrBaseMissing, errNamedWithdrawal, generation, supplier), err)
+	}
+	if !complete {
+		return fmt.Errorf("%w: incomplete index for generation %s in installed supplier %s", ErrObjectIntegrity, generation, supplier)
+	}
+	return nil
 }
 
 func confirmDownloadedEntry(index Index, downloaded Entry, bucket string) error {

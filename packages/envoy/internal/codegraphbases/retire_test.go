@@ -239,3 +239,107 @@ printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_
 		})
 	}
 }
+
+func TestRetryPendingRetirementsDistinguishesAbsenceFromOpaquePaths(t *testing.T) {
+	for _, state := range []string{
+		"missing_queue", "empty_queue", "valid_receipt", "receipt_symlink",
+		"receipt_directory", "queue_symlink", "dangling_queue_symlink",
+	} {
+		t.Run(state, func(t *testing.T) {
+			c, checkout, index, indexed := retireFixture(t)
+			pending := retirePendingFile(c, checkout)
+			queue := filepath.Dir(pending)
+			var invalidPath, linkPath, linkTarget, backingReceipt, unrelated string
+			var receipt []byte
+			switch state {
+			case "missing_queue":
+				lifecycleExists(t, queue, false)
+			case "empty_queue":
+				if err := os.Mkdir(queue, 0700); err != nil {
+					t.Fatal(err)
+				}
+			case "dangling_queue_symlink":
+				invalidPath, linkPath = queue, queue
+				linkTarget = filepath.Join(t.TempDir(), "missing-queue")
+				lifecycleExists(t, linkTarget, false)
+			default:
+				lock := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+				if err := c.RetireIndex(t.Context(), checkout); err != nil {
+					t.Fatalf("record pending retirement: %v", err)
+				}
+				lifecycleRelease(t, lock)
+				var err error
+				receipt, err = os.ReadFile(pending)
+				if err != nil {
+					t.Fatalf("read receipt from RetireIndex: %v", err)
+				}
+				assertLegacyIndex(t, index, true)
+				switch state {
+				case "valid_receipt":
+					unrelated = filepath.Join(queue, "scratch")
+					if err := os.Mkdir(unrelated, 0700); err != nil {
+						t.Fatal(err)
+					}
+				case "receipt_symlink", "receipt_directory":
+					invalidPath = pending
+					backingReceipt = filepath.Join(t.TempDir(), filepath.Base(pending))
+					if err := os.Rename(pending, backingReceipt); err != nil {
+						t.Fatal(err)
+					}
+					if state == "receipt_symlink" {
+						linkPath, linkTarget = pending, backingReceipt
+					} else if err := os.Mkdir(pending, 0700); err != nil {
+						t.Fatal(err)
+					}
+				case "queue_symlink":
+					invalidPath, linkPath = queue, queue
+					linkTarget = filepath.Join(t.TempDir(), "backing-queue")
+					if err := os.Rename(queue, linkTarget); err != nil {
+						t.Fatal(err)
+					}
+					backingReceipt = filepath.Join(linkTarget, filepath.Base(pending))
+				}
+			}
+			if linkPath != "" {
+				if err := os.Symlink(linkTarget, linkPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := c.retryPendingRetirements(t.Context())
+			if invalidPath != "" {
+				if err == nil || errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), invalidPath) {
+					t.Errorf("retryPendingRetirements accepted opaque path %s: %v", invalidPath, err)
+				}
+			} else if err != nil {
+				t.Errorf("retryPendingRetirements rejected %s: %v", state, err)
+			}
+			if linkPath != "" {
+				if target, err := os.Readlink(linkPath); err != nil || target != linkTarget {
+					t.Errorf("retirement link %s = %q, %v, want %q", linkPath, target, err, linkTarget)
+				}
+			}
+			if backingReceipt != "" {
+				if got, err := os.ReadFile(backingReceipt); err != nil || !bytes.Equal(got, receipt) {
+					t.Errorf("backing retirement receipt %s changed: %q, %v", backingReceipt, got, err)
+				}
+			}
+			if state == "receipt_directory" {
+				if info, err := os.Lstat(pending); err != nil || !info.IsDir() {
+					t.Errorf("retirement receipt directory %s changed: %v", pending, err)
+				}
+			}
+			if state == "valid_receipt" {
+				lifecycleExists(t, pending, false)
+				lifecycleExists(t, unrelated, true)
+			}
+			if state == "missing_queue" {
+				lifecycleExists(t, queue, false)
+			}
+			if got, err := os.ReadFile(indexed); err != nil || string(got) != "original\n" {
+				t.Errorf("backing checkout file changed: %q, %v", got, err)
+			}
+			assertLegacyIndex(t, index, state != "valid_receipt")
+		})
+	}
+}

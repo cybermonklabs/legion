@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -596,4 +597,185 @@ func TestMarksPersistsWithdrawalAfterTheBaseIsGone(t *testing.T) {
 	lifecycleExists(t, filepath.Join(repoDir, "withdrawn", lifecycleGeneration), true)
 	lifecycleExists(t, filepath.Join(repoDir, "withdrawn", lifecycleOtherGeneration), true)
 	lifecycleExists(t, filepath.Join(repoDir, "bases", lifecycleOtherGeneration), false)
+}
+
+func TestReadRepoMarksRefusesUnreadableInstalledIdentity(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("corrupt=%t", corrupt), func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			identity := prepareContractIdentity(1000)
+			engine := identity.index.Hash
+			const bucket = "fixture-west"
+			marksInstalledBase(t, c.Root, identity, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
+			manifest := filepath.Join(c.Root, engine, lifecycleRepo, "bases", lifecycleGeneration, "manifest.json")
+			if corrupt {
+				lifecycleWrite(t, manifest, "{")
+			}
+			var requests atomic.Int32
+			c.Objects.Client = marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				writeMarksIndex(w, engine, lifecycleGeneration)
+			})
+			result := c.readRepoMarks(t.Context(), engine, lifecycleRepo, 0, true, supplyingMarks)
+			reads, err := result.reads, errors.Join(result.unavailable, result.err)
+			if corrupt {
+				if err == nil || !strings.Contains(err.Error(), "manifest.json") || len(reads) != 0 || requests.Load() != 0 {
+					t.Errorf("unreadable installed identity returned a clean Marks observation: %v, %v, requests=%d", reads, err, requests.Load())
+				}
+			} else {
+				if err != nil || len(reads) != 1 || requests.Load() != 1 {
+					t.Errorf("readable installed identity did not refresh its supplier: %v, %v, requests=%d", reads, err, requests.Load())
+				}
+				lifecycleExists(t, filepath.Join(filepath.Dir(manifest), "withdrawn"), true)
+			}
+		})
+	}
+}
+
+func TestMarkEngineDistinguishesOutageFromEmptyPopulation(t *testing.T) {
+	for _, state := range []string{"empty", "healthy", "denied"} {
+		t.Run(state, func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			identity := prepareContractIdentity(1000)
+			engine := identity.index.Hash
+			if err := os.Mkdir(filepath.Join(c.Root, engine), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if state != "empty" {
+				marksInstalledBase(t, c.Root, identity, lifecycleRepo, lifecycleGeneration, "fixture-west", objectTestRepositoryID)
+			}
+			var requests atomic.Int32
+			c.Objects.Client = marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if state == "denied" {
+					storageTestHTTPError(w, http.StatusForbidden, "observed supplier outage")
+					return
+				}
+				writeMarksIndex(w, engine, lifecycleGeneration)
+			})
+			err := c.markEngine(t.Context(), engine, Sources{}, true, supplyingMarks)
+			clock := filepath.Join(c.Root, engine, "marks-read")
+			switch state {
+			case "empty":
+				if err != nil || requests.Load() != 0 {
+					t.Errorf("readable empty engine was classified as an outage: %v, requests=%d", err, requests.Load())
+				}
+				lifecycleExists(t, clock, false)
+			case "healthy":
+				if err != nil || requests.Load() != 1 {
+					t.Errorf("healthy supplier was not observed: %v, requests=%d", err, requests.Load())
+				}
+				lifecycleExists(t, clock, true)
+			case "denied":
+				if err == nil || !strings.Contains(err.Error(), "observed supplier outage") || requests.Load() != 1 {
+					t.Errorf("supplier outage reported an empty engine as healthy: %v, requests=%d", err, requests.Load())
+				}
+				lifecycleExists(t, clock, false)
+			}
+		})
+	}
+}
+
+func TestReadRepoMarksDistinguishesMissingIndexFromDeniedRead(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusForbidden} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var log bytes.Buffer
+			c := Consumer{Root: t.TempDir(), Log: &log}
+			identity := prepareContractIdentity(1000)
+			engine := identity.index.Hash
+			marksInstalledBase(t, c.Root, identity, lifecycleRepo, lifecycleGeneration, "fixture-west", objectTestRepositoryID)
+			var requests atomic.Int32
+			c.Objects.Client = marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				storageTestHTTPError(w, status, "expected index response")
+			})
+			result := c.readRepoMarks(t.Context(), engine, lifecycleRepo, 0, true, supplyingMarks)
+			reads, err := result.reads, errors.Join(result.unavailable, result.err)
+			if requests.Load() != 1 || len(reads) != 0 {
+				t.Fatalf("wrong Marks input or freshness: requests=%d, reads=%v", requests.Load(), reads)
+			}
+			if status == http.StatusNotFound {
+				if err != nil || strings.Contains(log.String(), "read index for") {
+					t.Errorf("true absent index was logged as an outage: %v, %q", err, log.String())
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "expected index response") {
+				t.Errorf("denied index was indistinguishable from absence: %v, %q", err, log.String())
+			}
+		})
+	}
+}
+
+func TestMarkSourcesReturnsWinningRevisionConflict(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conflict=%t", conflict), func(t *testing.T) {
+			t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+			fake, objects := newObjectTestStore(t)
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+			repositoryID := int64(objectTestRepositoryID)
+			installed := sharedConfig{
+				Store: filepath.Join(c.Root, strings.Repeat("a", 64)), ListRevision: 9, Buckets: c.Buckets,
+				Repositories: []Source{{Repo: objectTestRepo, RepositoryID: repositoryID, DefaultBranch: "main"}},
+			}
+			if err := writeJSONFile(filepath.Join(c.Root, "shared.json"), installed); err != nil {
+				t.Fatal(err)
+			}
+			if conflict {
+				repositoryID++
+			}
+			putConsumerAuditSources(fake, 9, repositoryID)
+			got, _, err := c.markSources(t.Context())
+			if !consumerAuditReadMedia(fake, SourcesObjectName) || len(got.Sources) != 1 || got.Sources[0].RepositoryID != installed.Repositories[0].RepositoryID {
+				t.Fatalf("fixture did not read live and return validated installed identity: %+v, %v", got, err)
+			}
+			if conflict {
+				if !errors.Is(err, errSourceConflict) {
+					t.Errorf("Marks silently accepted conflicting source lists: %v", err)
+				}
+			} else if err != nil {
+				t.Errorf("matching source lists rejected: %v", err)
+			}
+		})
+	}
+}
+
+func TestMarksReportsUnreadableSupplierAuthority(t *testing.T) {
+	for _, state := range []string{"healthy", "malformed provenance", "entirely malformed index"} {
+		t.Run(state, func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			identity := prepareContractIdentity(1000)
+			engine := identity.index.Hash
+			marksInstalledBase(t, c.Root, identity, lifecycleRepo, lifecycleGeneration, "fixture-west", objectTestRepositoryID)
+			base := filepath.Join(c.Root, engine, lifecycleRepo, "bases", lifecycleGeneration)
+			if state == "malformed provenance" {
+				lifecycleWrite(t, filepath.Join(base, "source-bucket"), "invalid bucket\n")
+			}
+			var requests atomic.Int32
+			c.Objects.Client = marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if state == "entirely malformed index" {
+					w.Header().Set("X-Goog-Generation", "42")
+					fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[{"generation":null}],"withdrawn":[],"retired":[]}`, engine)
+					return
+				}
+				writeMarksIndex(w, engine, lifecycleGeneration)
+			})
+			err := c.Marks(t.Context())
+			switch state {
+			case "healthy":
+				if err != nil || requests.Load() != 1 {
+					t.Errorf("known supplier did not refresh: %v, requests=%d", err, requests.Load())
+				}
+			case "malformed provenance":
+				if err == nil || !strings.Contains(err.Error(), "source bucket") || requests.Load() != 0 {
+					t.Errorf("Marks reported malformed provenance as empty: %v, requests=%d", err, requests.Load())
+				}
+			case "entirely malformed index":
+				if !errors.Is(err, ErrObjectIntegrity) || requests.Load() != 1 {
+					t.Errorf("Marks reported an entirely malformed supplier index as empty: %v, requests=%d", err, requests.Load())
+				}
+			}
+			lifecycleExists(t, filepath.Join(c.Root, engine, "marks-read"), state == "healthy")
+			lifecycleExists(t, filepath.Join(base, "withdrawn"), state == "healthy")
+		})
+	}
 }

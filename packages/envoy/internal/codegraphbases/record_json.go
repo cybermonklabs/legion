@@ -91,7 +91,10 @@ func decodeStoreRecord[T any](data []byte, out *T) error {
 	if err := checkStoreRecordNames(decoder, recordType); err != nil {
 		return fmt.Errorf("%w: %w", ErrObjectIntegrity, err)
 	}
-	return jsonv2.Unmarshal(data, out)
+	if err := jsonv2.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("%w: %w", ErrObjectIntegrity, err)
+	}
+	return nil
 }
 
 func checkStoreRecordNames(decoder *jsontext.Decoder, typeOf reflect.Type) error {

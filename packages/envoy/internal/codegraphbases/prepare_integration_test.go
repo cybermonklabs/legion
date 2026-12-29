@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -190,6 +191,7 @@ func TestSourcesRefusesMalformedRegionalAuthority(t *testing.T) {
 		{name: "missing object"},
 		{name: "missing revision", preferred: `{"sources":[]}`},
 		{name: "invalid repository", preferred: `{"revision":9,"sources":[{"repo":"github.com/example/widget","repositoryId":0,"defaultBranch":"main"}]}`},
+		{name: "wrong revision type", preferred: `{"revision":"9","sources":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const mirrorBucket = "example-bases-mirror"
@@ -561,6 +563,62 @@ func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {
 	lifecycleExists(t, filepath.Join(repoDir, "overlays"), false)
 }
 
+func TestPrepareRefusesIncompleteFinalSupplierIndex(t *testing.T) {
+	for _, incomplete := range []bool{false, true} {
+		t.Run(fmt.Sprintf("incomplete=%t", incomplete), func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			fixture := seedObjectTestGeneration(t, fake)
+			prepareFixtureIndex(t, fake, fixture, fixture.entry)
+			if incomplete {
+				canonical := fake.objects[objectTestIndexName()][fake.live[objectTestIndexName()]]
+				var index map[string]json.RawMessage
+				if err := json.Unmarshal(canonical, &index); err != nil {
+					t.Fatal(err)
+				}
+				var entries []json.RawMessage
+				if err := json.Unmarshal(index["entries"], &entries); err != nil || len(entries) != 1 {
+					t.Fatalf("fixture did not contain the offered row: %v", err)
+				}
+				var duplicate map[string]json.RawMessage
+				if err := json.Unmarshal(entries[0], &duplicate); err != nil {
+					t.Fatal(err)
+				}
+				delete(duplicate, "withdrawn")
+				malformed, err := json.Marshal(duplicate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				index["entries"], err = json.Marshal(append(entries, malformed))
+				if err != nil {
+					t.Fatal(err)
+				}
+				fake.putJSON(objectTestIndexName(), index)
+			}
+			c := Consumer{Root: t.TempDir(), Objects: objects}
+			lock, err := lockRepo(t.Context(), c.Root, objectTestRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			best := candidate{id: fixture.entry.Generation, bucket: objectTestBucket, entry: fixture.entry}
+			got, retry, err := c.tryRemote(t.Context(), t.TempDir(), objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, objectTestBucket, best, candidate{}, lock)
+			dbRead := slices.Index(fake.history(), consumerAuditExactMedia(fixture.entry.Database))
+			if dbRead < 0 || !slices.Contains(fake.history()[dbRead+1:], storageTestRequest{kind: "media", name: objectTestIndexName()}) {
+				t.Fatal("fixture missed the downloaded entry's final index read")
+			}
+			if incomplete {
+				if got != (Prepared{}) || !retry || !errors.Is(err, ErrObjectIntegrity) {
+					t.Errorf("Prepare installed from an incomplete final supplier index: %+v, retry=%t, err=%v", got, retry, err)
+				}
+			} else if err != nil || retry || got.Generation != fixture.entry.Generation {
+				t.Errorf("complete supplier index did not install: %+v, retry=%t, err=%v", got, retry, err)
+			}
+			repoDir := filepath.Join(c.Root, fixture.engine.Hash, objectTestRepo)
+			lifecycleExists(t, filepath.Join(repoDir, "bases", fixture.entry.Generation), !incomplete)
+		})
+	}
+}
+
 func TestPrepareDoesNotInstallWhenSelectedGenerationIsNoLongerReadable(t *testing.T) {
 	fake, objects := newObjectTestStore(t)
 	fixture := seedObjectTestGeneration(t, fake)
@@ -603,8 +661,9 @@ func TestFetchLeavesNoGenerationOrStageOnIntegrityError(t *testing.T) {
 			}
 			repoDir := filepath.Join(c.Root, fixture.engine.Hash, objectTestRepo)
 			for _, path := range []string{"bases", "staging"} {
-				if items, err := listDirs(filepath.Join(repoDir, path)); err != nil || len(items) != 0 {
-					t.Fatalf("%s contains %v: %v", path, items, err)
+				items, err := listDirs(filepath.Join(repoDir, path))
+				if (err != nil && !errors.Is(err, os.ErrNotExist)) || len(items.names) != 0 || len(items.skipped) != 0 {
+					t.Fatalf("%s contains %+v: %v", path, items, err)
 				}
 			}
 			for _, request := range fake.history() {

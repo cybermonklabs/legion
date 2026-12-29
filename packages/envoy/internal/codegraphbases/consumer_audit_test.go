@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +18,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
+	"google.golang.org/api/option"
 )
 
 const consumerAuditRepoKey = "v1/github.com/example/widget/repositories/123456789"
@@ -807,4 +812,329 @@ func TestReadyRejectsZeroRawSize(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFetchDoesNotRetryObservedWithdrawalWhenTombstoneWriteFails(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("denied=%t", denied), func(t *testing.T) {
+			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			const mirrorBucket = "example-bases-mirror"
+			supplier, objects := newObjectTestStore(t)
+			mirror := publicationTimestampBucket(t, supplier, mirrorBucket)
+			fixture := seedObjectTestGeneration(t, supplier)
+			putConsumerAuditSources(supplier, 1, objectTestRepositoryID)
+			putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+			prepareFixtureIndex(t, supplier, fixture, fixture.entry)
+			mirrorEntry := fixture.entry
+			mirrorEntry.Manifest.ObjectGeneration = mirror.put(mirrorEntry.Manifest.Object, fixture.manifest)
+			mirrorEntry.Database.ObjectGeneration = mirror.put(mirrorEntry.Database.Object, fixture.compressed)
+			prepareFixtureIndex(t, mirror, fixture, mirrorEntry)
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture-a": objectTestBucket, "fixture-b": mirrorBucket}}
+			engine, generation := fixture.engine.Hash, fixture.entry.Generation
+			repoDir := filepath.Join(c.Root, engine, objectTestRepo)
+			mark := repositoryWithdrawalPath(repoDir, generation, objectTestRepositoryID)
+			markDir := filepath.Dir(mark)
+			if err := os.MkdirAll(markDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if denied {
+				if err := os.Chmod(markDir, 0500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(markDir, 0700) })
+				probe, err := os.CreateTemp(markDir, ".probe-*")
+				if err == nil {
+					probe.Close()
+					t.Fatal("fixture allowed a marker write")
+				}
+				if !errors.Is(err, os.ErrPermission) {
+					t.Fatalf("fixture did not deny a marker write: %v", err)
+				}
+			}
+			lifecycleExists(t, mark, false)
+			db := consumerAuditExactMedia(fixture.entry.Database)
+			var sawSupplierDatabase atomic.Bool
+			routeToMirror := supplier.handleRequest
+			supplier.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				if routeToMirror(w, r) {
+					return true
+				}
+				if r.URL.Path == "/storage/v1/b/"+objectTestBucket+"/o/"+db.name && r.URL.Query().Get("generation") == db.generation {
+					sawSupplierDatabase.Store(true)
+					supplier.putJSON(objectTestIndexName(), Index{Engine: fixture.engine, Entries: []Entry{fixture.entry}, Withdrawn: []string{generation}})
+				}
+				return false
+			}
+			got, err := c.Fetch(t.Context(), objectTestRepo, engine, generation)
+			history := supplier.history()
+			download := slices.Index(history, db)
+			if !sawSupplierDatabase.Load() || download < 0 ||
+				!slices.Contains(history[download+1:], storageTestRequest{kind: "media", name: objectTestIndexName()}) {
+				t.Fatalf("fixture missed the pinned download and final withdrawal lookup: %v", history)
+			}
+			if got != (Prepared{}) || !errors.Is(err, ErrBaseMissing) || !strings.Contains(err.Error(), "withdrawn") ||
+				(denied && !errors.Is(err, os.ErrPermission)) {
+				t.Errorf("observed withdrawal was replaced by a stale mirror result: %+v, %v", got, err)
+			}
+			if consumerAuditReadMedia(mirror, fixture.entry.Database.Object) {
+				t.Error("Fetch attempted the stale mirror download after observing a withdrawal")
+			}
+			lifecycleExists(t, mark, !denied)
+			lifecycleExists(t, filepath.Join(repoDir, "bases", generation), false)
+		})
+	}
+}
+
+func TestFetchRefusesUnknownInstalledSupplier(t *testing.T) {
+	for _, state := range []string{"intact", "missing", "malformed"} {
+		t.Run(state, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			fixture := seedObjectTestGeneration(t, fake)
+			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+			prepareFixtureIndex(t, fake, fixture, fixture.entry)
+			c := Consumer{Root: t.TempDir(), Objects: store, Buckets: BucketPair{"fixture": objectTestBucket}}
+			fetch := func() (Prepared, error) {
+				return c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, fixture.entry.Generation)
+			}
+			if result, err := fetch(); err != nil || result.Generation != fixture.entry.Generation {
+				t.Fatalf("initial verified Fetch = %+v, %v", result, err)
+			}
+			bucket := filepath.Join(c.Root, fixture.engine.Hash, objectTestRepo, "bases", fixture.entry.Generation, "source-bucket")
+			if state == "missing" {
+				if err := os.Remove(bucket); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "malformed" {
+				lifecycleWrite(t, bucket, "not a bucket\n")
+			}
+			result, err := fetch()
+			if state == "intact" {
+				if err != nil || result.Generation != fixture.entry.Generation || result.DownloadedBytes != 0 {
+					t.Fatalf("verified named reuse = %+v, %v", result, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "source-bucket") || result != (Prepared{}) {
+				t.Errorf("Fetch reused installed bytes with unknown supplier: %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+func TestFetchRefusesCorruptNamedOfferBesideHealthyMirror(t *testing.T) {
+	for _, state := range []string{"initial 404", "wrong index engine", "wrong object version"} {
+		t.Run(state, func(t *testing.T) {
+			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			const mirrorBucket = "example-bases-mirror"
+			fake, store := newObjectTestStore(t)
+			mirror := publicationTimestampBucket(t, fake, mirrorBucket)
+			fixture := seedObjectTestGeneration(t, mirror)
+			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+			putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+			prepareFixtureIndex(t, mirror, fixture, fixture.entry)
+			if state != "initial 404" {
+				entry := fixture.entry
+				entry.Manifest.ObjectGeneration = fake.put(entry.Manifest.Object, fixture.manifest)
+				entry.Database.ObjectGeneration = fake.put(entry.Database.Object, fixture.compressed)
+				prepareFixtureIndex(t, fake, fixture, entry)
+				switch state {
+				case "wrong index engine":
+					wrong := fixture.engine
+					wrong.Hash = strings.Repeat("f", 64)
+					fake.putJSON(objectTestIndexName(), Index{Engine: wrong, Entries: []Entry{entry}})
+				case "wrong object version":
+					fake.mediaGeneration[entry.Database.Object] = entry.Database.ObjectGeneration + 1
+				}
+			}
+			c := Consumer{Root: t.TempDir(), Objects: store, Buckets: BucketPair{"fixture-a": objectTestBucket, "fixture-b": mirrorBucket}}
+			got, err := c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, fixture.entry.Generation)
+			if !consumerAuditReadMedia(fake, objectTestIndexName()) {
+				t.Fatal("fixture did not read the original named offer")
+			}
+			if state == "initial 404" {
+				if err != nil || got.Generation != fixture.entry.Generation {
+					t.Errorf("true initial 404 rejected independently verified mirror: %+v, %v", got, err)
+				}
+			} else if !errors.Is(err, ErrObjectIntegrity) || got != (Prepared{}) {
+				t.Errorf("Fetch used a mirror after a corrupt named offer: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+type auditTransport func(*http.Request) (*http.Response, error)
+
+func (transport auditTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return transport(r)
+}
+
+type auditBody struct {
+	io.ReadCloser
+	beforeClose func()
+}
+
+func (b auditBody) Close() error {
+	err := b.ReadCloser.Close()
+	if b.beforeClose != nil {
+		b.beforeClose()
+	}
+	return err
+}
+
+func auditStoreWithBodyFault(t *testing.T, fake *objectTestServer, want string, wrap func(io.ReadCloser) io.ReadCloser) Store {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(fake.serve))
+	t.Cleanup(server.Close)
+	httpClient := server.Client()
+	baseTransport := httpClient.Transport
+	httpClient.Transport = auditTransport(func(r *http.Request) (*http.Response, error) {
+		response, err := baseTransport.RoundTrip(r)
+		if err == nil && response.StatusCode == http.StatusOK && r.URL.Path == want && r.URL.Query().Get("alt") == "media" {
+			response.Body = wrap(response.Body)
+		}
+		return response, err
+	})
+	client, err := NewClient(t.Context(), option.WithEndpoint(server.URL+"/storage/v1/"), option.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return Store{Client: client}
+}
+
+func TestFetchPreservesCancellationAfterEmptyIndexRead(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {
+			fake, _ := newObjectTestStore(t)
+			fixture := seedObjectTestGeneration(t, fake)
+			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+			fake.putJSON(objectTestIndexName(), Index{Engine: fixture.engine})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var closed atomic.Bool
+			store := auditStoreWithBodyFault(t, fake, "/storage/v1/b/"+objectTestBucket+"/o/"+objectTestIndexName(), func(body io.ReadCloser) io.ReadCloser {
+				return auditBody{ReadCloser: body, beforeClose: func() {
+					closed.Store(true)
+					if canceled {
+						cancel()
+					}
+				}}
+			})
+			c := Consumer{Root: t.TempDir(), Objects: store, Buckets: BucketPair{"fixture": objectTestBucket}}
+			result, err := c.Fetch(ctx, objectTestRepo, fixture.engine.Hash, fixture.entry.Generation)
+			if !closed.Load() || result != (Prepared{}) {
+				t.Fatalf("fixture did not close the successful empty index response: %+v, %v", result, err)
+			}
+			if canceled {
+				if !errors.Is(err, context.Canceled) || errors.Is(err, ErrBaseMissing) {
+					t.Errorf("empty named fetch classified cancellation as absence: %v", err)
+				}
+			} else if !errors.Is(err, ErrBaseMissing) {
+				t.Errorf("uncanceled empty chain did not report no base: %v", err)
+			}
+		})
+	}
+}
+
+func TestPrepareRetainsLocalRecheckFailureAfterDownloadENOSPC(t *testing.T) {
+	for _, state := range []string{"healthy", "disappeared", "unreadable"} {
+		t.Run(state, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			checkout, revision := prepareContractCheckout(t)
+			engine := prepareContractIdentity(1000)
+			local := seedPrepareContractBase(t, fake, engine, 1, revision, []byte("installed"))
+			remote := seedPrepareContractBase(t, fake, engine, 2, revision, []byte("download"))
+			prepareFixtureIndex(t, fake, local, local.entry)
+			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+			if _, err := c.Fetch(t.Context(), objectTestRepo, engine.index.Hash, local.entry.Generation); err != nil {
+				t.Fatalf("install verified fallback before the failed download: %v", err)
+			}
+			repoDir := filepath.Join(c.Root, engine.index.Hash, objectTestRepo)
+			base := filepath.Join(repoDir, "bases", local.entry.Generation)
+			stageDB := filepath.Join(repoDir, "staging", remote.entry.Generation, "codegraph.db")
+			var faulted atomic.Bool
+			fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/storage/v1/b/"+objectTestBucket+"/o/"+remote.entry.Database.Object || r.URL.Query().Get("alt") != "media" {
+					return false
+				}
+				if err := auditFailStagingWrite(stageDB); err != nil {
+					t.Errorf("inject kernel ENOSPC at the open staging database: %v", err)
+					return false
+				}
+				faulted.Store(true)
+				switch state {
+				case "disappeared":
+					if err := os.RemoveAll(base); err != nil {
+						t.Errorf("remove local candidate: %v", err)
+					}
+				case "unreadable":
+					if err := os.WriteFile(filepath.Join(base, "manifest.json"), []byte("{"), 0600); err != nil {
+						t.Errorf("damage local candidate manifest: %v", err)
+					}
+				}
+				return false
+			}
+			lock, err := lockRepo(t.Context(), c.Root, objectTestRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			best := candidate{id: remote.entry.Generation, bucket: objectTestBucket, entry: remote.entry}
+			fallback := candidate{id: local.entry.Generation, entry: local.entry, local: true}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			got, retry, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, objectTestBucket, best, fallback, lock)
+			if !faulted.Load() || retry {
+				t.Fatalf("fixture did not reach the terminal download space failure: %+v, retry=%t, %v", got, retry, err)
+			}
+			switch state {
+			case "healthy":
+				if err != nil || got.Generation != local.entry.Generation {
+					t.Errorf("healthy local fallback refused: %+v, %v", got, err)
+				}
+			case "disappeared":
+				if !errors.Is(err, ErrDiskLow) || got != (Prepared{}) {
+					t.Errorf("disappeared fallback should report low disk: %+v, %v", got, err)
+				}
+			case "unreadable":
+				if err == nil || !strings.Contains(err.Error(), "manifest.json") || got != (Prepared{}) {
+					t.Errorf("local recheck failure was reduced to disk-low: %+v, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+func auditFailStagingWrite(path string) error {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	const fdDir = "/proc/self/fd"
+	files, err := os.ReadDir(fdDir)
+	if err != nil {
+		return err
+	}
+	var matches []string
+	for _, file := range files {
+		if target, err := os.Readlink(filepath.Join(fdDir, file.Name())); err == nil && target == path {
+			matches = append(matches, file.Name())
+		}
+	}
+	if len(matches) != 1 {
+		return fmt.Errorf("expected one open staging database %s, found %d", path, len(matches))
+	}
+	targetFD, err := strconv.Atoi(matches[0])
+	if err != nil {
+		return err
+	}
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer full.Close()
+	if n, err := full.Write([]byte{1}); n != 0 || !errors.Is(err, unix.ENOSPC) {
+		return fmt.Errorf("kernel /dev/full control wrote %d bytes with error %v", n, err)
+	}
+	return unix.Dup3(int(full.Fd()), targetFD, unix.O_CLOEXEC)
 }

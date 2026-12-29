@@ -113,8 +113,8 @@ flock -n -E 77 "$LIFECYCLE_REPO_LOCK" true || result=$?
 flock -n 3 || exit 15
 printf 'gc\n' >> "$LIFECYCLE_GC_CALLED"
 `)}
-	if err := c.GC(context.Background(), engine); err != nil {
-		t.Fatal(err)
+	if err := c.GC(context.Background(), engine); !errors.Is(err, ErrObjectIntegrity) || !strings.Contains(err.Error(), linkedEngine) {
+		t.Fatalf("GC with opaque retired engine namespace = %v, want a scoped integrity error", err)
 	}
 	if data, err := os.ReadFile(invocation); err != nil || string(data) != "gc\n" {
 		t.Fatalf("active engine command record = %q, %v", data, err)
@@ -126,6 +126,11 @@ printf 'gc\n' >> "$LIFECYCLE_GC_CALLED"
 	lifecycleExists(t, oldStage, true)
 	lifecycleExists(t, oldBase, true)
 	lifecycleExists(t, installed, true)
+	linkedHost := filepath.Join(linkedEngine, "forge.example")
+	lifecycleExists(t, linkedHost, true)
+	if err := os.Remove(linkedHost); err != nil {
+		t.Fatal(err)
+	}
 
 	lifecycleRelease(t, stageLock)
 	lifecycleRelease(t, baseLease)
@@ -382,6 +387,57 @@ func TestStoreGCDetachesGenerationBeforeRemovingItsFiles(t *testing.T) {
 	lifecycleExists(t, detached, false)
 }
 
+func TestBaseReadLeaseDistinguishesDirectoryFromAbsence(t *testing.T) {
+	t.Run("regular_lease", func(t *testing.T) {
+		base := t.TempDir()
+		path := filepath.Join(base, "lease")
+		lifecycleWrite(t, path, "")
+		lease, err := baseReadLease(t.Context(), base)
+		if err != nil || lease == nil {
+			t.Fatalf("baseReadLease for a regular file = %v, %v", lease, err)
+		}
+		defer lease.Close()
+
+		contender, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer contender.Close()
+		if err := unix.Flock(int(contender.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+			t.Fatalf("exclusive lock against the shared base lease = %v, want contention", err)
+		}
+	})
+
+	t.Run("missing_lease", func(t *testing.T) {
+		base := t.TempDir()
+		lifecycleExists(t, filepath.Join(base, "lease"), false)
+		lease, err := baseReadLease(t.Context(), base)
+		if lease != nil {
+			lease.Close()
+			t.Errorf("baseReadLease returned a file for an absent lease")
+		}
+		if !errors.Is(err, ErrBaseMissing) || errors.Is(err, ErrObjectIntegrity) {
+			t.Errorf("baseReadLease for an absent lease = %v, want ErrBaseMissing", err)
+		}
+	})
+
+	t.Run("directory_lease", func(t *testing.T) {
+		base := t.TempDir()
+		path := filepath.Join(base, "lease")
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		lease, err := baseReadLease(t.Context(), base)
+		if lease != nil {
+			lease.Close()
+			t.Errorf("baseReadLease returned a file for a lease directory")
+		}
+		if !errors.Is(err, ErrObjectIntegrity) || errors.Is(err, ErrBaseMissing) || errors.Is(err, os.ErrNotExist) {
+			t.Errorf("baseReadLease misclassified directory lease %s: %v, want non-absence ErrObjectIntegrity", path, err)
+		}
+	})
+}
+
 func TestInspectUsageCountsOnlyCompleteGenerationDirectories(t *testing.T) {
 	root := t.TempDir()
 	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -510,4 +566,225 @@ func TestPrepareRegistrationSurvivesAnOrdinaryCheckoutRefresh(t *testing.T) {
 	}
 	lifecycleExists(t, ordinary, true)
 	lifecycleExists(t, filename, false)
+}
+
+func TestListDirsDistinguishesMissingFromEmpty(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := listDirs(dir); err != nil {
+		t.Fatalf("readable empty directory was rejected: %v", err)
+	}
+	if _, err := listDirs(filepath.Join(dir, "absent")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("absent directory was reported as an empty listing: %v", err)
+	}
+	lifecycleWrite(t, filepath.Join(dir, "entry"), "not a directory")
+	listing, err := listDirs(dir)
+	if err != nil || len(listing.names) != 0 || len(listing.skipped) != 1 || listing.skipped[0].Name() != "entry" {
+		t.Fatalf("non-directory entries were lost: %+v, %v", listing, err)
+	}
+}
+
+func TestRemoveRetiredStoreRefusesOpaqueRepositoryWalk(t *testing.T) {
+	for _, state := range []string{"empty", "opaque host", "permission denied"} {
+		t.Run(state, func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			engine := strings.Repeat("b", 64)
+			dir := filepath.Join(c.Root, engine)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			host := filepath.Join(dir, "forge.example")
+			var external string
+			switch state {
+			case "opaque host":
+				target := t.TempDir()
+				external = filepath.Join(target, "team", "project", "bases", lifecycleGeneration, "codegraph.db")
+				lifecycleWrite(t, external, "base behind opaque host")
+				if err := os.Symlink(target, host); err != nil {
+					t.Fatal(err)
+				}
+			case "permission denied":
+				if err := os.Mkdir(host, 0000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(host, 0700) })
+				if _, err := os.ReadDir(host); !errors.Is(err, os.ErrPermission) {
+					t.Fatal("fixture did not deny the repository walk")
+				}
+			}
+			err := c.removeRetiredStore(t.Context(), engine)
+			switch state {
+			case "empty":
+				if err != nil {
+					t.Errorf("confirmed empty store removal failed: %v", err)
+				}
+				lifecycleExists(t, dir, false)
+			case "opaque host":
+				if err == nil || !strings.Contains(err.Error(), host) {
+					t.Errorf("opaque host reported as an empty retired store: %v", err)
+				}
+				lifecycleExists(t, host, true)
+				lifecycleExists(t, external, true)
+			case "permission denied":
+				if !errors.Is(err, os.ErrPermission) {
+					t.Errorf("refused repository walk returned %v", err)
+				}
+				lifecycleExists(t, host, true)
+			}
+		})
+	}
+}
+
+func TestRemoveEmptyRepoRefusesOpaqueBases(t *testing.T) {
+	for _, opaque := range []bool{false, true} {
+		t.Run(fmt.Sprintf("opaque=%t", opaque), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "repo")
+			record := filepath.Join(dir, "overlays", "registration")
+			lifecycleWrite(t, record, "verified registration")
+			bases := filepath.Join(dir, "bases")
+			if opaque {
+				if err := os.Symlink(filepath.Join(t.TempDir(), "unavailable"), bases); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := removeEmptyRepo(dir)
+			if opaque {
+				if err == nil || !strings.Contains(err.Error(), bases) {
+					t.Errorf("opaque bases returned a clean empty-repository result: %v", err)
+				}
+			} else if err != nil {
+				t.Errorf("verified absent bases refused empty-repository cleanup: %v", err)
+			}
+			lifecycleExists(t, record, opaque)
+		})
+	}
+}
+
+func TestCollectGenerationsRefusesOpaqueCanonicalEntry(t *testing.T) {
+	for _, opaque := range []bool{false, true} {
+		t.Run(fmt.Sprintf("opaque=%t", opaque), func(t *testing.T) {
+			dir := t.TempDir()
+			if opaque {
+				path := filepath.Join(dir, lifecycleGeneration)
+				if err := os.Symlink(filepath.Join(t.TempDir(), "unavailable"), path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := collectGenerations(dir, retiredGenerations, nil)
+			if opaque {
+				if err == nil || !strings.Contains(err.Error(), lifecycleGeneration) {
+					t.Errorf("opaque generation scored a clean collection: %v", err)
+				}
+				lifecycleExists(t, filepath.Join(dir, lifecycleGeneration), true)
+			} else if err != nil {
+				t.Errorf("readable empty collection failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestRegisterRepairsUnreadablePriorOwnedRecord(t *testing.T) {
+	for _, state := range []string{"valid", "malformed", "symlink"} {
+		t.Run(state, func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			checkout := t.TempDir()
+			engine := strings.Repeat("b", 64)
+			repo := filepath.Join(c.Root, engine, lifecycleRepo)
+			for _, generation := range []string{lifecycleGeneration, lifecycleOtherGeneration} {
+				lifecycleWrite(t, filepath.Join(repo, "bases", generation, "lease"), "")
+			}
+			if err := c.register(checkout, lifecycleRepo, engine, lifecycleGeneration); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(repo, "overlays")
+			prior := filepath.Join(dir, prepareRegistrationName(checkout, lifecycleGeneration))
+			if state == "malformed" {
+				lifecycleWrite(t, prior, "{")
+			}
+			if state == "symlink" {
+				if err := os.Remove(prior); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(t.TempDir(), "unavailable"), prior); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.register(checkout, lifecycleRepo, engine, lifecycleOtherGeneration); err != nil {
+				t.Fatal(err)
+			}
+			retained, err := prepareRegistrations(repo, engine)
+			if err != nil || retained[lifecycleGeneration] || !retained[lifecycleOtherGeneration] {
+				t.Errorf("owned unreadable registration still wedges GC: %v, %v", retained, err)
+			}
+			lifecycleExists(t, prior, false)
+		})
+	}
+}
+
+func TestRegisterRefusesOpaqueOverlayDirectory(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			checkout := t.TempDir()
+			engine := strings.Repeat("b", 64)
+			repo := filepath.Join(c.Root, engine, lifecycleRepo)
+			if err := os.MkdirAll(repo, 0700); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(repo, "overlays")
+			target := dir
+			if linked {
+				target = t.TempDir()
+				if err := os.Symlink(target, dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := c.register(checkout, lifecycleRepo, engine, lifecycleGeneration)
+			if linked {
+				if !errors.Is(err, ErrObjectIntegrity) {
+					t.Errorf("register followed an opaque overlays directory: %v", err)
+				}
+			} else if err != nil {
+				t.Errorf("register refused to create an ordinary overlays directory: %v", err)
+			}
+			lifecycleExists(t, filepath.Join(target, prepareRegistrationName(checkout, lifecycleGeneration)), !linked)
+		})
+	}
+}
+
+func TestTryRemoteDoesNotWaitOnOpaqueStagingGeneration(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			engine := strings.Repeat("b", 64)
+			stage := filepath.Join(c.Root, engine, lifecycleRepo, "staging", lifecycleGeneration)
+			target := stage
+			if linked {
+				target = t.TempDir()
+				if err := os.MkdirAll(filepath.Dir(stage), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, stage); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(target, "staging.lock")
+			lifecycleWrite(t, path, "")
+			lifecycleFlock(t, path, unix.LOCK_EX)
+			repoLock, err := lockRepo(t.Context(), c.Root, lifecycleRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer repoLock.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			got, _, err := c.tryRemote(ctx, t.TempDir(), lifecycleRepo, objectTestRepositoryID, engine, "", candidate{id: lifecycleGeneration}, candidate{}, repoLock)
+			if linked {
+				if !errors.Is(err, ErrObjectIntegrity) || !strings.Contains(err.Error(), stage) || got != (Prepared{}) {
+					t.Errorf("tryRemote waited on a staging symlink: %+v, %v", got, err)
+				}
+			} else if !errors.Is(err, context.DeadlineExceeded) || got != (Prepared{}) {
+				t.Errorf("valid held staging lock did not end at the deadline: %+v, %v", got, err)
+			}
+		})
+	}
 }

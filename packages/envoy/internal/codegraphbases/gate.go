@@ -114,7 +114,7 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, engineHash stri
 }
 
 func readyBase(ctx context.Context, store Store, bucket, repo string, source readySource, registration engineRegistration, client *lag.Client, asOf time.Time) (Entry, time.Duration, error) {
-	index, _, _, err := store.readIndex(ctx, bucket, repo, source.repositoryID, registration.Hash, indexReporting)
+	index, _, _, err := store.readIndex(ctx, bucket, repo, source.repositoryID, registration.Hash, indexReporting, "")
 	if err != nil {
 		return Entry{}, 0, fmt.Errorf("read index: %w", err)
 	}
@@ -138,7 +138,7 @@ func readyBase(ctx context.Context, store Store, bucket, repo string, source rea
 // NewestUsable reads the index and finds the newest listed generation in the bucket
 // with both of its named object versions present and no withdrawal mark.
 func (s Store) NewestUsable(ctx context.Context, bucket, repo string, repositoryID int64, hash string) (Entry, error) {
-	index, _, _, err := s.readIndex(ctx, bucket, repo, repositoryID, hash, indexReporting)
+	index, _, _, err := s.readIndex(ctx, bucket, repo, repositoryID, hash, indexReporting, "")
 	if err != nil {
 		return Entry{}, fmt.Errorf("read index: %w", err)
 	}

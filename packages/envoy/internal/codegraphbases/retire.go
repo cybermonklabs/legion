@@ -41,6 +41,9 @@ func (c Consumer) RetireIndex(ctx context.Context, checkout string) error {
 		return err
 	}
 	pending := filepath.Join(c.Root, pendingDeletions, checkoutHash(root)+".json")
+	if _, err := storeDirectory(filepath.Dir(pending)); err != nil {
+		return err
+	}
 	return c.retireIndex(ctx, root, pending)
 }
 
@@ -232,7 +235,7 @@ func (c Consumer) retryPendingRetirements(ctx context.Context) error {
 		return err
 	}
 	dir := filepath.Join(c.Root, pendingDeletions)
-	entries, err := os.ReadDir(dir)
+	entries, err := listDirs(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -240,14 +243,27 @@ func (c Consumer) retryPendingRetirements(ctx context.Context) error {
 		return err
 	}
 	var failures []error
-	for _, entry := range entries {
+	canonical := func(name string) bool {
+		hash, ok := strings.CutSuffix(name, ".json")
+		return ok && ValidEngineHash(hash)
+	}
+	for _, name := range entries.names {
+		if canonical(name) {
+			failures = append(failures, fmt.Errorf("%w: pending retirement %s is not a regular file", ErrObjectIntegrity, filepath.Join(dir, name)))
+		}
+	}
+	for _, entry := range entries.skipped {
 		if ctx.Err() != nil {
 			break
 		}
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
+		if !canonical(entry.Name()) {
 			continue
 		}
 		filename := filepath.Join(dir, entry.Name())
+		if !entry.Type().IsRegular() {
+			failures = append(failures, fmt.Errorf("%w: pending retirement %s is not a regular file", ErrObjectIntegrity, filename))
+			continue
+		}
 		record, err := readJSONFile[pendingIndexDeletion](filename)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
