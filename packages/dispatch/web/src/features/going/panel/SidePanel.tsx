@@ -101,6 +101,7 @@ function PanelBody({
     followsPage: true,
     inputRef,
     keyOrTitle: false,
+    line: "search",
     login,
     onReturn: () => closePanel(),
     typed: "",
