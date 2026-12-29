@@ -2483,7 +2483,11 @@ var copyRules = map[string]copyTableRule{
 	"artifact_retirements": {
 		Table:    copyRuleReplicate,
 		UUIDCols: []string{"artifact_id"},
-		PKCols:   []string{"artifact_id"},
+		NoEventIDCols: map[string]string{
+			"updates_through":  "the highest version of the document room's own update log (doc_updates.version, doc_checkpoints.ceiling) at the retirement, 0 for none",
+			"versions_through": "the number of the document's newest version (artifact_versions.number) at the retirement, 0 for none",
+		},
+		PKCols: []string{"artifact_id"},
 		Why: "when each document was retired, and the newest version and room update it held then; the graph's sweep owes a retired document again whose " +
 			"versions or updates run past these, and the copy writes a room of its own for a replica, so the copy names both again after the multiply (settleDocuments)",
 	},
