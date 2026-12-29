@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -445,45 +444,16 @@ func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *qu
 
 func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaningConn, func(), error) {
 	left := q.timeLeft()
-	settings := append(searchScanSettings(searchMeaningScan, left), meaningArmsLockTimeout, store.AllowIdleSetting(left))
-	wait := cmp.Or(q.s.meaningArmsAcquire, meaningArmsAcquireWait)
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		opening := q.clock.Now()
-		tx, err := asof.BeginImport(ctx, q.s.deps.Store.Pool, wait, snapshot, settings...)
-		if err != nil {
-			return nil, nil, err
-		}
-		return tx, q.timingHold(opening, func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }), nil
+	open := searchHelperOpen{
+		clock: q.clock, held: &q.helpersHeld,
+		settings: append(searchScanSettings(searchMeaningScan, left), meaningArmsLockTimeout, store.AllowIdleSetting(left)),
+		wait:     cmp.Or(q.s.meaningArmsAcquire, meaningArmsAcquireWait), rewrite: q.s.beforeMeaningArmsOpen,
 	}
-	acquiring, stopAcquiring := context.WithTimeout(ctx, wait)
-	defer stopAcquiring()
-	conn, err := q.s.deps.Store.Pool.Acquire(acquiring)
-	if err != nil {
-		return nil, nil, err
-	}
-	acquired := q.clock.Now()
-	hold := poolguard.Hold(ctx)
-	release := func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), "rollback")
-		conn.Release()
-		hold()
-	}
-	open := "begin isolation level repeatable read read only; set transaction snapshot " + store.QuoteLiteral(snapshot) + "; " + strings.Join(settings, "; ")
-	if q.s.beforeMeaningArmsOpen != nil {
-		open = q.s.beforeMeaningArmsOpen(open)
-	}
-	if _, err := conn.Exec(ctx, open); err != nil {
-		release()
-		return nil, nil, err
-	}
-	return conn, q.timingHold(acquired, release), nil
+	return open.open(ctx, q.s.deps.Store.Pool, snapshot)
 }
 
 func (q *meaningQueue) timingHold(from time.Time, release func()) func() {
-	return func() {
-		release()
-		q.helpersHeld.Add(int64(q.clock.Now().Sub(from)))
-	}
+	return searchHelperHold(q.clock, &q.helpersHeld, from, release)
 }
 
 func (q *meaningQueue) leave(role meaningRole) {

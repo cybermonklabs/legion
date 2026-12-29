@@ -2,12 +2,16 @@ package main
 
 import (
 	"log/slog"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -65,6 +69,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_SLOTS": value}, `DISPATCH_MEANING_SLOTS="`+value+`" (expected a whole number of at least 2`)
 		}
 	},
+	"DISPATCH_KEYWORD_HELPER_CONNECTIONS": func(t *testing.T) {
+		for value, want := range map[string]int{"": 0, " ": 0, "0": 0, "2": 2, " 8 ": 8} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_KEYWORD_HELPER_CONNECTIONS": value})
+			if boot.KeywordHelperConnections != want {
+				t.Errorf("DISPATCH_KEYWORD_HELPER_CONNECTIONS=%q: KeywordHelperConnections = %d, want %d", value, boot.KeywordHelperConnections, want)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.KeywordHelperConnections != want {
+				t.Errorf("DISPATCH_KEYWORD_HELPER_CONNECTIONS=%q: the router is handed KeywordHelperConnections = %d, want %d", value, options.KeywordHelperConnections, want)
+			}
+		}
+		for _, value := range []string{"1", "3", "-2", "+2", "2.5", "two"} {
+			refusedWith(t, map[string]string{"DISPATCH_KEYWORD_HELPER_CONNECTIONS": value}, `DISPATCH_KEYWORD_HELPER_CONNECTIONS="`+value+`" (expected 0 or an even whole number`)
+		}
+	},
 	"DISPATCH_SEARCH_ADDED_ISSUES": func(t *testing.T) {
 		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value})
@@ -96,6 +114,89 @@ func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
 	} {
 		if _, err := resolveBootConfig(bootEnvironment(overrides)); err != nil {
 			t.Errorf("control: resolveBootConfig(%v) refused the boot: %v, want it to boot", overrides, err)
+		}
+	}
+}
+
+func TestTheBootHoldsTheKeywordHelpersToTheSharedPool(t *testing.T) {
+	t.Parallel()
+	const (
+		helpers = "DISPATCH_KEYWORD_HELPER_CONNECTIONS"
+		slots   = "DISPATCH_MEANING_SLOTS"
+		pool    = "DISPATCH_POOL_SIZE_SHARED"
+		cpus    = "DISPATCH_MEANING_GRAPH_BUILD_CPUS"
+		step    = "DISPATCH_MIGRATE_STEP"
+		only    = "DISPATCH_ROLES"
+	)
+	for _, row := range []struct {
+		name    string
+		env     map[string]string
+		refused []string
+	}{
+		{name: "the most beside the default slots and 9 for every role", env: map[string]string{pool: "51", helpers: "22"}},
+		{name: "two more", env: map[string]string{pool: "51", helpers: "24"}, refused: []string{helpers, pool}},
+		{name: "the most beside 7 with migrations as a step of their own", env: map[string]string{pool: "51", step: "on", helpers: "24"}},
+		{name: "two more with migrations as a step of their own", env: map[string]string{pool: "51", step: "on", helpers: "26"}, refused: []string{helpers, pool}},
+		{name: "the most beside 4 without the worker", env: map[string]string{pool: "50", only: "api", helpers: "26"}},
+		{name: "a connection too few without the worker", env: map[string]string{pool: "49", only: "api", helpers: "26"}, refused: []string{helpers, pool}},
+		{name: "the most beside 13 for two build CPUs", env: map[string]string{pool: "51", cpus: "2", helpers: "18"}},
+		{name: "two more with two build CPUs", env: map[string]string{pool: "51", cpus: "2", helpers: "20"}, refused: []string{helpers, pool, cpus}},
+		{name: "the most beside 8 slots", env: map[string]string{pool: "51", slots: "8", helpers: "2"}},
+		{name: "two more beside 8 slots", env: map[string]string{pool: "51", slots: "8", helpers: "4"}, refused: []string{helpers, slots, pool}},
+		{name: "more than the default pool has", env: map[string]string{helpers: strconv.Itoa(defaultSharedPoolSize + 1)}, refused: []string{helpers}},
+		{name: "the largest even number", env: map[string]string{helpers: "9223372036854775806"}, refused: []string{helpers}},
+		{name: "beside slots that are refused themselves", env: map[string]string{pool: "51", slots: "11", helpers: "2"}, refused: []string{slots, pool}},
+		{name: "a process that searches nothing", env: map[string]string{pool: "51", only: "worker", helpers: "1000"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			problems := settingProblems{logger: slog.New(&logtest.Recorder{})}
+			collectBootConfig(bootEnvironment(row.env), &problems)
+			var refused []string
+			for _, problem := range problems.found {
+				refused = append(refused, problem.Name)
+			}
+			if !slices.Equal(refused, row.refused) {
+				t.Errorf("%v: the boot refuses %q (%v), want %q", row.env, refused, problems.first(), row.refused)
+			}
+		})
+	}
+}
+
+func TestNoPoolIsTooSmallForKeywordHelpersThatAreOff(t *testing.T) {
+	t.Parallel()
+	const helpers = "DISPATCH_KEYWORD_HELPER_CONNECTIONS"
+	for _, only := range []string{"", "api", "rooms", "worker", "api,rooms", "api,worker"} {
+		set, err := roles.Parse(only)
+		if err != nil {
+			t.Fatal(err)
+		}
+		smallest := map[string]string{"DISPATCH_ROLES": only}
+		for _, row := range store.PoolTable() {
+			if row.Configurable && set&row.Roles != 0 {
+				smallest[row.Setting] = strconv.Itoa(row.FloorFor(set))
+			}
+		}
+		read := func(value string) (problems settingProblems, logged *logtest.Recorder) {
+			smallest[helpers] = value
+			logged = &logtest.Recorder{}
+			problems = settingProblems{logger: slog.New(logged)}
+			collectBootConfig(bootEnvironment(smallest), &problems)
+			return problems, logged
+		}
+		for _, value := range []string{"", "0"} {
+			problems, logged := read(value)
+			if err := problems.first(); err != nil {
+				t.Errorf("DISPATCH_ROLES=%q, every pool at its floor, %s=%q: the boot refuses %v, want it to start", only, helpers, value, err)
+			}
+			for _, record := range logged.Records() {
+				if strings.Contains(record.Message, "keyword helper") {
+					t.Errorf("DISPATCH_ROLES=%q, every pool at its floor, %s=%q: the boot logs %q, want nothing of keyword helpers", only, helpers, value, record.Message)
+				}
+			}
+		}
+		if problems, _ := read("2"); problems.has(helpers) != set.Has(roles.API) {
+			t.Errorf("control: DISPATCH_ROLES=%q, every pool at its floor, %s=2: refused %t (%v), want %t", only, helpers, problems.has(helpers), problems.first(), set.Has(roles.API))
 		}
 	}
 }
