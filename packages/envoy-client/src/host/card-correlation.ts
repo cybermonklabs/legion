@@ -15,12 +15,10 @@ function mark(name: Name, secret: string): string {
   return createHmac("sha256", secret).update(exactName(name)).digest("hex").slice(0, 24);
 }
 
-/** One mark for each name of the message, in the order of its names. */
 export function marksOf(identity: HandledIdentity, secret: string): readonly string[] {
   return namesOf(identity).map((name) => mark(name, secret));
 }
 
-/** Puts the marks of the message on its card, so that the line alone shows a later copy. */
 export function addCardMarks(content: string, identity: HandledIdentity, secret: string): string {
   const marks = marksOf(identity, secret);
   if (readInboundCard(content) === undefined || marks.length === 0 || secret === "") {
@@ -38,7 +36,6 @@ export function withoutCardMark(content: string): string {
   return lines.filter((line, index) => index >= end || !/^ {2}mark:/.test(line)).join("\n");
 }
 
-/** The marks of a card, or nothing where it has none, more than one line of them, or a damaged one. */
 export function readCardMarks(content: string): readonly string[] | undefined {
   const lines = content.split("\n");
   if (lines[0] !== "envoy:") return undefined;
@@ -54,15 +51,10 @@ export function readCardMarks(content: string): readonly string[] | undefined {
   return marks;
 }
 
-/** What a line holds of the message on its card, where the record of the message is missing. */
 export function heldByMarks(marks: readonly string[], secret: string, seenAt: number): Held {
   return { seenAt, holds: (name) => marks.includes(mark(name, secret)) };
 }
 
-/**
- * The UUID of the input that carries one text of a person's message, either as the person's own words
- * or as a card. Claude Code skips an input whose UUID it has read before, so the two differ.
- */
 export function personInputUuid(
   identity: HandledIdentity,
   form: "words" | "card" = "words"

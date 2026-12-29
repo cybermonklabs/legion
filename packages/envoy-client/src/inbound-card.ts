@@ -3,7 +3,6 @@ import { decode, encode } from "@toon-format/toon";
 
 export interface InboundCard {
   readonly id?: string | undefined;
-  /** The session that sent the message, or nothing where `from` is the name of its source. */
   readonly sessionId?: string | undefined;
   readonly from: string | undefined;
   readonly dispatch: boolean;
@@ -20,7 +19,6 @@ export interface InboundCard {
   readonly dispatchOwner?: string | undefined;
   readonly structured?: Readonly<Record<string, unknown>> | undefined;
   readonly summary?: string | undefined;
-  /** The summary and the message as one list, plain or structured, by which two copies of a session's message are compared. */
   readonly said?: string | undefined;
 }
 
@@ -47,12 +45,6 @@ export function isDirectPost(comment: {
   );
 }
 
-/**
- * The renderer prints the session as `from`, with its title in brackets, or else the source, and
- * it lists a source that it does not know under `unrecognised`. A session can have the name of a
- * source, so a card that prints one and wants no reply fits both. It is read as the session's:
- * that identity holds the words too, and so hides no event of the source.
- */
 function senderSession(envoy: unknown, from: string): string | undefined {
   const reply = fieldOf(envoy, "reply_with");
   const replySession =

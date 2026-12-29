@@ -68,7 +68,6 @@ export type DurableEffect = {
   readonly row: RowReference;
   readonly receipt: DurableReceipt;
   readonly confirmedAt: number;
-  /** The time of the row itself, which is when the agent saw the message. */
   readonly seenAt?: number | undefined;
 };
 export type DispatchAnswer = {
@@ -151,10 +150,6 @@ export type CommandPayload = {
   | { readonly state: "answered"; readonly answer: DispatchAnswer }
 );
 export type FollowTimes = Readonly<Record<string, number>>;
-/**
- * The lists that a session keeps of its follows: the topics it follows, those it left whose release
- * the listener has not confirmed, and the short keys that the listener still has to release.
- */
 export interface FollowLists {
   readonly topics?: readonly string[] | undefined;
   readonly unfollowed?: readonly string[] | undefined;
@@ -234,17 +229,13 @@ export type RecordView = {
   readonly records: readonly PreservedRecord[];
   readonly completions: readonly ProjectedCompletion[];
   readonly completionById: ReadonlyMap<string, ProjectedCompletion>;
-  /** The completions that hold a name. They are candidates only: `repeats` says whether one hides a copy. */
   readonly completionsByName: ReadonlyMap<string, readonly ProjectedCompletion[]>;
-  /** What became of each text of each attempt of a person's message. */
   readonly completionByAttempt: ReadonlyMap<WordsKey, ProjectedCompletion>;
   readonly commands: ReadonlyMap<string, CommandPayload>;
-  /** The key in `commands` of the command that holds a name. */
   readonly commandsByName: ReadonlyMap<
     string,
     { readonly identity: HandledIdentity; readonly key: string }
   >;
-  /** What Dispatch let the session take, by `attemptKey`. */
   readonly attempts: ReadonlyMap<string, HostRecord<"acceptance-attempt">>;
   readonly personRows: ReadonlyMap<WordsKey, RowReference>;
   readonly personAttributions: ReadonlyMap<WordsKey, PersonRowAttribution>;
@@ -255,7 +246,6 @@ export type RecordView = {
 export interface Unavailable {
   readonly kind: "unavailable";
   readonly reason: string;
-  /** Set only where the store says that a record it has read is gone, so that waiting alone cannot bring it back. */
   readonly lost?: true;
 }
 export type HostRead<T> =
@@ -265,7 +255,6 @@ export type HostRead<T> =
 export type HostWrite =
   | { readonly kind: "committed"; readonly receipt: DurableReceipt }
   | Unavailable;
-/** `seenAt` is the row's own time, where no confirmation will say it. */
 export type FoundRow =
   | {
       readonly kind: "found";
@@ -275,9 +264,7 @@ export type FoundRow =
   | Exclude<HostRead<RowReference>, { readonly kind: "found" }>;
 export interface HostRecordReader {
   read(binding: Binding): Promise<HostRead<RecordView>>;
-  /** Finds the line of this very message, and never the line of another attempt. */
   findRow(binding: Binding, identity: HandledIdentity): Promise<FoundRow>;
-  /** Finds any line that makes this copy a repeat at `now`, such as the line of another attempt. */
   findRepeat(binding: Binding, identity: HandledIdentity, now: number): Promise<FoundRow>;
 }
 export interface ConfirmedHostRecords extends HostRecordReader {
