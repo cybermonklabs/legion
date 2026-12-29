@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's accept of a delivered message reads the one minute in which it takes an accept as fresh from `DeliveryAcceptWindowInterval`, which the shared contract names once for the server and the web app. The time does not change.
+time: 2026-12-29T13:20:12Z
+custom:
+  Issue: LINUX-2501
