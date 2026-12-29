@@ -19,19 +19,33 @@ POSTGRES = [
 
 # keep
 CLUSTER = [
-    "TestLoginLevelFollowAHubWithoutALevel",
-    "TestLoginLevelFollowARaiseAndALowering",
-    "TestLoginLevelFollowNamesEachKind",
-    "TestLoginLevelFollowNamesWhomItAdmitted",
-    "TestLoginLevelFollowShowsTheTag",
-    "TestLoginLevelHubChangesALevel",
-    "TestLoginLevelHubGivesAnOlderServiceNothingBesideTheOthersOnOneServer",
     "TestLoginSizeLongestListSignsIn",
     "TestTheBarrierIsAStream",
     "TestTheHeldOperatorGetsTheFullList",
     "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
     "TestThePrepareOperatorReadsEveryProtectedStream",
     "TestTheReleasedOperatorReadsAndBacksUp",
+]
+
+# keep
+LEVEL_FOLLOW = [
+    "TestLoginLevelFollowAHubWithoutALevel",
+    "TestLoginLevelFollowARaiseAndALowering",
+    "TestLoginLevelFollowNamesEachKind",
+    "TestLoginLevelFollowNamesWhomItAdmitted",
+    "TestLoginLevelFollowShowsTheTag",
+    "TestLoginLevelHubGivesAnOlderServiceNothingBesideTheOthersOnOneServer",
+]
+
+# keep
+LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
+
+# keep
+LEVEL_GOLDENS = [
+    "//packages/envoy/infra/core:testdata/authorization-login-level-0.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
 ]
 
 # keep
@@ -200,7 +214,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + LOGIN),
+        anchored(GO_LIST + POSTGRES + CLUSTER + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]),
@@ -766,12 +780,34 @@ go_test_part(
         anchored(CLUSTER),
         "-test.parallel=%d" % len(CLUSTER),
     ],
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy/infra/core:testdata/authorization-login-level-0.golden",
-        "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
-        "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
-        "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_level_follow_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LEVEL_FOLLOW),
+        "-test.parallel=%d" % len(LEVEL_FOLLOW),
     ],
+    data = LEVEL_GOLDENS,
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_level_moves_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LEVEL_MOVES),
+        "-test.parallel=4",
+    ],
+    data = LEVEL_GOLDENS,
     race = "on",
 )
 
