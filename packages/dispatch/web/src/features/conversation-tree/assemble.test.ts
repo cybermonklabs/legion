@@ -24,15 +24,15 @@ const C1 = rowIdOf("check", IDS.c1);
 const C2 = rowIdOf("check", IDS.c2);
 const POST = rowIdOf("comment", IDS.post);
 
-test("an answered question gives its answer its own row, with the proposals it caused under it and the replies after it", () => {
+test("an answered question gives its answer its own row, and what was written under the question after the answer stands under the answer in stored order", () => {
   const tree = assembleTree(sampleNodes());
   expect(tree.order).toEqual([
     Q1,
     ANSWER,
+    rowIdOf("comment", IDS.reply1),
     R1,
     C1,
     R2,
-    rowIdOf("comment", IDS.reply1),
     rowIdOf("ask", IDS.q2),
     POST,
     rowIdOf("comment", IDS.reply2),
@@ -40,6 +40,7 @@ test("an answered question gives its answer its own row, with the proposals it c
     C2,
     rowIdOf("constraint", IDS.constraint),
   ]);
+  expect(tree.rows.get(rowIdOf("comment", IDS.reply1))).toMatchObject({ depth: 2, parent: ANSWER });
   const answer = tree.rows.get(ANSWER);
   expect(answer).toMatchObject({
     by: READER,
@@ -59,6 +60,45 @@ test("an answered question gives its answer its own row, with the proposals it c
   expect(tree.rows.get(C1)).toMatchObject({ depth: 3, kind: "check", parent: R1 });
   expect(tree.rows.get(rowIdOf("ask", IDS.q2))?.children).toEqual([]);
   expect(tree.byAddress.get(`dispatch://check/${IDS.c2}`)).toBe(C2);
+});
+
+test("a post made before the answer stays under the question above the answer, and the answer's arrival moves no row", () => {
+  const question = treeNode({
+    id: IDS.q1,
+    kind: "ask",
+    made_at: "2026-12-20T10:00:00Z",
+    text: "Which order?",
+  });
+  const before = treeNode(
+    {
+      author: [READER],
+      id: IDS.reply1,
+      kind: "comment",
+      made_at: "2026-12-20T10:30:00Z",
+      text: "One note first.",
+    },
+    question
+  );
+  const unanswered = assembleTree([question, before]);
+  const REPLY = rowIdOf("comment", IDS.reply1);
+  expect(unanswered.order).toEqual([Q1, REPLY]);
+  const asked = answered(question, { at: "2026-12-20T11:00:00Z" });
+  const after = treeNode(
+    {
+      author: [READER],
+      id: IDS.reply2,
+      kind: "comment",
+      made_at: "2026-12-20T11:10:00Z",
+      text: "Written after.",
+    },
+    asked
+  );
+  const tree = assembleTree([asked, after, before]);
+  const AFTER = rowIdOf("comment", IDS.reply2);
+  expect(tree.order).toEqual([Q1, REPLY, ANSWER, AFTER]);
+  expect(tree.rows.get(REPLY)).toMatchObject({ depth: 1, parent: Q1 });
+  expect(tree.rows.get(AFTER)).toMatchObject({ depth: 2, parent: ANSWER });
+  expect(tree.order.slice(0, 2)).toEqual([...unanswered.order]);
 });
 
 test("a node whose parent the read does not hold stands at the root", () => {
@@ -192,7 +232,8 @@ test("nothing is folded unless the reader folds it, and a folded row hides its w
   expect(shown).toContain(ANSWER);
   expect(shown).not.toContain(R1);
   expect(shown).not.toContain(C1);
-  expect(shown).toContain(rowIdOf("comment", IDS.reply1));
+  expect(shown).not.toContain(rowIdOf("comment", IDS.reply1));
+  expect(shown).toContain(rowIdOf("ask", IDS.q2));
 });
 
 const ISSUE_PARENT = { first_line: "", id: KEY, kind: "issue", supertag: "issue" } as const;
@@ -263,7 +304,7 @@ test("a node the read drops while a written row stands under it or after it stay
   const kept = keepStanding(read, previous, new Set([R2]));
   const tree = assembleTree(kept);
   expect(tree.rows.get(R2)).toMatchObject({ parent: ANSWER, state: "withdrawn" });
-  expect(tree.rows.get(ANSWER)?.children).toEqual([R1, R2]);
+  expect(tree.rows.get(ANSWER)?.children).toEqual([rowIdOf("comment", IDS.reply1), R1, R2]);
   expect(tree.order).toEqual(assembleTree(previous).order);
   expect(keepStanding(previous, kept, new Set([R2]))).toBe(previous);
   const rejected = withState(previous, IDS.r2, { state: "rejected" });

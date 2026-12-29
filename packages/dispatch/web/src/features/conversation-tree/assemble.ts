@@ -126,12 +126,20 @@ function finish(draft: Draft, depth: number): TreeRow {
   };
 }
 
+function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {
+  const made = draft.node.made_at === null ? Number.NaN : Date.parse(draft.node.made_at);
+  const answered = Date.parse(answeredAt);
+  if (Number.isNaN(made) || Number.isNaN(answered)) return draft.kind !== "post";
+  return made >= answered;
+}
+
 export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree {
   const drafts = new Map<string, Draft>();
   const roots: string[] = [];
   const childrenOf = (parent: string | null): string[] =>
     parent === null ? roots : (drafts.get(parent)?.children ?? roots);
   const read: Draft[] = [];
+  const answers: Draft[] = [];
   for (const node of nodes) {
     const draft = draftOf(node);
     if (drafts.has(draft.id)) continue;
@@ -146,7 +154,7 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
         parent: draft.id,
       };
       drafts.set(answer.id, answer);
-      draft.children.push(answer.id);
+      answers.push(answer);
     }
   }
   for (const draft of read) {
@@ -156,13 +164,14 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
         ? null
         : rowIdOf(node.parent.kind, node.parent.id);
     let parent = above !== null && drafts.has(above) && above !== draft.id ? above : null;
-    if (parent !== null && draft.kind !== "post") {
-      const answer = answerRowId(parent);
-      if (drafts.has(answer)) parent = answer;
+    const answeredAt = parent === null ? undefined : drafts.get(parent)?.node.answer?.at;
+    if (parent !== null && answeredAt !== undefined && madeAfterAnswer(draft, answeredAt)) {
+      parent = answerRowId(parent);
     }
     draft.parent = parent;
     childrenOf(parent).push(draft.id);
   }
+  for (const answer of answers) childrenOf(answer.parent).push(answer.id);
   const rows = new Map<string, TreeRow>();
   const order: string[] = [];
   const byAddress = new Map<string, string>();

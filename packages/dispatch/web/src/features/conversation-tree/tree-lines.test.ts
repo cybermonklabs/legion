@@ -29,7 +29,13 @@ function smallTree() {
     selected: ["Write order"],
   });
   const requirement = treeNode(
-    { id: IDS.r1, kind: "requirement", state: "proposed", text: "Reads keep the order." },
+    {
+      id: IDS.r1,
+      kind: "requirement",
+      made_at: "2026-12-20T11:05:00Z",
+      state: "proposed",
+      text: "Reads keep the order.",
+    },
     ask
   );
   const open = treeNode({ id: IDS.q2, kind: "ask", text: "How many writers?" }, post);
@@ -165,6 +171,22 @@ test("a row's line is drawn where it was opened: first under its parent, after a
   expect(drawn.map((item) => item.id)).not.toContain(POST);
   expect(drawn[0]).toEqual({ depth: 0, id: "line:edit", parent: null });
   expect(drawn[1]).toMatchObject({ id: Q1, parent: "line:edit" });
+});
+
+test("a line opened under an answer is drawn first under it and stored under the question at its first place", () => {
+  const tree = smallTree();
+  const ANSWER = answerRowId(Q1);
+  const opened = line({ key: "line:under-answer", parent: ANSWER });
+  const order = drawnItems(tree, [opened], new Set()).map((item) => item.id);
+  expect(order.slice(order.indexOf(ANSWER), order.indexOf(ANSWER) + 3)).toEqual([
+    ANSWER,
+    "line:under-answer",
+    R1,
+  ]);
+  const question = `dispatch://${KEY}/ask/${IDS.q1}`;
+  const under = underAddress(KEY, ANSWER, tree);
+  expect(under).toBe(question);
+  expect(afterAddress(KEY, opened, question, tree, [opened])).toBe(question);
 });
 
 test("a stored create is read from the write's answer", () => {

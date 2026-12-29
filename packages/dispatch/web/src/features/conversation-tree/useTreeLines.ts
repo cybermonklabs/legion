@@ -135,6 +135,9 @@ export function useTreeLines({
         if (create === undefined) {
           const parent = parentRowOf(line);
           if (parent === undefined) return;
+          const above =
+            line.after !== null && isLineKey(line.after) ? lineOf(line.after) : undefined;
+          if (above !== undefined && above.stored === undefined) return;
           const under = underAddress(issueKey, parent.row, treeNow.current);
           const built =
             under === undefined
@@ -203,7 +206,8 @@ export function useTreeLines({
           }
           if (held.stored !== undefined) {
             for (const child of linesNow.current) {
-              if (child.parent === key && child.key !== live && child.stored === undefined) {
+              const waits = child.parent === key || child.after === key;
+              if (waits && child.key !== live && child.stored === undefined) {
                 save(child.key);
               }
             }
