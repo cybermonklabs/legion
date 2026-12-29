@@ -64,6 +64,7 @@ type idleWakeRig struct {
 	natsURL      string
 	js           jetstream.JetStream
 	board        *liveDispatch
+	tasks        *idleRigTaskWork
 	kube         *issueSandboxAPI
 	second       *issueSandboxAPI
 	kubeconfigs  map[*issueSandboxAPI]string
@@ -213,6 +214,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}
+	rig.tasks = newIdleRigTaskWork(rig)
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -500,6 +502,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
+		if role != claim.RoleArchitect {
+			r.tasks.give(ctx, st, key, role, revision)
+		}
 		if seed.plan != nil {
 			r.agents.setPlan(key, string(role), *seed.plan)
 		}

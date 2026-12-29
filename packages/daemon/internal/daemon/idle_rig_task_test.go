@@ -1,0 +1,177 @@
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+type idleRigTaskWork struct {
+	rig  *idleWakeRig
+	mu   sync.Mutex
+	held map[string][]idleRigTaskGiven
+	runs map[string]string
+}
+
+type idleRigTaskGiven struct {
+	key, attempt, team string
+	revision           int64
+	definition         dispatch.WorkflowTask
+}
+
+func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
+	r.t.Helper()
+	work := &idleRigTaskWork{rig: r, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}}
+	front := httptest.NewServer(http.HandlerFunc(work.serve))
+	r.t.Cleanup(front.Close)
+	r.cfg.DispatchURL = front.URL
+	return work
+}
+
+func (w *idleRigTaskWork) launchOf(path string) (string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for run, issue := range w.runs {
+		if number, ok := strings.CutPrefix(path, run); ok && number != "" && strings.Trim(number, "0123456789") == "" {
+			return issue, true
+		}
+	}
+	return "", false
+}
+
+func (w *idleRigTaskWork) givenTo(issue string) []idleRigTaskGiven {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.held[issue])
+}
+
+func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
+	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
+	issue, ours := w.launchOf(path)
+	key := issueOfDispatchPath(req.URL.Path)
+	switch {
+	case ours && execution && req.Method == http.MethodPut:
+		rw.WriteHeader(http.StatusNoContent)
+	case ours && !execution && req.Method == http.MethodGet:
+		writeOutsideTaskTestJSON(w.rig.t, rw, map[string]any{"eligible": true})
+	case ours && !execution && req.Method == http.MethodPut:
+		w.confirmLaunch(issue, rw, req)
+	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
+		w.serveWorkflow(key, rw, req)
+	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
+		w.closeRelease(key, w.releaseOf(key, req.URL.Path), rw, req)
+	default:
+		w.rig.board.ServeHTTP(rw, req)
+	}
+}
+
+func (w *idleRigTaskWork) releaseOf(key, path string) string {
+	tail, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/")
+	if !ok {
+		return ""
+	}
+	task, operation, split := strings.Cut(tail, "/release/")
+	if !split || operation != "close" && operation != "open" || len(w.givenTo(key)) == 0 {
+		return ""
+	}
+	return task
+}
+
+func (w *idleRigTaskWork) closeRelease(key, task string, rw http.ResponseWriter, req *http.Request) {
+	var closed dispatch.TaskReleaseClose
+	if err := json.NewDecoder(req.Body).Decode(&closed); err != nil {
+		w.rig.t.Errorf("decode the release of the %s task of %s: %v", task, key, err)
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	at := time.Now().UTC()
+	writeOutsideTaskTestJSON(w.rig.t, rw, dispatch.TaskRelease{Task: task, ReleaseID: cmp.Or(closed.ReleaseID, uuid.NewString()),
+		ClosedAt: &at, Launches: []dispatch.TaskLaunchEnd{}})
+}
+
+func (w *idleRigTaskWork) confirmLaunch(issue string, rw http.ResponseWriter, req *http.Request) {
+	var binding report.Binding
+	if err := json.NewDecoder(req.Body).Decode(&binding); err != nil {
+		w.rig.t.Errorf("decode the launch binding of %s: %v", issue, err)
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	writeOutsideTaskTestJSON(w.rig.t, rw, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute,
+		Placement: &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo}})
+}
+
+func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req *http.Request) {
+	answered := httptest.NewRecorder()
+	w.rig.board.ServeHTTP(answered, req)
+	for name, values := range answered.Header() {
+		rw.Header()[name] = values
+	}
+	if answered.Code != http.StatusOK {
+		rw.WriteHeader(answered.Code)
+		_, _ = rw.Write(answered.Body.Bytes())
+		return
+	}
+	var snapshot dispatch.WorkflowSnapshot
+	if err := json.Unmarshal(answered.Body.Bytes(), &snapshot); err != nil {
+		w.rig.t.Errorf("read the workflow of %s the board answered: %v", key, err)
+		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.foldTasks(key, &snapshot)
+	writeOutsideTaskTestJSON(w.rig.t, rw, snapshot)
+}
+
+func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnapshot) {
+	given := w.givenTo(key)
+	if len(given) == 0 || !snapshot.Open || !slices.Contains(liveInFlight, snapshot.Status) {
+		return
+	}
+	plan := dispatch.WorkflowPlan{ID: idleRigTaskPlanID(key), Generation: 1, Source: "owner"}
+	for _, task := range given {
+		plan.Tasks = append(plan.Tasks, task.definition)
+	}
+	for _, task := range given {
+		snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key,
+			TeamRun: task.team, Attempt: task.attempt, ReadinessRevision: task.revision, LaunchReady: true})
+		snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
+			TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.rig.cfg.Project,
+			PlanID: plan.ID, Current: true})
+	}
+	snapshot.Plan = &plan
+}
+
+func idleRigTaskPlanID(key string) string { return "idle-rig-plan-" + key }
+
+func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue string, role claim.Role, revision int64) {
+	t := w.rig.t
+	t.Helper()
+	if revision < 1 {
+		revision = 1
+	}
+	task, attempt := string(role), uuid.NewString()
+	take, err := st.ReserveTaskTake(ctx, issue, task, revision)
+	if err != nil {
+		t.Fatalf("take the %s task of %s: %v", role, issue, err)
+	}
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatalf("record the take of the %s task of %s: %v", role, issue, err)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision,
+		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: string(role)}})
+	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+}
