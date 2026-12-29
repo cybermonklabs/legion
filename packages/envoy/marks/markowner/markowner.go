@@ -216,7 +216,6 @@ type Keys interface {
 	Changes(ctx context.Context, kind string, wait time.Duration) (markstore.Brought, error)
 	Restart(ctx context.Context) error
 	Set(ctx context.Context, store string, at markstore.Look, mark native.Mark) (uint64, error)
-	End(ctx context.Context, at markstore.Look, reason string, when time.Time) (uint64, error)
 	SetComplete(ctx context.Context, store string, at markstore.Look) (uint64, error)
 }
 

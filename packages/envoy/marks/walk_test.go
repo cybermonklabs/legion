@@ -290,9 +290,9 @@ func (w *walk) after(p place, at look, act marks.Act) (steps []step) {
 		}
 	case marks.ActMarked:
 		steps = append(steps, w.marked(p, name))
-	case marks.ActEnd, marks.ActOver:
+	case marks.ActEnd, marks.ActEnd:
 		id, wrong := at.mark.ID, p.endsTooSoon()
-		if act == marks.ActOver {
+		if act == marks.ActEnd {
 			id = cmp.Or(is.EndID(), another(is))
 		}
 		ended := func(t *truth) {

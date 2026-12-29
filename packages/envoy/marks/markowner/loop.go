@@ -67,8 +67,9 @@ type Loop struct {
 	refused map[string]note
 	written map[string]write
 
-	// isThrough says that the reader of the marks has had nothing left to bring, or stood still, since it was last set back.
-	isThrough atomic.Bool
+	// isThrough says that the reader of the marks has had nothing left to bring since it was last set back, and isStill that it
+	// stands still. The latter is over with the first value that it brings, to this process or to another.
+	isThrough, isStill atomic.Bool
 }
 
 type seen struct {
@@ -77,11 +78,13 @@ type seen struct {
 }
 
 type note struct {
-	found  marks.Found
-	left   *marks.Left
-	at     time.Time
-	markID string
-	store  string
+	found marks.Found
+	left  *marks.Left
+	// isAsked says that the second look at both answers has been asked for.
+	isAsked bool
+	at      time.Time
+	markID  string
+	store   string
 }
 
 func (n *note) isAbout(markID, store string) bool {
@@ -93,13 +96,6 @@ func (n *note) about(markID, store string) *marks.Found {
 		return nil
 	}
 	return &n.found
-}
-
-func (n *note) leftAbout(markID string) *marks.Left {
-	if n == nil || n.left == nil || n.markID != markID {
-		return nil
-	}
-	return n.left
 }
 
 type write struct {
@@ -285,6 +281,9 @@ func (l *Loop) pass(ctx context.Context) error {
 	store, err := l.keys.Store(ctx)
 	l.mu.Lock()
 	l.store = store
+	maps.DeleteFunc(l.first, func(_ native.MarkKeyName, first note) bool {
+		return first.left != nil && time.Since(first.at) >= 2*l.options.PassEvery
+	})
 	maps.DeleteFunc(l.written, func(_ string, last write) bool { return time.Since(last.at) >= l.options.SecondLookAfter })
 	l.mu.Unlock()
 	failures := []error{err}
@@ -308,7 +307,8 @@ func (l *Loop) pass(ctx context.Context) error {
 // behind which it stands still for every process. Were one set back that still goes on, for this process or for another,
 // it would never come past its first values, and nobody would hear of a mark behind them.
 func (l *Loop) restarts(ctx context.Context) error {
-	if !l.isThrough.CompareAndSwap(true, false) {
+	isThrough, isStill := l.isThrough.Swap(false), l.isStill.Swap(false)
+	if !isThrough && !isStill {
 		return nil
 	}
 	err := l.keys.Restart(ctx)
@@ -432,7 +432,8 @@ func (l *Loop) follows(kind string, still *standstill, brought markstore.Brought
 	switch isBehind := errors.As(err, &behind); {
 	case isBehind:
 		if behind.Delivered != still.last || !behind.Created.Equal(still.created) {
-			still.last, still.rests = behind.Delivered, 0
+			still.last = behind.Delivered
+			l.goesOn(kind, still)
 		}
 		if behind.Delivered > still.at || !behind.Created.Equal(still.created) {
 			still.at, still.created, still.waits = behind.Delivered, behind.Created, 0
@@ -442,7 +443,7 @@ func (l *Loop) follows(kind string, still *standstill, brought markstore.Brought
 			l.options.Stalled(kind, behind)
 		}
 		if kind == native.MarkKindMark && still.rests >= standstillWaits {
-			l.isThrough.Store(true)
+			l.isStill.Store(true)
 		}
 		return nil
 	case brought.IsThrough:
@@ -454,7 +455,7 @@ func (l *Loop) follows(kind string, still *standstill, brought markstore.Brought
 		}
 		*still = standstill{}
 	default:
-		still.rests = 0
+		l.goesOn(kind, still)
 		for _, look := range brought.Looks {
 			if look.Revision > still.at {
 				still.at, still.waits = look.Revision, 0
@@ -462,6 +463,13 @@ func (l *Loop) follows(kind string, still *standstill, brought markstore.Brought
 		}
 	}
 	return err
+}
+
+// goesOn notes that the reader has come further since the last wait: nobody sets it back for having stood still before that.
+func (l *Loop) goesOn(kind string, still *standstill) {
+	if still.rests = 0; kind == native.MarkKindMark {
+		l.isStill.Store(false)
+	}
 }
 
 func (l *Loop) hears(ctx context.Context, kind string, still *standstill) error {
@@ -485,84 +493,48 @@ func (l *Loop) looksAgain(ctx context.Context, kind string) error {
 	var due []native.MarkKeyName
 	l.mu.Lock()
 	for key, first := range l.first {
-		if (key.Kind == kind || kind == native.MarkKindMark && key.Kind == bothAnswers) && l.isOld(first, time.Now()) {
+		if (key.Kind == kind || kind == native.MarkKindMark && key.Kind == bothAnswers) && !first.isAsked && l.isOld(first, time.Now()) {
 			due = append(due, key)
+			first.isAsked = key.Kind == bothAnswers
+			l.first[key] = first
 		}
 	}
 	l.mu.Unlock()
 	var unanswered silence
 	_, err := sideBySide(ctx, due, unanswered.isNoted, func(key native.MarkKeyName) error {
-		return l.looks(ctx, kind, key.Session, &key, &unanswered)
+		if key.Kind == bothAnswers {
+			err := l.inTurn(ctx, key.Session, func() error { return l.looksAtAnswers(ctx, key.Session) })
+			unanswered.hears(err)
+			return unlessFirst(err)
+		}
+		first := l.firstLook(key)
+		if first == nil {
+			return nil
+		}
+		return l.looks(ctx, kind, key.Session, first, &unanswered)
 	})
 	return err
 }
 
-// firstLook gives the first look at key for a second one that began then. That at both answers stays noted until the second
-// one is judged: a look at one of them can still undo it (undoes).
-func (l *Loop) firstLook(key native.MarkKeyName, began time.Time) *note {
+func (l *Loop) firstLook(key native.MarkKeyName) *note {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	first, isNoted := l.first[key]
-	if !isNoted || !l.isOld(first, began) {
+	if !isNoted || !l.isOld(first, time.Now()) {
 		return nil
 	}
-	if key.Kind != bothAnswers {
-		delete(l.first, key)
-	}
-	return &first
-}
-
-// isNoted reports whether first is still the look that is noted under key.
-func (l *Loop) isNoted(key native.MarkKeyName, first *note) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	noted, isNoted := l.first[key]
-	return isNoted && first != nil && noted.at.Equal(first.at)
-}
-
-func (l *Loop) forgetsFirst(key native.MarkKeyName) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	delete(l.first, key)
-}
-
-// undoes drops a first look at both answers that has missed the one that look finds.
-func (l *Loop) undoes(look markstore.Look) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	key := native.MarkKeyName{Kind: bothAnswers, Session: look.Key.Session}
-	first := l.first[key]
-	if first.left == nil || look.Data == nil {
-		return
-	}
-	if look.Key.Kind == native.MarkKindMail && first.left.Mail.Data == nil || look.Key.Kind == native.MarkKindRoles && first.left.Roles.Data == nil {
-		delete(l.first, key)
-	}
+	return &first
 }
 
 func (l *Loop) isOld(first note, now time.Time) bool {
 	return now.Sub(first.at) >= l.options.SecondLookAfter
 }
 
-// looks looks at a key and judges what it finds. first is the key under which the first look is noted that this one follows, nil
-// for none.
-func (l *Loop) looks(ctx context.Context, kind, session string, first *native.MarkKeyName, unanswered *silence) error {
+func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {
 	look, err := l.finds(ctx, kind, session)
-	switch {
-	case err == nil:
-		err = unlessFirst(l.inTurn(ctx, session, func() error {
-			if first == nil {
-				return l.judges(ctx, look, nil)
-			}
-			before := l.firstLook(*first, look.began)
-			err := l.judges(ctx, look, before)
-			if l.isNoted(*first, before) {
-				l.forgetsFirst(*first)
-			}
-			return err
-		}))
-	case first != nil:
-		l.forgetsFirst(*first)
+	if err == nil {
+		err = unlessFirst(l.inTurn(ctx, session, func() error { return l.judges(ctx, look, before) }))
 	}
 	if unanswered != nil {
 		unanswered.hears(err)
@@ -608,35 +580,58 @@ func (l *Loop) judgesOnce(ctx context.Context, look seen, before *note) error {
 // bothAnswers is the kind under which the loop notes a look at both answers of a session.
 const bothAnswers = "both answers"
 
-// findsLeft looks at both answers of a session, after a look at its mark. Where they show none, a second look at the mark
-// follows, with what this one found (marks.Left.Judge). Where err is set, left holds what the other look found.
-func (l *Loop) findsLeft(ctx context.Context, agent marks.Agent, session string, before *note) (left marks.Left, drain marks.Drain, err error) {
+// findsLeft looks at both answers of a session, after a look that has found at under the key of its mark. before is what an
+// earlier look at least SecondLookAfter ago has found, nil for none: one beside the same mark, that no look since has undone
+// (undoes), and not one from before the last pass. Where err is set, left holds what the other look found.
+func (l *Loop) findsLeft(ctx context.Context, agent marks.Agent, at markstore.Look) (left marks.Left, before *marks.Left, err error) {
+	session, began := at.Key.Session, time.Now()
 	mail, noMail := l.finds(ctx, native.MarkKindMail, session)
 	roles, noRoles := l.finds(ctx, native.MarkKindRoles, session)
 	left = marks.Left{Mail: mail.Found, Roles: roles.Found}
 	if err := errors.Join(noMail, noRoles); err != nil {
-		return left, drain, err
+		return left, nil, err
 	}
+	mark, _ := native.DecodeMark(at.Data)
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	key := native.MarkKeyName{Kind: bothAnswers, Session: session}
-	if !l.isNoted(key, before) {
-		before = nil
+	first, isNoted := l.first[key]
+	isSame := isNoted && first.markID == mark.ID && first.left.Equal(left)
+	switch {
+	case isSame && l.isOld(first, began):
+		return left, first.left, nil
+	case !isSame && agent.IsAtRest() && left.Equal(marks.Left{}):
+		delete(l.first, key)
+	case !isSame:
+		l.first[key] = note{left: &left, at: time.Now(), markID: mark.ID}
 	}
-	if drain = left.Judge(before.leftAbout(agent.EndID()), agent.EndID()); drain == marks.DrainAgain && !agent.IsAtRest() {
-		l.notesFirst(key, note{left: &left, at: time.Now(), markID: agent.EndID()})
-	}
-	return left, drain, nil
+	return left, nil, nil
 }
 
-// replies keeps an operator's end over a session whose agent runs, and then goes on with the look: the owner's own end
+// undoes drops a first look at both answers that has missed the one that look finds.
+func (l *Loop) undoes(look markstore.Look) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := native.MarkKeyName{Kind: bothAnswers, Session: look.Key.Session}
+	first := l.first[key]
+	if first.left == nil || look.Data == nil {
+		return
+	}
+	if look.Key.Kind == native.MarkKindMail && first.left.Mail.Data == nil || look.Key.Kind == native.MarkKindRoles && first.left.Roles.Data == nil {
+		delete(l.first, key)
+	}
+}
+
+// replies keeps an end by somebody else over a session whose agent runs, and then goes on with the look: the owner's own end
 // takes the place of that one. A session that the owner does not know has no record to keep it in.
 func (l *Loop) replies(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	ended, err := native.DecodeMark(look.Data)
 	if err != nil {
 		return err
 	}
-	agent = agent.Answers(ended, marks.NewID(rand.Reader))
+	agent = agent.Ended(ended, marks.NewID(rand.Reader))
 	if row == nil {
-		return l.closes(ctx, nil, agent, look, store)
+		return l.ends(ctx, nil, agent, look, store)
 	}
 	if err := row.Save(ctx, agent, ""); err != nil {
 		return err
@@ -648,13 +643,18 @@ func (l *Loop) replies(ctx context.Context, row Row, agent marks.Agent, look see
 func (l *Loop) hearsOfAnswer(ctx context.Context, session string) error {
 	ctx, cancel := context.WithTimeout(ctx, endAtOnceWithin)
 	defer cancel()
+	return l.looksAtAnswers(ctx, session)
+}
+
+// looksAtAnswers judges a session by its mark and both answers, also where the record of its agent is at rest.
+func (l *Loop) looksAtAnswers(ctx context.Context, session string) error {
 	look, err := l.finds(ctx, native.MarkKindMark, session)
 	if err != nil {
 		return err
 	}
 	row, agent, err := l.loads(ctx, session)
 	if store := l.storeNow(); err == nil && agent.IsAtRest() && agent.JudgeMark(store, look.Found, nil) == marks.ActNone {
-		return l.clears(ctx, row, agent, look, store, nil)
+		return l.clears(ctx, row, agent, look, store)
 	}
 	return errors.Join(err, l.judges(ctx, look, nil))
 }
@@ -665,11 +665,12 @@ func (l *Loop) hearsOfAnswer(ctx context.Context, session string) error {
 // mark once more, and also where that end would go soon. The key holds one end at a time, so the next one waits until the
 // answer to this one has gone. A look that failed says nothing of that, so then only the end that the record owes is written
 // again.
-func (l *Loop) clears(ctx context.Context, row Row, agent marks.Agent, look seen, store string, before *note) error {
-	left, drain, unread := l.findsLeft(ctx, agent, look.Key.Session, before)
+func (l *Loop) clears(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
+	left, before, unread := l.findsLeft(ctx, agent, look.Look)
+	drain := left.Judge(before, agent.EndID())
 	ended, _ := native.DecodeMark(look.Data)
 	id := left.MarkID(agent.EndID(), ended.ID)
-	isThere := id != "" && id == ended.ID
+	isThere := id != "" && id == ended.ID && ended.State == native.MarkStateEnded
 	switch {
 	case unread != nil && (id == "" || agent.IsOver() && id != agent.EndID()):
 		return unread
@@ -679,9 +680,9 @@ func (l *Loop) clears(ctx context.Context, row Row, agent marks.Agent, look seen
 		isThere && !goesSoon(ended) && (row == nil || agent.IsOver()):
 		return unread
 	case row == nil:
-		return errors.Join(unread, l.closes(ctx, nil, marks.Agent{MarkID: id}, look, store))
+		return errors.Join(unread, l.ends(ctx, nil, agent.Owes(id, isThere), look, store))
 	}
-	if err := row.Save(ctx, agent.Owes(id), ""); err != nil {
+	if err := row.Save(ctx, agent.Owes(id, isThere), ""); err != nil {
 		return errors.Join(unread, err)
 	}
 	return errors.Join(unread, l.judgesMark(ctx, look, nil))
@@ -702,7 +703,7 @@ func (l *Loop) loads(ctx context.Context, session string) (Row, marks.Agent, err
 		return nil, marks.Agent{}, fmt.Errorf("markowner: load the record of %s: %w", session, err)
 	}
 	if !isKnown {
-		return nil, marks.Agent{}, nil
+		return nil, marks.Agent{IsDeleted: true}, nil
 	}
 	return row, row.Agent(), nil
 }
@@ -714,15 +715,6 @@ func (l *Loop) remembers(look seen, agent marks.Agent, act marks.Act) {
 		delete(l.first, look.Key)
 	} else if _, isNoted := l.first[look.Key]; !isNoted {
 		l.first[look.Key] = note{found: look.Found, at: time.Now(), markID: agent.EndID(), store: l.store}
-	}
-}
-
-func (l *Loop) notesFirst(key native.MarkKeyName, first note) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	noted := l.first[key]
-	if last := noted.leftAbout(first.markID); last == nil || first.left.Judge(last, first.markID) == marks.DrainAgain {
-		l.first[key] = first
 	}
 }
 
@@ -756,7 +748,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		if agent.State == marks.AgentSuspending && l.isBehind(look, store) {
 			return nil
 		}
-	case marks.ActLookAgain, marks.ActOver, marks.ActClear:
+	case marks.ActLookAgain, marks.ActEnd, marks.ActClear:
 	default:
 		l.forgetsRefusal(session)
 	}
@@ -765,7 +757,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 	}
 	switch act {
 	case marks.ActMark:
-		return l.sets(ctx, row, agent, look, store, before)
+		return l.sets(ctx, row, agent, look, store)
 	case marks.ActMarked:
 		return l.takes(ctx, row, agent, look, "mark: lost, and written again")
 	case marks.ActEnd:
@@ -776,7 +768,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 		if agent.State == marks.AgentSuspending {
 			return l.starts(ctx, row, agent, look, "mark: lost, or never written")
 		}
-		if err := l.sets(ctx, row, agent, look, store, nil); !isStoreRefusal(err) {
+		if err := l.sets(ctx, row, agent, look, store); !isStoreRefusal(err) {
 			return err
 		}
 		l.options.Unreadable(session)
@@ -787,10 +779,8 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 			return err
 		}
 		return l.starts(ctx, row, agent.Ended(mark, marks.NewID(rand.Reader)), look, wordsOfMark(look.Look))
-	case marks.ActOver:
-		return l.closes(ctx, row, agent, look, store)
 	case marks.ActClear:
-		return l.clears(ctx, row, agent, look, store, before)
+		return l.clears(ctx, row, agent, look, store)
 	case marks.ActAnswer:
 		return l.replies(ctx, row, agent, look, store)
 	default:
@@ -798,17 +788,21 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 	}
 }
 
-func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, store string, before *note) error {
+func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	if store == "" {
 		return nil
 	}
 	session := look.Key.Session
 	if agent.State == marks.AgentSuspending && agent.EndID() == "" {
-		switch left, drain, err := l.findsLeft(ctx, agent, session, before); {
-		case err != nil || drain == marks.DrainAgain:
+		left, before, err := l.findsLeft(ctx, agent, look.Look)
+		if err != nil {
 			return err
-		case drain == marks.DrainLeft:
-			return row.Save(ctx, agent.Start().Owes(left.MarkID()), "an answer to an earlier mark is left")
+		}
+		switch left.Judge(before, "") {
+		case marks.DrainAgain:
+			return nil
+		case marks.DrainLeft:
+			return row.Save(ctx, agent.Start().Owes(left.MarkID(), false), "an answer to an earlier mark is left")
 		}
 	}
 	if err := l.isStillIn(ctx, store); err != nil {
@@ -868,89 +862,53 @@ func (l *Loop) forgetsRefusal(session string) {
 	delete(l.refused, session)
 }
 
-// reasonOf is the reason of the owner's own end. It takes over that of the session's end or a move. An operator's stays
-// with the operator's end: in the store it always means an end that no owner has answered. A suspend is given up where its
-// agent has never been frozen. The end of any other mark says that the agent runs.
-func reasonOf(row Row, agent marks.Agent, id string) string {
-	isOfSuspend := agent.HasMark(id)
-	switch {
-	case agent.MarkEndedAs != "" && agent.MarkEndedAs != native.MarkEndOperator && isOfSuspend:
-		return agent.MarkEndedAs
-	case row == nil || agent.IsDeleted:
-		return native.MarkEndDeleted
-	case !agent.SuspendedAt.IsZero() && isOfSuspend:
-		return native.MarkEndGaveUp
-	default:
-		return native.MarkEndResumed
-	}
-}
-
 func (l *Loop) adopts(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-	if row == nil {
-		return l.ends(ctx, nil, agent, look, store)
-	}
 	mark, _ := native.DecodeMark(look.Data)
 	return row.Save(ctx, agent.Adopts(mark), "mark: stands, and the record does not name it")
 }
 
+// ends writes the owner's own end over what a look found, where marks.Agent.OwnEnd lets one go out, and under the id that it
+// says. No other step of the loop writes an end.
 func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-	found, _ := native.DecodeMark(look.Data)
-	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent, found.ID), time.Now())
-	if err != nil {
-		return err
-	}
-	return l.isOver(ctx, row, agent, look.Key.Session, store, found.ID, revision)
-}
-
-// closes writes the owner's own end over what a look found, whatever that was. It goes under the one id for which the owner
-// owes an end (marks.Agent.EndID).
-func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	session := look.Key.Session
-	end := endOf(row, agent, look.Look)
-	revision, err := l.keys.Set(ctx, store, look.Look, end)
-	if err == nil {
-		l.forgetsRefusal(session)
-		return l.isOver(ctx, row, agent, session, store, end.ID, revision)
+	ending := agent.OwnEnd(look.Found, nil, nil)
+	if ending.Step == marks.EndNeedsAnswers {
+		left, before, err := l.findsLeft(ctx, agent, look.Look)
+		if err != nil {
+			return err
+		}
+		ending = agent.OwnEnd(look.Found, &left, before)
 	}
-	if isStoreRefusal(err) && look.Data == nil {
+	switch {
+	case ending.Step == marks.EndOwes && row == nil:
+		return l.ends(ctx, nil, agent.Owes(ending.ID, true), look, store)
+	case ending.Step == marks.EndOwes:
+		if err := row.Save(ctx, agent.Owes(ending.ID, true), ""); err != nil {
+			return err
+		}
+		return l.judgesMark(ctx, look, nil)
+	case ending.Step != marks.EndGoes:
+		return nil
+	}
+	id := cmp.Or(ending.ID, marks.NewID(rand.Reader))
+	revision, err := l.keys.Set(ctx, store, look.Look, endUnder(id, row, ending.Reason))
+	switch {
+	case err == nil || look.Data != nil:
+		l.forgetsRefusal(session)
+	case isStoreRefusal(err):
 		if l.refusal(session, look.began) != nil {
 			l.options.Unreadable(session)
 		}
 		l.notesRefusal(session, agent.EndID(), store)
 	}
-	if row != nil && isEndOf(look.Look, agent) {
-		if noted := agent.Ended(end, ""); noted.MarkEndedAs != agent.MarkEndedAs {
-			return errors.Join(err, row.Save(ctx, noted, ""))
-		}
+	if err != nil {
+		return err
 	}
-	return err
-}
-
-func (l *Loop) isOver(ctx context.Context, row Row, agent marks.Agent, session, store, id string, revision uint64) error {
 	l.wrote(session, store, revision)
 	if row == nil {
 		return nil
 	}
 	return row.Save(ctx, agent.Over(id), "")
-}
-
-// endOf is the owner's own end. One that has the same id and comes from somebody else stays as it is, since it says more. That
-// of an operator does not: see reasonOf.
-func endOf(row Row, agent marks.Agent, look markstore.Look) native.Mark {
-	if isEndOf(look, agent) {
-		found, _ := native.DecodeMark(look.Data)
-		if goesSoon(found) {
-			found.At = time.Now()
-		}
-		return found
-	}
-	id := cmp.Or(agent.EndID(), marks.NewID(rand.Reader))
-	return endUnder(id, row, reasonOf(row, agent, id))
-}
-
-func isEndOf(look markstore.Look, agent marks.Agent) bool {
-	found, err := native.DecodeMark(look.Data)
-	return err == nil && found.State == native.MarkStateEnded && found.Reason != native.MarkEndOperator && found.ID == agent.EndID()
 }
 
 func endUnder(id string, row Row, reason string) native.Mark {

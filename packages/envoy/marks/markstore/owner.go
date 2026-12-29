@@ -2,7 +2,6 @@ package markstore
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -256,25 +255,13 @@ func (o *Owner) Restart(ctx context.Context) error {
 }
 
 // Set writes mark over what at found, and returns its number. store is what Store answered: without it the
-// owner sets no mark (ErrNoStore).
+// owner sets no mark (ErrNoStore). An end needs none, and goes by itself after native.MarkEndedTTL.
 func (o *Owner) Set(ctx context.Context, store string, at Look, mark native.Mark) (uint64, error) {
 	op := "set the mark of " + at.Key.Session + " under " + o.name
-	if store == "" {
+	if store == "" && mark.State != native.MarkStateEnded {
 		return 0, &Refused{Op: op, Err: ErrNoStore}
 	}
 	return o.put(ctx, op, at, mark)
-}
-
-// End ends the mark that at found, as Store.End does, but this end goes by itself after native.MarkEndedTTL. The owner
-// looks at the key first, then reads its own record, and then ends the mark on what the look found. A mark that cannot be
-// decoded is ended under a new id, which ends no suspend that the record holds.
-func (o *Owner) End(ctx context.Context, at Look, reason string, when time.Time) (uint64, error) {
-	op := "end the mark of " + at.Key.Session + " under " + o.name
-	standing, mark := marks.Judge(nil, o.name, "", nil, at.Data)
-	if !standing.Counts() {
-		return 0, noMark(op, standing)
-	}
-	return o.put(ctx, op, at, endOf(mark, marks.NewID(rand.Reader), reason, when))
 }
 
 // SetComplete writes over what at found that every mark of the owner is right in store.

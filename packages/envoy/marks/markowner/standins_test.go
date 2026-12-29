@@ -225,10 +225,13 @@ func (h *hub) clears(of native.MarkKeyName, id string) {
 func (h *hub) Set(ctx context.Context, store string, at markstore.Look, mark native.Mark) (uint64, error) {
 	defer h.act(at.Key.Session)()
 	h.mu.Lock()
-	isMute, overtakes, forbidden := h.isMute, h.overtakes, h.forbidden
+	isMute, isFull, overtakes, forbidden := h.isMute, h.isFull, h.overtakes, h.forbidden
 	h.mu.Unlock()
 	if isMute {
 		return 0, h.waitsInVain(ctx)
+	}
+	if isFull && mark.State == native.MarkStateEnded {
+		return 0, &markstore.Outage{Op: "end", Err: errFull}
 	}
 	if at.Key.Session == forbidden {
 		return 0, &markstore.Refused{Op: "set", Err: errRights}
@@ -248,29 +251,6 @@ func (h *hub) Set(ctx context.Context, store string, at markstore.Look, mark nat
 		return 0, &markstore.Outage{Op: "set", Err: context.DeadlineExceeded}
 	}
 	return revision, err
-}
-
-func (h *hub) End(ctx context.Context, at markstore.Look, reason string, when time.Time) (uint64, error) {
-	defer h.act(at.Key.Session)()
-	h.mu.Lock()
-	isMute, isFull := h.isMute, h.isFull
-	h.mu.Unlock()
-	if isMute {
-		return 0, h.waitsInVain(ctx)
-	}
-	if isFull {
-		return 0, &markstore.Outage{Op: "end", Err: errFull}
-	}
-	mark, err := native.DecodeMark(at.Data)
-	if err != nil {
-		mark.ID = older
-	}
-	mark.State, mark.Reason, mark.At = native.MarkStateEnded, reason, when
-	data, err := native.EncodeMark(mark)
-	if err != nil {
-		return 0, err
-	}
-	return h.put(at, data, "end of "+at.Key.Session+": "+reason)
 }
 
 func (h *hub) SetComplete(_ context.Context, store string, at markstore.Look) (uint64, error) {

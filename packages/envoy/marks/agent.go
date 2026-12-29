@@ -144,19 +144,28 @@ func (a Agent) withoutMark() Agent {
 		ReportID: a.ReportID, IsDeleted: a.IsDeleted}
 }
 
-// Owes is the record of an agent that runs and is owed no end, once an answer to the mark with id was found whose end
-// its service does not find. The owner owes that end from then on. The record can be older than the answer, as after a
-// restore. An empty id is that of an answer that names no mark. No end takes it away, so the record waits until its
-// service has.
-func (a Agent) Owes(id string) Agent {
-	if a.State != AgentRunning || a.ReportID != "" || a.isOwedEnd() {
+// Owes is the record of an agent that runs once an answer to the mark with id is left. The owner owes that end from then on.
+// isEnded says that the end of that mark is what its key showed. The record also knows the mark on whose answers it froze the
+// agent, which a repair can have replaced since. The agent can sleep under any other one, so the end of that waits for a
+// report, as that of a mark that a look finds does (Adopts), unless its owner deletes the agent. The record can be older than
+// the answer, as after a restore.
+//
+// An empty id is that of an answer that names no mark. No end takes it away, so the record waits until its service has.
+func (a Agent) Owes(id string, isEnded bool) Agent {
+	switch {
+	case a.State != AgentRunning || a.ReportID != "":
 		return a
-	}
-	if id != "" && id != a.MarkID {
-		a = a.withoutMark()
+	case id == "":
+		a.MayHaveAnswers = true
+		return a
+	case id != a.MarkID:
+		isKnown := a.HasMark(id) || isEnded || a.IsDeleted || (Left{a.Mail, a.Roles}).MarkID(id) == id
+		if a = a.withoutMark(); !isKnown {
+			return a.Adopts(native.Mark{ID: id})
+		}
 		a.MarkID = id
 	}
-	a.IsMarkOver, a.MayHaveAnswers = a.IsMarkOver && id == "", true
+	a.OpenID, a.OpenStore, a.IsMarkOver, a.MayHaveAnswers = "", "", false, true
 	return a
 }
 
@@ -223,9 +232,15 @@ func (a Agent) endOver(end native.Mark, id string) string {
 	return cmp.Or(a.MarkID, a.OpenID, end.ID, id)
 }
 
-// Ended is the agent once end was found. The owner's own end still follows (endOver).
+// Ended is the agent once end, by somebody else, was found. The owner writes its own end over that one only after this
+// (OwnEnd), so an operator's end in the store without its time in the record is one that nobody has answered. id is for the
+// end that is owed where neither the record nor end names a mark (endOver).
 func (a Agent) Ended(end native.Mark, id string) Agent {
+	other := ""
 	if end.ID != "" && end.ID == a.OpenID {
+		if a.State == AgentRunning {
+			other = a.MarkID
+		}
 		a.MarkID = end.ID
 	}
 	if end.Reason == native.MarkEndOperator {
@@ -234,19 +249,8 @@ func (a Agent) Ended(end native.Mark, id string) Agent {
 	if !isOwnReason(end.Reason) {
 		a.MarkEndedAs = end.Reason
 	}
-	a.MarkID, a.OpenID, a.OpenStore = a.endOver(end, id), "", ""
+	a.MarkID, a.OpenID, a.OpenStore = a.endOver(end, id), other, ""
 	a.IsMarkOver, a.MayHaveAnswers = false, true
-	return a
-}
-
-// Answers is the record of an agent that runs once an end by an operator was found (ActAnswer). Its owner writes its own
-// end over that one only after this, so an operator's end in the store without its time in the record is one that nobody
-// has answered. id is for the end that is owed (endOver).
-func (a Agent) Answers(end native.Mark, id string) Agent {
-	if a.OpenID == "" {
-		a.MarkID = a.endOver(end, id)
-	}
-	a.MarkEndedAs, a.OperatorEndedAt, a.IsMarkOver, a.MayHaveAnswers = end.Reason, end.At, false, true
 	return a
 }
 
@@ -266,14 +270,94 @@ func (a Agent) Unmarked(store string) Agent {
 	return a
 }
 
-// Over is the agent once the store has taken the owner's own end of the mark with id (ActEnd, ActOver), empty where the
-// value that it replaced had none. No mark of the agent stands from then on, and no write that is under way lands any more.
-// The end of the agent's mark is owed on where the store has taken that of another one: an answer waits for the end that
-// names it.
+// EndStep is what an owner does about an end of its own (OwnEnd).
+type EndStep int
+
+const (
+	// EndWaits is nothing: no end may go out.
+	EndWaits EndStep = iota
+	// EndNeedsAnswers is a look at both answers, which the rule needs to go on.
+	EndNeedsAnswers
+	// EndLooksAgain is a second look at them after SecondLookAfter.
+	EndLooksAgain
+	// EndOwes is the record that owes the end which the key shows, since an answer waits for it (Agent.Owes).
+	EndOwes
+	// EndGoes is the owner's own end written over what was found.
+	EndGoes
+)
+
+// Ending is what OwnEnd says: the step, the id of the mark that it is about, and the reason of an end that goes out. The id is
+// empty for an end over a value whose mark nobody can name: it takes a new one.
+type Ending struct {
+	Step   EndStep
+	ID     string
+	Reason string
+}
+
+// OwnEnd is the one rule for an end that the owner of the agent writes itself: whether it may go over found, which a look at
+// the key of the mark has found, and under which id. left is what a look at both answers has found, nil before there was
+// one, and before is an earlier one at least SecondLookAfter ago, else nil.
+//
+// No end goes out unless the agent runs, nor while the record waits for a report. The agent can sleep then under a mark that
+// the record does not name, and a look can bring any value in the place of that mark. An agent that its owner deletes gives
+// no report (Delete).
+//
+// An answer goes only with the end that names its mark, and the key holds one value. So over a mark that stands goes the end
+// of the record's own mark, whichever stands there. The end of another mark is replaced only once two looks have shown that
+// no answer waits for it. Where one does, the owner owes that end first.
+//
+// The end of a mark that somebody else has ended keeps that reason, but for an operator's: in the store that one always
+// means an end that no owner has answered. A suspend is given up where its agent has never been frozen.
+func (a Agent) OwnEnd(found Found, left, before *Left) Ending {
+	if a.State != AgentRunning || a.ReportID != "" {
+		return Ending{Step: EndWaits}
+	}
+	mark, err := native.DecodeMark(found.Data)
+	isKnown := err == nil && found.Data != nil
+	id := a.EndID()
+	if id == "" && isKnown && mark.State == native.MarkStateStands {
+		id = mark.ID
+	}
+	goes := Ending{EndGoes, id, a.reasonOf(id)}
+	if !isKnown || mark.State != native.MarkStateEnded || mark.ID == id || mark.ID == native.UndecodableMarkID {
+		return goes
+	}
+	switch {
+	case left == nil:
+		return Ending{Step: EndNeedsAnswers, ID: mark.ID}
+	case left.MarkID(mark.ID) == mark.ID:
+		return Ending{Step: EndOwes, ID: mark.ID}
+	case before == nil || !left.Equal(*before):
+		return Ending{Step: EndLooksAgain, ID: mark.ID}
+	default:
+		return goes
+	}
+}
+
+func (a Agent) reasonOf(id string) string {
+	switch {
+	case a.HasMark(id) && a.MarkEndedAs != "" && a.MarkEndedAs != native.MarkEndOperator:
+		return a.MarkEndedAs
+	case a.IsDeleted:
+		return native.MarkEndDeleted
+	case a.HasMark(id) && !a.SuspendedAt.IsZero():
+		return native.MarkEndGaveUp
+	default:
+		return native.MarkEndResumed
+	}
+}
+
+// Over is the agent once the store has taken the owner's own end of the mark with id (ActEnd). No mark of the agent stands
+// from then on, and no write that is under way lands any more. The record goes on naming the other mark of the suspend, since
+// an answer to that one can still wait for its end.
 func (a Agent) Over(id string) Agent {
-	a.MarkID = cmp.Or(a.MarkID, a.OpenID, id)
-	a.OpenID, a.OpenStore, a.FoundID, a.ReportID, a.MayHaveAnswers = "", "", "", "", true
-	a.IsMarkOver = a.IsMarkOver || id != "" && id == a.MarkID
+	if id != a.MarkID && a.MarkID != "" {
+		a.OpenID = a.MarkID
+	} else if id == a.OpenID {
+		a.OpenID = ""
+	}
+	a.MarkID, a.IsMarkOver, a.MayHaveAnswers = id, true, true
+	a.OpenStore, a.FoundID, a.ReportID = "", "", ""
 	return a
 }
 
@@ -424,7 +508,9 @@ const (
 	// ActMarked is the open mark in force (Agent.Marked), since a look or an answer to it says that the store has taken
 	// it. An agent that is not suspending is started in the same change.
 	ActMarked
-	// ActEnd is the mark ended under its own id (Agent.Over). The record owes no end under another id.
+	// ActEnd is the owner's own end written over what was found (Agent.OwnEnd), and kept once the store has taken it
+	// (Agent.Over). A look proves no end by itself: a server can be behind, or unable to read a mark, and then the store
+	// refuses the write.
 	ActEnd
 	// ActAdopt is a mark noted in the record that does not name it (Agent.Adopts). Where the owner has no such agent any
 	// more, the mark is ended instead.
@@ -434,17 +520,12 @@ const (
 	ActStart
 	// ActEnded is that end kept (Agent.Ended), in the change that starts the agent (ActStart).
 	ActEnded
-	// ActOver is the owner's own end of the record's mark written over what was found, also over another end of it or over
-	// another mark that stands, and kept once the store has taken it (Agent.Over). An answer can wait for that end, and the
-	// key holds one at a time. A look proves no end by itself: a server can be behind, or unable to
-	// read a mark, and then the store refuses the write.
-	ActOver
 	// ActClear is a look at both answers of a session whose agent runs and is owed no end. An answer that is left names a
 	// mark whose end its service has not found. The owner owes that end (Agent.Owes), and once none is left the agent is
 	// at rest (Agent.Rest).
 	ActClear
-	// ActAnswer is an operator's end kept over an agent that runs (Agent.Answers). The owner owes its own end from then
-	// on, and writes it over that one.
+	// ActAnswer is an end by somebody else kept in the record of an agent that runs (Agent.Ended). The owner owes its own
+	// end from then on, and writes it over that one.
 	ActAnswer
 )
 
@@ -468,8 +549,6 @@ func (a Act) String() string {
 		return "start"
 	case ActEnded:
 		return "ended"
-	case ActOver:
-		return "over"
 	case ActClear:
 		return "clear"
 	case ActAnswer:
@@ -532,9 +611,8 @@ func (a Agent) stands(id, store string) bool {
 	return a.HasMark(id) && (store == "" || in == store)
 }
 
-// judgeOwedEnd judges for an agent that runs. While its record waits for a report, the agent can sleep under a mark that the
-// record did not name, and a look can bring any value in the place of that mark. So nothing is ended or cleared then,
-// whatever was found: the owner notes another mark, or an operator's end, and waits.
+// judgeOwedEnd judges for an agent that runs. Whatever OwnEnd refuses, the owner notes a mark that the record does not name,
+// and an end by somebody else.
 func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before *Found) Act {
 	isEnded := isKnown && mark.State == native.MarkStateEnded
 	isStanding := found.Data != nil && !isEnded
@@ -545,23 +623,26 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 	switch {
 	case isStanding && !a.IsDeleted && id != a.FoundID && !a.HasMark(id) && (isKnown || !a.isMarkOwed()):
 		return ActAdopt
-	case isEnded && a.isUnanswered(mark):
+	case isEnded && a.isEndedBy(mark) && !a.hasNoted(mark):
 		return ActAnswer
-	case a.ReportID != "":
+	case a.OwnEnd(found, nil, nil).Step == EndWaits:
 		return ActNone
-	case isStanding && (a.EndID() == "" || a.EndID() == id):
-		return ActEnd
 	case isStanding:
-		return ActOver
+		return ActEnd
 	case a.IsOver():
 		return ActClear
 	case !a.isOwedEnd():
 		return ActNone
-	case isEnded && (mark.Reason == native.MarkEndOperator || a.HasMark(mark.ID)), before != nil && found.equal(*before):
-		return ActOver
+	case isEnded, before != nil && found.equal(*before):
+		return ActEnd
 	default:
 		return ActLookAgain
 	}
+}
+
+// hasNoted reports whether the record has end, by somebody else, already.
+func (a Agent) hasNoted(end native.Mark) bool {
+	return end.Reason != native.MarkEndOperator && a.MarkEndedAs == end.Reason && a.MarkID == end.ID
 }
 
 // JudgeAnswer judges what the owner found under the key of an answer: fan-out's for native.MarkKindMail, and the role

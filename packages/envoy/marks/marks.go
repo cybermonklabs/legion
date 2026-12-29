@@ -193,6 +193,9 @@ func DecodeAnswer(kind string, stored []byte) (native.Answer, error) {
 // Left is what one look has found under the keys of a session's two answers.
 type Left struct{ Mail, Roles Found }
 
+// Equal reports whether two looks have found the same.
+func (l Left) Equal(other Left) bool { return l.Mail.equal(other.Mail) && l.Roles.equal(other.Roles) }
+
 // Drain is what a look at both answers says (Left.Judge).
 type Drain int
 
@@ -215,9 +218,9 @@ const (
 func (l Left) Judge(before *Left, owed string) Drain {
 	mail, isMailLeft := AnsweredMark(native.MarkKindMail, l.Mail.Data)
 	roles, isRolesLeft := AnsweredMark(native.MarkKindRoles, l.Roles.Data)
-	isLeft, isSame := isMailLeft || isRolesLeft, before != nil && l.Mail.equal(before.Mail) && l.Roles.equal(before.Roles)
+	isLeft, isSame := isMailLeft || isRolesLeft, before != nil && l.Equal(*before)
 	switch {
-	case isLeft && (isSame || owed == "" || mail == owed || roles == owed):
+	case isLeft && (isSame || owed != "" && (mail == owed || roles == owed)):
 		return DrainLeft
 	case isSame:
 		return DrainDone

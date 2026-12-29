@@ -561,7 +561,10 @@ func TestAnAgentThatSleepsAgainstItsRecordHasItsMarkBeforeComplete(t *testing.T)
 		slept := r.mark().ID
 		r.loses(native.MarkKindMark)
 		r.record.changes(func(marks.Agent) marks.Agent { return reportsBack(marks.Agent{}.FoundSuspended()) })
-		r.after(2 * markowner.PassEvery)
+		r.after(markowner.PassEvery + 2*marks.SecondLookAfter)
+		require.Equal(r, slept, r.record.get().FoundID, "the record has never had that mark")
+		r.record.changes(reportsBack)
+		r.after(markowner.PassEvery)
 		require.Equal(r, []string{slept, native.MarkStateEnded}, []string{r.mark().ID, r.mark().State}, "its answers wait for that end")
 		require.False(r, r.record.get().IsAtRest())
 		r.loses(native.MarkKindMail)
@@ -1094,6 +1097,7 @@ func TestAnOperatorsEndCountsOnceWhateverMarkItNames(t *testing.T) {
 			require.Equal(r, marks.AgentStarting, r.record.get().State, name)
 			r.record.changes(reportsBack)
 			require.NoError(r, r.loop.Look(r.Context(), session))
+			r.after(marks.SecondLookAfter + time.Second)
 			require.Equal(r, []string{slept, native.MarkEndResumed}, []string{r.mark().ID, r.mark().Reason}, name)
 			r.rests()
 		})
@@ -1234,8 +1238,10 @@ func TestWhatIsLeftUnderAnAnswersKeyKeepsTheAgentAwake(t *testing.T) {
 			id := r.record.get().MarkID
 			r.puts(keyOf(native.MarkKindRoles, session), []byte(row.left))
 			r.after(markowner.PassEvery + markowner.PassEvery)
-			r.record.changes(reportsBack)
-			r.after(2 * markowner.PassEvery)
+			for range 2 {
+				r.record.changes(reportsBack)
+				r.after(2 * markowner.PassEvery)
+			}
 			require.Equal(r, row.isFrozen, r.record.get().IsAtRest(), name)
 			r.record.changes(func(marks.Agent) marks.Agent { return marks.Agent{}.Suspend() })
 			r.after(markowner.PassEvery)
@@ -1261,6 +1267,8 @@ func TestASuspendTakesNoMarkBeforeBothAnswersAreGoneForSure(t *testing.T) {
 		r.finds(answer, marks.Found{})
 		r.suspends()
 		require.Len(r, r.wrote(), 2, "a server that cannot read the answer has shown nothing")
+		r.after(markowner.PassEvery)
+		r.record.changes(reportsBack)
 		r.after(2 * markowner.PassEvery)
 		require.Equal(r, []string{older, native.MarkStateEnded}, []string{r.mark().ID, r.mark().State}, "the record is from before that suspend")
 		require.True(r, r.record.get().IsOver())
@@ -1324,6 +1332,9 @@ func TestTheOwnerGoesOnToAnotherAnswerOnlyAfterTwoLooksWithoutTheFirst(t *testin
 		}
 		r.loses(native.MarkKindRoles)
 		r.after(2 * markowner.PassEvery)
+		require.Equal(r, []string{slept, older}, []string{r.mark().ID, r.record.get().FoundID}, "the agent can sleep under a mark that its record never had")
+		r.record.changes(reportsBack)
+		r.after(2 * markowner.PassEvery)
 		require.Equal(r, older, r.mark().ID)
 	})
 }
@@ -1334,8 +1345,7 @@ func TestAnAnswerThatNamesNoMarkIsWaitedFor(t *testing.T) {
 	for name, isDeaf := range map[string]bool{"the reader brings it": false, "a suspend finds it": true} {
 		begins(t, func(r *rig) { r.isDeaf = isDeaf }, func(r *rig) {
 			r.puts(keyOf(native.MarkKindMail, session), garbage)
-			synctest.Wait()
-			if isDeaf {
+			if r.after(marks.SecondLookAfter + time.Second); isDeaf {
 				r.suspends()
 			}
 			require.False(r, r.record.get().IsAtRest(), name)
@@ -1386,6 +1396,8 @@ func TestTheOwnerGoesOnToNoOtherAnswerWhileItCannotReadOne(t *testing.T) {
 		r.hub.mu.Lock()
 		r.silent = nil
 		r.hub.mu.Unlock()
+		r.after(2 * markowner.PassEvery)
+		r.record.changes(reportsBack)
 		r.after(2 * markowner.PassEvery)
 		require.Equal(r, older, r.mark().ID)
 	})
