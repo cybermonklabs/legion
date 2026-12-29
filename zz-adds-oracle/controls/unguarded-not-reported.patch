@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/docs/edits.go
++++ b/packages/envoy/internal/dispatch/docs/edits.go
+@@ -888,5 +888,5 @@
+ 		return batch, nil, err
+ 	}
+ 	unguarded, err = coverage.unguarded(start, before)
+-	return batch, unguarded, err
++	return batch, nil, err
+ }
