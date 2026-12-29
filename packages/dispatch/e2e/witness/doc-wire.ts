@@ -316,7 +316,6 @@ export function syncReceipts(socket: PageDocumentSocket | undefined, id: string)
   const receipts = sentChanges(socket, id).map(
     (frame): { frame: SyncFrame; applied: boolean | undefined } => ({ frame, applied: undefined })
   );
-  // The server answers Update and SyncStep2 in send order. A close can cut off the tail.
   let index = 0;
   for (const frame of socket.received) {
     if (frame.kind === "malformed") {

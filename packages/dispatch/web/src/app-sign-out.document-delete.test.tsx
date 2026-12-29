@@ -240,7 +240,6 @@ test.each([
         await unauthorizedStarted.promise;
       });
       if (earlier && failedMethod === "GET") {
-        // An independent identity read may run while the comparison is still in flight.
         const before = http.requests.length;
         await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
         expect(http.requests.slice(before).map(({ path }) => path)).toContain("/auth/whoami");

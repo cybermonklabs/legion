@@ -63,7 +63,6 @@ export function documentTextWithUpdates(doc: Y.Doc, updates: readonly Uint8Array
 }
 
 export function clocksIn(doc: Y.Doc, wanted: readonly ClientClockRange[]): ClientClockRange[] {
-  // Encoding the full state includes pending updates that contribute no rendered text.
   const stored = updateClocks(Y.encodeStateAsUpdate(doc));
   return wanted.filter((clock) => carriesClocks(stored, clock));
 }

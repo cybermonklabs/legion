@@ -578,7 +578,6 @@ async function assertEditsNotStored(
   const version = why.version === undefined ? undefined : await newestVersionMarkdown(document.id);
   if (version !== undefined && version !== "") {
     const original = `# ${name}\n\n${document.shows}`;
-    // The newest version may still be the original while the accepted edit settles.
     expect([original, original + storedSuffix], why.version).toContain(version);
   }
   test.skip(!sample.tracked, `UNKNOWN: ${why.updates} had no saved edit clocks to compare`);
@@ -1021,7 +1020,6 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
     });
     const heldRows = await storedRows(x, document.id);
     const heldKeys = new Set(heldRows.map(rowName));
-    // An already stored replay can receive 1 while the lock holds later, unstored edits.
     const heldAnswers = syncReceipts(sockets[0], document.id);
     expect(
       heldAnswers

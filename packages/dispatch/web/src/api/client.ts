@@ -1288,7 +1288,6 @@ export class DispatchApiClient {
           }
         }
         observed = beginRead(path);
-        // Saving permission and starting fetch must stay in the same turn.
         const inFlight =
           upload === undefined
             ? this.fetchImpl(destination, outgoing)

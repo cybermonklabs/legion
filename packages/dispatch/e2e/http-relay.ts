@@ -5,8 +5,6 @@ import type { ServerWebSocket, WebSocketHandler } from "bun";
 
 type Message = ArrayBuffer | string | Uint8Array<ArrayBuffer>;
 
-/**
- *  before it upgraded the browser's side (`openUpstream`), which `relayWebSocket` takes over. */
 export interface RelaySocket {
   readonly headers: Record<string, string>;
   readonly pending: Message[];

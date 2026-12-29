@@ -97,7 +97,6 @@ func TestGoAndBrowserAgreeOnSchemaAdmission(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, `truncate server_processes`); err != nil {
 				t.Fatalf("clear the fixture registry: %v", err)
 			}
-			// The two ages straddle the 15-second cutoff and leave room for the query to run.
 			if _, err := database.Pool.Exec(ctx, `
 				insert into server_processes (instance, commit, schema_version, schema_creatable,
 					started_at, heartbeat_at, owner_lock_protocol)

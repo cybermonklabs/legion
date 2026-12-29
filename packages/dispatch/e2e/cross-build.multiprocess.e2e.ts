@@ -406,8 +406,6 @@ test("a compatible page syncs writable on Dispatch A while a writer holds the do
   let tab: BrowserContext | undefined;
   let gate: StoreGate | undefined;
   try {
-    // Dispatch A serves this row alone, as it did on main: a page of A is then the compatible
-    // page, and the live registry the socket is admitted against holds A's own instance alone.
     await letBuildAServeAlone();
     const prediction = await predictDocumentScope("a", "a", document, ["a"]);
     expect(prediction.scope, `the lock probe needs a writable page for ${prediction.inputs}`).toBe(

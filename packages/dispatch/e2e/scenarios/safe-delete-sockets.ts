@@ -96,7 +96,6 @@ export async function isolateSecondPage(page: Page, origin: string, id: string) 
         });
         if (isDocument(String(url)))
           this.addEventListener("close", (event) => {
-            // The browser route can relay a real wire close as a script-created event.
             if (delivered.has(event)) return;
             closed.push(event.code);
             if (!offline) return;

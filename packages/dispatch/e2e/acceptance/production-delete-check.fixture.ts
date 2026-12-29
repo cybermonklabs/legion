@@ -213,7 +213,6 @@ const server = Bun.serve({
   },
 });
 
-// Deployment preflight requires HTTPS; only the transport is redirected to loopback.
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = Object.assign(
   (input: RequestInfo | URL, init?: RequestInit) => {
@@ -423,5 +422,4 @@ mock.module(import.meta.resolve("../tools/raw-document-socket"), () => ({
       : { status: 409, code: "EARLIER_PAGE_REFUSED", sent: false, writeReceipts: [] },
 }));
 
-// The spec registers its test as soon as it loads, so install the test doubles first.
 await import("./production-delete-check.spec");

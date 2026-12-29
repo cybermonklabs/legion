@@ -48,7 +48,6 @@ def _release_commit(release, pins):
 
 def _matching_archive(release, commit, platform):
     if release.pin == "PREVIOUS_RELEASE_COMMIT":
-        # The selected rollback release must pass the source action's ancestry check.
         return None
     archive = DISPATCH_CI_ARCHIVES.get(release.name) if platform else None
     variant = "with-pi-shared" if release.include_pi_shared else "without-pi-shared"

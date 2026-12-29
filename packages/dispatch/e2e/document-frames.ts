@@ -77,7 +77,6 @@ export function documentFrame(
       return { ...frame, document, status: readVarUint(decoder), type };
     }
     if (type === MessageType.Stateless) {
-      // Preserve the same leading bytes as the server's reserved-prefix check.
       return { ...frame, document, stateless: statelessDecoder.decode(readField(decoder)), type };
     }
     if (type === MessageType.Auth) {

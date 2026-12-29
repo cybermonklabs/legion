@@ -40,7 +40,6 @@ func deleteCheckSchemaPair(query url.Values) string {
 func TestTheDeleteCheck(t *testing.T) {
 	f0, f0NoCount, v44 := deleteCheckPage(18, 16, "0"), deleteCheckPage(18, 16, ""), deleteCheckPage(22, 18, "0")
 
-	// Run the wall-clock check before the parallel database fixtures below.
 	t.Run("at count 0 a token is answered from its admission within 100 ms while a writer holds the document's lock", func(t *testing.T) {
 		ctx := context.Background()
 		database := storetest.Open(t)

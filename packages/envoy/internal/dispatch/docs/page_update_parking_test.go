@@ -106,7 +106,6 @@ func TestOptedInSocketReceivesItsIntegratedAndParkedRowVersionsBeforeSyncStatus(
 		return version
 	}
 
-	// The plain socket persists its own row but gets no receipt.
 	const plainText = "a plain socket wrote this"
 	plainWriter := copyPageDocument(t, f.base, 824)
 	plainEdit := docspeer.Transact(plainWriter, typeParagraph(plainWriter, plainText))
@@ -117,8 +116,6 @@ func TestOptedInSocketReceivesItsIntegratedAndParkedRowVersionsBeforeSyncStatus(
 	}
 	plainVersion := versionOf(plainText)
 
-	// The single opted-in frame produces two database rows, but the normal
-	// SyncStatus is still 0 while the part missing its predecessor is parked.
 	const independentText = "an opted-in socket wrote this"
 	writer := copyPageDocument(t, f.base, 826)
 	integrated := docspeer.Transact(writer, typeParagraph(writer, independentText))
@@ -139,8 +136,6 @@ func TestOptedInSocketReceivesItsIntegratedAndParkedRowVersionsBeforeSyncStatus(
 			receipts(opted), want, plainVersion)
 	}
 
-	// Replaying the integrated part changes neither the stored rows nor the
-	// receipts. The plain peer can still receive edits without their receipts.
 	opted.sendSync(ygsync.EncodeUpdate(integrated))
 	opted.readUntil("the duplicate frame's SyncStatus", func() bool { return len(opted.statuses) == 3 })
 	if opted.statuses[2] != 1 || versionOf(independentText) != integratedVersion || !slices.Equal(receipts(opted), want) {
@@ -154,12 +149,10 @@ func TestOptedInSocketReceivesItsIntegratedAndParkedRowVersionsBeforeSyncStatus(
 		t.Fatalf("opted-in socket's receipt reached the plain socket: %v", got)
 	}
 
-	// A plain peer can relay ordinary Stateless text but cannot impersonate
-	// the service by broadcasting a receipt to an opted-in socket.
 	for _, text := range []string{prefix + strconv.FormatInt(plainVersion, 10), "ordinary stateless broadcast"} {
 		plain.send(encoding.EncodeBytes(func(e *encoding.Encoder) {
 			e.WriteVarString(room)
-			e.WriteVarUint(6) // Hocuspocus BroadcastStateless
+			e.WriteVarUint(6)
 			e.WriteVarString(text)
 		}))
 	}

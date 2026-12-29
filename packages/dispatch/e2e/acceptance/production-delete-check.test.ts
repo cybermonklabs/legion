@@ -9,7 +9,6 @@ import { withoutReadCredentials } from "./production-read-receipt";
 import { fixtureRoute, fixtureRouteBytes, writeS2MergeFixture } from "./production-route.fixture";
 
 if (process.env.COMMAND_ONE_FIXTURE) {
-  // The subprocess must install its browser mocks before loading the Playwright spec.
   await import("./production-delete-check.fixture");
 } else {
   test("production retains a failed scenario without starting the storage phase", () => {

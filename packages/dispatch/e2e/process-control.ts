@@ -82,7 +82,6 @@ export async function deregisterKilledProcess(target: DispatchProcess): Promise<
   );
 }
 
-/** The registry instance Dispatch `target` last logged registering. */
 export function registeredInstance(target: DispatchProcess): string {
   const instance = processLogLines(target)
     .flatMap((line) => {

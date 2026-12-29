@@ -507,7 +507,6 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 
 func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
 	refuse := func(reason string) error {
-		// Permanent removal keeps its own eligibility. Only suggest the flag if marked delete could succeed.
 		if protection := documentDeleteProtection(ctx, tx, artifact, apicode.ArtifactNotUntouched); protection != nil {
 			return protection
 		}

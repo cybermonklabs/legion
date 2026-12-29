@@ -81,7 +81,6 @@ async function typeSteadily(page: Page): Promise<Typist> {
         return;
       }
       accepted += event.data;
-      // The browser can replace this editor after a list read, before another Playwright read.
       shown = Array.from(event.target.querySelectorAll("p")).at(-1)?.textContent ?? "";
     };
     document.addEventListener("input", take, true);
@@ -198,8 +197,6 @@ async function inputThroughDelete(browser: Browser, capable: boolean): Promise<v
       await setSafeDeleteSwitches("a", dual ? replaySwitches : { earlier_page_close_4410: true });
     }
     if (dual) {
-      // Keep issue inventory, artifact metadata, text and blocks from replacing the
-      // count-zero editor before its socket replays. The read probes still reach Dispatch.
       refreshes = await holdRequests(
         page,
         "GET",

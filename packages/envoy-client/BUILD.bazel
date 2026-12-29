@@ -61,7 +61,6 @@ _RUNTIME_READS = {
     "//scripts/e2e/lib:dispatch-log-line.ts": "test/ci-results-stack.ts",
 }
 
-# Keep this input set in step with the source walk in the artifact route census.
 filegroup(
     name = "artifact_route_sources",
     srcs = glob(
@@ -78,7 +77,7 @@ filegroup(
             "py",
             "go",
         ]],
-        allow_empty = True,  # Not every source extension exists in this package.
+        allow_empty = True,
         exclude = [
             "**/" + directory + "/**"
             for directory in [

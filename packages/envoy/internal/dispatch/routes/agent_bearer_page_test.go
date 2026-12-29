@@ -122,7 +122,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		beforeText, beforeVersion := rig.storedDocument(t)
 		const marker = "Typed through a read-only socket."
 		typeParagraph(t, peer, marker)
-		// The resync follows the edit on this socket and waits for any accepted update to commit.
 		room := rig.roomState(t, peer)
 		if text, version := rig.storedDocument(t); text != beforeText || version != beforeVersion {
 			t.Errorf("the update is not stored (read-only bearer): PostgreSQL holds version %d with %q, want version %d with %q", version, text, beforeVersion, beforeText)
@@ -1178,8 +1177,6 @@ type bearerCheckTimer struct {
 }
 
 func (t bearerCheckTimer) C() <-chan time.Time {
-	// A timer resets before its credential check runs. Returning to the select
-	// means the check completed without closing the socket.
 	select {
 	case t.waiting <- struct{}{}:
 	default:

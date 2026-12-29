@@ -17,7 +17,6 @@ let machine: string = fixtureRoute.kube.host;
 const realOs = { ...os };
 mock.module("node:os", () => ({ ...realOs, hostname: () => machine }));
 mock.module("./production-route-pin", () => ({ productionRouteSha256: fixtureRouteSha256 }));
-// Load the preflight after Bun replaces the profile's digest pin.
 const { prepareSafeDeleteRun } = await import("./production-delete-preflight");
 
 const tag = "fixture";

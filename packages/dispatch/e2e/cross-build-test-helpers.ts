@@ -278,14 +278,11 @@ export function checkedStoredDocument<T>(
 
 export type PageScope = "read-write" | "readonly";
 
-/** A schema pair: the schema version a page or a build reads, and the version of the newest
- *  element it creates. */
 export interface SchemaNumbers {
   readonly version: number;
   readonly creatable: number;
 }
 
-/** A live server_processes row, as readLiveFleet reads it. */
 export interface RegistryRow {
   readonly instance: string;
   readonly commit: string;
@@ -293,7 +290,6 @@ export interface RegistryRow {
   readonly schema_creatable: number;
 }
 
-/** The scope the admission rule (admits) gives a page with these schema numbers in this fleet. */
 export function pageScopeIn(
   page: SchemaNumbers,
   live: readonly Pick<RegistryRow, "schema_version" | "schema_creatable">[],
@@ -302,8 +298,6 @@ export function pageScopeIn(
   return admits(page, live, documentSince) ? "read-write" : "readonly";
 }
 
-/** A live build as its own reads give it: the commit its /healthz names, the schema numbers it
- *  ships and serves, and, where its log is read, the registry instance it registered. */
 export interface InstalledBuild {
   readonly process: DispatchProcess;
   readonly commit: string;
@@ -321,8 +315,6 @@ function shippedManifest(target: DispatchProcess): Promise<BlockSchema> {
   );
 }
 
-/** Each live build's commit, read on its own port, and the schema numbers it ships, which must be
- *  the numbers it serves to `served`. `instanceOf` names the registry instance each build logged. */
 export function readInstalledBuilds(
   liveBuilds: readonly DispatchProcess[],
   served: (target: DispatchProcess) => Promise<BlockSchema> = installedSchema,
@@ -355,8 +347,6 @@ export function readInstalledBuilds(
   );
 }
 
-/** GET /api/v1/schema/blocks pinned to `target`, refused unless the proxy names `target` as the
- *  process that answered it. */
 export async function attributedSchema(target: DispatchProcess): Promise<BlockSchema> {
   const response = await fetch(new URL("/api/v1/schema/blocks", baseUrl), {
     headers: pinnedTo(target),
@@ -377,9 +367,6 @@ export async function attributedSchema(target: DispatchProcess): Promise<BlockSc
   return (await response.json()) as BlockSchema;
 }
 
-/** The live registry rows matched one to one with the builds: each row to the build whose reads
- *  give its commit and schema numbers, and its instance where the build's log names one. It is
- *  undefined when no such matching exists. */
 export function attributeLiveRows<Row extends RegistryRow>(
   installed: readonly Pick<InstalledBuild, "process" | "commit" | "pair" | "instance">[],
   live: readonly Row[]
@@ -387,8 +374,6 @@ export function attributeLiveRows<Row extends RegistryRow>(
   if (live.length !== installed.length) return undefined;
   const left = [...live];
   const attributed: Partial<Record<DispatchProcess, Row>> = {};
-  // A build that names its instance has one row it can take, so it takes it first; the rows the
-  // other builds match match them alike, so any order of those finds a matching if one exists.
   const named = [...installed].sort(
     (x, y) => Number(x.instance === undefined) - Number(y.instance === undefined)
   );
@@ -407,13 +392,11 @@ export function attributeLiveRows<Row extends RegistryRow>(
   return attributed;
 }
 
-/** The live registry and the build each of its rows belongs to. */
 export interface AttributedFleet {
   readonly fleet: RegistryRow[];
   readonly attributed: Partial<Record<DispatchProcess, RegistryRow>>;
 }
 
-/** The live registry, once each of its rows is one build's own (attributeLiveRows). */
 export async function attributedFleet(
   installed: readonly InstalledBuild[]
 ): Promise<AttributedFleet> {
@@ -569,16 +552,12 @@ export async function sampleUntil<T>(
   return samples;
 }
 
-/** What a sample after a read-only socket's refused update shows: whether doc_updates holds the
- *  update, which sockets hold it, and the answers the sender got. */
 export interface RefusalSample {
   readonly stored: boolean;
   readonly holds: Readonly<Record<string, boolean>>;
   readonly receipts: Readonly<Record<string, readonly boolean[]>>;
 }
 
-/** The samples in which the refused update reached doc_updates or a socket, or the sender's
- *  answers are other than the refusal (0) and then the empty SyncStep2's receipt (1). */
 export function refusalLeaks<T extends RefusalSample>(samples: readonly T[]): T[] {
   return samples.filter(
     ({ stored, holds, receipts }) =>
@@ -590,9 +569,6 @@ export function refusalLeaks<T extends RefusalSample>(samples: readonly T[]): T[
   );
 }
 
-/** A read-only socket's update, sent while the document's lock is held, and the means to watch
- *  it: the sender's answers, the lock's release, the empty SyncStep2 and a sample of every socket.
- */
 export interface ReadOnlyRefusal<T extends RefusalSample> {
   readonly process: DispatchProcess;
   readonly observeMs: number;
@@ -605,9 +581,6 @@ export interface ReadOnlyRefusal<T extends RefusalSample> {
   sample(): Promise<T>;
 }
 
-/** The socket is refused its update while the lock is held (answer 0), the empty SyncStep2 after
- *  the release is answered 1, and for `observeMs` after it neither doc_updates nor any socket
- *  holds the update and no socket closes or fails. */
 export async function expectReadOnlyUpdateRefused<T extends RefusalSample>(
   run: ReadOnlyRefusal<T>
 ): Promise<void> {
@@ -643,8 +616,6 @@ export async function expectReadOnlyUpdateRefused<T extends RefusalSample>(
 }
 
 export async function letBuildAServeAlone(): Promise<void> {
-  // Dispatch A's own registry row, named from its log before the stop, so that a build B which
-  // shares A's commit, or an A that died in its place, cannot read as "A serves alone".
   const instanceA = registeredInstance("a");
   await stopProcess("b");
   const serving = { commit: await readProcessCommit("a"), instance: instanceA };

@@ -840,7 +840,6 @@ func TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLoc
 				t.Fatalf("hold the document's owner lock: %v", err)
 			}
 
-			// Both requests read a live document. Queue the delete first on the shared lock.
 			deleted := serveRequest(t, deleteHandler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice")
 			if answer, early := storetest.WaitForQueuedBehind(t, holder, deletePID, deleted); early {
 				t.Fatalf("DELETE answered %d %s before waiting for the owner lock", answer.Code, answer.Body.String())

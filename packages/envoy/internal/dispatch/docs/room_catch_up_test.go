@@ -507,8 +507,6 @@ func TestAReplacedHistoryCatchUpReleasesItsTransactionAndLaneAtTheBound(t *testi
 	waitForLandedAppends(t, service, room)
 	replaceStoredHistory(t, pair.database, room, "Rebuilt elsewhere.\n")
 
-	// The session lock outlives the transaction being timed. Read from this
-	// connection too, so the probe cannot borrow the waiter from the pool.
 	holder, err := pair.database.Pool.Dedicated(ctx, "test catch-up lock holder")
 	if err != nil {
 		t.Fatalf("open the room lock holder: %v", err)
@@ -520,7 +518,7 @@ func TestAReplacedHistoryCatchUpReleasesItsTransactionAndLaneAtTheBound(t *testi
 
 	catchUps := service.catchUps
 	now := time.Now()
-	catchUps.now = func() time.Time { return now } // Keep the first retry armed while we observe it.
+	catchUps.now = func() time.Time { return now }
 	listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
 	type confirmationWait struct {
 		pid                            int32
@@ -561,8 +559,6 @@ func TestAReplacedHistoryCatchUpReleasesItsTransactionAndLaneAtTheBound(t *testi
 		marker <- laneProgress{at: time.Now(), retry: retry}
 	})
 
-	// Keep the holder locked until the assertion, even if the lane advances
-	// early. This timer never cancels the lane or the waiting transaction.
 	deadline := time.NewTimer(time.Until(started.Add(bound + slack)))
 	defer deadline.Stop()
 	<-deadline.C
@@ -877,8 +873,6 @@ func TestADueCatchUpYieldsToAQueuedNoticeBeforeTheNextRoom(t *testing.T) {
 			atListening := make(chan int, 1)
 			rs := newRoomSync(service)
 			rs.listening = func() { atListening <- len(notes.reads) }
-			// Queue work before starting the lanes; no listener can add work
-			// between these two entries or before the first wake.
 			run := rs.register(newListenerHub(service))
 			lane := catchUps.lane
 			if trigger == "due wake" {

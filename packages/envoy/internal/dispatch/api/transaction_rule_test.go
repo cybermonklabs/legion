@@ -163,8 +163,6 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 			}
 		})
 
-		// Leave less than one full statement timeout for the second lock. A timeout
-		// that restarts at each statement would let this backend outlive the call.
 		t.Run(write.name+": late lock wait", func(t *testing.T) {
 			ctx := t.Context()
 			handler, database, deps, issueKey, document := transactionRuleFixture(t, write.markWrite, write.restore, "A write whose last lock wait starts late")
@@ -521,7 +519,6 @@ func (p *postgresProxy) serve(client net.Conn) {
 	p.track(upstream)
 	var pid atomic.Uint32
 	defer func() {
-		// The late-wait case must see PostgreSQL end its own wait, not react to a lost client.
 		if backend := pid.Load(); backend == 0 || backend != p.keepBackend.Load() {
 			_ = upstream.Close()
 		}

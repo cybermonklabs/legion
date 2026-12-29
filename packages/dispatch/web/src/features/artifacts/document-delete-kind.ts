@@ -105,7 +105,6 @@ export function migrateDocumentDelete(saved: KeptWrite): DurableDeleteRecord | n
   const stopped =
     (saved.state.status === "late" && saved.state.stopping) ||
     (saved.state.status === "refused" && saved.state.refusal.kind === "stopped");
-  // The permanent-only flow saved a raw Delete. A count in old detail may come from a check.
   const permanent = saved.kind === "write" || detail?.recoverable === false;
   const earlier = saved.sent;
   const refused = saved.state.status === "refused" ? saved.state.refusal : undefined;

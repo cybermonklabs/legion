@@ -97,7 +97,6 @@ export function artifactDeleteSegment(request: {
 
 export function artifactDeletePathSegment(pathname: string): string | undefined {
   try {
-    // The server cleans repeated slashes and compares decoded route segments.
     const match = /^\/+([^/]+)\/+([^/]+)\/+([^/]+)\/+([^/]+)$/u.exec(pathname);
     if (match === null) return undefined;
     const [, root = "", version = "", resource = "", id] = match;

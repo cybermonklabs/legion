@@ -156,8 +156,7 @@ type Deps struct {
 	// and at the due times its passes ask for alone.
 	MembershipWake <-chan struct{}
 	AnnouncedWake  <-chan struct{}
-	// PodReports enables the live pod census and signed flag reports.
-	PodReports *PodReportConfig
+	PodReports     *PodReportConfig
 	// Lists is what this build emits (model.RecordEventTypes and model.RecordEventFields). The
 	// announcement stores each list in the statement that inserts its row, as emits and
 	// emits_fields, and its envelope carries both, so a reader that copies the Legion daemon's
@@ -233,9 +232,6 @@ func (a *Announcer) wake(ctx context.Context) <-chan struct{} {
 	return duty.MergeWakes(ctx, a.deps.MembershipWake, a.deps.AnnouncedWake)
 }
 
-// loop lets a test supply its own wakes and observe the announcer's waits. A build check runs
-// a whole pass at boot, on notification, or on retry. A lapse check runs a whole pass only if a
-// heartbeat expired or its read failed. A flag report alone does not run a build check.
 func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLoop {
 	var notified atomic.Bool
 	woken := duty.FlagOnWake(ctx, wake, &notified)

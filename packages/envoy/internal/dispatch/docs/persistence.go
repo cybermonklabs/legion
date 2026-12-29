@@ -869,7 +869,6 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 	defer release()
 	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
-	// Bound compaction's transaction before the advisory lock can wait.
 	if bound > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, bound)

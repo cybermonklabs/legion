@@ -32,7 +32,6 @@ function unwrap(node: ts.Expression): ts.Expression {
 
 type Value = string | string[] | ts.ObjectLiteralExpression;
 
-// Follow constants and straight-through route factories, not arbitrary function bodies.
 function routeValue(
   node: ts.Expression,
   checker: ts.TypeChecker,
@@ -103,7 +102,6 @@ function routeValue(
   if (ts.isTemplateExpression(value)) {
     let text = value.head.text;
     for (const span of value.templateSpans) {
-      // Once text is prose, a route displayed through a variable is not a new construction.
       text +=
         (/\s/.test(text) ? unknown : stringValue(span.expression, checker, visiting)) +
         span.literal.text;
@@ -144,7 +142,6 @@ function stringValue(node: ts.Expression, checker: ts.TypeChecker, visiting: Set
 }
 
 function decodeRouteLetters(value: string): string {
-  // An encoded slash is data in its segment, not a segment boundary.
   return value.replace(/%([0-9a-f]{2})/gi, (escaped, hex: string) => {
     const decoded = String.fromCharCode(Number.parseInt(hex, 16));
     return /[a-z]/i.test(decoded) ? decoded : escaped;
@@ -192,7 +189,6 @@ function isArgument(node: ts.Node): boolean {
   );
 }
 
-// Unit tests can name routes in assertions and mock responses without sending them.
 const requestSink =
   /^(?:agentGet|asMachine|asPerson|dispatchRead|fetch|readRoute|recordHttp|request|sendRoute)$/;
 
@@ -406,7 +402,6 @@ export function routeOccurrences(sources: readonly Source[]): Occurrence[] {
   const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
   const host = ts.createCompilerHost(options);
   host.getSourceFile = (file) => files.get(file);
-  // Resolve the shared transport's exports from the scanned source, not an installed bundle.
   const transport = join(packages, transportPath);
   host.resolveModuleNames = (names, from) =>
     names.map((specifier) => {
@@ -452,7 +447,6 @@ export function routeOccurrences(sources: readonly Source[]): Occurrence[] {
           scriptArtifactSegment.test(decodeRouteLetters(value));
         const parent = node.parent;
         const composition = ts.isTemplateSpan(parent) ? parent.parent : parent;
-        // Report the complete composition, not also the fragments it consumed.
         if (
           (isRoute(value) || inlineRoute) &&
           (!ts.isExpression(composition) ||

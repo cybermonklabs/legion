@@ -146,7 +146,6 @@ export class ProductionDispatch {
 
   async projectDocument(project: string, slug: string): Promise<DocumentArtifact> {
     for (let attempt = 1; ; attempt++) {
-      // A slow read must not leave the next attempt with an expired client deadline.
       const client = new DispatchClient(this.#base, this.#credential, this.#fetch as typeof fetch, {
         deadlineMs: this.#timeoutMs,
         retryNoRoute: false,

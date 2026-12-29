@@ -27,7 +27,6 @@ type Allowance = readonly [
   ...destination: (string | typeof endOfArguments)[],
 ];
 
-// These calls use the identity returned by the resolver or by another Dispatch read.
 const continuations: Readonly<Record<string, readonly Allowance[]>> = {
   [command("answer")]: [["askOwner", "client.getArtifact", "ask.artifact_id"]],
   [command("asks")]: [
@@ -101,7 +100,6 @@ const continuations: Readonly<Record<string, readonly Allowance[]>> = {
   ],
 };
 
-// An owner's inventory can be rendered without resolving a user-supplied document name.
 const inventories: Readonly<Record<string, readonly Allowance[]>> = {
   [readCommand]: [
     ["readCommand", "client.listProjectDocuments", "projectOwner.project", endOfArguments],
@@ -119,7 +117,6 @@ const inventories: Readonly<Record<string, readonly Allowance[]>> = {
   ],
 };
 
-// These are reads of uploaded media, not document text; picture reads require a pinned version.
 const media: Readonly<Record<string, readonly Allowance[]>> = {
   [command("documents")]: [
     ["docReadCommand", "agentArtifact from ownerArguments"],
@@ -142,7 +139,6 @@ const media: Readonly<Record<string, readonly Allowance[]>> = {
   ],
 };
 
-// The artifact command checks the held upload name before writing; picture writes send a local file.
 const uploads: Readonly<Record<string, readonly Allowance[]>> = {
   [command("documents")]: [
     ["artifactCommand", "client.projectArtifact", "artifactOwner.project", "artifactInput"],
@@ -259,7 +255,6 @@ function artifactRouteMethods(text: string): ReadonlySet<string> {
 
     recordCallers(name, method.body);
   }
-  // The public wrappers can select the same documents as their private route helpers.
   for (const route of routed) {
     for (const caller of callers.get(route) ?? []) routed.add(caller);
   }
@@ -324,7 +319,6 @@ function usesVerifiedRegistration(node: ts.Node, method: "gateRegister" | "planR
   )
     return false;
 
-  // Receiver spelling alone does not make the daemon fields checked document IDs.
   const expected = tokens("registrations: DocumentRegistrationClient = client");
   return block.statements.some(
     (statement) =>
@@ -544,7 +538,6 @@ function selectorBypasses(
       (route ? node.parent.arguments[0] === node : node.parent.expression === node)
         ? node.parent
         : undefined;
-    // Artifact metadata is data, but a reference to the client's upload method is not.
     if (name === "artifact" && call === undefined) {
       const receiver =
         ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)

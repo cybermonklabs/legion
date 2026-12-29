@@ -162,7 +162,6 @@ function recordParity(
   exception?: typeof stopException
 ): void {
   if (process.env.DISPATCH_ORDINARY_PARITY_TRACE !== "1") return;
-  // A managed hold can make its own identity read; count only ordinary writes as attempts.
   const requests = wire.requests.filter(({ method }) => method !== "GET");
   console.log(
     `PARITY ${JSON.stringify({
@@ -187,7 +186,6 @@ function noticeTab(id: string, channelName: string) {
   const tell = async (notice: object) => {
     const barrier = `${id}-${++sequence}`;
     channel.postMessage({ ...notice, tab: id });
-    // The app answers on this same channel only after handling the preceding notice.
     channel.postMessage({ ask: barrier, unsentOf: "alice" });
     await onRealTurns(() => answer === barrier, `the app to acknowledge ${JSON.stringify(notice)}`);
   };
@@ -420,7 +418,6 @@ test("older gone-holder 401 under a newer hold hides Alice and prevents a new or
       expect(old).toEqual([expect.any(SendStoppedError)]);
 
       const aliceStillVisible = screen.queryByRole("link", aliceLink) !== null;
-      // A programmatic press tests the send guard even after the authenticated controls unmount.
       const fresh = await pressIssue(writes, "in_progress");
       await tick(1_000);
       expect({ aliceStillVisible, requests: wire.requests }).toEqual({
@@ -662,7 +659,6 @@ test.each([...priorityCases])("$name", ({ stop }) =>
     try {
       const outcome = await pressPriority(writes);
       expect(wire.requests).toEqual([...initialReads, priorityArrayPatch]);
-      // Body progress keeps the transport deadline live while the write's Stop control becomes available.
       for (let elapsed = 0; elapsed < SEND_DEADLINE_MS; ) {
         const step = Math.min(10_000, SEND_DEADLINE_MS - elapsed);
         await tick(step, step);

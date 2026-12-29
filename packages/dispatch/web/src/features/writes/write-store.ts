@@ -961,7 +961,6 @@ export class Writes {
   }
 
   signedOutElsewhere(login: string): void {
-    // The channel refreshes identity after this notification, even without a start notice.
     this.#holdManaged(login, true);
     this.dropLogin(login, false);
   }

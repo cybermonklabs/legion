@@ -1577,7 +1577,6 @@ test.each(legacyDeletes)(
         });
       }
 
-      // Neither the old detail's count of zero nor a newer live count proves this Delete ran.
       startup.resolve(Response.json({ document_delete: false, delete_count: 41 }));
       await settle();
       expect(row(writes)).toMatchObject({ id: notice.id, key, status: "refused" });

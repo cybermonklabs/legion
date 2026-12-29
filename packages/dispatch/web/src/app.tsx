@@ -1288,7 +1288,6 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   else if (ordinaryIdentity === login) writes.releaseUnsettled(login, held);
   else writes.release(login, held);
 
-  // The captured generation qualifies only this reply for document Delete.
   writes.expectManagedIdentity(login, generation);
   writes.resolveManagedHold(login, generation, who);
   if (ordinaryIdentity !== login) void askSignInAgain(queryClient);

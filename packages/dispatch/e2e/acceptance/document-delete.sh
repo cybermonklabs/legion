@@ -460,7 +460,6 @@ removed_whole() {
   pass "$row" "one artifact.removed of the removed $4 names $person"
 }
 
-# The flag can appear in /healthz before the server uses project-specific refusals.
 read_restore_contract() {
   local what="read document_delete for $project"
   get "/api/v1/artifacts/$1/text"

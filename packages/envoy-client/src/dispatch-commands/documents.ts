@@ -599,7 +599,6 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
       ? await deleteCountOf(client.docRead(held.id))
       : undefined);
   const options = {
-    // The upload route takes a name or slug, not an ID, and gives the owner's slug precedence.
     name: held?.slug ?? name,
     ...(summary === undefined ? {} : { summary }),
     ...(precondition === undefined ? {} : { precondition }),

@@ -123,7 +123,6 @@ export function harness(documentDeleteHint = false) {
       }
       set(name, raw);
       if (name.startsWith("dispatch.write:") && slotPhase(raw) === "S") {
-        // Fetch must start before a microtask queued by the actual permission save.
         void Promise.resolve().then(() => saveMicrotasks.add(raw));
       }
     });
@@ -381,7 +380,6 @@ export function harness(documentDeleteHint = false) {
     for (const [name, raw] of kept) fresh.storage.setItem(name, raw);
     view.container.remove();
     abandoned.push({ view, writes, unlisten, tab });
-    // Copy the crash bytes into a different tab before retiring the old storage singleton.
     resetWriteStorage();
     tab = fresh;
     Object.defineProperty(window, "sessionStorage", { configurable: true, value: tab.storage });
@@ -396,7 +394,6 @@ export function harness(documentDeleteHint = false) {
       view.unmount();
       writes.clear();
       resetWriteStorage();
-      // The old page cannot deliver a result to the replacement store.
       preflight?.resolve(mode());
       response?.resolve(new Response(null, { status: 204 }));
       proof?.resolve(Response.json([]));
@@ -610,10 +607,6 @@ export function expectCommitted(h: Harness, key: string | undefined) {
   expect(completed).toBeDefined();
   expect(completed && slotPhase(completed.raw)).toBe("C");
   expect(receipt?.records.find(([slot]) => slot === name)).toBeUndefined();
-  // The page that confirmed the Delete refreshes the document and its owner's list, also after it
-  // is detached. Where no page awaits the Delete (a reloaded or cold-loaded tab, or Retry in
-  // Pending changes), the write store refreshes every cached read. Either way, both reads below
-  // are refreshed after the committed save.
   for (const queryKey of [
     ["artifact", doc.id],
     ["artifacts", doc.issue_key],

@@ -74,7 +74,6 @@ async function recheck(pair: unknown) {
 
 try {
   const verdict = await recheck(await Bun.stdin.json());
-  // Read-only evidence is useful to the operator but must not authorize a row.
   process.exitCode = verdict === "writable" ? 0 : 3;
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

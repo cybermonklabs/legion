@@ -111,7 +111,6 @@ function verifyIssueDocument(
   found: { readonly artifact: DocumentArtifact }
 ): asserts found is Pick<ResolvedIssueDocument, "artifact"> {
   const { id, issue_key: issue } = found.artifact;
-  // A scoped read identifies the owner, but cannot override a conflicting owner in the response.
   if (typeof id !== "string" || id === "" || (issue !== undefined && issue !== owner.issue)) {
     throw documentIdNotFound(id, owner);
   }
@@ -348,7 +347,6 @@ async function resolveDocumentSelection(
           (includeDeleted || row.deleted_at === undefined) &&
           (row.slug === reference || (kind !== "slug" && row.name === reference))
       );
-      // A bare selector may also match a retired slug. A new upload leaves that check to Dispatch.
       if (bareSlug && !candidates.some((row) => row.slug === reference)) {
         routed = await named();
         const row = routed?.artifact;
@@ -389,7 +387,6 @@ async function resolveDocumentSelection(
   const { artifact } = target.found;
   if (!deleted && artifact.deleted_at !== undefined) {
     if (target.deletion !== undefined) throw target.deletion;
-    // A restore could have raced the inventory read; ask Dispatch again by exact ID.
     const live = await client.getArtifact(artifact.id, read);
     if (live.id !== artifact.id) throw documentIdNotFound(artifact.id, owner);
     return resolvedDocument(owner, listedDocument(live), issue);
@@ -556,7 +553,6 @@ export async function documentTargets(
       if (selected !== undefined) selectors.push(selected);
     }
   }
-  // An unanchored reply writes a discussion post, not a retired document version.
   const retainedReply =
     owner?.kind === "project" &&
     tool === "dispatch_comment" &&

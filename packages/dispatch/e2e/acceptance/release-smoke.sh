@@ -13,8 +13,6 @@ readonly schema_manifest=pmdoc/schema/blocks.json
 readonly page_check="the page of Dispatch B is the earlier build's, and sends no capability"
 readonly schema_check="the processes and page of Dispatch B have a readable schema pair"
 
-# A child gets only the variables its call names, so no token or database URL in this shell's
-# environment reaches a child that does not need it. Each child needs these.
 child_env=()
 for name in PATH HOME TMPDIR SSL_CERT_FILE SSL_CERT_DIR; do
   [[ -z ${!name+set} ]] || child_env+=("$name=${!name}")
@@ -99,7 +97,6 @@ verdict() {
     jq -n --arg detail "$report is no Playwright JSON report" '{result: "UNKNOWN", detail: $detail}'
 }
 
-# Prints {pair, reason}: the schema-pair reading, or "UNKNOWN" with the reason it is unusable.
 schema_pair_of() {
   local report=$1 reading errors=$1.errors
   if [[ ! -s $report ]]; then
@@ -452,7 +449,6 @@ in_stack() {
   while IFS= read -r -d '' row; do
     number=$((number + 1))
     if [[ -n $earlier ]] && ((number > 1)); then
-      # A preceding row can stop and restart a process. Do not carry its old registry receipt.
       readings "${DISPATCH_E2E_PORT_A:-}" "$host" "$work/image" "$work/server-logs" >"$work/a.json"
       readings "${DISPATCH_E2E_PORT_B:-}" "$host" "$earlier" "$work/server-logs" "$earlier_page" "$selected" >"$work/b.json"
       jq -se 'length == 2 and all(.[]; .matches == true)' "$work/a.json" "$work/b.json" >/dev/null ||
@@ -628,9 +624,6 @@ else
       stack+=(DISPATCH_E2E_WEB_DIST_B="$earlier_page/web")
     fi
   fi
-  # The stack's inputs beside PATH, HOME and TMPDIR: where Playwright finds its browsers, and the
-  # database its harness empties and serves (DATABASE_URL, a PostgreSQL this run may truncate, or a
-  # provider of one: Postgres binaries, or an image on the docker host).
   for name in PLAYWRIGHT_BROWSERS_PATH XDG_CACHE_HOME DISPATCH_E2E_PG_BIN \
     DISPATCH_E2E_PG_IMAGE DOCKER_HOST; do
     [[ -z ${!name+set} ]] || stack+=("$name=${!name}")

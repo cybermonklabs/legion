@@ -80,7 +80,6 @@ const VersionWritten = z.looseObject({ created_at: z.string() }).transform((vers
 });
 
 function presentDocumentClient(present: PresentRead): DispatchClient {
-  // The injected reader presents the capture's credential, not this route adapter.
   const fetchPresent = async (input: string, init?: RequestInit) => {
     if (init?.method !== "GET") throw new Error("Dispatch capture permits only GET");
     const { pathname, search } = new URL(input);

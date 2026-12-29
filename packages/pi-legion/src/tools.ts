@@ -746,7 +746,6 @@ async function basisIdOf(
       if (parent === owner) {
         const liveId = found?.liveId;
         if (liveId !== undefined) {
-          // A parent link alone does not confirm that Dispatch can still read the ancestor.
           await lookUpDocument("register_gate", owner, label, () => board.getIssue(owner));
           return liveId;
         }

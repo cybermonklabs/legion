@@ -655,8 +655,6 @@ async function runSurface(
         answerLine(gone)
       );
       if (gone.status === 410) {
-        // Observe the room close before restore can make the room live again.
-        // The editor gets that same event only when the second page comes online.
         await drive(() => waitFor(isolation.closes, (codes) => codes.includes(4410)));
       }
 

@@ -48,8 +48,6 @@ func newSocketReceipts(room string) *socketReceipts {
 
 var errReceiptQueueFull = errors.New("the document socket has too many stored-update receipts waiting to be sent")
 
-// Record the row before making it visible to the SyncStatus hold. This only
-// takes the frame decision lock; it never waits for the socket to write.
 func (a *schemaAdmission) recordStoredUpdate(version persistence.Version) {
 	if a == nil || a.end == nil || a.end.receipts == nil {
 		return
@@ -67,9 +65,6 @@ func (a *schemaAdmission) recordStoredUpdate(version persistence.Version) {
 	}
 }
 
-// Gorilla's uncompressed server writer puts the small SyncStatus frame in
-// one write. For a large binary frame it puts the header and first payload
-// bytes in its first write, enough to identify reserved Stateless text.
 func (r *socketReceipts) offered(p []byte) (status, reserved bool) {
 	if len(p) < 2 || p[0] != finalFrame|gws.BinaryMessage {
 		return false, false
@@ -88,7 +83,7 @@ func (r *socketReceipts) offered(p []byte) (status, reserved bool) {
 		return true, false
 	case receiptStatelessType:
 		dec := encoding.NewDecoder(body[1:])
-		_, err := dec.ReadVarUint() // length of the Stateless text
+		_, err := dec.ReadVarUint()
 		return false, err == nil && bytes.HasPrefix(dec.RemainingBytes(), []byte(storedUpdateReceiptPrefix))
 	default:
 		return false, false
@@ -96,13 +91,12 @@ func (r *socketReceipts) offered(p []byte) (status, reserved bool) {
 }
 
 func (r *socketReceipts) take() []byte {
-	const maxDigits = 20 // uint64
+	const maxDigits = 20
 	wire := make([]byte, 0, len(r.pending)*(len(r.document)+4+len(storedUpdateReceiptPrefix)+maxDigits))
 	var decimal [maxDigits]byte
 	for _, version := range r.pending {
 		digits := strconv.AppendUint(decimal[:0], uint64(version), 10)
 		text := len(storedUpdateReceiptPrefix) + len(digits)
-		// The document is a canonical UUID, so both lengths fit in one byte.
 		wire = append(wire, finalFrame|gws.BinaryMessage, byte(len(r.document)+2+text))
 		wire = append(wire, r.document...)
 		wire = append(wire, receiptStatelessType, byte(text))
@@ -157,8 +151,6 @@ func (e *socketEnd) decide(p []byte) (parts [][]byte, whole, closes bool) {
 		var status bool
 		status, reserved = r.offered(p)
 		if status && len(r.pending) != 0 {
-			// Write the receipts before the first eligible SyncStatus, within
-			// that same serialized Gorilla write and with its deadline.
 			e.frames += len(r.pending)
 			e.parts = append(e.parts, r.take())
 			whole = false
@@ -189,8 +181,6 @@ func (e *socketEnd) decide(p []byte) (parts [][]byte, whole, closes bool) {
 		if len(e.header) < frameHeaderLength(e.header) {
 			continue
 		}
-		// The room can relay a peer's BroadcastStateless as Stateless.
-		// On an opted-in socket only the storage path may send receipt text.
 		e.passing = e.admits(e.header[0]) && !(headerAt == 0 && reserved)
 		if !e.passing {
 			whole = false

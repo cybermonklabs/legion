@@ -1,5 +1,4 @@
 function metadataQuery(params: URLSearchParams, collectionOwner?: string, legacy = false): boolean {
-  // A cut selects the snapshot. Inventory flags select rows, not their contents.
   let allowed = params.get("as_of") ? 1 : 0;
   if (
     (collectionOwner === "issues" || collectionOwner === "projects") &&
@@ -21,7 +20,6 @@ function metadataQuery(params: URLSearchParams, collectionOwner?: string, legacy
     }
     allowed += 3 + Number(params.has("reference"));
   }
-  // Count each allowed key once so that repeated keys are unsafe too.
   return params.size === allowed;
 }
 
@@ -37,7 +35,6 @@ export function classifyArtifactRequest(
   method: string,
   url: URL
 ): { kind: "artifact" | "socket"; id: string | undefined; metadata: boolean } | undefined {
-  // ServeMux cleans separators in the escaped path, then unescapes each segment separately.
   const segments = url.pathname
     .replace(/\/{2,}/g, "/")
     .slice(1)
@@ -62,7 +59,6 @@ export function classifyArtifactRequest(
     return undefined;
   }
   const collection = segments.length === 5;
-  // Only v1 mounts a named artifact beneath an owner's collection.
   const named = version === "v1" && segments.length === 6 && Boolean(segments[5]);
   return {
     kind: "artifact",
@@ -78,7 +74,6 @@ export async function serveFixtureRequest(
   request: Request,
   answer: (request: Request) => Response | Promise<Response>
 ): Promise<Response> {
-  // Synthetic responses have no native redirect handling. Send each follow through the recorder.
   for (let redirects = 0; ; redirects += 1) {
     const replay =
       request.redirect === "follow" && request.body !== null ? request.clone() : request;

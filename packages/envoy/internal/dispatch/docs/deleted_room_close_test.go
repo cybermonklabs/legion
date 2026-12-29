@@ -375,7 +375,6 @@ func TestADueRemovalRetryClosesTheSocketWhileNoticesStayQueued(t *testing.T) {
 	lane := newRoomSyncLane(roomSyncHandler{nextWake: removals.wakeIn, woke: removals.woke})
 	due := make(chan time.Time, 1)
 	lane.push(func(context.Context) {
-		// Skip the capped backoff while other notices are already queued.
 		retry.delay = 30 * time.Second
 		retry.due = time.Now()
 		removals.pending[artifactID] = retry
@@ -466,7 +465,6 @@ func TestAReconnectRemovalSweepLetsADueRetryCloseItsSocket(t *testing.T) {
 
 	lane, notify := roomRemovalTestLane(t, service)
 	handler := lane.handler
-	// Put the reconnect behind the initial notice before the retry is scheduled.
 	retryDue := make(chan time.Time, 1)
 	lane.push(func(ctx context.Context) {
 		notify(ctx, retryRoom)
@@ -511,8 +509,6 @@ func TestAReconnectRemovalSweepLetsADueRetryCloseItsSocket(t *testing.T) {
 	testwait.Until(t, "the reconnect sweep to block on its first held owner lock",
 		func() (int, bool) { return lockWaiters(sweepWait, sweepHolder) })
 	lane.push(func(ctx context.Context) { notify(ctx, "unrelated-room") })
-	// Only the retry's owner becomes available. The blocked sweep has to yield
-	// between room closes, regardless of the order in which it found them.
 	if err := retryHolder.Rollback(ctx); err != nil {
 		t.Fatalf("release the retry room's owner lock: %v", err)
 	}
@@ -747,7 +743,6 @@ func TestAnExpiredDeleteCloseCannotEvictTheRoomLoadedAfterRestore(t *testing.T) 
 		t.Fatalf("restore %s while the expired close is parked: %v", artifactID, err)
 	}
 
-	// Bypass the parked Dispatch close gate. CloseRoomWithin requires its own Apply.
 	ygo := service.srv.Server
 	if err := ygo.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		if doc != oldDoc {

@@ -93,9 +93,6 @@ function readPhases(encoded: string | undefined): readonly Phase[] {
 
 type SpecGroup = readonly [specs: readonly string[], env: Readonly<Record<string, string>>];
 
-// The cross-build spec files the runners must cover, each with the environment it needs to list
-// every row it holds. The census reads this list and not the phase list, so a phase family
-// dropped from BUILD.bazel leaves its rows unselected here instead of leaving them uncounted.
 const expectedSpecGroups: readonly SpecGroup[] = [
   [[crossBuildSpec, crossBuildSafeDeleteSpec], {}],
   [[crossBuildPageCapabilitySpec], { DISPATCH_E2E_PAGE_COMPATIBILITY: "1" }],
@@ -105,8 +102,6 @@ function envKey(env: Readonly<Record<string, string>>): string {
   return JSON.stringify(Object.entries(env).sort(([left], [right]) => left.localeCompare(right)));
 }
 
-// Every phase must list a subset of one expected group, in that group's environment, so that the
-// rows a phase selects are rows the census declared.
 function assertPhasesWithinSpecGroups(phases: readonly Phase[]): void {
   const problems = phases.flatMap(([label, , , specs, env]) => {
     const within = expectedSpecGroups.filter(([groupSpecs]) =>
@@ -229,7 +224,6 @@ if (import.meta.main) {
   const shards = Number(process.env.DISPATCH_E2E_DASHBOARD_SHARDS);
   if (!Number.isInteger(shards) || shards < 2)
     throw new Error("Bazel must supply the dashboard shard count");
-  // The census covers the cross-build spec files themselves, whatever phases Bazel supplies.
   assertPhasesWithinSpecGroups(phases);
   const specs = [...new Set(expectedSpecGroups.flatMap(([groupSpecs]) => groupSpecs))].sort();
 

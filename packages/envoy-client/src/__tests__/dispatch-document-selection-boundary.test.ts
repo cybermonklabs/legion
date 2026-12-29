@@ -119,7 +119,6 @@ function recordedCommand(
       await options.beforeResolve(dispatchClientFor(input), fetchImpl);
     return executeDispatchTool(input);
   })().finally(() => {
-    // A command can translate or swallow a fetch error. The request still violated the boundary.
     if (refused.length > 0) {
       throw new Error(`Document selection wire guard refused: ${refused.join(", ")}`);
     }

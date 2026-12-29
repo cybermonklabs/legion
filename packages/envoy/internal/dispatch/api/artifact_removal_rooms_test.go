@@ -425,7 +425,7 @@ func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T)
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatalf("let the issue's owner lock go: %v", err)
 	}
-	const retryWindow = 2 * time.Second // One second for the first backoff step and one for scheduling.
+	const retryWindow = 2 * time.Second
 	retryBy := time.Now().Add(retryWindow)
 	for _, socket := range sockets {
 		if _, ok := testwait.Within(socket.peer.Ended, time.Until(retryBy)); !ok || socket.peer.EndedAt().After(retryBy) {

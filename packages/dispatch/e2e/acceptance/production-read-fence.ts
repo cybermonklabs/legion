@@ -50,7 +50,6 @@ function readFenceRow(stdout: Buffer, start: number, position: keyof ExportFence
   return { value, next: end + footer.length };
 }
 
-/** The approved SELECT cannot print a line that consists of a fence column label. */
 export function splitPsqlOutput(stdout: Buffer): { raw: Buffer; exportFence: ExportFence } {
   const before = readFenceRow(stdout, 0, "before");
   const end = stdout.indexOf(`\n${fenceColumn}\n`, before.next) + 1;

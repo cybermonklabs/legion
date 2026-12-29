@@ -2124,7 +2124,6 @@ _CROSS_BUILD_PHASES = [
     ("_s1_merge_control", "--grep", _CROSS_BUILD_S1_MERGE_ROW),
 ] + [(suffix, "--grep", pattern) for suffix, (pattern, _) in _CROSS_BUILD_B11_PHASES.items()]
 
-# The spec files each phase's runner gets, which the roster lists it over.
 _CROSS_BUILD_PHASE_SPECS = {
     suffix: [_CROSS_BUILD_B11_SPEC] if suffix in _CROSS_BUILD_B11_PHASES else _CROSS_BUILD_SPECS
     for suffix, _, _ in _CROSS_BUILD_PHASES

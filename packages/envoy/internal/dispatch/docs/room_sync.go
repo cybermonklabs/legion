@@ -67,10 +67,9 @@ func roomSyncMemberIDs(names []string) []string {
 type roomSyncHandler struct {
 	channels  []roomSyncChannel
 	connected func(ctx context.Context)
-	// nextWake returns zero with no pending wake and a negative duration once it is due.
-	nextWake func() time.Duration
-	woke     func(ctx context.Context)
-	attach   func(lane *roomSyncLane)
+	nextWake  func() time.Duration
+	woke      func(ctx context.Context)
+	attach    func(lane *roomSyncLane)
 }
 
 type roomSyncChannel struct {

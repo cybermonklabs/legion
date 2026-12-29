@@ -17,15 +17,8 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { withoutReadCredentials } from "./acceptance/production-read-receipt";
 
 const repository = join(import.meta.dir, "../../..");
-// The cap a child of a row gets. A child's own work measured 5-15 s at a 1-minute load of 4-11 on
-// this 4-CPU quota and grew past 15 s above that, so a 15 s cap read a loaded machine as a hung
-// child. 45 s is three times the measured p90 and above every child seen to finish, and still ends
-// a child that has stopped making progress.
 const shortChildSeconds = 45;
-// A child whose row sleeps carries that delay on top of the same work, so it gets its own cap.
 const delayedChildSeconds = 48;
-// The work of a row outside its children: the directory and stand-ins the fixture writes for each
-// run and the result files it reads back, measured at up to 7 s under load.
 const rowSlackSeconds = 15;
 export type SmokeChild = "short" | "delayed";
 export const rowLimit = (...children: readonly SmokeChild[]) => {
@@ -92,7 +85,6 @@ const sleepBinary = Bun.which("sleep");
 
 function serverBinary(path: string, marker: string): void {
   copyFileSync(sleepBinary as string, path);
-  // The copied tool may have a read-only mode.
   chmodSync(path, 0o755);
   appendFileSync(path, `\n${marker}\n`);
 }
@@ -108,8 +100,6 @@ function webDist(path: string, name: string, entryAsset?: string): void {
   else copyFileSync(entryAsset, entry);
 }
 
-// The smoke hands each child only the variables its call names, so a stand-in reads its own inputs
-// from the stub.env beside it, which smoke() writes for each run, and does not export them.
 const standIns: Record<string, string> = {
   crane: `#!/bin/bash
 set -u
@@ -337,7 +327,6 @@ interface Stub {
   readonly b?: StandInServer;
   readonly contracts?: number;
   readonly damage?: boolean;
-  /** Variables the smoke itself inherits, beside the ones every run gets. */
   readonly inherited?: Readonly<Record<string, string>>;
 }
 
@@ -353,9 +342,7 @@ interface Smoke {
   readonly preconditionManifest: { readonly path: string; readonly text: string } | undefined;
   readonly rowManifest: { readonly path: string; readonly text: string } | undefined;
   readonly harness: Readonly<Record<string, string>> | undefined;
-  /** The environment of each Playwright run and pair recheck, one `env` listing after another. */
   readonly childEnv: readonly string[];
-  /** The environment of the contracts build, which inherits the smoke's own. */
   readonly contractsEnv: readonly string[];
 }
 

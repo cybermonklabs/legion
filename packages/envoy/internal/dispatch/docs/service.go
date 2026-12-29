@@ -2213,7 +2213,6 @@ func (s *Service) closePinnedRoom(ctx context.Context, room string, owns func(he
 		if target == (websocket.RoomHandle{}) {
 			return websocket.ErrRoomNotFound
 		}
-		// A provider hold pins the existing room without loading or taking its document lock.
 		err := target.WithHold(ctx, func(held *websocket.RoomHold) error {
 			doc := target.Doc()
 			if doc == nil || !owns(doc) {

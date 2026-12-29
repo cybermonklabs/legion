@@ -380,7 +380,6 @@ describe.concurrent("release-smoke.sh", () => {
       expect(handed.harness?.DISPATCH_E2E_BINARY_B).toBe(join(earlier, "envoy-dispatch"));
       expect(handed.harness?.GH_TOKEN).toBeUndefined();
       const listed = (prefix: string) => handed.childEnv.filter((line) => line.startsWith(prefix));
-      // Two Playwright runs, the earlier page's and the row's, and one pair recheck.
       expect(listed("PLAYWRIGHT_JSON_OUTPUT_NAME=")).toHaveLength(2);
       expect(listed("DATABASE_URL=")).toEqual([database, database, database]);
       expect(listed("GH_TOKEN=")).toEqual([]);

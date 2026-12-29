@@ -250,7 +250,6 @@ func (f contentWriteFixture) park(t *testing.T, target contentWriteTarget, calle
 	}
 	return func() *httptest.ResponseRecorder {
 		t.Helper()
-		// Arm the rebuild's failed load after the lifecycle writes so they cannot consume it.
 		if target.rebuild {
 			f.prepareRebuild(t, target)
 			defer f.broken.takeInvalid(target.document)

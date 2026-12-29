@@ -77,7 +77,6 @@ function fixture(rows: readonly Row[], owner = ISSUE) {
     }
     return response;
   };
-  // Unlike the metadata route, upload SQL includes retired titles and only accepts names or slugs.
   const byUploadName = (name: string) =>
     owned.find((row) => row.slug === name) ?? owned.find((row) => row.name === name);
   const answerDispatch = async (input: RequestInfo | URL, init?: RequestInit) => {

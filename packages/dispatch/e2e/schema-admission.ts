@@ -52,7 +52,6 @@ export async function readSchemaManifest(
 async function validatedManifest(text: string, path: string): Promise<BlockSchema> {
   const manifest: unknown = JSON.parse(text);
   if (!validateManifest) {
-    // The Go parity runner uses the numeric rule without installed npm packages.
     const { Ajv2020 } = await import("ajv/dist/2020.js");
     const schema = new URL("../../contracts/schemas/block-schema.schema.json", import.meta.url);
     validateManifest ??= new Ajv2020({ strict: false }).compile<BlockSchema>(
@@ -76,7 +75,6 @@ async function validatedManifest(text: string, path: string): Promise<BlockSchem
 }
 
 function validateUniqueProperties(text: string): void {
-  // JSON.parse drops duplicate attribute names; the Go manifest decoder rejects them.
   const names: Set<string>[] = [];
   for (const [token, quotedName, colon] of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}]/gs)) {
     if (token === "{") {
@@ -318,7 +316,6 @@ export async function pageWritable(
       }
     }
     if (manifestB !== undefined) checkManifestNumbers(manifestB, b, "Dispatch B");
-    // Markerless clients use the server's read version and default to creating version 1.
     const page =
       pageProcess === "a"
         ? manifestA

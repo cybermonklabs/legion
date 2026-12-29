@@ -154,9 +154,6 @@ async function crossProcessDocument(title: string): Promise<string> {
   return artifact.id;
 }
 
-/** Main's store probe reads (readStoreProbeSchemas): the live fleet serves Dispatch A's and B's
- *  pages, each build answers its own pinned schema read, and each live registry row is the row of
- *  the one build whose logged instance, commit and schema numbers it carries. */
 async function readStoreFleet() {
   const entries = dispatchProcesses.map((process) => entryChunkOf(webDistOf(process))).sort();
   await expect
@@ -180,8 +177,6 @@ async function readStoreFleet() {
   return { installed, ...(await attributedFleet(installed)) };
 }
 
-/** The raw writer's query, the pair this fleet admits writable: the highest version and the
- *  lowest creatable version of the live builds; and the scope each build's own page gets. */
 async function storeSocketQueries() {
   const { installed, fleet, attributed } = await readStoreFleet();
   const writable = {
@@ -283,10 +278,6 @@ function heldBeforeStored(
 
 const readOnlyRefusalMs = crossProcessHeldMs + 8_000;
 
-/** Main's read-only check: a socket on `target` with the capability and its own build's page,
- *  which this fleet admits read-only, sends an update while the document's lock is held. The
- *  check is expectReadOnlyUpdateRefused, over the sender, the witnesses and, given `freshQuery`,
- *  a socket on B opened while the update waits. */
 async function expectNativeUpdateRefused(
   browser: Browser,
   target: DispatchProcess,

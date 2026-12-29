@@ -1,4 +1,3 @@
-/** One page of GET /api/v2/projects/{key}/artifacts over rows, as a Dispatch fixture answers it. */
 export function projectDocumentPage<
   Row extends {
     readonly id: string;

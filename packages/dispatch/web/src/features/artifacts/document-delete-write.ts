@@ -143,7 +143,6 @@ async function readEvidence(
     if (!mayProve) return { error };
     if (isArtifactDeleted(error)) return { proved: true };
     if (owner === undefined || !isDocumentRemoved(error)) return { error };
-    // The text route also hides documents. Only the accessible, complete list proves absence.
     const options = { signal, cache: "no-store", trees: false } as const;
     let rows: unknown;
     try {
@@ -248,7 +247,6 @@ export async function driveDocumentDelete(
           } else if (result.error instanceof ApiError && result.error.status === 401) {
             event = { type: "check", outcome: apiOutcome(result.error) };
           } else {
-            // A text 404 does not establish that this Delete removed the document.
             const readError = result.error;
             const message =
               result.refusal ??

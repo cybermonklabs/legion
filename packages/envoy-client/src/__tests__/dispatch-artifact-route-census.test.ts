@@ -29,7 +29,6 @@ const scenarioData = ["worlds", "controls", "rubrics"].map(
 );
 const generatedFile = /\.(?:generated|gen|d)\.(?:[cm]?[jt]s|[jt]sx)$/;
 
-// Bazel copies the same source population into the test's overlay.
 function* sourceFiles(directory: string): Generator<string> {
   for (const entry of readdirSync(join(packages, directory), { withFileTypes: true })) {
     const file = `${directory}/${entry.name}`;
@@ -494,7 +493,6 @@ function censusIssues(sources: readonly Source[], allowed = allowances): string[
       rows.push(JSON.stringify(["catalogue", file, scope, shape, reason]));
     }
   }
-  // The separate pin makes a new matching allowance an explicit review change.
   const actual = createHash("sha256").update(rows.sort().join("\n")).digest("hex");
   const pin = readFileSync(
     join(import.meta.dir, "fixtures/artifact-route-allowances.sha256"),

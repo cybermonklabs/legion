@@ -674,8 +674,6 @@ test("a large single fetch chunk reaches the response reader in bounded slices",
   let received = 0;
   let last = 0;
   let ended = false;
-  // A read that does not end the stream must add at least one byte, so the loop stops within
-  // bytes.length + 1 reads: at the end of the stream, or once the reader gives more than was sent.
   while (received <= bytes.length) {
     const part = await reader.read();
     if (part.done) {

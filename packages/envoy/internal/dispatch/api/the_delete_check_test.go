@@ -42,7 +42,6 @@ func TestTheDeleteCheck(t *testing.T) {
 		capable := deleteCheckPage(true, "0")
 		outsideSchema := deleteCheckPage(true, "0")
 		outsideSchema.Set("schema_creatable", strconv.Itoa(pmdoc.SchemaCreatable()+1))
-		// Keep both rooms resident so this measures the token answer, not a cold room load.
 		residentScope := docstest.ExpectedScope(t, rig.database.Pool, rig.document, capable)
 		for _, row := range []struct{ document, scope string }{{rig.document, residentScope}, {closedDocument, "readonly"}} {
 			rig.open(t, "resident "+row.scope, row.document, capable).authenticate(t, row.scope, time.Time{})
@@ -213,8 +212,6 @@ type deleteCheckRig struct {
 
 func newDeleteCheckRig(t *testing.T) deleteCheckRig {
 	t.Helper()
-	// Leave the room notification listener stopped: its ordinary close would race the token and
-	// append checks. The API still commits and publishes the actual delete and restore.
 	handler, database, deps := newTestServer(t, testServerOptions{
 		documentDeleteFile: documentDeleteOn(t), documentSocket: true, documentTestHooks: true, settle: pastTheRun,
 	})
