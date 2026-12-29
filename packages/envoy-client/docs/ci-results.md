@@ -116,9 +116,9 @@ below) alike, one line each, newest first, or the stored results array as JSON w
 `--reads` (and no `--check`) it prints instead each read Dispatch recorded of a CI-results run of
 the project at that commit, newest first: the run and its attempt, its workflow file and event,
 the outcome, with a refusal's code and reason or a recorded read's count of results, and the time
-of the read, or one line that says no read is recorded; with `--json` it prints the `run_reads`
-array as JSON (or a one-line notice when an older Dispatch build answered no `run_reads`, in text
-and with `--json` alike).
+of the read, or one line that says Dispatch shows the caller none; with `--json` it prints the
+`run_reads` array as JSON (or a one-line notice when an older Dispatch build answered no
+`run_reads`, in text and with `--json` alike).
 `dispatch results --issue <KEY>` escapes each line it prints (`escapeLineText` in
 `dispatch-commands/check-results.ts`): each character `printable` escapes as `\n`, `\uXXXX` or
 `\u{X…}`, and the `[` of every `##[` as `\x5b`. So a result's reading, a CI run's output among

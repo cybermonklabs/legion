@@ -8,10 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-var _ = declareRoute(routeDecl{
+var routePatchV1CommentsId = declareRoute(routeDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/comments/{id}",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightPath,
 	Description: "Edit a comment's body: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The body it replaces is kept and GET /api/v1/comments/{id}/history reads it. The dashboard editor also sends blocks ([{id, from}], from in UTF-16 code units into the new body) and base_revision, the revision GET /api/v1/comments/{id}/blocks gave, so each block keeps its id; without them the ids follow the text. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED." +
 		fmt.Sprintf(" An edit that increases a margin record past %s or the entire document margin past %s ",
@@ -24,8 +24,10 @@ var _ = declareRoute(routeDecl{
 		"holds the edit to no revision: it writes over whatever the comment holds. PUT " +
 		"/api/v2/comments/{id}/body holds the edit to the body its editor read.",
 	Handler:    (*server).editComment,
+	Reread:     (*server).rereadComment,
 	Successor:  successorIs(http.MethodPatch, "/comments/{id}"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	HidesRow:   missingRowV1,
 	Shape:      routeShape{Status: http.StatusOK, Response: shapedComment{}, Request: editCommentInput{}},
 })

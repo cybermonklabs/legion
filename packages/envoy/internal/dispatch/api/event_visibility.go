@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
@@ -22,35 +23,298 @@ func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.V
 	})
 }
 
-func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
+func (s *server) projectEventPage(ctx context.Context, events []model.Event, viewer model.Viewer) error {
+	seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
+	var plans []recordedPlan
+	for i := range events {
+		if events[i].Type != model.PlanRecordedEventType {
+			if _, err := s.projectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
+				return err
+			}
+			continue
+		}
+		hideWorkflowEventActor(&events[i], viewer)
+		plan, err := decodeRecordedPlan(&events[i])
+		if err != nil {
+			return err
+		}
+		plans = append(plans, plan)
+	}
+	_, err := s.projectRecordedPlans(ctx, plans, viewer)
+	return err
+}
+
+func (s *server) projectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
+	actorHidden := hideWorkflowEventActor(event, viewer)
+	if event.Type == model.PlanRecordedEventType {
+		payloadChanged, err := s.projectRecordedPlan(ctx, event, viewer)
+		return actorHidden || payloadChanged, err
+	}
 	if contracts.IsDispatchChildEvent(event.Type) {
 		return projectChildEventParent(event, viewer), nil
 	}
 	projection := contracts.ProjectableDispatchEvent(event.Type)
-	if !projection.Needed() {
-		return false, nil
+	if !projection.NeedsPayload() {
+		return actorHidden, nil
 	}
 	payload, ok := event.Payload.(json.RawMessage)
 	if !ok {
 		return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
 	}
 	if !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
-		return false, nil
+		return actorHidden, nil
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	projected, err := projection.Apply(fields, sees, seesUnknownReplySource)
+	projected, err := projection.Apply(payload, fields, event.Project, sees, seesUnknownReplySource)
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
 	if projected == nil {
-		return false, nil
+		return actorHidden, nil
 	}
 	event.Payload = projected
 	return true, nil
+}
+
+func dropIssueEligibility(events []model.Event) error {
+	for index := range events {
+		event := &events[index]
+		if !contracts.IsDispatchIssueEvent(event.Type) || event.Type == model.IssueEligibilityChangedEventType {
+			continue
+		}
+		payload, ok := event.Payload.(json.RawMessage)
+		if !ok {
+			return fmt.Errorf("event %d has no JSON payload to project", event.ID)
+		}
+		kept, err := withoutIssueEligibility(payload)
+		if err != nil {
+			return fmt.Errorf("project event %d: %w", event.ID, err)
+		}
+		event.Payload = json.RawMessage(kept)
+	}
+	return nil
+}
+
+func (s *server) projectRecordedPlan(ctx context.Context, event *model.Event, viewer model.Viewer) (bool, error) {
+	plan, err := decodeRecordedPlan(event)
+	if err != nil {
+		return false, err
+	}
+	return s.projectRecordedPlans(ctx, []recordedPlan{plan}, viewer)
+}
+
+func (s *server) projectRecordedPlans(ctx context.Context, plans []recordedPlan, viewer model.Viewer) (bool, error) {
+	var tasks []*workflowstore.PlanTask
+	for _, plan := range plans {
+		for i := range plan.definitions {
+			tasks = append(tasks, &plan.definitions[i])
+		}
+	}
+	changed, err := redactVisiblePlanReferences(withHeldViewer(asof.WithoutCut(ctx), viewer), s.deps.Store.Pool, tasks)
+	if err != nil || !changed {
+		return false, err
+	}
+	for _, plan := range plans {
+		if err := plan.writeBack(); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+type recordedPlan struct {
+	event               *model.Event
+	payload             json.RawMessage
+	record              map[string]json.RawMessage
+	tasks               []json.RawMessage
+	before, definitions []workflowstore.PlanTask
+}
+
+func decodeRecordedPlan(event *model.Event) (recordedPlan, error) {
+	payload, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return recordedPlan{}, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+	}
+	plan := recordedPlan{event: event, payload: payload}
+	if err := json.Unmarshal(payload, &plan.record); err != nil {
+		return recordedPlan{}, fmt.Errorf("decode plan event %d: %w", event.ID, err)
+	}
+	if plan.record["tasks"] == nil {
+		return plan, nil
+	}
+	if err := json.Unmarshal(plan.record["tasks"], &plan.tasks); err != nil {
+		return recordedPlan{}, fmt.Errorf("decode tasks of plan event %d: %w", event.ID, err)
+	}
+	plan.definitions = make([]workflowstore.PlanTask, len(plan.tasks))
+	for i, raw := range plan.tasks {
+		if err := json.Unmarshal(raw, &plan.definitions[i]); err != nil {
+			return recordedPlan{}, fmt.Errorf("decode a task of plan event %d: %w", event.ID, err)
+		}
+	}
+	plan.before = slices.Clone(plan.definitions)
+	return plan, nil
+}
+
+func (plan recordedPlan) writeBack() error {
+	changed := false
+	for i, task := range plan.definitions {
+		prior := plan.before[i]
+		changedNeeds := task.Needs != nil && len(*task.Needs) != len(*prior.Needs)
+		changedChild := prior.ChildIssue != task.ChildIssue
+		changedQualified := len(prior.QualifiedNeeds) != len(task.QualifiedNeeds)
+		changedInputs := len(prior.DependencyInputs) != len(task.DependencyInputs)
+		if !changedNeeds && !changedChild && !changedQualified && !changedInputs {
+			continue
+		}
+		changed = true
+		var fields map[string]json.RawMessage
+		err := json.Unmarshal(plan.tasks[i], &fields)
+		if err != nil {
+			return err
+		}
+		if changedNeeds {
+			if fields["needs"], err = contracts.RetainDispatchPlanList(fields["needs"], *task.Needs); err != nil {
+				return err
+			}
+		}
+		if changedChild {
+			delete(fields, "child_issue")
+		}
+		if changedQualified {
+			if err := retainPlanEventList(fields, "qualified_needs", task.QualifiedNeeds); err != nil {
+				return err
+			}
+		}
+		if changedInputs {
+			if err := retainPlanEventList(fields, "dependency_inputs", task.DependencyInputs); err != nil {
+				return err
+			}
+		}
+		if plan.tasks[i], err = contracts.EncodeInStoredOrder(plan.tasks[i], fields); err != nil {
+			return err
+		}
+	}
+	if !changed {
+		return nil
+	}
+	var err error
+	if plan.record["tasks"], err = json.Marshal(plan.tasks); err != nil {
+		return err
+	}
+	projected, err := contracts.EncodeInStoredOrder(plan.payload, plan.record)
+	if err != nil {
+		return err
+	}
+	plan.event.Payload = projected
+	return nil
+}
+
+func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key string, kept []T) error {
+	if len(kept) == 0 {
+		delete(fields, key)
+		return nil
+	}
+	retained, err := contracts.RetainDispatchPlanList(fields[key], kept)
+	if err != nil {
+		return err
+	}
+	fields[key] = retained
+	return nil
+}
+
+func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
+	if !contracts.DispatchWorkflowActorScoped(event.Type) || !hidesDispatchActor(event.Actor, event.Project, func(project string) bool {
+		return slices.Contains(viewer.Sees, project)
+	}) {
+		return false
+	}
+	event.Actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+	return true
+}
+
+func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
+	attribution := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
+	if actor.Project != nil {
+		attribution.Project = *actor.Project
+	}
+	if actor.Act != nil {
+		attribution.ActingSession = actor.Act.Session
+	}
+	return attribution.HiddenFrom(source, sees)
+}
+
+func visibleArtifactActor(ctx context.Context, source string, actor model.Actor) model.Actor {
+	if viewerHidesRows(ctx) && hidesDispatchActor(actor, source, referenceSeen(ctx)) {
+		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+	}
+	return actor
+}
+
+func visibleVersionAuthors(ctx context.Context, source string, authors []model.Actor) []model.Actor {
+	if source == "" || !viewerHidesRows(ctx) {
+		return authors
+	}
+	sees := referenceSeen(ctx)
+	hidden := func(actor model.Actor) bool { return hidesDispatchActor(actor, source, sees) }
+	if !slices.ContainsFunc(authors, hidden) {
+		return authors
+	}
+	// The decoder shares author backing arrays between versions.
+	return slices.DeleteFunc(slices.Clone(authors), hidden)
+}
+
+func visibleArtifactAttribution(ctx context.Context, artifact model.Artifact) model.Artifact {
+	if artifact.Project == "" || !viewerHidesRows(ctx) {
+		return artifact
+	}
+	artifact.CreatedBy = visibleArtifactActor(ctx, artifact.Project, artifact.CreatedBy)
+	if artifact.DeletedBy != nil {
+		if deletedBy := visibleArtifactActor(ctx, artifact.Project, *artifact.DeletedBy); deletedBy != *artifact.DeletedBy {
+			artifact.DeletedBy = &deletedBy
+		}
+	}
+	artifact.Approval = visibleArtifactApproval(ctx, artifact.Project, artifact.Approval)
+	var copied bool
+	for i, version := range artifact.Versions {
+		authors := visibleVersionAuthors(ctx, artifact.Project, version.Authors)
+		if len(authors) == len(version.Authors) {
+			continue
+		}
+		if !copied {
+			artifact.Versions = slices.Clone(artifact.Versions)
+			copied = true
+		}
+		artifact.Versions[i].Authors = authors
+	}
+	return artifact
+}
+
+func visibleArtifactApproval(ctx context.Context, source string, stored *model.ArtifactApproval) *model.ArtifactApproval {
+	if stored == nil || !viewerHidesRows(ctx) {
+		return stored
+	}
+	approval := *stored
+	changed := false
+	if approval.By != nil {
+		if by := visibleArtifactActor(ctx, source, *approval.By); by != *approval.By {
+			approval.By = &by
+			changed = true
+		}
+	}
+	if approval.RequestedBy != nil {
+		if by := visibleArtifactActor(ctx, source, *approval.RequestedBy); by != *approval.RequestedBy {
+			approval.RequestedBy = &by
+			changed = true
+		}
+	}
+	if !changed {
+		return stored
+	}
+	return &approval
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {

@@ -1,9 +1,11 @@
+import {
+  cipherTokenResponse,
+  unregisteredPodResponse,
+} from "@legion/test-fixtures/cipher-exchange";
 import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 
 export const subjectTokenTypeKubernetes =
   "urn:envoy:params:oauth:token-type:kubernetes-service-account";
-
-export const podSessionNotRegistered = "pod_session_not_registered";
 
 export const exchangeClientID = "dispatch-token-exchange";
 
@@ -152,6 +154,14 @@ export function accountClaims(token: string): AccountClaims | undefined {
     ...(typeof record.iat === "number" ? { issuedAt: record.iat } : {}),
     ...(typeof record.exp === "number" ? { expiresAt: record.exp } : {}),
   };
+}
+
+export function exchangePerson(
+  config: ExchangeConfig | undefined,
+  token: string
+): string | undefined {
+  const subject = accountClaims(token)?.subject;
+  return subject === undefined ? undefined : config?.accounts.get(subject)?.person;
 }
 
 export function brokerError(status: number, code: string, error: string): Response {
@@ -450,10 +460,7 @@ export async function podTrade(
       console.log(
         `fake broker: refused pod ${claims.podUID}'s trade under ${session}: no registration`
       );
-      return oauthError(
-        "invalid_grant",
-        `${podSessionNotRegistered}: No registration says this pod may write under the session name '${session}'. A pod writes under a session name its deployment registered for it.`
-      );
+      return unregisteredPodResponse(session);
     }
     if (row.released) {
       console.log(
@@ -477,8 +484,8 @@ export async function podTrade(
   console.log(
     `fake broker: traded pod ${claims.podUID || "(none)"} of ${claims.subject} for a token of session ${session}, project ${account.project}${daemon ? ", legion-status" : ""}`
   );
-  return Response.json({
-    access_token: fakeBrokerToken({
+  return cipherTokenResponse(
+    fakeBrokerToken({
       active: true,
       client_id: exchangeClientID,
       exp: Math.floor(Date.now() / 1000) + tokenSeconds,
@@ -490,8 +497,6 @@ export async function podTrade(
       valid_for: 8,
       ...(daemon ? { scope: daemonTokenScope } : {}),
     }),
-    token_type: "DPoP",
-    expires_in: tokenSeconds,
-    issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-  });
+    tokenSeconds
+  );
 }

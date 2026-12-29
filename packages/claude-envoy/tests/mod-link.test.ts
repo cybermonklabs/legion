@@ -33,6 +33,7 @@ import { type ModSession, modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 const scratch: string[] = []
 const links: ModLink[] = []
@@ -735,6 +736,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
   const session = modSession({ link, warn: () => undefined })
   const mode = "steer"
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     taken: async () => undefined,
     session: staleConnection ? { ...session, connected: () => true } : session,
     sessionId: () => liveSessionId,

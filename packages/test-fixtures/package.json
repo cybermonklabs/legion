@@ -13,6 +13,11 @@
       "types": "./src/bun-module-root.ts",
       "bun": "./src/bun-module-root.ts"
     },
+    "./cipher-exchange": {
+      "types": "./src/cipher-exchange.ts",
+      "bun": "./src/cipher-exchange.ts",
+      "default": "./src/cipher-exchange.ts"
+    },
     "./deadline": {
       "types": "./src/deadline.ts",
       "bun": "./src/deadline.ts"

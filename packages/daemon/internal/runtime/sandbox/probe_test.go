@@ -519,7 +519,7 @@ func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testin
 	}
 	pod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{terminated(probeContainer, 0, "Completed")}}}
 
-	outcome := r.judge("legion-probe", "sha256:00", pod, string(fixture), nil, 256, false)
+	outcome := r.judge("legion-probe", "sha256:00", testImage, pod, string(fixture), nil, 256, false)
 
 	if !outcome.Passed {
 		t.Fatalf("judge = %+v, want a pass", outcome)

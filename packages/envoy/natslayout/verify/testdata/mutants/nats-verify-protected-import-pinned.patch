@@ -3,8 +3,8 @@
 # must fail: TestTheVerifierRefuses/map-mailbox-fence-after-cut
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -313,7 +313,7 @@
- // captures, and none covers a context record's key where the context records sit.
+@@ -296,7 +296,7 @@
+ 
  func protectedStreamImport(j *judge) {
  	for _, x := range j.arrivals {
 -		if x.Stream == nil {

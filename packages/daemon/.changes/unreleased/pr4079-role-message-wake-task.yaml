@@ -1,4 +1,0 @@
-kind: Changed
-body: |-
-  Envoy keeps an eligible role message for one hour and tells its sender if no session takes it
-  by then. A message sent with `keep: false` is not kept.

@@ -21,7 +21,7 @@ func TestLegionIssueAndBoardKeepEqualDependencySpellings(t *testing.T) {
 		for name, answer := range map[string]any{
 			"the issue's Legion state": legionIssueStateOf(key, current),
 			"the board's card":         card,
-			"the board's wait":         cardWaiting(&card, legion.ColumnAwaitingChildren),
+			"the board's wait":         cardWaiting(&card, legion.ColumnAwaitingChildren, false),
 		} {
 			encoded, err := json.Marshal(answer)
 			if err != nil {

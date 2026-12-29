@@ -5,12 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -230,36 +225,26 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // Two runners that start at once each apply a version once between them while they hold the key:
 // the server finished one insert into events.legion_schema_versions for each version
 // (system.query_log). The count is of inserts, not of rows, since a Replicated table keeps one of
-// two inserts identical byte for byte and a merge keeps one row of two for a version. Control: two
-// runners that read the recorded versions before either applies one, as runners that held no key
-// would, each apply every version, and the server finished two inserts for each.
+// two inserts identical byte for byte and a merge keeps one row of two for a version. So the test
+// ends with two identical inserts of one version, which must count as two and leave one row: a count
+// of rows would miss a version applied twice.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
-	var versions int
-	options := telemetrytest.EnvOptions()
-	t.Run("under-key", func(t *testing.T) {
-		store := sharedStore.Start(t, options)
-		var key sync.Mutex
-		held := func(ctx context.Context, fn func(context.Context) error) error {
-			key.Lock()
-			defer key.Unlock()
-			return fn(ctx)
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+	versions := runTwo(t, store.Client(telemetrytest.Schema))
+	if inserts := versionInserts(t, store, since); inserts != versions {
+		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
+	}
+	again := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+	for range 2 {
+		if err := store.Client(telemetrytest.Schema).Exec(t.Context(), "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum, applied_at) VALUES (1, 'twice', '', '', '"+again+"')"); err != nil {
+			t.Fatal(err)
 		}
-		since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-		versions = runTwo(t, store.Client(telemetrytest.Schema), held)
-		if inserts := versionInserts(t, store, since); inserts != versions {
-			t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
-		}
-	})
-	t.Run("without-key", func(t *testing.T) {
-		control := sharedStore.Start(t, options)
-		barrier := newReadBarrier(t, control.URL, 2)
-		unheld := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
-		since := control.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-		runTwo(t, telemetry.NewClient(barrier, telemetrytest.Schema), unheld)
-		if inserts := versionInserts(t, control, since); inserts != 2*versions {
-			t.Errorf("control: two runners that both read before either applied made %d inserts of a version for %d versions, want two each", inserts, versions)
-		}
-	})
+	}
+	inserts, rows := versionInserts(t, store, again), count(t, store, "SELECT count() FROM events.legion_schema_versions WHERE version = 1")
+	if inserts != 2 || rows != 1 {
+		t.Errorf("two identical inserts of one version count as %d inserts and leave %d rows, want two inserts and one row", inserts, rows)
+	}
 }
 
 // versionInserts is how many inserts into events.legion_schema_versions the store's server
@@ -272,16 +257,22 @@ func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int 
 	return count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND has(tables, 'events.legion_schema_versions') AND event_time_microseconds >= toDateTime64('"+since+"', 6)")
 }
 
-// runTwo runs two runners at once with lock and answers how many versions the set holds, failing
-// t on either runner's error.
-func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
+// runTwo runs two runners at once, each under the one key, and answers how many versions the set
+// holds, failing t on either runner's error.
+func runTwo(t *testing.T, client *telemetry.Client) int {
 	t.Helper()
+	var key sync.Mutex
+	held := func(ctx context.Context, fn func(context.Context) error) error {
+		key.Lock()
+		defer key.Unlock()
+		return fn(ctx)
+	}
 	var wait sync.WaitGroup
 	results := make([][]int, 2)
 	errs := make([]error, 2)
 	for runner := range 2 {
 		wait.Go(func() {
-			results[runner], errs[runner] = telemetry.Migrate(t.Context(), client, lock)
+			results[runner], errs[runner] = telemetry.Migrate(t.Context(), client, held)
 		})
 	}
 	wait.Wait()
@@ -291,44 +282,6 @@ func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
 		}
 	}
 	return max(len(results[0]), len(results[1]))
-}
-
-// newReadBarrier is a proxy in front of the ClickHouse at target that holds every statement after
-// a read of the recorded versions until runners runners have each made that read, so each runner
-// reads the versions before any runner applies one. It answers the proxy's URL.
-func newReadBarrier(t *testing.T, target string, runners int) string {
-	t.Helper()
-	upstream, err := url.Parse(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
-	var (
-		mu    sync.Mutex
-		reads int
-		ready = make(chan struct{})
-	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		statement := string(body)
-		r.Body = io.NopCloser(strings.NewReader(statement))
-		r.ContentLength = int64(len(statement))
-		switch statement {
-		case telemetry.ReadRecordedStatement:
-			mu.Lock()
-			reads++
-			if reads == runners {
-				close(ready)
-			}
-			mu.Unlock()
-		case telemetry.VersionTableDDL:
-		default:
-			<-ready
-		}
-		proxy.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
 }
 
 // readerWithheld are the tables legion_reader may not read: the raw rows, which hold every
@@ -585,9 +538,8 @@ func TestStoreIngestionAndSchemaLogin(t *testing.T) {
 // leaked schema password make a profile of readonly = 1 TO ALL, which makes every login read-only,
 // is kept in Keeper, and the default user cannot drop. Under the current grants, building
 // //bazel/clickhouse:state_migrated (which applies the migrations as legion_schema) refuses a
-// migration that creates a settings profile with ACCESS_DENIED (497). A SchemaGrants change that
-// names SETTINGS PROFILE fails SHOW GRANTS on the restored store; a wider right (such as ACCESS
-// MANAGEMENT) that omits those words fails the live CREATE SETTINGS PROFILE probe below.
+// migration that creates a settings profile with ACCESS_DENIED (497). The probe below catches a
+// wider right, such as ACCESS MANAGEMENT, whose text need not name settings profiles.
 func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.Store) {
 	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
 		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
@@ -1045,20 +997,15 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	telemetrytest.Direct(t, store, daemon.Publishes[0])
 	// The first insert takes 2.5 s, so the durable's 1 s wait expires and the
 	// durable delivers the same message again.
-	waited := time.Now()
-	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus, or three minutes", func() (int, bool) {
+	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus: the sleep view must hold the reader's acknowledgement past the durable's wait", func() (int, bool) {
 		found := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
-		return found, found >= 2 || time.Since(waited) >= 3*time.Minute
+		return found, found >= 2
 	})
-	if copies < 2 {
-		t.Errorf("%s: one publish under the sleep view on events.bus was inserted %d times in 3 min, want the stream's second delivery inserted too: the view does not hold the reader's acknowledgement", subject, copies)
-	} else {
-		store.Settle(t)
-		if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
-			t.Errorf("the stream delivered %d copies, but the reader delayed %d inserts; want one delay", copies, holds)
-		}
-		t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
+	store.Settle(t)
+	if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
+		t.Errorf("the stream delivered %d copies, but the reader delayed %d inserts; want one delay", copies, holds)
 	}
+	t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
 	release()
 
 	// The control: the same view with a definer that may read events.bus_in and may not insert

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1004,12 +1005,15 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	if got := changedOf(t, preview); !slices.Equal(got, want) {
 		t.Fatalf("planned steps = %v, want %v", got, want)
 	}
-	inject := sync.OnceFunc(func() {
-		writeBrowserDocument(t, documents, artifact, initial+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
-		if got := len(documentVersions(t, rig.handler, artifact)); got != len(versions) {
-			t.Fatalf("before settlement, Verification has %d saved versions, want %d", got, len(versions))
-		}
-	})
+	var injectOnce sync.Once
+	inject := func() {
+		injectOnce.Do(func() {
+			writeBrowserDocument(t, documents, artifact, initial+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
+			if got := len(documentVersions(t, rig.handler, artifact)); got != len(versions) {
+				t.Fatalf("before settlement, Verification has %d saved versions, want %d", got, len(versions))
+			}
+		})
+	}
 	rig.served.deps.Docs = closeCheckBeforeSettlementDocs{API: documents, before: func(key string) {
 		if key == child {
 			inject()
@@ -1062,4 +1066,20 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 	closeCheckResult(t, handler, issue, "k1", "pass", fmt.Sprintf("%040d", 13))
 	requireTaken(t, "close with each check passed at its compared head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	closeCheckStatus(t, database, issue, "done", true)
+}
+
+// copylockorder.OwnTransactionFunctions lists readVerifiedCloseChecks, so the rule does not count
+// the event append it reaches (comparisonReader.storeClaimed through delivery.StoreCommitPulls) as
+// held when closeIssue then calls writeIssue, which takes the copy lock. That holds only while
+// nothing of its caller's transaction reaches it: its writes go through the pool, each in a
+// transaction it commits before it returns. Any parameter beyond the context and the issue key
+// could carry a transaction (a pointer to one, a struct or a function holding one), and the
+// listing would then hide the deadlock the rule is for, so the test holds the read to that
+// signature.
+func TestTheVerifiedCloseReadTakesNoTransactionOfItsCaller(t *testing.T) {
+	t.Parallel()
+	read := reflect.TypeOf((*server).readVerifiedCloseChecks)
+	if read.NumIn() != 3 || read.In(1) != reflect.TypeFor[context.Context]() || read.In(2) != reflect.TypeFor[string]() {
+		t.Errorf("readVerifiedCloseChecks is %s, want func(*server, context.Context, string) …: copylockorder.OwnTransactionFunctions lists it as writing only in transactions of its own, which holds only while its caller can hand it nothing but the context and the issue key; take it off that list, or read through the pool alone", read)
+	}
 }

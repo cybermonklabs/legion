@@ -79,6 +79,12 @@ func (r *issueResults) unreadable(issue string) {
 	r.unread[issue] = true
 }
 
+func (r *issueResults) readable(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.unread, issue)
+}
+
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
@@ -309,19 +315,19 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				if after.Conclusion != "failure" {
 					t.Fatalf("confirmed hold did not replace success: %+v", after)
 				}
-			case "expired", "worker_crosses_bound", "subject_refused":
+			case "expired", "worker_crosses_bound":
 				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("expired peer read did not replace success: %+v", after)
+				}
+			default:
+				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
+					t.Fatalf("transient peer read replaced the verdict: before %+v; after %+v", before, after)
 				}
 				if name == "subject_refused" {
 					v, _ := r.verdict(t, 1)
 					if !v.PeerReadUntil.IsZero() {
 						t.Fatalf("a confirmed subject refusal got a peer deadline: %+v", v)
 					}
-				}
-			default:
-				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
-					t.Fatalf("transient peer read replaced the verdict: before %+v; after %+v", before, after)
 				}
 				if name == "unread_head_journal" {
 					var got time.Time
@@ -362,12 +368,12 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 		t.Fatalf("want #2 present but not selected for its head branch; snapshot = %+v", snapshot.PullRequests)
 	}
 	pr := snapshot.PullRequests[index]
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !take || unread != "" {
-		t.Fatalf("with its gate open, would take #2 = %t, unread = %q; want true and fully read", take, unread)
+	if got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !got.Take || got.Unread != "" {
+		t.Fatalf("with its gate open, would take #2 = %+v; want true and fully read", got)
 	}
 	r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); take || unread != "" {
-		t.Fatalf("with its gate closed, would take #2 = %t, unread = %q; want false and fully read", take, unread)
+	if got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); got.Take || got.Unread != "" {
+		t.Fatalf("with its gate closed, would take #2 = %+v; want false and fully read", got)
 	}
 }
 
@@ -387,8 +393,9 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
 
 	t.Run("cold_700_without_statistics", func(t *testing.T) {
+		const onlyLimitOnTheRealClock = 90 * time.Second
 		noLimit := eventWork{passes: math.Inf(1), blocks: math.Inf(1), rows: math.Inf(1)}
-		runVerdictTime(t, verdictTimeNumbers(), true, 90*time.Second, 0, noLimit)
+		runVerdictTime(t, verdictTimeNumbers(), true, onlyLimitOnTheRealClock, 0, noLimit)
 	})
 
 	t.Run("an open pull request with no approval gets a verdict", func(t *testing.T) {
@@ -682,11 +689,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	})
 }
 
-// TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges: each case starts from a
-// completed pass, changes one fact the verdict reads that GitHub's facts do not carry, and passes
-// again with GitHub's facts as they were; the affected verdict must change. Each fails where the
-// fact's revision is left out of the completed input (fingerprintOf), since the second pass then
-// finds the input unchanged and judges nothing.
 func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing.T) {
 	t.Parallel()
 	holderAndHeld := func(t *testing.T) (*verdictRig, string) {
@@ -772,6 +774,28 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 			t.Fatalf("a pass after a comment judged the repository (%d judgements, %d before); want none", got, judged)
 		}
 		r.requireHeld(t, "after a comment", 2, 1)
+	})
+
+	t.Run("a journal row of a judged input is decided without another judgement", func(t *testing.T) {
+		t.Parallel()
+		r, holder := holderAndHeld(t)
+		judged := r.judgements()
+		if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
+			"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "1", "head_sha": holder,
+			"updated_at": r.h.Clock.Now().Format(time.RFC3339Nano),
+		}, nil, ""); err != nil {
+			t.Fatalf("journal the push of #1's judged head: %v", err)
+		}
+		r.pass(false)
+		if got := r.judgements(); got != judged {
+			t.Errorf("a pass after a journal row of a judged input judged the repository (%d judgements, %d before); want none", got, judged)
+		}
+		var verdict string
+		var decided bool
+		if err := r.h.Store.Pool.QueryRow(t.Context(), `select verdict, decided_at is not null from merge_window_events
+			where repo = $1 and kind = 'push' and number = 1 and head = $2`, mergewindowtest.Repo, holder).Scan(&verdict, &decided); err != nil || !decided || verdict != "free" {
+			t.Errorf("the journal row of #1's judged head: verdict %q, decided %t, %v; want it decided as free", verdict, decided, err)
+		}
 	})
 
 	t.Run("only a design gate changes", func(t *testing.T) {

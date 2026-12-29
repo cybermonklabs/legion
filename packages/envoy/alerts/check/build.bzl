@@ -14,7 +14,7 @@ cd "$work/src/packages/envoy/alerts/check"
 """
 
 def _resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 1024}
+    return {"cpu": 1, "memory": 1024}
 
 def _alert_check_binary_impl(ctx):
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]

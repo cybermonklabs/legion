@@ -32,7 +32,6 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/infra/provider"
 )
 
 const (
@@ -269,7 +268,11 @@ func prodRenderClusteredInputs() map[string]property.Value {
 		"natsCpu":           prodRenderString("1"),
 		"natsMemory":        prodRenderString("5Gi"),
 		"users":             prodRenderUsers(prodRenderMoveDestination),
-		"sessionUser":       prodRenderSessionUser(),
+		"protectedConsumers": prodRenderObject(map[string]property.Value{
+			"projects":           prodRenderStrings("INFRA"),
+			"listenerMachineIds": prodRenderStrings("example-hub", "example-dispatch", "example-listener"),
+		}),
+		"sessionUser": prodRenderSessionUser(),
 	}
 }
 
@@ -300,6 +303,10 @@ func prodRenderClusteredTailnetInputs() map[string]property.Value {
 func prodRenderVMHubInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"users": prodRenderUsers(prodRenderMoveSource),
+		"protectedConsumers": prodRenderObject(map[string]property.Value{
+			"projects":           prodRenderStrings("INFRA"),
+			"listenerMachineIds": prodRenderStrings("example-hub", "example-dispatch", "example-listener"),
+		}),
 		"tailnetAuthKey": property.New("example-tailnet-auth-key").WithSecret(true).
 			WithDependencies([]resource.URN{prodRenderFromConsumer("tailscale:index/tailnetKey:TailnetKey", "example-hub")}),
 		"hostname":       prodRenderString("example-hub"),
@@ -456,7 +463,7 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	envoyInfra, err := provider.New()
+	envoyInfra, err := pulumitest.Provider()
 	require.NoError(t, err, "provider.New")
 	engineAddr, _, err := fake.StartEngineServer(ctx, fake.NewEngineServer())
 	require.NoError(t, err, "serve the fake engine")

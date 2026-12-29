@@ -8,12 +8,13 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -59,6 +60,7 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			f := newUploadRaceFixture(t)
 			token := readDocumentPrecondition(t, f.handler, f.document.ID).Token
 			ctx, cancel := context.WithCancel(context.Background())
@@ -105,13 +107,15 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 	f := &uploadRaceFixture{}
 	f.handler, f.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 		f.persistence = &heldAppendStore{PgVersioned: docs.NewPgVersioned(database)}
+		// The service's timers run on a fake clock nothing moves, so no settlement runs by itself
+		// and takes the document's owner row behind the race.
 		service := docs.New(docs.Deps{
 			Store:       database,
 			Persistence: f.persistence,
 			Identity:    headerIdentity(database),
-			Settle:      time.Hour,
+			Clock:       clocktest.Held(),
 		})
-		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 		testcleanup.Add(t, f.persistence.release)
 		f.docs = &engagingDocs{API: service, engaged: make(chan struct{})}
 		return f.docs
@@ -146,7 +150,7 @@ func (f *uploadRaceFixture) request(ctx context.Context, method, target string, 
 
 func (f *uploadRaceFixture) waitForWriteToEngage(t *testing.T) {
 	t.Helper()
-	testwait.UntilPolling(t, 5*time.Millisecond, "the second write to enter its document operation or wait on a database lock (the backends waiting on a lock)", func() (int, bool) {
+	testwait.Until(t, "the second write to enter its document operation or wait on a database lock (the backends waiting on a lock)", func() (int, bool) {
 		select {
 		case <-f.docs.engaged:
 			return 0, true

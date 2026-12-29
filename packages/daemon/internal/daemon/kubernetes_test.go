@@ -827,6 +827,25 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 			opts.Sandbox.Of("TEST-7"), opts.Sandbox.Of("TEST-8"))
 	}
 
+	k.Sandbox.MicroVM.KeepVolume = false
+	k.Sandbox.MicroVM.BlockWork = &config.BlockWorkConfig{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(map[string]string{sandbox.MetadataDenialLabelVariable: label}), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions with Block work: %v", err)
+	}
+	wantBlock := &sandbox.BlockWork{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	if got := opts.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, wantBlock) {
+		t.Errorf("Options.Sandbox.MicroVM.BlockWork = %+v, want %+v", got, wantBlock)
+	}
+
 	k.Sandbox = config.SandboxConfig{}
 	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
@@ -1333,6 +1352,98 @@ func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), "enter code") {
 		t.Fatalf("log = %s, want no confirmation code", logged.String())
+	}
+}
+
+func tokenLoginService(r *http.Request) string {
+	var body struct {
+		Request string `json:"request"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return ""
+	}
+	parts := strings.Split(body.Request, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Details []struct {
+			Service string `json:"service"`
+		} `json:"authorization_details"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || len(claims.Details) != 1 {
+		return ""
+	}
+	return claims.Details[0].Service
+}
+
+func TestABrokerThatListsTheDaemonUnderAnotherServiceRefusesEveryOtherService(t *testing.T) {
+	t.Parallel()
+	const listed = "example-daemon"
+	for _, tc := range []struct{ name, service, state, message, cause string }{
+		{"the default service", config.DefaultLauncherService, "failed", "agent-secrets: the token login failed; retrying", "broker answered 403 ACCOUNT_NOT_LISTED"},
+		{"a service the broker does not list", "other-daemon", "failed", "agent-secrets: the token login failed; retrying", "broker answered 403 ACCOUNT_NOT_LISTED"},
+		{"the service the broker lists", listed, "issued", "agent-secrets: logged in with the daemon's ServiceAccount token", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/launcher-credentials/token" {
+					http.NotFound(w, r)
+					return
+				}
+				service := tokenLoginService(r)
+				mu.Lock()
+				asked = append(asked, service)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if service != listed {
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": "ACCOUNT_NOT_LISTED", "error": "this ServiceAccount does not log in as this service"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"credential_id": "cred-1", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			}))
+			t.Cleanup(server.Close)
+			tokenFile := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(tokenFile, []byte("the-daemon's-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{AgentSecrets: &config.AgentSecretsConfig{
+				URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", TokenExpirySeconds: 3600, LauncherService: tc.service,
+			}}}}
+			var logged lockedBuffer
+			_, _, client := newSecretsLogin(cfg, slog.New(slog.NewJSONHandler(&logged, nil)))
+			var record map[string]any
+			if !testwait.Holds(5*time.Second, time.Millisecond, func() bool {
+				for _, line := range strings.Split(logged.String(), "\n") {
+					var r map[string]any
+					if json.Unmarshal([]byte(line), &r) == nil && r["msg"] == tc.message {
+						record = r
+					}
+				}
+				return record != nil && client.LoginStatus().State == tc.state
+			}) {
+				t.Fatalf("login state %q, log = %s; want %s and a %q line", client.LoginStatus().State, logged.String(), tc.state, tc.message)
+			}
+			if record["service"] != tc.service {
+				t.Errorf("the line %v names the service %v, want %s", record, record["service"], tc.service)
+			}
+			if cause, _ := record["error"].(string); !strings.Contains(cause, tc.cause) {
+				t.Errorf("the line %v gives the cause %q, want one naming %q", record, cause, tc.cause)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(asked) == 0 || slices.ContainsFunc(asked, func(s string) bool { return s != tc.service }) {
+				t.Errorf("the token logins asked for the services %q, want %s alone: a refused login asks for no other service", asked, tc.service)
+			}
+		})
 	}
 }
 

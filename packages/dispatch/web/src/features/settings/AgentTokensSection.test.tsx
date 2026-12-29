@@ -2403,7 +2403,7 @@ test("a lost mint with several tokens made since the press lists them and revoke
 const revokedChoiceTime = new Date("2099-01-01T00:01:00Z").toLocaleString();
 for (const count of [2, 3]) {
   for (const notifyListFirst of [true, false]) {
-    test(`Revoke the one created ${revokedChoiceTime} hands the focus on once its write lands`, async () => {
+    test(`Revoke the one created ${revokedChoiceTime}, of ${count}, the list told ${notifyListFirst ? "before" : "after"} the mint, hands the focus on once its write lands`, async () => {
       const candidates = Array.from({ length: count }, (_, index) => ({
         ...token,
         created_at: `2099-01-01T00:0${count - index}:00Z`,
