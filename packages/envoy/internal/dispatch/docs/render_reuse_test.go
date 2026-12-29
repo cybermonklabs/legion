@@ -514,6 +514,22 @@ func (m renderMeasure) since() renderPaths {
 	return readRenderPaths(m.sh.service).minus(m.paths)
 }
 
+// largestUpdate is the size of the largest update the rooms logged since m. check holds each
+// logged write's update to one queued class of the same bytes, so this is that class's size too.
+func (m renderMeasure) largestUpdate() int {
+	m.sh.mu.Lock()
+	defer m.sh.mu.Unlock()
+	var logged []*shadowUpdate
+	for _, room := range m.sh.rooms {
+		logged = append(logged, room.updates...)
+	}
+	largest := 0
+	for _, update := range logged[m.updates:] {
+		largest = max(largest, len(update.update))
+	}
+	return largest
+}
+
 func (sh *renderShadow) check(t *testing.T) {
 	t.Helper()
 	sh.mu.Lock()

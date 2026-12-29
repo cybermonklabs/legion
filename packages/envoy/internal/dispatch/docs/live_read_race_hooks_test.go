@@ -21,12 +21,18 @@ import (
 // Each path runs until overlapsWanted of its runs overlapped a peer's update. Under the race
 // detector, which slows every read and keystroke several times, each path stops at 5 such runs:
 // each still reads beside the peer's write, so the detector sees both. The plain build
-// (docs_norace_full_size_test) holds each path to overlapsWanted.
+// (docs_norace_full_size_test) holds each path to overlapsWanted and runs the paths side by side:
+// one after another they took about 40 s on 4 CPUs.
 func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	t.Parallel()
 	overlaps := overlapsWanted
 	if raceEnabled {
 		overlaps = 5
+	}
+	sideBySide := func(t *testing.T) {
+		if !raceEnabled {
+			t.Parallel()
+		}
 	}
 	seeded := "# Heading\n\n" + rules(200) + "before\n\nafter\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -104,6 +110,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	}
 	for _, test := range reads {
 		t.Run(test.name, func(t *testing.T) {
+			sideBySide(t)
 			service, artifactID, serverURL := newPeeredService(t, seeded)
 			service.markWait = 10 * time.Millisecond
 			headingID := firstBlockID(t, service, artifactID)
@@ -120,6 +127,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	}
 
 	t.Run("version capture", func(t *testing.T) {
+		sideBySide(t)
 		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
 		var peer atomic.Value
 		var held atomic.Uint64
@@ -149,6 +157,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
+		sideBySide(t)
 		service, artifactID, serverURL := newPeeredService(t, seeded)
 		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		for typed, ended := peerApplied(service, artifactID, peer)+200, testwait.Context(t); peerApplied(service, artifactID, peer) < typed; {
@@ -159,6 +168,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("published edit", func(t *testing.T) {
+		sideBySide(t)
 		service, artifactID, serverURL := newPeeredService(t, seeded)
 		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		ctx := context.Background()
@@ -193,6 +203,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("settlement", func(t *testing.T) {
+		sideBySide(t)
 		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
 		var peer atomic.Value
 		var locked, read atomic.Uint64
@@ -215,6 +226,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("TextWithAsks", func(t *testing.T) {
+		sideBySide(t)
 		askSeed := "# Heading\n\n" + rules(200) +
 			":::ask{#ask-kept urgency=\"high\" multiple=\"false\"}\n" +
 			"Keep this ask?\n\n" +
@@ -251,6 +263,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	t.Run("update observer", func(t *testing.T) {
+		sideBySide(t)
 		service, artifactID, serverURL := newPeeredService(t, seeded)
 		first := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
 		second := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)

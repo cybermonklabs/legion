@@ -828,6 +828,24 @@ go_test_part(
     shared = True,
 )
 
+# TestReadsOfALiveDocumentRunBesideItsPeers runs its 20 paths side by side here and waits for
+# overlaps only while more than 90 s of the binary's deadline is left: -test.parallel=26 gives the
+# six cases and those paths room at once, and the deadline is docs_test's, under which these cases
+# ran before.
+# keep
+go_test_part(
+    name = "docs_norace_full_size_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_FULL_SIZE_IN_THE_PLAIN_BUILD),
+        "-test.parallel=26",
+        "-test.v",
+    ],
+    deadline = 300,
+    shared = True,
+)
+
 # keep
 go_test_part(
     name = "docs_norace_render_test",
@@ -838,18 +856,6 @@ go_test_part(
         "-test.v",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "docs_norace_full_size_test",
-    of = "docs_norace_test",
-    args = [
-        "-test.run",
-        anchored(_FULL_SIZE_IN_THE_PLAIN_BUILD),
-        "-test.v",
-    ],
     shared = True,
 )
 

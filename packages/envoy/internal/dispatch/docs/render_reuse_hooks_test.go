@@ -14,14 +14,16 @@ import (
 // Each repair writes the seeded spec whole over a room that holds an element outside the Proof
 // schema. The plain build (docs_norace_full_size_test) seeds renderReuseDocument's real-size spec.
 // Under the race detector, which slows every parse and render of the spec several times, the
-// seeded spec is 80 KiB: it still holds the sections the edits name, a callout and an ask, and
-// more than the 64 KiB past which the store marks a query's argument large.
+// seeded spec is 208 KiB. It still holds the sections the edits name, a callout and an ask, and
+// more than the 64 KiB past which the store marks a query's argument large. The warm repair still
+// publishes an update of at least the room's append batch bytes, as the real-size spec's does, so
+// the room appends it as a full batch, without the linger.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	document := renderReuseDocument()
 	if raceEnabled {
-		document = renderReuseDocumentOf(80 << 10)
+		document = renderReuseDocumentOf(208 << 10)
 	}
 	const updatedOutside = "updated document outside Proof schema"
 	replaceWhole := func(service *Service, artifactID string) func(ctx context.Context) error {
@@ -39,6 +41,9 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 		write := sh.write(t, replaceWhole(service, artifactID))
 		sh.check(t)
 		m.expect(t, renderPaths{noteReused: 1})
+		if published := m.largestUpdate(); published < roomAppendBatchBytes {
+			t.Errorf("the repair published %d bytes, want at least the room's append batch of %d", published, roomAppendBatchBytes)
+		}
 		if stored := sh.versions(t, write); len(stored) != 1 || !stored[0] {
 			t.Errorf("content_changed = %v, want [true]", stored)
 		}
