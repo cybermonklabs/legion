@@ -571,3 +571,57 @@ test("in Code Mode a follow-up and a message write the same record, so neither c
   view.feed(followupCodeMode)
   expect(view.last().subagents).toEqual([])
 })
+
+function said(words: string, kind: string, time = "23:28:58.200"): string {
+  return JSON.stringify({
+    payload: {
+      content: [{ text: words, type: "input_text" }],
+      id: "msg_said",
+      internal_chat_message_metadata_passthrough: { content_item_kinds: [kind] },
+      role: "user",
+      type: "message",
+    },
+    timestamp: `2026-12-28T${time}Z`,
+    type: "response_item",
+  })
+}
+
+const NOTICE = `<subagent_notification>\n{"agent_path":"/root/notes_checker","status":{"completed":"ok"}}\n</subagent_notification>`
+
+test("a notice ends its child only where Codex itself delivers it, not where other text holds the same words", () => {
+  const running = (): ReturnType<typeof watching> => {
+    const view = watching(BEFORE_LINES)
+    view.feed(through(failedChild, '"kind":"started"'))
+    expect(view.last().subagents).toMatchObject([{ state: "running" }])
+    return view
+  }
+  const delivered = running()
+  delivered.line(said(NOTICE, "multi_agent.subagent_notification"))
+  expect(delivered.last().subagents).toMatchObject([{ state: "completed" }])
+  for (const [words, kind] of [
+    [`Example payload: ${NOTICE}`, "multi_agent.inter_agent_message"],
+    [NOTICE, "multi_agent.inter_agent_message"],
+    [`Example payload: ${NOTICE}`, "multi_agent.subagent_notification"],
+    [NOTICE, "user.text"],
+  ] as const) {
+    const view = running()
+    const before = view.last().subagents
+    view.line(said(words, kind))
+    expect(view.last().subagents).toEqual(before)
+  }
+})
+
+test("a notice without its closing words is read once, however many times it opens", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(failedChild, '"kind":"started"'))
+  const before = view.last().subagents
+  const line = said(
+    `<subagent_notification>{"agent_path":"/root/notes_checker"`.repeat(10_000),
+    "multi_agent.subagent_notification",
+  )
+  expect(line.length).toBeGreaterThan(200_000)
+  const started = performance.now()
+  view.line(line)
+  expect(performance.now() - started).toBeLessThan(500)
+  expect(view.last().subagents).toEqual(before)
+})

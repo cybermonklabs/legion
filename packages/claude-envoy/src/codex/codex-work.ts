@@ -46,8 +46,6 @@ function givenWork(tool: string | undefined, status: CodexAgentStatus): boolean 
   return tool === "spawn_agent" && status === "pending_init"
 }
 
-const NOTIFICATION = /<subagent_notification>([\s\S]*?)<\/subagent_notification>/g
-
 function parsed(json: string): unknown {
   try {
     return JSON.parse(json)
@@ -118,11 +116,11 @@ export class CodexWork {
         break
       }
       case "event":
-        this.#notified(event.content, dated(event.at))
+        this.#notified(event.notice, dated(event.at))
         break
       case "attachment-notes":
         for (const item of event.items) {
-          if (item.kind === "event") this.#notified(item.content, dated(item.at))
+          if (item.kind === "event") this.#notified(item.notice, dated(item.at))
         }
         break
       default:
@@ -218,16 +216,14 @@ export class CodexWork {
     return activity === "interacted" && call !== undefined && this.#followups.has(call)
   }
 
-  #notified(said: string | undefined, at: number | undefined): void {
-    if (said === undefined || !said.includes("<subagent_notification>")) return
-    for (const match of said.matchAll(NOTIFICATION)) {
-      const notification = fields(parsed(match[1] ?? ""))
-      const path = text(notification?.["agent_path"])
-      const status = codexAgentStatus(notification?.["status"])
-      if (path === undefined || status === undefined) continue
-      const id = this.#subagents.has(path) ? path : this.#paths.get(path)
-      if (id !== undefined) this.#report(id, status, at)
-    }
+  #notified(notice: string | undefined, at: number | undefined): void {
+    if (notice === undefined) return
+    const notification = fields(parsed(notice))
+    const path = text(notification?.["agent_path"])
+    const status = codexAgentStatus(notification?.["status"])
+    if (path === undefined || status === undefined) return
+    const id = this.#subagents.has(path) ? path : this.#paths.get(path)
+    if (id !== undefined) this.#report(id, status, at)
   }
 
   #report(id: string, status: CodexAgentStatus, at: number | undefined): void {

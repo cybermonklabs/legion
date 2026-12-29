@@ -49,6 +49,7 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly origin: string
       readonly content?: string
+      readonly notice?: string
       readonly card?: true
       readonly paths?: readonly string[]
       readonly take?: TakenMessage
@@ -282,6 +283,20 @@ function legacyContextOrigin(words: string): string | undefined {
     return "Codex context"
   }
   return undefined
+}
+
+const NOTICE_KIND = "multi_agent.subagent_notification"
+const NOTICE_OPEN = "<subagent_notification>"
+const NOTICE_CLOSE = "</subagent_notification>"
+
+function noticeBody(role: string, kind: string | undefined, words: string): string | undefined {
+  if (role !== "user" || kind !== NOTICE_KIND) return undefined
+  const trimmed = words.trim()
+  return trimmed.startsWith(NOTICE_OPEN) &&
+    trimmed.endsWith(NOTICE_CLOSE) &&
+    trimmed.length >= NOTICE_OPEN.length + NOTICE_CLOSE.length
+    ? trimmed.slice(NOTICE_OPEN.length, trimmed.length - NOTICE_CLOSE.length)
+    : undefined
 }
 
 function agentOrigin(author: unknown): string {
@@ -607,7 +622,17 @@ function contextEvents(
       kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
-    return [{ at, content: words, id: itemId, kind: "event", origin }]
+    const notice = noticeBody(role, kind, words)
+    return [
+      {
+        at,
+        content: words,
+        id: itemId,
+        kind: "event",
+        origin,
+        ...(notice !== undefined && { notice }),
+      },
+    ]
   })
   const carried =
     named.length === 0

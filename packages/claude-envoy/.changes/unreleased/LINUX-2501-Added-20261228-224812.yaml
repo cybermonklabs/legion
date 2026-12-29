@@ -15,7 +15,10 @@ body: |-
   shows as incomplete. Except as the limits below say, an interrupted, stopped or denied subagent,
   and one still running when the host stops, shows as incomplete, a Codex subagent whose turn errors
   shows as failed, and a subagent that SendMessage resumes after its end, or that followup_task or
-  send_input gives more work, runs again. A local command such as /context starts no turn. Four
+  send_input gives more work, runs again. A Codex subagent's state follows a notice only where
+  Codex itself delivers it, which is a user record whose content item kind is
+  `multi_agent.subagent_notification` and whose whole text is the notice, so a rollout that
+  records no content item kinds gives none. A local command such as /context starts no turn. Four
   limits remain: a Codex subagent that gets a second task can show as completed, failed or
   incomplete while it works on it, and in a later turn it may not show at all; a Codex subagent that
   fails while the main agent is idle shows as running until the main agent's next turn; a Codex
