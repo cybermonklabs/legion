@@ -668,13 +668,14 @@ def beside(builds, cases, number):
             one = builds.work / "elsewhere"
             shutil.rmtree(one, ignore_errors=True)
 
-            def beside_of(tree, how=how, one=one):
+            def beside_of(tree, builds_at, how=how, one=one):
                 where = one if how.get("one") else tree.parent / "shared"
                 where.mkdir(parents=True, exist_ok=True)
                 if mark := how.get("at"):
-                    # a whole path that the lakefile makes from its own directory, as `{__dir__}/../shared` does, or
-                    # one that is the same in both checkouts
-                    at = str(where) if how.get("one") else f"{tree}/../{where.name}"
+                    # a whole path that the lakefile makes from the directory where this checkout builds, as
+                    # `{__dir__}/../shared` does, or one that is the same in both checkouts. It is made from the path
+                    # where the build runs, because the C compiler walks each `..` over the directories that are there.
+                    at = str(where) if how.get("one") else f"{builds_at}/../{where.name}"
                     lakefile = tree / "lakefile.toml"
                     lakefile.write_text(lakefile.read_text().replace(mark, at))
                 return where
@@ -684,7 +685,7 @@ def beside(builds, cases, number):
             for who in (ours, lake):
                 tree = builds.work / first[who] / "p"
                 shutil.copytree(builds.work / source, tree, symlinks=True)
-                where = beside_of(tree)
+                where = beside_of(tree, tree)
                 if not how.get("planted"):
                     put_beside(where, files, 3)
                 if after:
@@ -700,7 +701,8 @@ def beside(builds, cases, number):
             for who in (ours, lake):
                 tree = builds.work / who
                 shutil.copytree(builds.work / source, tree, symlinks=True)
-                where = beside_of(tree)
+                # the second checkout builds at the one path where all build, so its whole path is made from there
+                where = beside_of(tree, builds.tree)
                 if differs or not how.get("planted"):
                     put_beside(where, files, 4 if differs else 3)
                 if after:
