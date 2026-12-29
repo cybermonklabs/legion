@@ -1138,7 +1138,7 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 	return parameters, nil
 }
 
-func openAPIQueryFieldSchema(field QueryField, bounds listBounds, position PositionField) map[string]any {
+func openAPIQueryFieldSchema(field QueryField, bounds ListBounds, position PositionField) map[string]any {
 	switch field.Kind {
 	case QueryLimit:
 		least, fallback, most := bounds.Limits()

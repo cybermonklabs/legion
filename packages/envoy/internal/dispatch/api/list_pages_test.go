@@ -576,12 +576,12 @@ func TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost(t *testin
 			if got, want := sessionIDsOf(agentRowsOf(t, list)), rosterOrder(roster); !slices.Equal(got, want) {
 				t.Fatalf("GET /api/v1/agents answered %d sessions, want the roster's %d newest heartbeat first, then by id: %s", len(got), len(want), firstItemDifference(got, want))
 			}
-			walked, pages := walkAgentsByAfter(t, handler, maxListLimit, len(list))
-			t.Logf("%d pages of %d walked by after answered %d sessions", pages, maxListLimit, len(walked))
+			walked, pages := walkAgentsByAfter(t, handler, MaxListLimit, len(list))
+			t.Logf("%d pages of %d walked by after answered %d sessions", pages, MaxListLimit, len(walked))
 			requireWalkedList(t, fmt.Sprintf("%d pages walked by after", pages), walked, list)
 			oldest := agentRowsOf(t, list[len(list)-1:])[0]
-			walked, pages = walkAgentsByBefore(t, handler, maxListLimit, len(list), rosterRow{oldest.LastSeen - 1000, ""}.position())
-			t.Logf("%d pages of %d walked by before answered %d sessions", pages, maxListLimit, len(walked))
+			walked, pages = walkAgentsByBefore(t, handler, MaxListLimit, len(list), rosterRow{oldest.LastSeen - 1000, ""}.position())
+			t.Logf("%d pages of %d walked by before answered %d sessions", pages, MaxListLimit, len(walked))
 			requireWalkedList(t, fmt.Sprintf("%d pages walked by before", pages), walked, list)
 			refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=201", nil, "alice")
 			if refusal := decodeBody[refusalAnswer](t, refused); refused.Code != http.StatusBadRequest || refusal.Code != apicode.InvalidLimit.Name() {
@@ -921,7 +921,7 @@ func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Stor
 	if got := rosterIDs(rows); !slices.Equal(got, order) {
 		t.Fatalf("agent_roster holds %d sessions after %s, want the roster's %d in its order: %s", len(got), state, len(order), firstItemDifference(got, order))
 	}
-	heapBound, indexBound := agentsPageHeapBound(maxListLimit, stores), agentsPageIndexBound(maxListLimit, stores)
+	heapBound, indexBound := agentsPageHeapBound(MaxListLimit, stores), agentsPageIndexBound(MaxListLimit, stores)
 	type pageRead struct {
 		name      string
 		query     url.Values
@@ -930,26 +930,26 @@ func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Stor
 	}
 	end := len(rows) - 91
 	requests := []pageRead{
-		{"the first page", url.Values{}, 0, maxListLimit, false},
-		{"the page after a position at the end", url.Values{"after": {rows[end].position()}}, end + 1, end + 1 + maxListLimit, !endBounded},
+		{"the first page", url.Values{}, 0, MaxListLimit, false},
+		{"the page after a position at the end", url.Values{"after": {rows[end].position()}}, end + 1, end + 1 + MaxListLimit, !endBounded},
 	}
 	for _, position := range []struct {
 		name string
 		at   int
-	}{{"near the first", maxListLimit}, {"in the middle", len(rows) / 2}, {"deep in the roster", len(rows) - 290}} {
+	}{{"near the first", MaxListLimit}, {"in the middle", len(rows) / 2}, {"deep in the roster", len(rows) - 290}} {
 		at, named := position.at, rows[position.at].position()
 		requests = append(requests,
-			pageRead{"after a position " + position.name, url.Values{"after": {named}}, at + 1, at + 1 + maxListLimit, false},
-			pageRead{"before a position " + position.name, url.Values{"before": {named}}, at - maxListLimit, at, false},
+			pageRead{"after a position " + position.name, url.Values{"after": {named}}, at + 1, at + 1 + MaxListLimit, false},
+			pageRead{"before a position " + position.name, url.Values{"before": {named}}, at - MaxListLimit, at, false},
 			pageRead{"between a position " + position.name + " and one within a page of it",
-				url.Values{"after": {named}, "before": {rows[at+maxListLimit/2].position()}}, at + 1, at + maxListLimit/2, false},
+				url.Values{"after": {named}, "before": {rows[at+MaxListLimit/2].position()}}, at + 1, at + MaxListLimit/2, false},
 			pageRead{"between a position " + position.name + " and one past a page of it",
-				url.Values{"after": {named}, "before": {rows[at+maxListLimit+37].position()}}, at + 1, at + 1 + maxListLimit, false},
+				url.Values{"after": {named}, "before": {rows[at+MaxListLimit+37].position()}}, at + 1, at + 1 + MaxListLimit, false},
 		)
 	}
 	rig := newRecordedRig(t, database, testServerOptions{}, roster)
 	for _, request := range requests {
-		request.query.Set("limit", strconv.Itoa(maxListLimit))
+		request.query.Set("limit", strconv.Itoa(MaxListLimit))
 		target := "/api/v2/agents?" + request.query.Encode()
 		what := fmt.Sprintf("%s (GET %s), after %s", request.name, target, state)
 		response, statements := rig.serve(t, newDispatchRequest(t, http.MethodGet, target, nil, "alice"))
@@ -972,20 +972,20 @@ func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Stor
 		for _, plan := range reads.plans() {
 			if read := plan.reads.heap(agentRosterTable); read > heapBound {
 				t.Errorf("%s read %d heap rows of agent_roster on its %s, more than its bound of %d for a page of %d after %d stores with no vacuum",
-					what, read, plan.name, heapBound, maxListLimit, stores)
+					what, read, plan.name, heapBound, MaxListLimit, stores)
 			}
 		}
 		for _, run := range positions {
-			if run.filtered > float64(maxListLimit) || run.entries > float64(indexBound) || run.fetched > float64(heapBound) {
+			if run.filtered > float64(MaxListLimit) || run.entries > float64(indexBound) || run.fetched > float64(heapBound) {
 				t.Errorf("%s, run under %s, removed %.0f rows of agent_roster by filter, took %.0f entries of %s and fetched %.0f heap rows: more than its page of %d, its bound of %d entries or its bound of %d heap rows after %d stores with no vacuum",
-					what, run.mode, run.filtered, run.entries, agentRosterIndex, run.fetched, maxListLimit, indexBound, heapBound, stores)
+					what, run.mode, run.filtered, run.entries, agentRosterIndex, run.fetched, MaxListLimit, indexBound, heapBound, stores)
 			}
 		}
 	}
 	if stores == 0 {
 		return
 	}
-	walked, pages := walkAgentsByAfter(t, rig.handler, maxListLimit, len(order))
+	walked, pages := walkAgentsByAfter(t, rig.handler, MaxListLimit, len(order))
 	if got := sessionIDsOf(agentRowsOf(t, walked)); !slices.Equal(got, order) {
 		t.Fatalf("%d pages walked by after, after %s, answered %d sessions, want each of the roster's %d once, in its order: %s",
 			pages, state, len(got), len(order), firstItemDifference(got, order))
@@ -2167,8 +2167,8 @@ func TestEveryV2ListPageWalkAnswersTheWholeListOnce(t *testing.T) {
 	handler, _, _ := newTestServer(t, testServerOptions{store: database})
 	walk := func(what, path, login string, total int, read func(*httptest.ResponseRecorder) int) int {
 		pages := 0
-		for offset := 0; offset < total; offset += maxListLimit {
-			target := fmt.Sprintf("%slimit=%d&offset=%d", path, maxListLimit, offset)
+		for offset := 0; offset < total; offset += MaxListLimit {
+			target := fmt.Sprintf("%slimit=%d&offset=%d", path, MaxListLimit, offset)
 			response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: GET %s: status %d %s", what, target, response.Code, response.Body.String())
