@@ -11,6 +11,7 @@ import {
   baseUrl,
   createAsk,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProject,
   devSignInPath,
@@ -18,6 +19,7 @@ import {
   getIssue,
   getIssueEvents,
   getMyState,
+  listIssueArtifacts,
   patchIssue,
   slowWrites,
   userHeaders,
@@ -1183,6 +1185,103 @@ test("the pending changes list makes no unnamed Tab stop @firefox", async ({ bro
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "pending changes list at 1280": stops });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the upload waits a second for its try again under the same key, after the first
+// answer is lost.
+test("an upload whose answer is lost, refused before its key is read, says the file may be stored and shows it", async ({
+  browser,
+}) => {
+  await createProject({ key: "KWU", name: "Keyed uploads" });
+  const issue = await createIssue({ project: "KWU", title: "An upload with no answer" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const path = `/api/v1/issues/${issue.key}/artifacts`;
+    const attempts = await recordUploadAttempts(page, path);
+    let sent = 0;
+    let stored = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      sent += 1;
+      if (sent === 1) {
+        stored = (await route.fetch()).status();
+        return route.abort("failed");
+      }
+      return route.fulfill({
+        json: { code: "FORBIDDEN", error: "This attempt was forbidden" },
+        status: 403,
+      });
+    });
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("tab", { name: "Artifacts" }).click();
+    await page.getByLabel("Upload artifact").setInputFiles({
+      buffer: Buffer.from("# Notes\n\nStored once.\n"),
+      mimeType: "text/markdown",
+      name: "notes.md",
+    });
+    await page.getByRole("button", { exact: true, name: "Upload" }).click();
+
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Dispatch has not confirmed" })
+    ).toHaveText(
+      "Dispatch has not confirmed the upload: it may have been stored. Pressing Upload again " +
+        "retries it. With a Retry, it can be stored twice."
+    );
+    expect(stored, "the first attempt stored the file").toBe(201);
+    const made = await attempts();
+    expect(made.map((attempt) => attempt.ended)).toEqual(["abort", "load"]);
+    expect(made[1]?.key, "the try again goes under the first key").toBe(made[0]?.key);
+    expect(made[1]?.status).toBe(403);
+    await expect(
+      page.getByTestId("artifact-notes-md"),
+      "the stored file appears in the list the page read again"
+    ).toContainText("1 version");
+    expect((await listIssueArtifacts(issue.key)).map((artifact) => artifact.name)).toEqual([
+      "notes.md",
+    ]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the artifacts tab loads, a file is staged and its document is deleted under it.
+test("an upload over a document a delete took says what the server says, not that the document changed", async ({
+  browser,
+}) => {
+  await createProject({ key: "KWD", name: "Deleted under an upload" });
+  const issue = await createIssue({ project: "KWD", title: "A delete under an upload" });
+  const made = await createIssueArtifact(issue.key, { content: "# Notes\n", name: "notes.md" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("tab", { name: "Artifacts" }).click();
+    const read = page.waitForResponse(
+      (answer) =>
+        answer.request().method() === "GET" &&
+        new URL(answer.url()).pathname.endsWith(`/artifacts/notes.md/text`)
+    );
+    await page.getByLabel("Upload artifact").setInputFiles({
+      buffer: Buffer.from("# Notes\n\nA replacement.\n"),
+      mimeType: "text/markdown",
+      name: "notes.md",
+    });
+    expect((await read).status(), "the page read the base it would replace").toBe(200);
+
+    const origin = new URL(page.url()).origin;
+    const deleted = await page.request.delete(`${origin}/api/v1/artifacts/${made.artifact.id}`, {
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+    });
+    expect(deleted.status(), "the delete went through").toBe(204);
+
+    await page.getByRole("button", { exact: true, name: "Upload" }).click();
+    await expect(page.getByRole("alert")).toHaveText(
+      '"notes.md" has no token for an upload to name: send it again naming no token'
+    );
   } finally {
     await alice.close();
   }
