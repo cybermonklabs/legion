@@ -1,106 +1,39 @@
-import { api, type WriteMethod } from "../../api/client";
-import type { Issue, NewIssueSettings } from "../../api/types";
-import type { Attempt, Writes } from "../writes/write-store";
-import { press, type UnconfirmedWrite, unconfirmedWrite } from "./offer";
-
-function firstCriterion(words: string): string {
-  return `:::check{}\n${words}\n:::\n`;
-}
-
-function titleAndSpec(words: string): { readonly spec: string; readonly title: string } {
-  const [title = "", ...rest] = words.trim().split(/\r?\n/u);
-  return { spec: rest.join("\n").trim(), title: title.trim() };
-}
+import type { RunContext } from "../going/plan-card/run-api";
+import { type ChangeRun, startChangeRun } from "../going/plan-card/run-api";
 
 export interface NewIssueWrite {
-  readonly firstMessage: boolean;
-  readonly project: string;
-  readonly settings: NewIssueSettings;
+  readonly context: RunContext;
+  readonly key: string;
+  readonly login: string | undefined;
   readonly words: string;
 }
 
-export type RefusedWrite = UnconfirmedWrite & { readonly what: string };
+export const LEFT_OUT = "Left out:";
 
-export interface FiledIssue {
-  readonly firstMessage: boolean;
-  readonly issue: Issue;
-  readonly session: string;
-  readonly refused?: RefusedWrite;
+/** Starts the run that files one new issue from the words, and answers its id. */
+export function fileNewIssue({
+  context,
+  key,
+  login,
+  words,
+}: NewIssueWrite): Promise<{ readonly id: string }> {
+  return startChangeRun({ context, key, kind: "new_issue", line: "file", words }, login);
 }
 
-async function writeOnto<T>(
-  writes: Writes,
-  what: string,
-  label: string,
-  method: WriteMethod,
-  write: Attempt<T>
-): Promise<RefusedWrite | undefined> {
-  try {
-    await press(writes, label, method, write);
-    return undefined;
-  } catch (error) {
-    return { ...unconfirmedWrite(error, "the write did not reach Dispatch."), what };
-  }
+/** The issue the filing run made, "" while it has made none. */
+export function filedIssue(run: ChangeRun | undefined, said: string): string {
+  if (said !== "") return said;
+  const made = (run?.plan?.rows ?? []).find((row) => row.class === "create_plain")?.created;
+  return made ?? run?.issues?.[0] ?? "";
 }
 
-export async function fileNewIssue(
-  writes: Writes,
-  { firstMessage, project, settings, words }: NewIssueWrite
-): Promise<FiledIssue | undefined> {
-  const { spec, title } = titleAndSpec(words);
-  const issue = await press(writes, `New issue “${title}”`, "POST", (bounds) =>
-    api.createIssue(
-      {
-        project,
-        title,
-        ...(spec === "" ? {} : { spec }),
-        ...(settings.label === "" ? {} : { labels: [settings.label] }),
-      },
-      bounds
-    )
-  );
-  if (issue === null) {
-    return undefined;
-  }
-  const filed = (refused?: RefusedWrite): FiledIssue => ({
-    firstMessage,
-    issue,
-    refused,
-    session: settings.session,
-  });
-  const criterion = await writeOnto(
-    writes,
-    "its first criterion",
-    `The first criterion of ${issue.key}`,
-    "POST",
-    (bounds) =>
-      api.uploadArtifact(
-        { issue: issue.key },
-        { content: firstCriterion(words), name: "verification.md" },
-        bounds
-      )
-  );
-  if (criterion !== undefined || settings.session === "") {
-    return filed(criterion);
-  }
-  const target = `session:${settings.session}`;
-  const route = await writeOnto(
-    writes,
-    `its route to the session ${settings.session}`,
-    `${issue.key} to ${settings.session}`,
-    "PATCH",
-    (bounds) => api.patchIssue(issue.key, { route: target }, bounds)
-  );
-  if (route !== undefined || !firstMessage) {
-    return filed(route);
-  }
-  return filed(
-    await writeOnto(
-      writes,
-      "its first message",
-      `The first message on ${issue.key}`,
-      "POST",
-      (bounds) => api.createMessage(issue.key, { body: words, delivery: "aside", target }, bounds)
-    )
-  );
+/** The title the run wrote for the issue it filed, "" where the plan names none. */
+export function filedTitle(run: ChangeRun | undefined): string {
+  const row = (run?.plan?.rows ?? []).find((plan) => plan.class === "create_plain");
+  const title = (row?.after as Readonly<Record<string, unknown>> | null)?.title;
+  return typeof title === "string" ? title : "";
+}
+
+export function leftOut(steps: readonly string[]): readonly string[] {
+  return steps.filter((step) => step.startsWith(LEFT_OUT));
 }

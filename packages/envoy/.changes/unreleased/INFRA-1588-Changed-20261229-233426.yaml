@@ -1,0 +1,5 @@
+kind: Changed
+body: "\"File as a new issue\" in the command bar files through the agent: one Enter starts a run that writes the issue's title and a short spec from your words and files it, and the bar's notice names the issue it filed and offers Undo. The bar no longer writes the issue itself, no longer stores your words as a `verification.md`, and sends no first message, because a message is a row of a plan you approve. The row shows where Dispatch can plan changes."
+time: 2026-12-29T23:34:26Z
+custom:
+  Issue: INFRA-1588

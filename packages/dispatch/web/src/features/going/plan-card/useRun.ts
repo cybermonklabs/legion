@@ -38,6 +38,7 @@ import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 export interface RunLocal {
   readonly approved: ChangePlan | undefined;
   readonly busy: RunBusy | undefined;
+  readonly filed: string;
   readonly id: string | undefined;
   readonly note: string | undefined;
   readonly reply: string | undefined;
@@ -50,6 +51,7 @@ function freshLocal(id: string | undefined): RunLocal {
   return {
     approved: undefined,
     busy: undefined,
+    filed: "",
     id,
     note: undefined,
     reply: undefined,
@@ -296,6 +298,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             update(() => ({ reply: event.text }));
             return;
           case "end":
+            update(() => (event.issue === "" ? {} : { filed: event.issue }));
             reread();
             return;
           default:
