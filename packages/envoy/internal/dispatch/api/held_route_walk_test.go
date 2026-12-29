@@ -216,14 +216,14 @@ func heldWalkBody(response *httptest.ResponseRecorder) string {
 	return body
 }
 
-// heldWalkNewRoutes are the routes main added in #13724, which the walk names in its log.
+// heldWalkNewRoutes are main's run report routes, which the walk names in its log.
 var heldWalkNewRoutes = []string{
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}",
 	"GET /api/v2/issues/{key}/runs/{run}/report",
-	"PUT /api/v2/issues/{key}/runs/{run}/report",
+	"PUT /api/v2/issues/{key}/runs/{run}/reports",
 	"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}",
 }
 
@@ -563,9 +563,9 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 	for _, name := range heldWalkNewRoutes {
 		got := answers[name]
 		if len(got) == 0 {
-			t.Errorf("the walk did not walk %s, which #13724 added", name)
+			t.Errorf("the walk did not walk %s, a run report route main added", name)
 			continue
 		}
-		t.Logf("walked %s (added in #13724): %s", name, heldWalkAnswers(got))
+		t.Logf("walked %s (a run report route main added): %s", name, heldWalkAnswers(got))
 	}
 }
