@@ -543,8 +543,19 @@ func (p *planner) place(picked []chosen, found answers) ([]chosen, error) {
 			}
 		}
 	}
+	// A restricted member sends a message to an agent only on an issue, so a message to an agent
+	// that works on none cannot be planned at all. This is read before the questions, since an
+	// agent with no issue raises no question of its own.
+	var placeless []int
+	if p.request.Restricted {
+		for at, c := range picked {
+			if len(c.target.on) == 0 {
+				placeless = append(placeless, at)
+			}
+		}
+	}
 	if len(questions) == 0 {
-		return picked, nil
+		return p.leaveOutPlaceless(picked, placeless)
 	}
 	if len(keys) != 0 {
 		state["message_on"] = p.shown(keys)
@@ -554,12 +565,8 @@ func (p *planner) place(picked []chosen, found answers) ([]chosen, error) {
 		return nil, err
 	}
 	maps.Copy(found, answered)
-	var placeless []int
 	for at, c := range picked {
 		if len(c.target.on) == 0 {
-			if p.request.Restricted {
-				placeless = append(placeless, at)
-			}
 			continue
 		}
 		question := whichIssue(c.target)
