@@ -85,6 +85,18 @@ for key, some in groups.items():
     t = searches[key].text
     if len(t) > 1000 or len(t.split()) != key[5]: sys.exit(f"PROVES NOTHING: row {some[0]['n']} would have {len(t.split())} words and {len(t)} characters, not {key[5]} words")
 BASE = APART.join(FILL + reserved) + APART; gin = "select indexdef from pg_indexes where schemaname = 'public' and indexdef ilike '%using gin%' and tablename in ('search_text_versions', 'document_search')"
+def spread(g, o, extra):
+    """The added texts of one row, as (first, how many, words): those of its branches, then each word's own, up to the number of texts that hold it in production."""
+    start = at = g * 7919 % extra; got, given, whole = [], collections.Counter(), o['whole']  # the texts of a branch hold its words and no other's
+    for i, (b, w) in enumerate(zip(o['words'], o['refused'])):
+        n = o['reached'] // len(o['words']) + (i < o['reached'] % len(o['words'])); good = min(n, whole); whole -= good
+        for m, t in ((good, b), (n - good, w)):
+            if m > 0: got.append((at % extra, min(m, extra), t)); at += m; given.update({x: min(m, extra) for x in o['lists'] if x in t.split()})
+    more, pair = {x: max(0, a - b - given[x]) for x, (a, b) in o['lists'].items()}, {x for p in o['pairs'] for x in p}
+    for x in [x for x in more if x in pair] + [x for x in more if x not in pair]:
+        n = more[x] if at + more[x] <= start + extra or not more[x] else o['lists'][x][0] - o['lists'][x][1]  # past a full turn its own texts can be the ones that a branch gave it already, so they do not count
+        if n > 0: got.append((at % extra, min(n, extra), x)); at += n
+    return got
 if phase == 'fill':
     have, given = int(sql("select count(*) from public.document_search")[0][0]), json.load(open(out + '.owed')); extra = part(158_715) - have; index = [i[0] for i in sql(gin) if 'document_search' in i[0]]; spans = []
     if extra <= 0: print(f'DOCUMENTS {have}, nothing to add'); sys.exit(0)
@@ -148,15 +160,7 @@ if phase == 'plant':
 else:
     owed = json.load(open(out + '.owed')); now, last = sql("select count(*), max(event_seq) from public.search_text_versions")[0]; now, target = int(now), part(ROWS); extra = target - now; cut = max(r['as_of'] for r in rows); spans, at = [], 0
     if extra <= 0: print(f'PADDED before: {now} rows of {target}'); sys.exit(0)
-    for g, o in owed.items():
-        at = int(g) * 7919 % extra; given = collections.Counter()  # the texts of a branch hold its words and no other's
-        for i, (b, w) in enumerate(zip(o['words'], o['refused'])):
-            n = o['reached'] // len(o['words']) + (i < o['reached'] % len(o['words'])); good = min(n, o['whole']); o['whole'] -= good
-            for m, t in ((good, b), (n - good, w)):
-                if m > 0: spans.append((at % extra, min(m, extra), t)); at += m; given.update({x: min(m, extra) for x in o['lists'] if x in t.split()})
-        more = {x: max(0, a - b - given[x]) for x, (a, b) in o['lists'].items()}; pair = {x for p in o['pairs'] for x in p}
-        for x in [x for x in more if x in pair] + [x for x in more if x not in pair]:
-            if more[x] > 0: spans.append((at % extra, min(more[x], extra), x)); at += more[x]
+    for g, o in owed.items(): spans += spread(int(g), o, extra)
     index = [i[0] for i in sql(gin) if 'search_text_versions' in i[0]]
     sql("drop table if exists corpus.spans", "create unlogged table corpus.spans (first integer, many integer, words text)", *[f"insert into corpus.spans values {', '.join(f'({a}, {n}, {quote(t)})' for a, n, t in spans[i:i + 400])}" for i in range(0, len(spans), 400)], *[f'drop index public.{i.split()[2]}' for i in index], "set session_replication_role = replica",
         f"""insert into public.search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, spec_artifact_id, spec_version, search)
