@@ -517,6 +517,25 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		z.dropWait(ctx, key, wait)
 		return
 	}
+	ttl := z.store.ttl
+	expired := ttl > 0 && now-st.LastEventAt >= ttl.Milliseconds()
+	const expiryReason = "the head's last observation is the bucket's TTL old"
+	if expired && (wait.prepared || wait.recovering) {
+		z.giveUp(ctx, logger, key, st, wait, now, expiryReason)
+		return
+	}
+	if !st.ready && (wait.requested != 0 || wait.recovering) {
+		if (wait.prepared || wait.recovering) && !st.Overflowed {
+			wait.askedAt, wait.retryAt = now, 0
+			z.keepWait(key, wait)
+			return
+		}
+		z.dropWait(ctx, key, wait)
+		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
+			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
+		}
+		return
+	}
 	retaken := false
 	if !claimLive(st.Claim, now, z.debounce) {
 		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt)
@@ -536,18 +555,6 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		z.ask(ctx, logger, key, st.CIHead, now, wait)
 		return
 	}
-	if !st.ready {
-		if wait.prepared {
-			wait.askedAt, wait.retryAt = now, 0
-			z.keepWait(key, wait)
-			return
-		}
-		z.dropWait(ctx, key, wait)
-		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
-			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
-		}
-		return
-	}
 	wait.retryAt = 0
 	if (wait.prepared || st.VerifiedRev >= wait.requested) && z.authorize(ctx, pub, logger, key, st.SHA, wait, now) {
 		return
@@ -556,8 +563,8 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		z.keepWait(key, wait)
 		return
 	}
-	if ttl := z.store.ttl; ttl > 0 && now-st.LastEventAt >= ttl.Milliseconds() {
-		z.giveUp(ctx, logger, key, st, wait, now, "the head's last observation is the bucket's TTL old")
+	if expired {
+		z.giveUp(ctx, logger, key, st, wait, now, expiryReason)
 		return
 	}
 	held, err := z.store.requestHeld(key)

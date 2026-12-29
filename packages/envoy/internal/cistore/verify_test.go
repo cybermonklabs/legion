@@ -644,6 +644,165 @@ func TestSettlementAckTimeoutRefusalCannotMarkANewerGenerationOverflowed(t *test
 	}
 }
 
+func TestSettlementAckTimeoutStopsRenewingAnOverflowedClaim(t *testing.T) {
+	t.Parallel()
+	fake := verifyFake()
+	s, _, z, _, _ := answeredVerifyWait(t, fake)
+	logger := logging.New("test")
+	sends := 0
+	pub := settlementCopyPublisher(func(contracts.Envelope, func(string, bool, bool)) error {
+		sends++
+		return bus.ErrUnacknowledged
+	})
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	start, _ := recordRunsStored(t, s)
+	if sends != 1 || start.Claim == nil || start.Overflowed {
+		t.Fatalf("initial timeout left sends=%d claim=%+v overflowed=%t", sends, start.Claim, start.Overflowed)
+	}
+	if err := s.markOverflowed(verifyRecordKey, start.Claim); err != nil {
+		t.Fatalf("overflow the verified head: %v", err)
+	}
+	waitHeadCached(t, func(st State) bool { return st.Overflowed }, s)
+	fake.Advance(claimWindow(start.Claim, z.debounce) + time.Millisecond)
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	st, released := recordRunsStored(t, s)
+	if st.Claim != nil || sends != 1 {
+		t.Fatalf("overflowed record retained a retry claim %+v after %d sends, want no claim and one send", st.Claim, sends)
+	}
+	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
+	fake.Advance(claimWindow(start.Claim, z.debounce))
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	if _, revision := recordRunsStored(t, s); revision != released {
+		t.Fatalf("overflowed record was written again at revision %d after releasing its claim at %d", revision, released)
+	}
+}
+
+func TestSettlementAckTimeoutStopsAfterTheObservationExpires(t *testing.T) {
+	t.Parallel()
+	fake := verifyFake()
+	s, _, z, _, _ := answeredVerifyWait(t, fake)
+	logger := logging.New("test")
+	sends := 0
+	pub := settlementCopyPublisher(func(contracts.Envelope, func(string, bool, bool)) error {
+		sends++
+		return bus.ErrUnacknowledged
+	})
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	start, _ := recordRunsStored(t, s)
+	if sends != 1 || start.Claim == nil {
+		t.Fatalf("initial timeout left sends=%d claim=%+v", sends, start.Claim)
+	}
+	fake.Set(time.UnixMilli(start.LastEventAt).Add(s.ttl + time.Millisecond))
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	st, revision := recordRunsStored(t, s)
+	if sends != 1 || st.Claim != nil || st.VerifyStopped != start.Claim.Hash {
+		t.Fatalf("expired record was still eligible for retry after %d sends: claim %+v, stop %q", sends, st.Claim, st.VerifyStopped)
+	}
+	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
+	fake.Advance(claimWindow(start.Claim, z.debounce))
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	if _, after := recordRunsStored(t, s); after != revision {
+		t.Fatalf("expired record was written again at revision %d after stopping at %d", after, revision)
+	}
+}
+
+func TestSettlementAckTimeoutRejectsAPublicationForAnotherDestinationOrHead(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name          string
+		change        func(*contracts.Envelope, *Summary)
+		payloadSuffix string
+	}{
+		{name: "different topic", change: func(env *contracts.Envelope, _ *Summary) {
+			env.Topic = contracts.GithubSubject(verifyHead.Owner, verifyHead.Repo, "pr.43.checks")
+		}},
+		{name: "different dedupe key", change: func(env *contracts.Envelope, _ *Summary) {
+			env.DedupeKey += ".another"
+		}},
+		{name: "different commit", change: func(_ *contracts.Envelope, summary *Summary) {
+			summary.SHA = strings.Repeat("a", 40)
+		}},
+		{name: "different pull request", change: func(_ *contracts.Envelope, summary *Summary) {
+			summary.Number = "43"
+		}},
+		{name: "different repository", change: func(_ *contracts.Envelope, summary *Summary) {
+			summary.Repo = "example-org/another-repo"
+		}},
+		{name: "different repository ID", change: func(_ *contracts.Envelope, summary *Summary) {
+			summary.RepositoryID = "12345"
+		}},
+		{name: "different repository node ID", change: func(_ *contracts.Envelope, summary *Summary) {
+			summary.RepositoryNodeID = "R_12345"
+		}},
+		{name: "ambiguous commit field", payloadSuffix: `,"SHA":"` + verifyHead.SHA + `"}`, change: func(_ *contracts.Envelope, summary *Summary) {
+			summary.SHA = strings.Repeat("a", 40)
+		}},
+		{name: "original envelope"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			fake := verifyFake()
+			s, _, z, _, _ := answeredVerifyWait(t, fake)
+			logger := logging.New("test")
+			sends := 0
+			pub := settlementCopyPublisher(func(contracts.Envelope, func(string, bool, bool)) error {
+				sends++
+				if sends == 1 {
+					return bus.ErrUnacknowledged
+				}
+				return nil
+			})
+			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+			st, _ := recordRunsStored(t, s)
+			if sends != 1 || st.Claim == nil {
+				t.Fatalf("initial timeout left sends=%d claim=%+v", sends, st.Claim)
+			}
+			if scenario.change != nil {
+				key := settlementPublicationPrefix + st.Claim.ID
+				entry, err := s.kv().GetFromLeader(t.Context(), key)
+				if err != nil {
+					t.Fatalf("read the stored publication: %v", err)
+				}
+				var stored settlementPublication
+				if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+					t.Fatalf("decode the stored publication: %v", err)
+				}
+				var summary Summary
+				if err := json.Unmarshal([]byte(stored.Envelope.Payload), &summary); err != nil {
+					t.Fatalf("decode the stored checks summary: %v", err)
+				}
+				scenario.change(&stored.Envelope, &summary)
+				payload, err := json.Marshal(summary)
+				if err != nil {
+					t.Fatalf("encode the changed checks summary: %v", err)
+				}
+				if scenario.payloadSuffix != "" {
+					payload = append(payload[:len(payload)-1], scenario.payloadSuffix...)
+				}
+				stored.Envelope.Payload = string(payload)
+				value, err := json.Marshal(stored)
+				if err != nil {
+					t.Fatalf("encode the changed publication: %v", err)
+				}
+				if _, err := s.kv().UpdateWithin(t.Context(), key, value, entry.Revision()); err != nil {
+					t.Fatalf("write the changed publication: %v", err)
+				}
+			}
+			fake.Advance(authorizationRetry)
+			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+			result, _ := recordRunsStored(t, s)
+			valid := scenario.change == nil
+			wantSends := 1
+			if valid {
+				wantSends++
+			}
+			if sends != wantSends || result.SettledEmitted != valid {
+				t.Fatalf("publication made %d sends and marked settled=%t, want %d sends and settled=%t", sends, result.SettledEmitted, wantSends, valid)
+			}
+		})
+	}
+}
+
 func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Conn, *summarizer, *recPub, *Store) {
 	t.Helper()
 	url := testnats.URL(t)

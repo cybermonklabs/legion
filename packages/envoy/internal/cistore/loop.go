@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -635,7 +636,11 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			env.EventID = claimID
 		}
 	}
-	if err := env.Validate(); err != nil {
+	err = env.Validate()
+	if err == nil && retrying {
+		err = publication.validateFor(state, requested)
+	}
+	if err != nil {
 		logger.Error("checks invalid envelope", slog.String("error", err.Error()))
 		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
@@ -741,24 +746,44 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 	if err != nil {
 		return contracts.Envelope{}, err
 	}
+	topic, dedupe := settlementAddress(state.head(), state.Generation)
 	return contracts.Envelope{
-		EventID:       id.New(),
-		Source:        "github",
-		SourceEventID: id.New(),
-		Topic:         contracts.GithubSubject(state.Owner, state.Repo, "pr."+state.Number+".checks"),
-		DedupeKey: fmt.Sprintf(
-			"github.checks.%s/%s.pr.%s.%s.g%d",
-			state.Owner,
-			state.Repo,
-			state.Number,
-			state.SHA,
-			state.Generation,
-		),
+		EventID:        id.New(),
+		Source:         "github",
+		SourceEventID:  id.New(),
+		Topic:          topic,
+		DedupeKey:      dedupe,
 		IssuedAt:       issuedAt,
 		PayloadSummary: settledPayloadSummary(sum),
 		Payload:        string(payload),
 		TraceID:        id.New(),
 	}, nil
+}
+
+func settlementAddress(head contracts.CIHead, generation uint64) (topic, dedupe string) {
+	return contracts.GithubSubject(head.Owner, head.Repo, "pr."+head.Number+".checks"),
+		fmt.Sprintf("github.checks.%s/%s.pr.%s.%s.g%d", head.Owner, head.Repo, head.Number, head.SHA, generation)
+}
+
+func (p settlementPublication) validateFor(state State, requested uint64) error {
+	head := state.head()
+	topic, dedupe := settlementAddress(head, state.Generation)
+	if p.Requested != requested || p.Envelope.Source != "github" || p.Envelope.Topic != topic || p.Envelope.DedupeKey != dedupe {
+		return errors.New("cistore: prepared settlement has different routing or request")
+	}
+	var summary Summary
+	if err := jsonv2.Unmarshal([]byte(p.Envelope.Payload), &summary, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return fmt.Errorf("cistore: decode prepared settlement payload: %w", err)
+	}
+	if summary.Kind != "checks" || summary.Repo != head.Owner+"/"+head.Repo || summary.Number != head.Number ||
+		summary.SHA != head.SHA || summary.Generation != state.Generation || summary.Snapshot != state.Claim.Hash {
+		return errors.New("cistore: prepared settlement payload does not match the verified head")
+	}
+	if (summary.RepositoryID != "" && summary.RepositoryID != state.RepositoryID) ||
+		(summary.RepositoryNodeID != "" && summary.RepositoryNodeID != state.RepositoryNodeID) {
+		return errors.New("cistore: prepared settlement payload names a different repository ID")
+	}
+	return nil
 }
 
 func settledPayloadSummary(sum Summary) string {
