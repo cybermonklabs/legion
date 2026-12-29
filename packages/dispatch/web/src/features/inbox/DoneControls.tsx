@@ -4,7 +4,7 @@ import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, us
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { myAgreementsKey } from "../../api/queries";
-import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
+import type { MyAnswerRow, MyAnswerToken, MyReplyRow } from "../../api/types";
 import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -208,15 +208,50 @@ export function TokenAgent({ token }: { token: MyAnswerToken }): ReactNode {
 }
 
 export function DoneActWords({ answered }: { answered: AnsweredAsk }): ReactNode {
+  const { thread } = answered;
+  const dismissal =
+    thread?.dismissed_at != null && thread.dismissal?.act != null ? (
+      <DoneDismissalWords thread={thread} />
+    ) : null;
   const answer = newestAnswer(answered.entries);
   const token = answerAgent(answer);
-  if (answer === undefined || token === undefined) {
-    return (
-      <span className={`shrink-0 text-sm ${textSecondaryOnCanvas}`} data-done-handled="">
-        {handledWord(answered)}
-      </span>
-    );
+  const handled = handledWord(answered);
+  if (token === undefined && dismissal !== null && handled === DONE_WORDS.handled.dismissed) {
+    return dismissal;
   }
+  const answerWords =
+    answer === undefined || token === undefined ? (
+      <span className={`shrink-0 text-sm ${textSecondaryOnCanvas}`} data-done-handled="">
+        {handled}
+      </span>
+    ) : (
+      <DelegatedDoneAct token={token} words={throughTokenWords(answer)} />
+    );
+  if (dismissal === null) return answerWords;
+  return (
+    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+      {answerWords}
+      {dismissal}
+    </span>
+  );
+}
+
+export function DoneDismissalWords({ thread }: { thread: MyReplyRow }): ReactNode {
+  const act = thread.dismissal?.act;
+  if (thread.dismissed_at == null || act == null) return null;
+  return (
+    <DelegatedDoneAct
+      token={{
+        scopes: act.scopes ?? null,
+        session: act.session_proven === true ? act.session : undefined,
+        token_name: act.token_name,
+      }}
+      words={act.token_id ? "dismissed through your token" : "dismissed for you"}
+    />
+  );
+}
+
+function DelegatedDoneAct({ token, words }: { token: MyAnswerToken; words: string }): ReactNode {
   return (
     <span
       className={`flex min-w-0 shrink items-baseline gap-1 text-sm ${textSecondaryOnCanvas}`}
@@ -226,7 +261,7 @@ export function DoneActWords({ answered }: { answered: AnsweredAsk }): ReactNode
       <span className="min-w-0 truncate">
         <TokenAgent token={token} />
       </span>
-      <span className="shrink-0">{throughTokenWords(answer)}</span>
+      <span className="shrink-0">{words}</span>
     </span>
   );
 }

@@ -2,7 +2,7 @@ import {
   actorStamp,
   type DispatchFeedbackSources,
   type DispatchFeedbackStamp,
-  delegatedActor,
+  feedbackActor,
   readAct,
 } from "./dispatch-feedback-act.ts";
 import {
@@ -56,6 +56,8 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
   const answer = object(row.answer, "answer");
   const owner = object(row.owner, "answer owner");
   const act = readAct(answer.act);
+  const legacyToken = act === null ? readAct(row.through_token) : null;
+  const user = text(answer.user, "answer user");
   return {
     eventId: integer(row.event_id, "answer event_id"),
     askId: text(row.ask_id, "answer ask_id"),
@@ -64,7 +66,7 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
     issueKey:
       owner.issue == null ? null : text(object(owner.issue, "answer issue").key, "issue key"),
     answerInstant: instant(answer.at, "answer time"),
-    user: text(answer.user, "answer user"),
+    user,
     answer: {
       selected: list(answer.selected, "answer selected").map((label) =>
         text(label, "option label")
@@ -73,8 +75,8 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
     },
     stamp: {
       at: text(row.at, "answer event time"),
-      actor: delegatedActor(act, sources),
-      act: act ?? readAct(row.through_token),
+      actor: legacyToken === null ? feedbackActor(user, act, sources) : "other",
+      act: act ?? legacyToken,
     },
   };
 }

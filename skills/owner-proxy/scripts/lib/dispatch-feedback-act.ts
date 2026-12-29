@@ -12,14 +12,15 @@ export interface DispatchFeedbackAct {
   run?: string;
 }
 
-interface SourceIdentity {
-  sessionIds?: readonly string[];
-  tokenIds?: readonly string[];
+interface ProxySender {
+  session: string;
+  tokenId: string;
 }
 
 export interface DispatchFeedbackSources {
-  proxy?: SourceIdentity;
-  cover?: SourceIdentity;
+  owner: string;
+  proxySenders?: readonly ProxySender[];
+  coverSession?: string;
 }
 
 export interface DispatchFeedbackStamp {
@@ -43,31 +44,28 @@ export function readAct(value: unknown): DispatchFeedbackAct | null {
   return act as DispatchFeedbackAct;
 }
 
-function matchedSource(
-  identity: string | undefined,
-  field: keyof SourceIdentity,
-  sources: DispatchFeedbackSources
-): DispatchFeedbackActor | undefined {
-  if (!identity) return undefined;
-  const proxy = sources.proxy?.[field]?.includes(identity) === true;
-  const cover = sources.cover?.[field]?.includes(identity) === true;
-  if (proxy && cover) return "other";
-  if (proxy) return "proxy";
-  if (cover) return "cover";
-  return undefined;
-}
-
-export function delegatedActor(
+export function feedbackActor(
+  user: unknown,
   act: DispatchFeedbackAct | null,
   sources: DispatchFeedbackSources
 ): DispatchFeedbackActor {
-  if (act === null) return "other";
-  const session = act.session_proven === true ? act.session : undefined;
-  return (
-    matchedSource(session, "sessionIds", sources) ??
-    matchedSource(act.token_id, "tokenIds", sources) ??
-    "other"
-  );
+  if (typeof user !== "string" || user.toLowerCase() !== sources.owner.toLowerCase()) {
+    return "other";
+  }
+  if (act === null) return "owner";
+  if (act.session === undefined || act.session === "") return "other";
+  if (act.session === sources.coverSession) {
+    return !act.token_id && !act.token_name ? "cover" : "other";
+  }
+  if (
+    act.token_id &&
+    sources.proxySenders?.some(
+      (sender) => sender.session === act.session && sender.tokenId === act.token_id
+    )
+  ) {
+    return "proxy";
+  }
+  return "other";
 }
 
 export function actorStamp(
@@ -78,8 +76,8 @@ export function actorStamp(
   const actor = object(value, "actor");
   const act = readAct(actor.act);
   const who =
-    act === null && actor.kind === "user" && actor.proven === true
-      ? "owner"
-      : delegatedActor(act, sources);
+    actor.kind === "user" && actor.proven === true
+      ? feedbackActor(actor.id, act, sources)
+      : "other";
   return { at, actor: who, act };
 }

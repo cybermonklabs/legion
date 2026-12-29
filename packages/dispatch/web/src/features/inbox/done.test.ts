@@ -310,7 +310,7 @@ test("an answer through a personal token is marked only where the token holds ap
   );
 });
 
-test("Answered by names the newest answer's maker, and keeps no dismissed thread under any choice", () => {
+test("Answered by names the newest answer's maker and leaves legacy dismissals unattributed", () => {
   const approveToken = answeredAsk([
     answerEntry({ ask_id: "ask-agent", through_token: throughToken(["approve"]) }),
   ]);
@@ -353,4 +353,43 @@ test("Answered by names the newest answer's maker, and keeps no dismissed thread
   expect(kept(["agent"])).toEqual(["ask-agent"]);
   expect(kept(["you"])).toEqual(["ask-token", "ask-you"]);
   expect(kept(["agent", "you"])).toEqual(["ask-agent", "ask-token", "ask-you"]);
+});
+
+test("Done filters dismissals by a verified session", () => {
+  const dismissedAt = "2026-10-08T03:00:00Z";
+  const rows: InboxListRow[] = [
+    {
+      kind: "thread",
+      thread: {
+        ...dismissedComment("proxy", dismissedAt),
+        dismissal: { act: { session: "proxy", session_proven: true }, event_id: 101 },
+      },
+    },
+    {
+      kind: "thread",
+      thread: {
+        ...dismissedComment("claimed", dismissedAt),
+        dismissal: { act: { session: "proxy", token_id: "cover" }, event_id: 102 },
+      },
+    },
+    {
+      kind: "thread",
+      thread: { ...dismissedComment("owner", dismissedAt), dismissal: { event_id: 103 } },
+    },
+  ];
+  const kept = (chosen: Parameters<typeof inAnsweredByFilter>[1]) =>
+    rows.filter((row) => inAnsweredByFilter(row, chosen)).map(rowId);
+  expect(kept(["session:proxy"])).toEqual(["reply:proxy"]);
+  expect(kept(["token:cover"])).toEqual(["reply:claimed"]);
+  expect(kept(["you"])).toEqual(["reply:owner"]);
+});
+
+test("Done matches the broad choices of both a grouped answer and dismissal", () => {
+  const thread = dismissedAskThread("ask-1", "2026-10-08T04:00:00Z", {
+    dismissal: { act: { token_id: "proxy-token" }, event_id: 501 },
+  });
+  const row: InboxListRow = { answered: answeredAsk([answerEntry()], thread), kind: "answered" };
+  expect(inAnsweredByFilter(row, ["you"])).toBe(true);
+  expect(inAnsweredByFilter(row, ["agent"])).toBe(true);
+  expect(inAnsweredByFilter(row, ["token:proxy-token"])).toBe(true);
 });

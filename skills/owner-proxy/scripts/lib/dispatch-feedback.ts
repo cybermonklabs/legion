@@ -2,6 +2,8 @@ import {
   actorStamp,
   type DispatchFeedbackSources,
   type DispatchFeedbackStamp,
+  feedbackActor,
+  readAct,
 } from "./dispatch-feedback-act.ts";
 import {
   type DispatchAgreement,
@@ -12,6 +14,7 @@ import {
   type DispatchRead,
   instant,
   integer,
+  object,
   readDismissedRows,
   readOffsetRows,
   text,
@@ -40,6 +43,7 @@ export interface DispatchDismissal extends DispatchFeedbackStamp {
   threadId: string;
   threadKind: string;
   ref: string;
+  dismissalEventId?: number;
 }
 
 export type DispatchFeedback =
@@ -100,14 +104,19 @@ export async function readDispatchFeedback(
   for (const row of dismissed) {
     const threadId = text(row.thread_id, "dismissed thread id");
     const threadKind = text(row.kind, "dismissed thread kind");
+    const dismissal = row.dismissal == null ? null : object(row.dismissal, "dismissal");
+    const act = readAct(dismissal?.act);
     dismissals.set(`${threadKind}/${threadId}`, {
       kind: "dismissal",
       threadId,
       threadKind,
       ref: text(row.ref, "dismissed thread ref"),
       at: text(row.dismissed_at, "dismissal time"),
-      actor: "other",
-      act: null,
+      actor: dismissal === null ? "other" : feedbackActor(sources.owner, act, sources),
+      act,
+      ...(dismissal === null
+        ? {}
+        : { dismissalEventId: integer(dismissal.event_id, "dismissal event ID") }),
     });
   }
   return newestFirst([...answerFeedback, ...reviewFeedback.values(), ...dismissals.values()]);

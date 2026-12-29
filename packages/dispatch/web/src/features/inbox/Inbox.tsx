@@ -169,6 +169,7 @@ import {
   DoneActLine,
   DoneActWords,
   DoneControl,
+  DoneDismissalWords,
   type DoneView,
   DoneViewContext,
   useDoneView,
@@ -180,7 +181,13 @@ import {
   DismissedWindow,
   type DismissedWindowHandle,
 } from "./dismissed-window";
-import { answerAgent, answeredBy as answeredByOf, answerSources, inAnsweredByFilter } from "./done";
+import {
+  answerAgent,
+  answerSources,
+  dismissalSources,
+  doneActorChoices,
+  inAnsweredByFilter,
+} from "./done";
 import { DONE_WORDS } from "./done-words";
 import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
 import {
@@ -445,10 +452,9 @@ const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 const MARK_SELECTOR = 'input[type="checkbox"]';
 
 /**
- * An ask the reader answered or replied to, as a row of Done: the Inbox's short row
- * (`ShortRowFrame`), its Title the question and its Marks how the reader handled it - their
- * handled word, or the agent that answered through their approve-scoped token (`DoneActWords`) -
- * before the issue or document it belongs to, whose link opens that issue or document itself, as
+ * `ShortRowFrame` shows an answered ask in Done. Its title carries the question and `DoneActWords`
+ * shows how the reader handled it, including an answer or dismissal made on their behalf.
+ * The issue or document link opens the source itself, as
  * the Answered by you page's did: the ask's own page is its column's **Open page**, and what `o`
  * opens from the row. On a phone, line one says who answered and the question is the row's text,
  * as a question's phone row names who asked. Under them stands the act line (`DoneActLine`):
@@ -700,6 +706,7 @@ function ThreadCardRow({
       {/* The mark sits where a question card's does, on a line of its own above the card. */}
       <div className="mb-1.5 flex items-center gap-2">
         <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
+        <DoneDismissalWords thread={thread} />
       </div>
       <ThreadRowCard thread={thread} />
     </InboxRowShell>
@@ -1667,16 +1674,20 @@ function InboxBody({
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
   const answerSourceNames = useMemo(() => {
     const names = new Map<InboxAnsweredBy, string | undefined>();
+    const add = (sources: readonly InboxAnsweredBy[], name: string | undefined) => {
+      for (const source of sources) {
+        if (names.get(source) === undefined) names.set(source, name);
+      }
+    };
     for (const row of done ? threads.rows : []) {
-      if (row.kind !== "answered") continue;
-      for (const entry of row.answered.entries) {
-        const sources = answerSources(entry);
-        if (sources.length === 0) continue;
-        const name = answerAgent(entry)?.token_name;
-        for (const source of sources) {
-          if (names.get(source) === undefined) names.set(source, name);
+      if (row.kind === "ask") continue;
+      const thread = row.kind === "thread" ? row.thread : row.answered.thread;
+      if (row.kind === "answered") {
+        for (const entry of row.answered.entries) {
+          add(answerSources(entry), answerAgent(entry)?.token_name);
         }
       }
+      add(dismissalSources(thread), thread?.dismissal?.act?.token_name);
     }
     return names;
   }, [done, threads.rows]);
@@ -3964,14 +3975,10 @@ function InboxBody({
       ) &&
       (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
       (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));
-    // How many answered asks each Answered by choice keeps, under every other narrowing.
     const answeredByCounts = new Map<string, number>();
     for (const row of done ? candidates : []) {
-      if (row.kind !== "answered" || !matchesOtherFields(row, "answered-by")) continue;
-      const by = answeredByOf(row.answered);
-      const sources = new Set(row.answered.entries.flatMap(answerSources));
-      if (by !== undefined) sources.add(by);
-      for (const source of sources) {
+      if (!matchesOtherFields(row, "answered-by")) continue;
+      for (const source of new Set(doneActorChoices(row))) {
         answeredByCounts.set(source, (answeredByCounts.get(source) ?? 0) + 1);
       }
     }
@@ -3997,12 +4004,8 @@ function InboxBody({
       (row) => matchesOtherFields(row, "assignee"),
       viewer
     );
-    // Every general field can count rows from either read: an ask's thread takes its starter's
-    // type too. In Done a refused read leaves the other's rows standing, but no general field
-    // shows a partial count. Answered by counts only the answers read and can still count that.
-    const threadsCounted = threads.answered && threads.dismissedError === undefined;
-    const answersCounted = threads.answered && threads.answersError === undefined;
-    const allCounted = threadsCounted && answersCounted;
+    const allCounted =
+      threads.answered && threads.answersError === undefined && threads.dismissedError === undefined;
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -4076,10 +4079,10 @@ function InboxBody({
             label={DONE_WORDS.answeredBy.label}
             onChange={(next) => chooseAnsweredBy(next)}
             optionDetail={(value) =>
-              answersCounted ? `${answeredByCounts.get(value) ?? 0}` : undefined
+              allCounted ? `${answeredByCounts.get(value) ?? 0}` : undefined
             }
             optionDetailLabel={(value) =>
-              answersCounted ? `${answeredByCounts.get(value) ?? 0} rows` : undefined
+              allCounted ? `${answeredByCounts.get(value) ?? 0} rows` : undefined
             }
             optionLabel={answerSourceLabel}
             options={answerByOptions}

@@ -40,7 +40,12 @@ import {
   SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
-import { installInboxApiMocks, selectWords } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  mockCommentThreadReads,
+  postedComment,
+  selectWords,
+} from "./inbox-fixture";
 import {
   address,
   inPhoneLayoutByDefault,
@@ -232,6 +237,104 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
       row("reply:c1").querySelector('[data-inbox-dismiss="reply:c1"]')?.getAttribute("aria-label")
     ).toBe("Move to Inbox: A dismissed root");
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
+test("Done offers and filters by the stable token on a dismissal-only row", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = besideTheColumn();
+  const dismissedAt = "2026-10-08T03:00:00Z";
+  doneReads({
+    answers: () => answersPage([]),
+    dismissed: [
+      {
+        ...replyRow("proxy", { dismissed_at: dismissedAt }),
+        dismissal: { act: { token_id: "proxy-token", token_name: "Same name" }, event_id: 502 },
+      },
+      {
+        ...replyRow("cover", { dismissed_at: dismissedAt }),
+        dismissal: { act: { token_id: "cover-other", token_name: "Same name" }, event_id: 501 },
+      },
+      { ...replyRow("owner", { dismissed_at: dismissedAt }), dismissal: { event_id: 500 } },
+      replyRow("legacy", { dismissed_at: dismissedAt }),
+    ],
+  });
+  restores.push(
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    mockCommentThreadReads([
+      {
+        comment: {
+          ...postedComment("CORE-1", "proxy", "Root"),
+          ask_id: null,
+          id: "proxy",
+          turn: null,
+        },
+        replies: [
+          {
+            ...postedComment("CORE-1", "proxy", "Done."),
+            ask_id: null,
+            author: { id: "s1", kind: "session" },
+            created_at: "2026-10-12T00:00:00Z",
+            id: "proxy-reply",
+            reply_to: "proxy",
+            turn: null,
+          },
+        ],
+      },
+    ])
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() =>
+      expect(rowIds().sort()).toEqual(["reply:cover", "reply:legacy", "reply:owner", "reply:proxy"])
+    );
+    expect(row("reply:proxy").textContent).toContain("dismissed through your token");
+    expect(row("reply:owner").textContent).not.toContain("dismissed through your token");
+    await user.click(screen.getByRole("button", { name: "Filter", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Filter by answered by" }));
+    await user.click(screen.getByRole("option", { name: "Same name · token xy-token, 1 rows" }));
+    await waitFor(() => expect(rowIds()).toEqual(["reply:proxy"]));
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
+test("Done shows and filters the delegated dismissal of an ask the owner answered", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = besideTheColumn();
+  const thread = dismissedAskThread("ask-1", "2026-10-08T04:00:00Z");
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry(),
+        answerEntry({ ask_id: "ask-owner", event_id: 102, ref: "/issues/CORE-1/asks/ask-owner" }),
+      ]),
+    dismissed: [
+      {
+        ...thread,
+        dismissal: { act: { token_id: "proxy-token", token_name: "Owner proxy" }, event_id: 501 },
+        reply: { ...thread.reply, created_at: "2026-10-08T03:30:00Z" },
+      },
+    ],
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1", "ask-owner"]));
+    const marked = row("reply:ask-1");
+    const attribution = marked.querySelector("[data-done-token]");
+    expect(attribution).toHaveTextContent("Owner proxy");
+    expect(attribution).toHaveTextContent("dismissed through your token");
+    expect(within(marked).getByRole("button", { name: "Agree" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Filter", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Filter by answered by" }));
+    await user.click(
+      screen.getByRole("option", { name: "Owner proxy · token xy-token, 1 rows" })
+    );
+    await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1"]));
   } finally {
     unmount();
     restoreViewport();

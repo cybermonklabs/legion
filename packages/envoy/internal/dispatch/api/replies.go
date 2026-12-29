@@ -482,6 +482,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
 	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.deps.Origins)
+	if state == myRepliesStateDismissed {
+		queueInboxDismissalHistory(&second, login, rows)
+	}
 	if err := s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 	}

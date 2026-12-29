@@ -1,4 +1,4 @@
-import type { MyAnswerRow, MyAnswerToken, MyReplyRow } from "../../api/types";
+import type { ActorAct, MyAnswerRow, MyAnswerToken, MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxAnsweredBy } from "../refs/routes";
 import { DONE_WORDS } from "./done-words";
@@ -44,11 +44,34 @@ export function answeredBy(answered: AnsweredAsk): "agent" | "you" | undefined {
 }
 
 export function answerSources(entry: MyAnswerRow): readonly InboxAnsweredBy[] {
-  const act = entry.kind === "answer" ? entry.answer?.act : undefined;
+  return actSources(entry.kind === "answer" ? entry.answer?.act : undefined);
+}
+
+export function dismissalSources(thread: MyReplyRow | undefined): readonly InboxAnsweredBy[] {
+  return actSources(thread?.dismissal?.act);
+}
+
+function actSources(act: ActorAct | null | undefined): readonly InboxAnsweredBy[] {
   if (act == null) return [];
   const sources: InboxAnsweredBy[] = [];
   if (act.session_proven === true && act.session) sources.push(`session:${act.session}`);
   if (act.token_id) sources.push(`token:${act.token_id}`);
+  return sources;
+}
+
+function dismissalChoices(thread: MyReplyRow | undefined): readonly InboxAnsweredBy[] {
+  const dismissal = thread?.dismissal;
+  if (dismissal == null) return [];
+  return dismissal.act == null ? ["you"] : ["agent", ...dismissalSources(thread)];
+}
+
+export function doneActorChoices(row: InboxListRow): readonly InboxAnsweredBy[] {
+  if (row.kind === "thread") return dismissalChoices(row.thread);
+  if (row.kind !== "answered") return [];
+  const by = answeredBy(row.answered);
+  const sources = row.answered.entries.flatMap(answerSources);
+  if (by !== undefined) sources.push(by);
+  sources.push(...dismissalChoices(row.answered.thread));
   return sources;
 }
 
@@ -57,14 +80,7 @@ export function inAnsweredByFilter(
   chosen: readonly InboxAnsweredBy[] | undefined
 ): boolean {
   if (chosen === undefined || chosen.length === 0) return true;
-  if (row.kind !== "answered") return false;
-  const by = answeredBy(row.answered);
-  return (
-    (by !== undefined && chosen.includes(by)) ||
-    row.answered.entries.some((entry) =>
-      answerSources(entry).some((source) => chosen.includes(source))
-    )
-  );
+  return doneActorChoices(row).some((source) => chosen.includes(source));
 }
 
 export function handledWord(answered: AnsweredAsk): string {

@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "act": {
+      "$ref": "#/components/schemas/ActorAct"
+    },
+    "event_id": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "event_id"
+  ],
+  "type": "object"
+}
