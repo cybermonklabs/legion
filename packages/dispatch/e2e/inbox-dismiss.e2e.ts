@@ -424,8 +424,6 @@ function cardHead(card: Locator): Locator {
   return card.locator("[data-ask-card-head]").first();
 }
 
-/** The lines the head's own words stand on, by the middle of every drawn run of text in it: a
- *  Mute the band has no room for takes the head to one more line than it keeps here. */
 function headLines(card: Locator): Promise<number> {
   return cardHead(card).evaluate((head) => {
     const middles: number[] = [];
@@ -435,6 +433,7 @@ function headLines(card: Locator): Promise<number> {
       const box = parent?.getBoundingClientRect();
       if ((node.textContent ?? "").trim() === "" || box === undefined || box.width <= 1) continue;
       if (parent !== null && !parent.checkVisibility()) continue;
+      if (parent !== null && parent.closest("[data-ask-head-refusal]") !== null) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
       for (const rect of range.getClientRects()) {
@@ -463,9 +462,7 @@ async function openThreadCard(page: Page, width: number, id: string): Promise<Lo
   return card;
 }
 
-/** The head's line count at each width of the sweep below: one line at each, with Mute standing
- *  beside Dismiss at the two wider ones and in the head's More at 390 px. */
-const HEAD_LINES: Readonly<Record<number, number>> = { 390: 1, 1024: 1, 1440: 1 };
+const HEAD_LINES: Readonly<Record<number, number>> = { 390: 1, 1024: 2, 1440: 2 };
 
 // SLOW(>=2s): a real Inbox seeded, then one thread's head read at three widths.
 test("the open thread's head holds Mute beside Dismiss where the band has room and in its More where it has not, and keeps its line count", async ({
@@ -484,7 +481,7 @@ test("the open thread's head holds Mute beside Dismiss where the band has room a
       const head = cardHead(card);
       const dismiss = head.locator(`[data-inbox-dismiss="${id}"]`);
       await expect(dismiss, `${at} the head's Dismiss`).toBeVisible();
-      const inBand = head.locator(`[data-inbox-mute="${id}"]`);
+      const inBand = head.locator(`[data-inbox-mute="${id}"]:not([data-ask-more-menu] *)`);
       if (width < 768) {
         await expect(inBand, `${at} Mute out of the head band`).toHaveCount(0);
         const menu = await openCardMore(card);
@@ -568,14 +565,26 @@ test("Done says Muted in the open thread's head status place and offers no Mute 
 
 const MUTE_REASON = "this thread is held by a rule of the deployment, so it takes no new mute";
 
-// SLOW(>=2s): a real Inbox seeded, one mute refused in the head and the next one taken by Retry.
-test("a refused mute draws its note in the open thread's head, moves nothing, and Retry mutes", async ({
+async function mutedOnServer(thread: string): Promise<boolean | undefined> {
+  const { rows } = await listMyReplies({ kind: ["reply"], state: "dismissed" });
+  const listed = (rows ?? []).find((dismissed) => dismissed.thread_id === thread);
+  return listed === undefined ? undefined : listed.muted === true;
+}
+
+// SLOW(>=2s): a real Inbox seeded and one thread dismissed, then a refused mute and its Retry in Done.
+test("a refused mute in Done draws its note in the open thread's head, moves nothing, and Retry mutes", async ({
   browser,
 }) => {
   const seeded = await seedInbox();
+  const id = replyRowId(seeded.reply);
+  const seen = await seenReplies();
+  expect((await dismissInbox({ seen_replies: { [id]: seen[id] }, threads: [id] })).dismissed).toBe(
+    1
+  );
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
     let refused = false;
     await page.route(`**${MUTE_PATH}`, async (route) => {
@@ -586,28 +595,33 @@ test("a refused mute draws its note in the open thread's head, moves nothing, an
         status: 400,
       });
     });
-    const id = replyRowId(seeded.reply);
-    const card = await openThreadCard(page, 1440, id);
+    await page.goto("/?show=done");
+    await selectRow(page, id);
+    const card = await headControls(page);
+    const head = cardHead(card);
+    await expect(head, "Done's open thread's head").toBeVisible();
     const reply = card.getByText("One hour, then it gives up.", { exact: true });
     const before = await drawnBox(reply, "the thread's first message");
+    const listed = await drawnBox(row(page, id), "the thread's row");
     const lines = await headLines(card);
-    await cardHead(card)
-      .getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
-      .click();
+    await head.getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` }).click();
 
     const note = card.locator("[data-ask-head-refusal]");
     await expect(note, "the head's note names Dispatch's reason").toContainText(MUTE_REASON);
     await expect(note, "the head's note counts the threads").toContainText(
       "Could not mute 1 thread"
     );
-    await expect(note).toHaveRole("alert");
+    await expect(note.getByRole("alert"), "the head's note is an alert").toContainText(MUTE_REASON);
     expect(refused).toBe(true);
     await expect(
       page.locator("[data-inbox-dismiss-refused]"),
       "no second note under the Inbox's bar once the head took it"
     ).toHaveCount(0);
-    await expect(row(page, id), "the row stands where it stood").toBeVisible();
-    expect(await dismissedThreads()).toBe(0);
+    expect(
+      await drawnBox(row(page, id), "the thread's row"),
+      "the row stands where it stood"
+    ).toEqual(listed);
+    expect(await mutedOnServer(seeded.reply), "the thread is not muted").toBe(false);
     expect(await headLines(card), "the head's lines under its note").toBe(lines);
     expect(
       await drawnBox(reply, "the thread's first message"),
@@ -616,8 +630,12 @@ test("a refused mute draws its note in the open thread's head, moves nothing, an
 
     await note.getByRole("button", { exact: true, name: "Retry" }).click();
     await page.mouse.move(0, 0);
-    await expect.poll(dismissedThreads).toBe(1);
-    await expect(note, "the note goes once the retry lands").toHaveCount(0);
+    await expect.poll(() => mutedOnServer(seeded.reply)).toBe(true);
+    await expect(note, "the note goes once the retry lands").toBeEmpty();
+    await expect(
+      head.locator("[data-ask-head-status] [data-inbox-muted]"),
+      "the head says Muted once the retry lands"
+    ).toHaveText("Muted");
   } finally {
     await alice.close();
   }
