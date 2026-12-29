@@ -37,8 +37,8 @@ func TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd(t *testing.T) {
 			sessionlist.List{Access: "public", Projects: []string{"ACME", "ZETA"}, Identity: "service:" + jobService}, 3 * time.Minute, 3 * time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			request := row.by.request(t, "nonce")
 			now := time.Now().Add(5 * time.Minute).Truncate(time.Second)
+			request := row.by.requestAt(t, "nonce", now)
 			row.by.answer.ExpiresAt = now.Add(row.life).Unix()
 			label := newLabel(t, labelKey(0))
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(row.by), Now: func() time.Time { return now },
