@@ -7,10 +7,12 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, Now, status};
+use incremental::foreseen::Entry;
 use incremental::message::{Asked, Ended, Question, Ran, Unit, Why};
 use serde_json::json;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// `fails` has the units that fail.
 fn chain<'a>(scratch: &'a Scratch, needed_alone: bool, fails: &'a RefCell<Vec<String>>) -> Closures<'a> {
@@ -157,4 +159,59 @@ fn a_record_serves_whether_the_maker_is_needed_alone_or_not() {
         assert_eq!(names_of(&ends), ALL);
         assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
     }
+}
+
+/// `plan` writes a file in `made` for each word in `keys`, and `cut` makes a unit for each file that lies there. The result
+/// for the words of before is put back, so a status says what is in it: what lies in `made` until then is another list. It
+/// comes before `cut` is asked what it makes, and in a run never.
+#[test]
+fn a_status_says_what_a_directory_holds_that_a_run_puts_back_before_it_asks_what_is_made_over_it() {
+    let scratch = Scratch::new();
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(Some(_)) => {
+            let one = |key: String| needs(&format!("cut@{key}"), &["plan"]);
+            value(json!(names(&scratch.path("made")).into_iter().map(one).collect::<Vec<_>>()))
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name != "plan" {
+            return done(name, vec![Asked::Alone(Question::Tree("made".to_owned()))]);
+        }
+        let _ = std::fs::remove_dir_all(scratch.path("made"));
+        for key in scratch.read("keys").split(' ') {
+            scratch.write(&format!("made/{key}/word"), key);
+        }
+        scratch.write("note", &format!("made for {}", scratch.read("keys")));
+        with_path(with_path(done(name, vec![Asked::Alone(file("keys"))]), "list", "made"), "note", "note")
+    };
+    let cut = Unit { makes: true, ..needs("cut", &["plan"]) };
+    let mut plugin = Closures::new(vec![unit("plan"), cut], answer, run);
+    for keys in ["a b", "c"] {
+        scratch.write("keys", keys);
+        scratch.drive(&mut plugin);
+    }
+    scratch.write("keys", "a b");
+    assert_eq!(plugin.foreseen, [], "a run says nothing");
+    plugin.asked.borrow_mut().clear();
+    let now = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+    assert!(matches!(&now["plan"], Now::Restores(_, outputs) if outputs == &["list", "note"]), "{now:?}");
+    let [(unit, output, entries, None, before), note] = &plugin.foreseen[..] else { panic!("{:?}", plugin.foreseen) };
+    assert_eq!((unit.as_str(), output.as_str()), ("plan", "list"));
+    assert_eq!((note.0.as_str(), note.1.as_str(), note.3.as_deref()), ("plan", "note", Some("made for a b")));
+    let (trees, files): (Vec<_>, Vec<_>) = entries.iter().partition(|(_, entry)| matches!(entry, Entry::Tree(..)));
+    let paths = |of: Vec<&(PathBuf, Entry)>| of.iter().map(|(at, _)| at.clone()).collect::<BTreeSet<_>>();
+    assert_eq!(paths(trees), ["", "a", "b"].map(PathBuf::from).into());
+    assert_eq!(paths(files), ["a/word", "b/word"].map(PathBuf::from).into());
+    let made = Question::Units(Some("cut".to_owned()));
+    let at = plugin.asked.borrow().iter().position(|(_, asked)| *asked == made);
+    assert!(at.is_some_and(|at| *before <= at), "it came after {before} questions, and `cut` was asked at {at:?}");
+    assert_eq!(names(&scratch.path("made")), ["c"], "a status puts nothing back");
+
+    // Nothing is said of a result that is in its place, nor in the run that puts the other one back.
+    plugin.foreseen.clear();
+    scratch.drive(&mut plugin);
+    assert_eq!(names(&scratch.path("made")), ["a", "b"]);
+    status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+    assert_eq!(plugin.foreseen, []);
 }

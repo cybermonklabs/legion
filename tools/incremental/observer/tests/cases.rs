@@ -931,6 +931,8 @@ fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_no_work() {
         let mut work = Command::new(OBSERVE)
             .args(["run", "--by", way, "-o", "record.json", "--", "/bin/sh", "-c", line])
             .current_dir(&d)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .spawn()
             .unwrap();
         while !d.join("begun").exists() {

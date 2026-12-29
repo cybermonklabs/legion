@@ -6,11 +6,14 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Part, Question, Unit, Verdict, Why};
-use incremental::store::Withdrawal;
+use incremental::store::{Store, Withdrawal};
+use incremental::world::digest;
 use std::cell::Cell;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 #[test]
@@ -134,6 +137,88 @@ fn an_output_that_was_restored_before_its_record_was_withdrawn() {
     let ends = scratch.drive(&mut plugin);
     assert!(withdrawn.get());
     assert!(ran_without(&ends["early"], "a doubt"), "{ends:?}");
+}
+
+/// Each of the two results is good alone, and none says that the other makes something there too.
+#[test]
+fn two_results_of_which_one_has_its_output_where_the_other_has_one() {
+    for (first, second) in [("out", "out"), ("out", "out/b"), ("out/b", "out"), ("out/b", "out/b")] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write("out/b", "text");
+            with_path(done(name, Vec::new()), "text", if name == "a" { first } else { second })
+        };
+        let of =
+            |names: &[&str]| Closures::new(names.iter().map(|name| unit(name)).collect(), |_, asked| yes(asked), run);
+        for name in ["a", "b"] {
+            assert!(scratch.drive(&mut of(&[name]))[name].is_good());
+            assert_eq!(scratch.drive(&mut of(&[name]))[name], KEPT);
+        }
+        let ends = scratch.drive(&mut of(&["a", "b"]));
+        let (kept, others): (Vec<_>, Vec<_>) = ends.iter().partition(|(_, end)| **end == KEPT);
+        assert_eq!(kept.len(), 1, "{ends:?}");
+        let too = |end: &End| matches!(end, End::Failed(Why::Excluded(why), _) if why.ends_with("too"));
+        assert!(others.iter().all(|(_, end)| too(end)), "{ends:?}");
+    }
+}
+
+/// Another program withdraws the one result after it was given out and before its last neighbour was. A restore reads the
+/// object from a pipe here, so that this comes at the same place each time.
+#[test]
+fn a_result_that_is_withdrawn_while_those_after_it_are_given_out() {
+    for withdraws in [false, true] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write(name, &format!("text of {name}"));
+            with_path(done(name, Vec::new()), "text", name)
+        };
+        let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
+        scratch.drive(&mut plugin);
+        fs::remove_file(scratch.path("b")).unwrap();
+        let store = scratch.store();
+        let object = scratch.store_dir().join("objects").join(digest(b"text of b"));
+        fs::remove_file(&object).unwrap();
+        assert!(Command::new("mkfifo").arg(&object).status().unwrap().success());
+        let id = store.records("a")[0].id.clone();
+        let withdraw = Withdrawal::Record { id, why: "a doubt".to_owned() };
+        let store_dir = scratch.store_dir();
+        let other = std::thread::spawn(move || {
+            // It opens when the engine opens the other end.
+            let mut object = File::options().write(true).open(object).unwrap();
+            if withdraws {
+                Store::open(&store_dir).unwrap().withdraw(&withdraw).unwrap();
+            }
+            object.write_all(b"text of b").unwrap();
+        });
+        let mut engine = scratch.engine(&mut plugin);
+        engine.hold(&[unit("a"), unit("b")]).unwrap();
+        let given = engine.give_all(&["a", "b"]).unwrap();
+        other.join().unwrap();
+        for (name, (given, _)) in ["a", "b"].iter().zip(given) {
+            let is_given = matches!(given, Ok(None));
+            assert_eq!(is_given, !withdraws, "{name}: {given:?}");
+            assert_eq!(engine.outputs(name).is_some(), is_given, "{name}");
+        }
+        assert_eq!(engine.made().count(), if withdraws { 0 } else { 2 });
+    }
+}
+
+/// Its stamp changed, whatever its time says, so nobody may answer from the stamp alone.
+#[test]
+fn an_output_that_got_other_bytes_and_its_old_time_back() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(name, "text");
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let at = scratch.path("u");
+    let time = fs::metadata(&at).unwrap().modified().unwrap();
+    scratch.write("u", "else");
+    File::options().write(true).open(&at).unwrap().set_modified(time).unwrap();
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Restored(_)));
+    assert_eq!(scratch.read("u"), "text");
 }
 
 #[test]

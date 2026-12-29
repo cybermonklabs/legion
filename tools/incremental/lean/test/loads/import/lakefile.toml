@@ -1,0 +1,21 @@
+name = "loads"
+defaultTargets = ["D", "Ext", "M", "X", "Y"]
+
+# Gives the C function `d_impl`.
+[[lean_lib]]
+name = "D"
+precompileModules = true
+
+# Declares `Ext.dFn` with `d_impl` as its code: its native code calls a function that only the native code of `D` has.
+[[lean_lib]]
+name = "Ext"
+precompileModules = true
+
+[[lean_lib]]
+name = "M"
+
+[[lean_lib]]
+name = "X"
+
+[[lean_lib]]
+name = "Y"

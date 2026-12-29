@@ -16,6 +16,7 @@ pub mod hidden;
 pub mod host;
 pub mod kit;
 pub mod load;
+pub mod makers;
 pub mod message;
 pub mod place;
 pub mod plan;
@@ -27,6 +28,7 @@ pub mod start;
 pub mod stays;
 pub mod store;
 pub mod today;
+pub mod views;
 pub mod world;
 
 use std::fmt;
@@ -88,7 +90,8 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// Says on what an operation failed.
-pub(crate) trait On<T> {
+pub trait On<T> {
+    /// The same, or an error that begins with `what`.
     fn on(self, what: impl fmt::Display) -> Result<T>;
 }
 

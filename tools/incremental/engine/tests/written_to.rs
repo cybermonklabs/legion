@@ -7,14 +7,14 @@ mod common;
 
 use common::*;
 use incremental::drive::End;
-use incremental::message::{Answer, Asked, Question};
+use incremental::message::{Answer, Asked, Complete, Question, Seen, Used};
 use incremental::world::World;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::thread::{sleep, spawn};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longer than a tick of the clock of a file system.
 fn later() {
@@ -120,6 +120,35 @@ fn an_output_that_is_written_to_through_a_map_after_its_unit_ended_is_not_kept()
     assert!(ran_without(&ends["u"], "open for writing"), "{:?}", ends["u"]);
 }
 
+/// A unit sees a file in part that somebody has open for writing when the store takes a copy of it. That says nothing of what
+/// another unit makes after that.
+#[test]
+fn a_file_seen_in_part_that_is_open_for_writing_says_nothing_of_the_output_of_another_unit() {
+    let scratch = Scratch::new();
+    scratch.write("in", "a");
+    later();
+    let mut writer = None;
+    let run = |name: &str| {
+        if name == "sees" {
+            writer = Some(File::options().write(true).open(scratch.path("in")).unwrap());
+            let mut ran = done(name, Vec::new());
+            ran.used = Some(Used::default());
+            return ran;
+        }
+        scratch.write("out", "made");
+        with_path(done(name, Vec::new()), "text", "out")
+    };
+    let mut sees = unit("sees");
+    sees.sees = Some(vec![Seen::Asked(file("in"))]);
+    let mut plugin = Closures::new(vec![sees, needs("makes", &["sees"])], |_, asked| yes(asked), run);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(ran), "{ends:?}");
+    drop(plugin);
+    assert!(writer.is_some());
+    let made = scratch.store().records("makes")[0].complete.clone();
+    assert_eq!(made, Complete::Yes);
+}
+
 /// A large block is written while the file is read. What is taken for its content afterwards is what it holds. The first two
 /// writes end while the look waits for them, the others go on for longer than that.
 #[test]
@@ -138,7 +167,7 @@ fn a_large_write_that_goes_on_during_the_look_leaves_no_wrong_digest() {
             let file = File::options().write(true).open(&path).unwrap();
             let (old, new) = (vec![letter; SIZE], vec![letter.to_ascii_uppercase(); SIZE]);
             move || {
-                let began = std::time::Instant::now();
+                let began = Instant::now();
                 file.write_all_at(&new, 0).unwrap();
                 while number > 1 && began.elapsed() < Duration::from_millis(700) {
                     file.write_all_at(&old, 0).unwrap();

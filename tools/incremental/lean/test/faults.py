@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""Builds `leanplug` with faults planted in it, which `run_edits.py --faults` turns on one at a time.
+
+    faults.py --work DIR --out DIR [--jobs N]     the program as OUT/leanplug-faulty, from a copy of these sources in WORK
+    faults.py --list                              the names of the faults, and what each does
+
+The environment variable LEANPLUG_FAULT names the fault. Without it the program has none, and a test shows that too. A place that
+is not in the sources any more makes this fail: a fault that is not planted would look like one that no test finds.
+"""
+
+import argparse
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+CRATE = pathlib.Path(__file__).resolve().parent.parent
+
+# The faults that are not one kind of keys: what each does, and where, as the file (of the plug-in, or of the engine), the text
+# there, and what comes in its place
+FAULTS = {
+    "order": (
+        "imports that change places change nothing",
+        [("engine/used.rs", "        for (pair, passed) in moved() {\n", '        for (pair, passed) in moved().filter(|_| !crate::fault("order")) {\n')],
+    ),
+    "list": (
+        "that a compile asked for the list of all modules counts for nothing",
+        [("rule.rs", "Ok(Uses::Keys(Used { keys: groups, list }))", 'Ok(Uses::Keys(Used { keys: groups, list: list && !crate::fault("list") }))')],
+    ),
+    "member": (
+        "a module that comes or goes counts only by what it gives",
+        [
+            ("rule.rs", "    } else {\n        let beginnings = prefixes(one.head.module)?;", '    } else if !crate::fault("member") {\n        let beginnings = prefixes(one.head.module)?;'),
+            ("rule.rs", "list: list && ", 'list: list && !crate::fault("member") && '),
+        ],
+    ),
+    "flags": ("an import line that gets `meta` or loses it changes nothing", [("rule.rs", "if then_meta != now_meta {", 'if then_meta != now_meta && !crate::fault("flags") {')]),
+    "below": (
+        "what is said of all that is below a module is always the same",
+        [
+            (
+                "plug.rs",
+                "fn below_text(below: &Below) -> Answer {\n",
+                'fn below_text(below: &Below) -> Answer {\n        if crate::fault("below") {\n            return Answer::Found("the same".to_owned());\n        }\n',
+            )
+        ],
+    ),
+    "clash": (
+        "the import takes any two declarations of one name together",
+        [("heads.rs", 'refused.map(|all| names(all).join(", "))', 'refused.filter(|_| !crate::fault("clash")).map(|all| names(all).join(", "))')],
+    ),
+    "stale": (
+        "what is below a module is what was there before the build",
+        [
+            (
+                "heads.rs",
+                "        self.settle(project, graph, nodes)?;\n        let is_simple",
+                '        if crate::fault("stale") {\n            let all: Vec<usize> = (0..graph.nodes.len()).collect();\n            if self.settle(project, graph, &all).is_err() {\n                self.is_settled.fill(false);\n            }\n        }\n        self.settle(project, graph, nodes)?;\n        let is_simple',
+            )
+        ],
+    ),
+    "toolchain": (
+        "a file of the toolchain that is written during a build is none",
+        [("plug.rs", "self.shared.project.toolchain_files.written()?.display();", 'self.shared.project.toolchain_files.written().filter(|_| !crate::fault("toolchain"))?.display();')],
+    ),
+    "other-toolchain": (
+        "a file of the toolchain with other bytes counts as the one that the manifest lists",
+        [("toolchain.rs", "        (!self.changed.is_empty()).then(", '        (!self.changed.is_empty() && !crate::fault("other-toolchain")).then(')],
+    ),
+    "unsaid": (
+        "a compile that read what its record does not say is kept by the record",
+        [
+            ("plug.rs", "            if is_of_imports {\n                all = Some(what);", '            if is_of_imports {\n                all = Some(what).filter(|_| !crate::fault("unsaid"));'),
+            (
+                "plug.rs",
+                "if below.is_doubtful || locked(&self.heads).opens_a_sealed_one(&self.graph, node) {",
+                'if !crate::fault("unsaid") && (below.is_doubtful || locked(&self.heads).opens_a_sealed_one(&self.graph, node)) {',
+            ),
+        ],
+    ),
+    "header": (
+        "a file with the `module` header used nothing of its imports",
+        [
+            (
+                "plug.rs",
+                "        if self.graph.nodes[node].is_module {\n",
+                '        if self.graph.nodes[node].is_module && crate::fault("header") {\n            return Ok(Uses::Keys(Used { keys: Vec::new(), list: false }));\n        }\n        if self.graph.nodes[node].is_module {\n',
+            )
+        ],
+    ),
+    "unvouched": (
+        "what an import gives and nothing vouches for counts as the same",
+        [
+            (
+                "plug.rs",
+                "        let nodes = locked(&self.heads).unvouched(&self.graph, node, searched);\n",
+                '        let mut nodes = locked(&self.heads).unvouched(&self.graph, node, searched);\n        if crate::fault("unvouched") {\n            nodes.clear();\n        }\n',
+            ),
+            ("rule.rs", "if before != Some(item.digest) || item.digest == UNVOUCHED {", 'if before != Some(item.digest) || (item.digest == UNVOUCHED && !crate::fault("unvouched")) {'),
+        ],
+    ),
+    "inputs": (
+        "the settings of a compile never change",
+        [("plug.rs", "        Some(sha256(of.to_string().as_bytes()))\n", '        Some(if crate::fault("inputs") { "the same".to_owned() } else { sha256(of.to_string().as_bytes()) })\n')],
+    ),
+    "files": (
+        "nothing is said of the files that a compile read by itself",
+        [
+            (
+                "plug.rs",
+                "        ran.asked = compiled.asked;\n",
+                '        ran.asked = compiled.asked;\n        if crate::fault("files") {\n            ran.asked.retain(|one| !format!("{one:?}").contains("File("));\n        }\n',
+            )
+        ],
+    ),
+    "rights": (
+        "how a file can be opened never changes",
+        [
+            (
+                "opens.rs",
+                '    Answer::Found(format!("to read: {}, to write: {}", can(libc::R_OK), can(libc::W_OK)))\n',
+                '    Answer::Found(if crate::fault("rights") { "the same".to_owned() } else { format!("to read: {}, to write: {}", can(libc::R_OK), can(libc::W_OK)) })\n',
+            )
+        ],
+    ),
+    "denied": (
+        "nothing is said of the files that a compile read by itself, nor of how they can be opened",
+        [
+            (
+                "plug.rs",
+                "        ran.asked = compiled.asked;\n",
+                '        ran.asked = compiled.asked;\n        if crate::fault("denied") {\n            ran.asked.retain(|one| !["File(", "\\"opens\\""].iter().any(|what| format!("{one:?}").contains(what)));\n        }\n',
+            )
+        ],
+    ),
+    "programs": (
+        "nothing is said of the programs that a compile started",
+        [
+            (
+                "compile.rs",
+                "            _ => {\n                missing.push(format!(\"no question stands for `{op}` of {path}\"));\n",
+                '            "exec" if crate::fault("programs") => continue,\n            _ => {\n                missing.push(format!("no question stands for `{op}` of {path}"));\n',
+            )
+        ],
+    ),
+    "before": (
+        "nobody notices that the rights to a directory changed while a compile ran",
+        [("opens.rs", "        there.uid() == 0 || !self.changed(there)\n", '        there.uid() == 0 || !self.changed(there) || crate::fault("before")\n')],
+    ),
+    "during": (
+        "nobody notices that a file changed while a compile ran",
+        [
+            (
+                "engine/engine.rs",
+                "        if !World::answers(question) {\n            return None;\n        }\n        let seen = held.seen.get(&note.question);\n",
+                '        if !World::answers(question) || crate::fault("during") {\n            return None;\n        }\n        let seen = held.seen.get(&note.question);\n',
+            )
+        ],
+    ),
+    "late": (
+        "nobody notices that anything a compile looked at changed while it ran, nor the rights to it, and what it did not find is asked for once it has ended",
+        [
+            (
+                "compile.rs",
+                "                    Asked::Got(Question::File(name), nothing)\n",
+                '                    if crate::fault("late") { Asked::Alone(Question::File(name)) } else { Asked::Got(Question::File(name), nothing) }\n',
+            ),
+            ("compile.rs", "if is_absent && !began.is_missing_as_before(&name) {", 'if is_absent && !began.is_missing_as_before(&name) && !crate::fault("late") {'),
+            ("compile.rs", "if !is_absent && !began.opens_as_before(&name) {", 'if !is_absent && !began.opens_as_before(&name) && !crate::fault("late") {'),
+            ("engine/engine.rs", '        if !World::answers(question) || crate::fault("during") {\n', '        if !World::answers(question) || crate::fault("during") || crate::fault("late") {\n'),
+        ],
+    ),
+    "unread": (
+        "a file of the build directory that nobody can read counts as whole",
+        [("engine/world.rs", "            Err(unread) => Err(unread),\n", '            Err(_) if crate::fault("unread") => Ok(true),\n            Err(unread) => Err(unread),\n')],
+    ),
+    "code": (
+        "nothing is said of the native code that a compile loads",
+        [
+            (
+                "plug.rs",
+                "            let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());\n",
+                '            let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter()).filter(|_| !crate::fault("code"));\n',
+            )
+        ],
+    ),
+    "native": (
+        "what a step of native code does never changes",
+        [
+            (
+                "plug.rs",
+                "        native::identity(&self.project, &self.steps[step]).map_or(",
+                '        if crate::fault("native") {\n            return Answer::Found("the same".to_owned());\n        }\n        native::identity(&self.project, &self.steps[step]).map_or(',
+            )
+        ],
+    ),
+    "gone": (
+        "the files of a module that left the project stay where Lean finds them",
+        [("main.rs", "    engine.clear_gone(&gone)?;\n", '    if !leanplug::fault("gone") {\n        engine.clear_gone(&gone)?;\n    }\n')],
+    ),
+}
+
+# The kinds of keys of which each can be deaf: it says that nothing changed under the keys of one kind. The numbers are those
+# of `contrib::kind`. The others are no kinds of items, or no edit can show them, and only `tests/rule.rs` holds them:
+# - no compile of this Lean asks for CODE, and none finds an array that it can't search, for which there is the key SEARCH;
+# - what a scope brings (SCOPE), what a module gives beside its declarations (EXTRA), and a name that Lean derives from a constant
+#   are always asked for in another way too: by who reads the scope's entries, and with the constant itself.
+KINDS = ("CONST", "RESOLVE", "NAMESPACE", "ENTRY", "MODULE_ENTRIES", "HEADER", "INSTANCES", "SPEC", "WHOLE", "TABLES")
+
+IN_ITEM = "    fn item(&mut self, view: u8, key: &Key, then: Option<Digest>, now: Option<Digest>) -> Result<()> {\n"
+DEAF = """        if crate::deaf() == Some(key.kind) {
+            return Ok(());
+        }
+"""
+ENGINE_LIB = """
+/// The fault that a test turns on, or none.
+pub static FAULT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| std::env::var("LEANPLUG_FAULT").unwrap_or_default());
+
+/// Whether a test turned this fault on.
+pub fn fault(name: &str) -> bool {
+    *FAULT == name
+}
+"""
+LIB = """
+pub use incremental::fault;
+
+/// The kind of keys of which nothing ever changes, or none.
+pub fn deaf() -> Option<u8> {
+    use contrib::kind;
+    match incremental::FAULT.strip_prefix("deaf-")? {
+ARMS        other => panic!("there is no kind {other}"),
+    }
+}
+"""
+
+OF_RIGHTS = {"rights", "denied", "programs", "before", "during", "late", "unread"}
+
+
+def names():
+    """Each fault, and what it does."""
+    return {name: what for name, (what, _) in FAULTS.items()} | {f"deaf-{kind.lower()}": f"nothing ever changes under a key of the kind {kind}" for kind in KINDS}
+
+
+def controls(command):
+    """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
+    toolchain, starts a program or changes an access right: with those two faults of the toolchain `toolchain.py` has to fail,
+    and with those in `OF_RIGHTS` the cases of `surroundings.py` that name them."""
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_RIGHTS] if command else []
+
+
+def plant(root):
+    """Plants all faults in the sources of the plug-in and of the engine below this directory."""
+    files = {path.name: path for path in (root / "lean/src").glob("*.rs")} | {f"engine/{path.name}": path for path in (root / "engine/src").glob("*.rs")}
+    texts = {name: path.read_text() for name, path in files.items()}
+    places = [(file, old, new) for _, all_of in FAULTS.values() for file, old, new in all_of] + [("rule.rs", IN_ITEM, IN_ITEM + DEAF)]
+    for file, old, new in places:
+        if texts[file].count(old) != 1:
+            sys.exit(f"{file} has this {texts[file].count(old)} times, so no fault can be planted there:\n{old}")
+        texts[file] = texts[file].replace(old, new)
+    arms = "".join(f'        "{kind.lower()}" => Some(kind::{kind}),\n' for kind in KINDS)
+    texts["lib.rs"] += LIB.replace("ARMS", arms)
+    texts["engine/lib.rs"] += ENGINE_LIB
+    known = {name for name in re.findall(r'(?:crate|leanplug)::fault\("([\w-]+)"\)', "".join(texts.values()))}
+    if known != FAULTS.keys():
+        sys.exit(f"these faults have no place, or no name: {sorted(known ^ FAULTS.keys())}")
+    for name, text in texts.items():
+        if files[name].read_text() != text:
+            files[name].write_text(text)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--work")
+    parser.add_argument("--out")
+    parser.add_argument("--jobs", default="2")
+    options = parser.parse_args()
+    if options.list:
+        print("\n".join(f"{name}: {what}" for name, what in names().items()))
+        return
+    if not options.work or not options.out:
+        parser.error("--work and --out are needed")
+    work, out = pathlib.Path(options.work).resolve(), pathlib.Path(options.out).resolve()
+    copy = work / "incremental"
+    shutil.rmtree(copy, ignore_errors=True)
+    # the crate needs the engine and what that is built from
+    shutil.copytree(CRATE.parent, copy, ignore=shutil.ignore_patterns("target", ".lake", ".codegraph", "test"))
+    plant(copy)
+    target = work / "target"
+    subprocess.run(["cargo", "build", "--release", f"-j{options.jobs}"], cwd=copy / "lean", env=os.environ | {"CARGO_TARGET_DIR": str(target)}, check=True)
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(target / "release/leanplug", out / "leanplug-faulty.new")
+    (out / "leanplug-faulty.new").rename(out / "leanplug-faulty")
+    print(f"{out}/leanplug-faulty, with {len(names())} faults")
+
+
+if __name__ == "__main__":
+    main()
