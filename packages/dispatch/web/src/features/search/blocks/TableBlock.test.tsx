@@ -64,6 +64,7 @@ test("a table of issues by priority shows each priority as Dispatch writes it", 
       issueKey="DEMO-1"
       write={{
         discard: undefined,
+        error: undefined,
         failed: false,
         pending: false,
         retry: undefined,
@@ -113,6 +114,7 @@ test("a table row that inherits its priority shows it with the issue it comes fr
         issueKey="DEMO-1"
         write={{
           discard: undefined,
+          error: undefined,
           failed: false,
           pending: false,
           retry: undefined,

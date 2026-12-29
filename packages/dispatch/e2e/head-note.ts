@@ -21,6 +21,29 @@ export async function drawnBox(locator: Locator, what: string): Promise<Box> {
   };
 }
 
+export async function expectWholeReason(card: Locator, at: string, reason: string): Promise<void> {
+  const note = card.locator("[data-ask-head-refusal]");
+  await expect(note, `${at} the refusal names its reason`).toContainText(reason);
+  const cut = await note.evaluate((element) => {
+    const words = element.querySelector("p");
+    if (words === null) return "the refusal draws no words";
+    const over = (part: Element) => {
+      const box = part.getBoundingClientRect();
+      return {
+        down: Math.round(part.scrollHeight - box.height),
+        right: Math.round(part.scrollWidth - box.width),
+      };
+    };
+    const hidden = [...element.querySelectorAll("[title]")].map((part) => part.tagName);
+    const parts = { note: over(element), words: over(words) };
+    const clipped = Object.entries(parts).flatMap(([what, { down, right }]) =>
+      down > 1 || right > 1 ? [`${what} is cut by ${right} px across and ${down} px down`] : []
+    );
+    return [...clipped, ...hidden.map((tag) => `${tag} holds its words in a title`)].join(", ");
+  });
+  expect(cut, `${at} the refusal draws every word of the reason`).toBe("");
+}
+
 export function headBand(card: Locator): Promise<Box> {
   return card
     .locator("[data-ask-card-head]")
@@ -61,23 +84,28 @@ export async function expectNoteOverTheHead(
   const note = card.locator("[data-ask-head-refusal]");
   const box = await drawnBox(note, `${at} the refusal`);
   const band = await headBand(card);
+  const frame = await drawnBox(card, `${at} the card`);
   expect
     .soft(
       {
-        bottom: box.bottom <= band.bottom + 1,
+        bottom: box.bottom <= frame.bottom + 1,
         left: box.left >= band.left - 1,
         right: box.right <= band.right + 1,
-        top: box.top >= band.top - 1,
+        top: box.top >= band.top - 1 && box.top <= band.bottom + 1,
       },
-      `${at} the refusal (${JSON.stringify(box)}) lies inside the head band (${JSON.stringify(band)})`
+      `${at} the refusal (${JSON.stringify(box)}) hangs from the head band (${JSON.stringify(band)}) and lies inside the card (${JSON.stringify(frame)})`
     )
     .toEqual({ bottom: true, left: true, right: true, top: true });
   for (const { box: drawn, part, what } of still) {
     const now = await drawnBox(part, `${at} ${what}`);
     expect.soft(now, `${at} ${what} stays where it was before the refusal`).toEqual(drawn);
-    const covered =
-      box.left < now.right && box.right > now.left && box.top < now.bottom && box.bottom > now.top;
-    expect(covered, `${at} the refusal covers ${what}`).toBe(false);
+  }
+  const option = card.locator("[data-ask-option]").first();
+  if ((await option.count()) > 0) {
+    expect(
+      await drawnOver(option),
+      `${at} what stands over the card's first answer control`
+    ).toBeNull();
   }
   const buttons = note.getByRole("button");
   const names = await buttons.allInnerTexts();
@@ -96,7 +124,10 @@ export async function expectNoteOverTheHead(
     expect(await drawnOver(buttons.nth(index)), `${at} what stands over ${name}`).toBeNull();
   }
   const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
-  expect(await drawnOver(more), `${at} what stands over More`).toBeNull();
+  expect(
+    await drawnOver(more),
+    `${at} what stands over More, with the refusal at ${JSON.stringify(box)}`
+  ).toBeNull();
   await more.click();
   const copy = card
     .locator("[data-ask-more-menu]")

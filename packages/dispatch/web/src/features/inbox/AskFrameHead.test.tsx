@@ -47,6 +47,7 @@ function expectNoteOverHead(head: HTMLElement, alert: HTMLElement): void {
   expect(note).toContainElement(alert);
   expect(note).toHaveClass("absolute");
   expect(within(note).getByRole("button", { name: DISCARD_LABEL })).toBeTruthy();
+  expect(note.querySelector("[title]")).toBeNull();
 }
 
 function openHead() {
@@ -78,7 +79,7 @@ test("a Snooze Dispatch refuses says so with Retry and adds no row to the card h
   }
 });
 
-test("a priority pick Dispatch refuses says so with Retry and adds no row to the card head", async () => {
+test("a priority pick Dispatch refuses says Dispatch's reason with Retry and adds no row to the card head", async () => {
   const user = userEvent.setup();
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" })
@@ -92,7 +93,7 @@ test("a priority pick Dispatch refuses says so with Retry and adds no row to the
       "P0"
     );
     const alert = await within(view.container).findByRole("alert");
-    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
+    expect(alert).toHaveTextContent("CORE-1 is closed");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(drawnHeadParts(head)).toBe(parts);
     expectNoteOverHead(head, alert);
@@ -105,7 +106,12 @@ test("a priority pick Dispatch refuses says so with Retry and adds no row to the
 for (const { closed, held, name, status } of [
   { closed: false, held: null, name: "an open issue", status: "todo" },
   { closed: true, held: null, name: "a done issue", status: "done" },
-  { closed: true, held: "2026-09-12T10:00:00Z", name: "an issue its own read holds closed", status: "todo" },
+  {
+    closed: true,
+    held: "2026-09-12T10:00:00Z",
+    name: "an issue its own read holds closed",
+    status: "todo",
+  },
 ] as const) {
   test(`the card head's priority of ${name} ${closed ? "is a value to read: a press opens no list" : "opens its list"}`, async () => {
     const user = userEvent.setup();

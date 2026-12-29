@@ -1233,9 +1233,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => onBody(page)).toBe(true);
     expect(patched, "a key that focuses a control wrote the issue").toEqual([]);
 
-    const failure = header
-      .getByRole("alert")
-      .filter({ hasText: `Could not update the priority of ${key}.` });
+    const failure = header.getByRole("alert").filter({ hasText: refusal.error });
     const [keyboardRefusal] = await Promise.all([
       expectRefusedPriority(2),
       page.keyboard.press("2").then(() => expect(failure).toHaveCount(1)),
