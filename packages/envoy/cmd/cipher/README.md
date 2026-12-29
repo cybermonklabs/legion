@@ -212,7 +212,8 @@ this order, and needs no registered agent session:
    `$XDG_RUNTIME_DIR/agent-secrets`), a box's or a pod's. Absent without `key.pem`, unless the
    directory `AGENT_SECRETS_KEY_DIR` names shows a launcher's enrollment that did not finish: a
    stale `enrollment.pending`, the launcher's `enrollment.error`, an `enrollment` with no
-   `key.pem`, or a `key.pem` that cannot be read; an entry of one of those names counts whatever it
+   `key.pem`, an `enrollment.wait` with no `key.pem` (an `enroll --pod` stopped before it wrote
+   the key), or a `key.pem` that cannot be read; an entry of one of those names counts whatever it
    is, a link to nothing among them. That stops the command, as do a `key.pem` that does not
    parse, one with no `enrollment`, and a fresh `enrollment.pending` still without `key.pem` after
    `AGENT_SECRETS_ENROLL_WAIT` (a launcher still enrolling), and a directory `AGENT_SECRETS_KEY_DIR`
@@ -365,7 +366,9 @@ another file, takes the pod's UID from that token's own `kubernetes.io/pod/uid` 
 enrollment's runtime id, and writes `key.pem` and `enrollment` into `AGENT_SECRETS_KEY_DIR`
 (`--out` names another directory), printing the enrollment id, alone, on stdout. Re-running it on
 the same directory keeps that key, gets its own live enrollment back and renews that enrollment's
-lease; concurrent runs on one directory take turns on `<out>/enroll.lock`. A pod holds its lease
+lease; concurrent runs on one directory take turns on `<out>/enroll.lock`. A run that finds that
+lock held says so on stderr, then waits for it with no limit of its own. The holder may be waiting
+out a lost key's lease (below), a wait it gives up an hour after it made its key. A pod holds its lease
 with `renew --pod-token-file <file>`, which re-reads the file before every renewal because the
 kubelet rotates the token in place. `renew` finds its identity through `AGENT_SECRETS_KEY_DIR`
 and never through `--out`, so the command `enroll --pod` prints names that directory as well —
@@ -378,13 +381,49 @@ refused `ALREADY_ENROLLED` — and records what the broker said in `<out>/enroll
 every later `agent-secrets` call in that directory reads out to the caller. A run that succeeds
 removes it.
 
+One refusal is waited out instead: `ALREADY_ENROLLED` to a key `enroll --pod` made itself, while
+an enrollment of another key for the same pod is live. That is a pod whose key directory was
+emptied while its enrollment stayed live, as when the pod's microVM restarts and the in-memory
+volume that held `key.pem` starts empty under the same pod UID. The broker keeps that slot for the
+lost key until its lease ends (`BROKER_LEASE_SECONDS`, 900 s by default, held longer while no
+broker serves) and gives a token copied out of a pod no way to push a live key aside. A run that
+finds no `key.pem` writes `<out>/enrollment.wait`, naming the new key's thumbprint, when it was
+made and the projects the run names, then removes any `enrollment` left from the lost key, so no
+command pairs the new key with it, then writes the key. Until the key is there, the directory
+holds `enrollment.wait`, which stops other commands as an unfinished enrollment. The run asks
+again every minute, and starts no ask that a minute's wait would put past an hour from when it
+made the key; every call it makes while it waits, the renewal of an enrollment its key already
+holds included, ends by then. A made time in `enrollment.wait` later than the run's clock, as after
+that clock was set back, counts as the run's own time, and the run writes that time back to
+`enrollment.wait`, so a later run keeps the same hour. Its first such refusal writes one line to stderr and
+`<out>/enrollment.error` naming the pod, when it made the key and when the wait ends, and a run
+whose slot frees enrols its key and removes both files. A run whose last ask is still refused
+exits 1 with a line saying the slot stayed live through every ask: something still renews it, or
+a broker outage holds its lease. A later run on the same directory, such as the next of a start
+script's tries after a run stopped, finds `enrollment.wait` naming its `key.pem` and keeps every
+call and wait inside what is left of that hour, from its first login on; once the hour has passed,
+it makes the one ask any run makes, waiting out an outage as any run does, and exits 1 at the
+refusal with the line saying the slot stayed live. A run waits only for a
+key whose every ask named the same projects: the broker refuses one key under other projects
+`ALREADY_ENROLLED` too, as when an earlier run's enrollment went through and its answer was lost,
+so a run that names other projects than `enrollment.wait` removes that file and waits for nothing,
+nor does any run after it. A run that finds a `key.pem` that `enrollment.wait` does not name, or
+one beside an `enrollment`, exits 1 at the refusal, as before. Before each ask, and before each ask
+again after an outage's wait, the run reads the token file again, since the kubelet rotates it in
+place, and logs in again when its login has two minutes left. A broker that refuses its login
+`LAUNCHER_INVALID`, as when another login of the pod replaced it, gets one new login and the same
+ask again.
+
 A broker that cannot check the pod's token, because the discovery document or the key set of the
-token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. `enroll --pod`
-waits that wait out and asks again, on its login, its enrolment and the renewal of an enrollment
+token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. A broker that
+turns a call away as one of too many answers 429 `RATE_LIMITED` with `Retry-After`. `enroll --pod`
+waits either wait out and asks again, on its login, its enrolment and the renewal of an enrollment
 its key already holds, reading a wait above 60 s as 60 s, for at most two minutes from its start
-across all three; it then exits 1 with a line naming the outage and how long it tried, which it
-records in `<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits
-the larger of its own backoff (2 s, doubling to 10 s) and that wait before its next renewal.
+across all three, or, once it waits for a lost key's lease, for the hour of that wait; it then
+exits 1 with a line naming the outage and how long it tried, which it records in
+`<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits the larger of
+its own backoff (2 s, doubling to 10 s) and the wait of a 503 for the token's issuer before its
+next renewal.
 
 A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person acts for that person, and
 names its Dispatch projects as that person's session does: `enroll --pod` sends the list
@@ -397,7 +436,10 @@ A pod of a role namespace that the broker's `BROKER_PERSON_ROSTER_GROUPS` names,
 account no setting names, is a person's pod: it runs `enroll --pod` with no `--service`, logs in as
 `person`, and acts as above for the person its `agent-session/owner` label names, while the
 namespace's roster group lists them, under a session the broker names for the pod's UID
-(`pod/<UID>`). The broker asks the pod's cluster about the pod at its login, its enrolment and each
+(`pod/<UID>`). Where the pod's cluster proves the session it runs
+(`BROKER_PERSON_POD_ATTESTED_AFTER`), the broker names it for that session's own id instead, and the
+pod takes the session's live grants from the person's dev box or from the session's earlier pod.
+The broker asks the pod's cluster about the pod at its login, its enrolment and each
 renewal, so `renew` must name the pod's token file. A refusal names its cause: `POD_UNOWNED`,
 `PERSON_NOT_ENTITLED`, `POD_GONE` (`TOKEN_INVALID` at the login), or `503 CLUSTER_UNAVAILABLE`,
 which `enroll --pod` waits out as above. Without `--service`, a pod of any other account is refused
@@ -432,7 +474,8 @@ the job the same way, with `dispatch result --issue KEY --check c1 --verdict pas
 
 `result-grant` trades the job's GitHub identity at the broker's token endpoint for the proxy
 placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`),
-proving the trade with a key it makes in memory and never writes. It needs
+proving the trade with a key it makes in memory and never writes. It refuses an `AGENT_SECRETS_URL`
+over plain `http` to a host that is not loopback, with exit 2, before it reads that identity. It needs
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` (or a run's token in
 `AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, nothing
 when the placeholder it answers is not of the form the broker mints a result grant's in
@@ -857,7 +900,7 @@ It does not change profiles, try a direct GitHub connection, or swap tokens for 
 
 ```sh
 cd packages/envoy
-go test ./cmd/cipher/... ./cmd/cipher-helper/...
+go test -tags testhooks ./cmd/cipher/... ./cmd/cipher-helper/...
 ```
 
 On Linux, Bazel starts PostgreSQL and runs both pinned GitHub CLI releases:
@@ -871,5 +914,5 @@ clients (`/path/to/gh-2.98.0:/path/to/gh-2.106.0`) and `BROKER_TEST_DATABASE_URL
 PostgreSQL server, then run from `packages/envoy`:
 
 ```sh
-go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
+go test -tags testhooks ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
 ```

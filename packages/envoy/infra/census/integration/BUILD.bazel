@@ -7,16 +7,8 @@ load("//bazel/go:static_binaries.bzl", "static_binaries")
 static_binaries(
     name = "hubruletest_binaries",
     testonly = True,
-    binaries = {
-        "//packages/envoy/infra/census/integration/operatorcensus": "operatorcensus",
-        "//packages/envoy/infra/cmd/envoy-infra": "envoy-infra",
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live": "pulumi-resource-envoy-infra",
-    },
+    binaries = {"//packages/envoy/infra/census/integration/operatorcensus": "operatorcensus"},
     configuration_tags = ["hubruletest"],
-    visibility = [
-        "//packages/envoy/infra/cmd/envoy-infra:__pkg__",
-        "//packages/envoy/infra/provider:__pkg__",
-    ],
 )
 
 # keep
@@ -32,54 +24,38 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
         ":hubruletest_binaries",  # keep
-        "//packages/envoy/infra/census:test_files",  # keep
+        "//packages/envoy/infra/census:files_testdata_cli_envelopes_any",  # keep
+        "//packages/envoy/infra/census/integration/operatorcensus",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
     deadline = 60,  # keep
     env = {
         "ENVOY_TEST_BINARIES": json.encode([
             {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+                }],
+                "command": "envoy-infra",
+            },
+            {
                 "binaries": [
                     {
                         "flags": [],
-                        "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+                        "path": "$(rlocationpath //packages/envoy/infra/census/integration/operatorcensus)",
                     },
                     {
                         "flags": [
                             "-tags",
                             "hubruletest",
                         ],
-                        "path": "$(rlocationpath :hubruletest_binaries)/envoy-infra",
+                        "path": "$(rlocationpath :hubruletest_binaries)/operatorcensus",
                     },
                 ],
-                "command": "envoy-infra",
-            },
-            {
-                "binaries": [{
-                    "flags": [
-                        "-tags",
-                        "hubruletest",
-                    ],
-                    "path": "$(rlocationpath :hubruletest_binaries)/operatorcensus",
-                }],
                 "command": "operatorcensus",
             },
         ]),
-        "ENVOY_TEST_HUB_RULE": json.encode({
-            "Marks": [{
-                "Build": {
-                    "GitCommit": "abc1234",
-                    "Version": "2.15.4",
-                },
-                "Members": ["fix-closed-client-teardown"],
-            }],
-            "Patched": [{
-                "GitCommit": "abc1234",
-                "Version": "2.15.4",
-            }],
-        }),
     },  # keep
-    gotags = ["hubruletest"],  # keep
     services = ["postgres"],  # keep
     tagged = "censusautomation",
     deps = [

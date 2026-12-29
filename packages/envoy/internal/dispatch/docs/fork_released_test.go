@@ -20,7 +20,7 @@ func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *te
 		t.Fatalf("load the document's room: %v", err)
 	}
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
+	heavy := model.Actor{Kind: "user", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 
 	refusal := joinedWrite(service, func(ctx context.Context) error {
 		first := []model.EditOp{{Op: "replace", Find: "First.", With: "First, agent."}}

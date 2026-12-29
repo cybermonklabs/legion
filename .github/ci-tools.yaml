@@ -21,7 +21,7 @@
 # `packages/daemon/docker/worker.Dockerfile#ARG GH_SHA256`, because the image's tools stage
 # installs gh from those two,
 # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion` for the
-# docker provider plugin the envoy-infra live tests install,
+# docker provider plugin //packages/envoy/infra/provider:provider_automation_test installs,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
 # the `packages/envoy/alerts/test-rules.sh#PROMTOOL_VERSION=` and
@@ -179,6 +179,34 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  - name: golangci-lint
+    version: 2.15.0
+    digest: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+    digest_of: the release tarball golangci-lint-2.15.0-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
+    mirror_member: ""
+
+  - name: golangci-lint-aarch64
+    version: 2.15.0
+    digest: b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
+    digest_of: the release tarball golangci-lint-2.15.0-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
     mirror_member: ""
 
   # gotestsum, which records go test events. .github/actions/install-gotestsum installs it.
@@ -566,10 +594,11 @@ tools:
     mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
     mirror_member: gh_2.98.0_linux_arm64/bin/gh
 
-  # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is
-  # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, which the
-  # live programs pin. get.pulumi.com serves this tarball byte for byte, so the second source is
-  # that address and no copy.
+  # The docker provider plugin that //packages/envoy/infra/provider:provider_automation_test and
+  # its parts install. Its version is
+  # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`.
+  # get.pulumi.com serves this tarball byte for byte, so the second source is that address and no
+  # copy.
   - name: pulumi-docker
     version: 4.11.0
     digest: 4dbcd9defa0fb03999cdfeab50bd461451b7c65e8566927994f63ee956055ffe
@@ -1395,7 +1424,7 @@ no_second_source:
   # use its ARG OMP_SHA256, so move both pins together when .omp-pin changes.
   - name: omp
     url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 0f819e10e54453fe515e656a6fd2403a2017d6c2436dec60d937768c601ef5a5
+    digest: bf3c754612e00d65d6d8e447c8c06adfb6fb4b884aa6b3ce7da103404fda28e8
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

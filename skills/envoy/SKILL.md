@@ -1,6 +1,8 @@
 ---
 name: envoy
 description: Use when you send or reply to agent messages, look up a session ID or liveness, get a subagent's reply address, subscribe to a topic (such as pull request, CI, Dispatch or Slack), troubleshoot a silent subscription, publish to a role or team, or wait for CI or a merge.
+metadata:
+  plugins: pi-envoy
 ---
 
 # Envoy
@@ -66,7 +68,7 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 
 1. **Spell the topic.** `envoy_subscribe` and `envoy_unsubscribe` add `notifications.` to short topics that start with a literal namespace.
    Keep slashes in branch names.
-   Read `skill://envoy/references/sources.md` before you subscribe to Slack, Ghost Wispr or WhatsApp, or test their routing.
+   Read `skill://envoy/references/sources.md` before you subscribe to Slack, Ghost Wispr or WhatsApp, post to Slack, or test their routing.
 2. **Read the subscribe result.** Use `warnings` to correct spelling or registration errors.
    For `no GitHub event for <owner>/<repo> in the stream's retention window`, check that the GitHub App that sends Envoy its webhooks is installed on that repository before relying on an event to wake you.
 3. **Confirm the subscription.** Check that `envoy_list` shows the intended topics.

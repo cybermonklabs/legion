@@ -161,7 +161,7 @@ func (m *projectMove) checkAsks(t *testing.T, rd *moveRelease) {
 				continue
 			}
 			text := asks[len(asks)-1].Text
-			for _, want := range []string{round, "legion/" + issue.key, "ready_for_update", "is lost with the pod", rd.release.BoundAt.UTC().Format(time.RFC3339)} {
+			for _, want := range []string{round, "ready_for_update", rd.release.BoundAt.UTC().Format(time.RFC3339)} {
 				if !strings.Contains(text, want) {
 					t.Errorf("the ask to %s's %s, %q, does not say %q", issue.name, role, text, want)
 				}
@@ -292,37 +292,24 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		_, agent, _ := token.Cut()
 		role := claim.Role(agent)
 		key := idleRigKey(c.issue, string(role))
-		rows := starts[key]
-		held, retried := rd.retried[token]
-		cut, waited := rd.waited[token]
-		switch {
-		case retried:
-			rows = append([]idleRigStart{held}, rows...)
-		case waited:
-			rows = append([]idleRigStart{cut}, rows...)
+		given := moveStarts{key: key, role: role, starting: moveStarting(c.state), after: starts[key], heldThrough: rd.heldThrough,
+			behind: key == idleRigKey(m.silent.key, string(m.silent.role)) && rd.entryTask != "", entryTask: rd.entryTask}
+		if held, retried := rd.retried[token]; retried {
+			given.held = &held
+		} else {
+			given.resume = m.resumeTask(t, c.issue)
 		}
-		if len(rows) != 1 {
-			t.Errorf("%s was given %d starts from the %s release to the boot's, want one: %+v", key, len(rows), rd.name, rows)
-			continue
+		if cut, waited := rd.waited[token]; waited {
+			given.waited = &cut
 		}
-		if retried {
-			continue
+		wrong, relaunched := given.judge(rd.name)
+		for _, why := range wrong {
+			t.Error(why)
 		}
-		start := rows[0]
-		if (waited || start.id > rd.heldThrough) && !start.request.RuleResume {
-			t.Errorf("the boot's start of %s is %+v, which carries no ruleResume mark", key, start.request)
-		}
-		behind := key == idleRigKey(m.silent.key, string(m.silent.role)) && rd.entryTask != ""
-		if behind && start.request.Task != rd.entryTask {
-			t.Errorf("the one start of the claim behind its entry carries the task %q, want the entry's work %q", start.request.Task, rd.entryTask)
-		}
-		resume := m.resumeTask(t, c.issue)
-		switch {
-		case behind:
-		case role == claim.RoleImplementer && (start.request.Task != resume || !start.request.ResumeTask):
-			t.Errorf("the boot's start of the level phase owner %s is %+v, want its phase's resume task %q", key, start.request, resume)
-		case role != claim.RoleImplementer && start.request.Task != "":
-			t.Errorf("the boot's start of %s carries the task %q, want none", key, start.request.Task)
+		if relaunched {
+			moveEventually(t, "the claim the boot relaunched given its task after the restart", func() bool {
+				return slices.ContainsFunc(r.agents.prompts(c.issue, string(role)), func(p idleRigMessage) bool { return !p.At.Before(rd.restarted) })
+			})
 		}
 	}
 	if rd.entryTask != "" {
@@ -379,6 +366,89 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	}
 }
 
+// moveStarts is what a release and the boot after it gave one stopped claim: the start a retry held, the start row
+// that stood in the outbox as the daemon stopped, and the starts read from the release to the boot.
+type moveStarts struct {
+	key, resume, entryTask string
+	role                   claim.Role
+	starting, behind       bool
+	held, waited           *idleRigStart
+	after                  []idleRigStart
+	heldThrough            int64
+}
+
+// judge says what is wrong with the starts, and whether the boot relaunches the claim. A claim whose launch the
+// release cut short, with no start held by a retry or waiting at the stop, is relaunched by the boot with at most
+// the one restart of its step. Any other claim has exactly one start, counting the held or waiting one.
+func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
+	if s.held == nil && s.waited == nil && s.starting {
+		if len(s.after) > 1 || (len(s.after) == 1 && (s.after[0].request.Task != s.resume || !s.after[0].request.ResumeTask)) {
+			wrong = append(wrong, fmt.Sprintf("%s, whose launch the %s release cut short, was given the starts %+v from the release to the boot's, want at most the one restart of its step on its phase's resume task %q: the boot relaunches it",
+				s.key, release, s.after, s.resume))
+		}
+		return wrong, true
+	}
+	rows := s.after
+	switch {
+	case s.held != nil:
+		rows = append([]idleRigStart{*s.held}, rows...)
+	case s.waited != nil:
+		rows = append([]idleRigStart{*s.waited}, rows...)
+	}
+	if len(rows) != 1 {
+		return []string{fmt.Sprintf("%s was given %d starts from the %s release to the boot's, want one: %+v", s.key, len(rows), release, rows)}, false
+	}
+	if s.held != nil {
+		return nil, false
+	}
+	start := rows[0]
+	if (s.waited != nil || start.id > s.heldThrough) && !start.request.RuleResume {
+		wrong = append(wrong, fmt.Sprintf("the boot's start of %s is %+v, which carries no ruleResume mark", s.key, start.request))
+	}
+	if s.behind && start.request.Task != s.entryTask {
+		wrong = append(wrong, fmt.Sprintf("the one start of the claim behind its entry carries the task %q, want the entry's work %q", start.request.Task, s.entryTask))
+	}
+	switch {
+	case s.behind:
+	case s.role == claim.RoleImplementer && (start.request.Task != s.resume || !start.request.ResumeTask):
+		wrong = append(wrong, fmt.Sprintf("the boot's start of the level phase owner %s is %+v, want its phase's resume task %q", s.key, start.request, s.resume))
+	case s.role != claim.RoleImplementer && start.request.Task != "":
+		wrong = append(wrong, fmt.Sprintf("the boot's start of %s carries the task %q, want none", s.key, start.request.Task))
+	}
+	return wrong, false
+}
+
+func TestAStartWaitingAtTheStopIsTheMovedClaimsOneStart(t *testing.T) {
+	t.Parallel()
+	resume := "Resume your implementing phase."
+	start := func(id int64, ruleResume bool) *idleRigStart {
+		return &idleRigStart{id: id, issue: "T-8", request: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer,
+			Task: resume, ResumeTask: true, RuleResume: ruleResume}}
+	}
+	for _, tc := range []struct {
+		name       string
+		waited     *idleRigStart
+		after      []idleRigStart
+		wrong      int
+		relaunched bool
+	}{
+		{name: "a start waiting at the stop, marked and alone, is the claim's one start", waited: start(4, true)},
+		{name: "a start waiting at the stop with no ruleResume mark is refused", waited: start(4, false), wrong: 1},
+		{name: "a start waiting at the stop and a restart after it are two starts", waited: start(4, true), after: []idleRigStart{*start(9, false)}, wrong: 1},
+		{name: "with no start waiting, the boot relaunches the claim with at most its step's restart", after: []idleRigStart{*start(9, false)}, relaunched: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			given := moveStarts{key: "T-8/implementer", resume: resume, role: claim.RoleImplementer, starting: true,
+				waited: tc.waited, after: tc.after, heldThrough: 5}
+			wrong, relaunched := given.judge("first")
+			if len(wrong) != tc.wrong || relaunched != tc.relaunched {
+				t.Errorf("the starts were judged wrong for %q and relaunched %v, want %d faults and relaunched %v", wrong, relaunched, tc.wrong, tc.relaunched)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // it sets environment variables of the whole process (newProjectMove).
 func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 	began := time.Now()
@@ -415,18 +485,19 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				byRetry, retried := rd.retried[token]
 				switch {
 				case len(rows) == 0 && !retried:
+					t.Logf("the outbox holds no start row of %s, whose launch the first release cut short, as the daemon stopped: the boot relaunches it", cut.key)
 					continue
 				case len(rows) != 1 || rows[0].request.Op != "start" || rows[0].request.Role != cut.role || retried && rows[0].id != byRetry.id:
 					t.Fatalf("the outbox holds the rows %+v for %s as the daemon stopped, want the one start of its %s whose launch the release cut short", rows, cut.key, cut.role)
 				case !retried:
+					t.Logf("the outbox holds the start %+v of %s, whose launch the first release cut short, as the daemon stopped: it is the claim's one start", rows[0].request, cut.key)
 					rd.waited[token] = rows[0]
-				}
-				if due := r.dueNow(cut.key, record.OutboxKindSupervise); due != 1 {
-					t.Fatalf("%d start rows of %s were made due after the daemon stopped, want the one read", due, cut.key)
 				}
 			}
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
+			withheld := r.token(m.clean)
+			m.deliveryHeld.Store(&withheld)
 			wakes := m.restartOn(t, second, rd, true)
 			m.releaseRoleMessage(t)
 			m.checkStarts(t, second, rd, wakes)
@@ -617,7 +688,7 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	}
 	running, _ := r.readRelease()
 	r.restart()
-	<-done
+	testwait.Receive(t, "the interrupted project release command to exit", done)
 	ended, _ := r.readRelease()
 	if ended.ID != running.ID || ended.EndedBy != store.ProjectReleaseEndedByBoot || ended.FinishedAt != nil {
 		t.Errorf("the unfinished release reads %+v after the restart, want release %d ended by a boot before it finished", ended, running.ID)

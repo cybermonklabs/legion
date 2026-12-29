@@ -1,18 +1,7 @@
 # Pi Legion Extension
 
 `@sjawhar/pi-legion` is the Oh My Pi plugin a Legion pane loads beside `@sjawhar/pi-envoy`
-(`packages/pi-envoy`). It carries one extension entry, `extensions/legion.ts`: the Legion
-lifecycle, which boots a root architect or a phase worker from the daemon's pane environment
-(`LEGION_TREE`/`LEGION_ROLE`), registers the controller (`LEGION_CONTROLLER`), registers the
-`legion` tool, whose operations mint their own daemon grants in-process, and holds the phase a
-worker is in open until its `handoff_complete`. A session without that environment gets only
-Legion's own skills from it. The Envoy messaging and Dispatch tools every session uses are
-`@sjawhar/pi-envoy`'s, and this plugin reaches them through the in-process interface that package
-publishes
-(`packages/pi-shared/src/interface.ts`): in a Legion session the entry refuses to run, naming the
-remedy, when no `@sjawhar/pi-envoy` is loaded, when the loaded one speaks another interface
-version, or when the pre-split package is still installed beside it (`envoyPluginRefusal` in
-`extensions/legion.ts`), and exits the process, which the daemon sees as a failed launch.
+(`packages/pi-envoy`).
 
 ## Installing both into the daemon's profile
 
@@ -30,8 +19,8 @@ The two plugins have separate version lines, and the gate refuses a pair whose i
 differ, so upgrade them together. A daemon on the Kubernetes runtime needs no install on the daemon
 host for its pods: the worker image carries both, packed from the same checkout as the `legion`
 binary, at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, and a pod loads each by path as an
-explicit extension, linked into no profile (`packages/daemon/docker/worker.Dockerfile`,
-`docs/kubernetes/worker-image.md`). The operator's own machine, where `legion controller start` runs the
+explicit extension, linked into no profile (`packages/daemon/docker/worker.Dockerfile`). The
+operator's own machine, where `legion controller start` runs the
 controller, installs both the same way as the daemon's profile.
 
 ## Published package
@@ -41,35 +30,14 @@ bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`,
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
 `dist/skills` from the role skill catalog, the pinned community packages under `node_modules/`, and
 the task agents in one canonical `agents/` directory.
-Agents declare their model as a role the operator maps (`docs/kubernetes/operator-configuration.md`, "Model roles").
-The Dispatch and Envoy skills ship in `@sjawhar/pi-envoy`.
-`using-dispatch` covers work records, `asking-well` covers questions for a person, and `dispatch-writing-specs` covers specs and plans.
-Cross-plugin links use names such as `skill://using-dispatch`, which resolve once both plugins are installed.
 
 The manifest names no `omp.skills`, because Oh My Pi gives every session each skill such a
-directory holds. The extension's `resources_discover` hook always gives the role its rebuilt row
-from `packages/pi-shared/src/role-skills.json`; it reads no role-profile setting.
-Every session uses the same canonical task-agent definitions.
-Other sessions get the rebuilt Legion skills without a community row.
-The hook adds links to selected skill directories and runs no community extension or start text.
-A selected skill whose release keeps it for a person's command, which the shared policy names
-(`MODEL_INVOKED` in `packages/pi-shared/src/role-skills.ts`: compound-engineering's `ce-dogfood`),
-is a private directory instead: its `SKILL.md` drops the `disable-model-invocation: true` line, so
-Oh My Pi lists the skill to the role, and its other entries link to the release's.
-Skills from pi-envoy, the repository and the deployment remain visible.
+directory holds.
 `legion.skills: ["dist/skills"]` tells the boot gate where the rebuilt Legion skills ship.
 
-The tarball also ships `preload/not-dumpable.ts`, which a microVM pod's `legion worker-shim` names
-in its agent's `BUN_OPTIONS` (`--preload=/opt/legion/pi-legion/preload/not-dumpable.ts`) beside
-its own pid in `LEGION_NOT_DUMPABLE_PARENT`: Bun runs it in Oh My Pi's process before Oh My Pi's
-own code, it makes that process alone not dumpable (`prctl(PR_SET_DUMPABLE, 0)`), and every
-process that loads it drops its own `--preload` word from `BUN_OPTIONS`, keeping the others, and
-drops `LEGION_NOT_DUMPABLE_PARENT`, from `process.env` and the C environment alike. Its header
-says why; `test/not-dumpable-preload.test.ts` runs it, on the pinned Oh My Pi too.
-
-`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack`: it builds the one
-entry, writes the notices (for pi-legion, also the licence of each package the tarball bundles
-whole, `scripts/bundled-dependencies.ts`), stages this package's partition of `skills/`, and takes
+`scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`: it builds
+the entry, writes the notices (for pi-legion, also the licence of each package the tarball bundles
+whole, `scripts/bundled-dependencies.ts`), stages this package's skills of `skills/`, and takes
 group and other write from every path the pack ships (each `files` entry, each bundled package,
 the manifest and the root's README and licence files), so the tarball's modes do not depend on
 the packer's umask. It refuses to pack
@@ -105,9 +73,7 @@ ln -sfn "$PWD/packages/pi-legion/extensions/legion.ts" ~/.omp/agent/extensions/l
 
 The two cross-entry tests (`extensions/legion-role-claim.test.ts`,
 `extensions/legion-phase-stall-omp.test.ts`) load both entries in one process; the second needs
-the pinned Oh My Pi (`LEGION_TEST_OMP`). Each release's changelog entries are in its GitHub release
-notes; `CHANGELOG.md` is the history before that, and the history before the split is in
-`packages/pi-envoy/CHANGELOG.md`.
+the pinned Oh My Pi (`LEGION_TEST_OMP`).
 
 ## Local checks
 
