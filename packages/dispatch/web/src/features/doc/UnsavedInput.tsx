@@ -33,7 +33,7 @@ function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNo
         <p className={`whitespace-pre-wrap break-words ${textPrimaryOnSurface}`}>{text}</p>
       )}
       {text === undefined ? null : (
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-2 pr-1">
           <p
             className={`text-xs ${typeof status === "object" ? dangerText : textSecondaryOnSurface}`}
             role="status"
