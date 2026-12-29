@@ -4228,7 +4228,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
     (text) => serverStderr(`envoy-channel: ${text}\n`),
   )
 
-  const receipts = writeReceipts(stateDirectory, (text) => serverStderr(`envoy-channel: ${text}\n`))
+  const receipts = await writeReceipts(stateDirectory, (text) =>
+    serverStderr(`envoy-channel: ${text}\n`),
+  )
   const router = (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],

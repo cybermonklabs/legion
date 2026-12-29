@@ -78,6 +78,7 @@ async function claudeHost(
   const warnings: string[] = []
   const modCalls: ModCallName[] = []
   const inbox: string[] = []
+  const reads = { hang: false }
   let transcriptReads = 0
   let diskWaits = 0
   const warn = (text: string): void => {
@@ -99,6 +100,7 @@ async function claudeHost(
     dispatch: dispatch.dispatch,
     effortPicked: () => undefined,
     holdsRow: async (sessionId, rows) => {
+      if (reads.hang) await new Promise<never>(() => undefined)
       const holds = await claudeConversationHolds(configDir, sessionId, rows)
       transcriptReads += 1
       return holds
@@ -111,7 +113,7 @@ async function claudeHost(
           },
         }
       : {}),
-    receipts: writeReceipts(directory, warn),
+    receipts: await writeReceipts(directory, warn),
     refreshSettings: () => undefined,
     reply: async () => undefined,
     rowOnDisk: (sessionId, rows) => {
@@ -128,6 +130,7 @@ async function claudeHost(
   return {
     diskWaits: () => diskWaits,
     inbox,
+    reads,
     modCalls,
     transcriptReads: () => transcriptReads,
     warnings,
@@ -358,14 +361,15 @@ test("in a terminal session, a post's row that waits for a request is not waited
   expect(dispatch.receipts).toEqual([])
 })
 
-test("the router's idle returns though a receipt's send does not", async () => {
+test("the router's idle returns though a transcript read for a receipt does not", async () => {
   const directory = scratch()
   const dispatch = standInDispatch(true)
   const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
   await host.route(postFrame())
-  dispatch.hang.on = true
+  await host.idle()
+  host.reads.hang = true
   await host.transcript(transcriptRow("row-1", null))
   host.observe(TURN_COMPLETE)
   await host.idle()
   expect(dispatch.receipts).toEqual([])
-}, 20_000)
+}, 40_000)

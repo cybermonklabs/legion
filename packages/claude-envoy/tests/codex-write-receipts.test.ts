@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { appendFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+import { NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts/dispatch-api-constants"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
@@ -73,10 +75,13 @@ interface StandInDispatch {
   readonly receipts: { readonly id: string; readonly attempt: number; readonly input: unknown }[]
   readonly failures: Error[]
   readonly hang: { on: boolean }
+  readonly slow: { ms: number }
   readonly dispatch: () => Promise<DispatchClient>
 }
 
 function standInDispatch(promises: boolean, body = BODY): StandInDispatch {
+  const hang = { on: false }
+  const slow = { ms: 0 }
   const accepts: StandInDispatch["accepts"] = []
   const receipts: StandInDispatch["receipts"] = []
   const failures: Error[] = []
@@ -99,18 +104,19 @@ function standInDispatch(promises: boolean, body = BODY): StandInDispatch {
       return { body: SEND_BODY, delivery: "steer", message_id: id }
     },
     recordCommentWritten: async (id: string, attempt: number, input: unknown) => {
+      if (slow.ms > 0) await delay(slow.ms)
       receipts.push({ id, attempt, input })
       const failure = failures.shift()
       if (failure !== undefined) throw failure
       return { body: BODY, delivery: "steer", comment_id: id, attempt, write_receipt: "written" }
     },
   } as unknown as DispatchClient
-  const hang = { on: false }
   return {
     accepts,
     receipts,
     failures,
     hang,
+    slow,
     dispatch: async () => {
       if (hang.on) await new Promise(() => undefined)
       return client
@@ -130,7 +136,7 @@ async function codexHost(
   const warn = (text: string): void => {
     warnings.push(text)
   }
-  const receipts = writeReceipts(directory, warn)
+  const receipts = await writeReceipts(directory, warn)
   const takes = codexTakes(directory, warn, receipts)
   const follower = followRollout({
     inboxDirectory: inbox,
@@ -558,3 +564,20 @@ test("the router's idle returns though a receipt's send does not", async () => {
     host.stop()
   }
 }, 20_000)
+
+test("a send that answers after Dispatch's longest no-route wait still lands before the idle returns", async () => {
+  const directory = scratch()
+  const write = await rollout(directory)
+  const dispatch = standInDispatch(true)
+  const host = await codexHost(directory, dispatch)
+  try {
+    await host.route(postFrame())
+    dispatch.slow.ms = NO_ROUTE_RETRY_LONGEST_MS
+    await write(queuedRow("post-row", BODY))
+    await host.read()
+    await host.idle()
+    expect(dispatch.receipts).toEqual([RECEIPT])
+  } finally {
+    host.stop()
+  }
+}, 40_000)

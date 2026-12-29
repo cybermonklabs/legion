@@ -53,7 +53,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const { receipts, state, warn } = options
   const writes = routerWrites(options.taken, state, warn)
   const lost = lostAnswers((notice, sessionId) => options.tell(notice, sessionId))
-  void receipts?.serve(options.sessionId, options.dispatch)
+  receipts?.serve(options.sessionId, options.dispatch)
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {

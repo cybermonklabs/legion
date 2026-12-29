@@ -418,21 +418,23 @@ export function createModUserTurnRouter<Effort>(
         warn(
           `could not read whether the transcript holds the direct post ${postId}, whose write receipt waits for it — ${messageFor(error)}`,
         )
-      void writes.track(
+      receipts.watch(
         receipted().then((held) => {
           if (!held && untilOnDisk) {
-            void mod.rowOnDisk(rowRecipient, rows).then(receipted).catch(unreadable)
+            receipts.watch(
+              mod
+                .rowOnDisk(rowRecipient, rows)
+                .then(receipted)
+                .then(() => undefined, unreadable),
+            )
           }
         }, unreadable),
       )
     }
   }
   if (receipts !== undefined) {
-    void writes.track(
-      receipts
-        .serve(options.sessionId, options.dispatch)
-        .then(() => receiptRows(receipts.awaiting())),
-    )
+    receipts.serve(options.sessionId, options.dispatch)
+    receiptRows(receipts.awaiting())
   }
   const record = (row: string, messageId: string, untilOnDisk = inPane): void => {
     void writes.track(

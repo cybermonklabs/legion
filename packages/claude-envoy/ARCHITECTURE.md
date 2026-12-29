@@ -37,8 +37,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   `src/write-receipts.ts` keeps each promise under `turns/<session>.promised/` from the accept until Dispatch has the receipt or refuses it for good, so a restart sends the receipt of a row written while the session was down.
   Only the four refusals that end an attempt's receipt drop a promise; any other failure keeps it and sends it again on its own, and only the session being served sends its own receipts.
   An accept answered without a write receipt, as a Dispatch older than receipts answers, keeps no promise.
-  A row the host saw before its promise loads is held when a kept promise names it, and the rows no promise can need are bounded, so a long replay costs memory and never a receipt.
-  The thread's end sends what it can under one deadline, and the idle after it is bounded too, so a stuck send or file operation holds up no shutdown.
+  The host reads every promise it kept, of every session, before it reports one row, so no replay can outrun them and a session the host moves to needs no second read; the rows no promise names are bounded.
+  The thread's end sends what it can under one deadline, and the idle after it waits no longer than one send may take, so a stuck send, transcript read or file operation holds up no shutdown.
 
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.

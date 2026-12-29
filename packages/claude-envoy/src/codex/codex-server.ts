@@ -1543,7 +1543,7 @@ function startCodexThreadRuntime(
     })
     const clientInstanceID = newClientInstanceID()
     const runningSession = (): string => record.session_id
-    receipts = writeReceipts(stateDirectory, warn)
+    receipts = await writeReceipts(stateDirectory, warn)
     const takes = codexTakes(stateDirectory, warn, receipts)
     let following: string | undefined
     const managedSession =
