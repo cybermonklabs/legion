@@ -32,7 +32,8 @@ The startup-aggregate controls' message matches a failure whatever caused it, so
 A control builds again only this repository's own packages.
 Third-party packages, the standard library and the build's own Go tools are the ones that a build without the control makes.
 `_MAIN_IMPORTPATHS` in [`rules_go-control-patch-config.patch`](../../../bazel/patches/rules_go-control-patch-config.patch) tells the two apart by import path, so a new Go module with another prefix needs a line there.
-Without it, a control that reaches its library through that module fails: with `the test passed against the mutant`, with `package conflict error` at the link, or in rules_go's analysis.
+Without it, the module's packages build without this repository's build tags.
+A control that reaches its library through that module fails: with `the test passed against the mutant`, with `package conflict error` at the link, or in rules_go's analysis.
 
 ## The controls with a test
 

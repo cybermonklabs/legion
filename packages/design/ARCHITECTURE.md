@@ -49,6 +49,9 @@ This package has no `AGENTS.md`.
 
 - The package depends only on packages outside the workspace and declares React and React DOM as peers, so the controls render with the consumer's React.
 
+- A module of this package only defines its exports when it loads: `sideEffects` in `package.json` lists the stylesheets alone, and a bundler drops every other module that a page does not use.
+  A module that must act when it loads joins that list.
+
 - The Envoy image builds Dispatch's web app from a copy of the theme and the controls alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing else from this package.
 
 ## Build and run

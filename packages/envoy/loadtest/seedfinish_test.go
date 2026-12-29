@@ -5,9 +5,14 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"log"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -135,5 +140,59 @@ func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
 	err = testwait.Receive(t, "seed-finish to end its wait on the blocked count", ended)
 	if err == nil || !strings.Contains(err.Error(), sqlUnpublishedEvents) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("seed-finish ended with %v, want the blocked count named and its deadline", err)
+	}
+}
+
+// sessionAnswering holds the answers to each query in order. A query with none left waits until its
+// context ends.
+type sessionAnswering map[string][]any
+
+type scannedRow func(dest any) error
+
+func (r scannedRow) Scan(dest ...any) error { return r(dest[0]) }
+
+func (s sessionAnswering) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+func (s sessionAnswering) QueryRow(ctx context.Context, query string, _ ...any) pgx.Row {
+	return scannedRow(func(dest any) error {
+		if len(s[query]) == 0 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		switch d := dest.(type) {
+		case *int64:
+			*d = s[query][0].(int64)
+		case *bool:
+			*d = s[query][0].(bool)
+		}
+		s[query] = s[query][1:]
+		return nil
+	})
+}
+
+func TestSeedFinishTimeoutEndsACountThatStopsAnswering(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		session sessionAnswering
+		want    string
+	}{
+		{"a later poll", sessionAnswering{sqlUnpublishedEvents: {int64(3)}}, "the outbox still holds 3 unpublished events"},
+		{"the count after the delete", sessionAnswering{
+			sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false}, sqlRequestKeysTable: {true},
+		}, sqlRequestKeysCount},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			fin := seedFinisher{timeout: 100 * time.Millisecond, poll: time.Millisecond, lg: log.New(io.Discard, "", 0)}
+			ended := make(chan error, 1)
+			go func() { ended <- fin.finish(t.Context(), c.session) }()
+			err := testwait.Receive(t, "seed-finish to end its wait on "+c.name, ended)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("seed-finish ended with %v, want %q named", err, c.want)
+			}
+		})
 	}
 }
