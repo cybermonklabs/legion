@@ -987,6 +987,33 @@ test("a key still held from the press does nothing where the focus lands, until 
   });
 });
 
+test("a key still held from the press does nothing where the focus lands, also after a fresh press of the other key", async () => {
+  await inMain([], async (main) => {
+    const heard: string[] = [];
+    const box = main.appendChild(document.createElement("textarea"));
+    box.addEventListener("keydown", ({ key, repeat }) => heard.push(`${key}, repeat ${repeat}`));
+    focusNoScroll(box);
+    for (const [key, repeat] of [
+      ["Enter", true],
+      [" ", false],
+      ["Enter", true],
+      [" ", true],
+      ["Enter", false],
+      ["Enter", true],
+    ] as const) {
+      box.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, repeat })
+      );
+    }
+    expect(heard).toEqual([
+      " , repeat false",
+      " , repeat true",
+      "Enter, repeat false",
+      "Enter, repeat true",
+    ]);
+  });
+});
+
 test("an armed press whose write is held hands the focus on when the write lands and takes its control away", async () => {
   const landed: Record<string, string | null> = {};
   for (const way of ["its control held", "a hold on what answers it"] as const) {

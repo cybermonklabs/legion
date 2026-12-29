@@ -1201,7 +1201,8 @@ export function endPressOnLeaving(): void {
 }
 
 let pressedPath = "";
-let landedSincePress = false;
+const HOLDING_KEYS = ["Enter", " "] as const;
+const refusedRepeats = new Set<string>();
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
@@ -1210,10 +1211,9 @@ if (typeof window !== "undefined") {
   window.addEventListener(
     "keydown",
     (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
       if (!event.repeat) {
-        landedSincePress = false;
-      } else if (landedSincePress) {
+        refusedRepeats.delete(event.key);
+      } else if (refusedRepeats.has(event.key)) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -1674,7 +1674,7 @@ export function controlsLikeRow(row: Element, control: Element, from: Element): 
 export function focusNoScroll(target: HTMLElement): boolean {
   target.focus({ preventScroll: true });
   const landed = document.activeElement === target;
-  if (landed) landedSincePress = true;
+  if (landed) for (const key of HOLDING_KEYS) refusedRepeats.add(key);
   return landed;
 }
 
