@@ -104,7 +104,20 @@ test("a checked grant for another secret does not authorize a project approval",
     effectiveModeResult(config, [round, report, start, grantStatus], "approvals", "LOCAL");
 
   expect(scope(status).mode).toBe("shadow");
-  expect(scope({ ...status, write_grants: { DISPATCH_APPROVER: "dispatch-grant" } }).mode).toBe(
+  const checked = {
+    ...status,
+    write_grants: { DISPATCH_APPROVER: "dispatch-grant" },
+    write_grant_expiries: { DISPATCH_APPROVER: new Date(Date.now() + 60_000).toISOString() },
+  };
+  expect(scope(checked).mode).toBe("decide");
+  expect(effectiveModeResult(config, [round, report, checked], "approvals", "LOCAL").mode).toBe(
+    "shadow"
+  );
+  expect(
+    scope({ ...checked, write_grant_expiries: { DISPATCH_APPROVER: config.changed_at } }).mode
+  ).toBe("shadow");
+  expect(scope({ ...checked, write_grant_expiries: undefined }).mode).toBe("shadow");
+  expect(scope({ ...checked, write_grant_expiries: { DISPATCH_APPROVER: null } }).mode).toBe(
     "decide"
   );
 });
