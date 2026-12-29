@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/pr
 import { dirname, join, resolve } from "node:path"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import paneArgv from "../../contracts/fixtures/launcher/claude-pane-argv.json"
+import pane from "../../contracts/fixtures/claude-pane/argv.json"
 import { claudeSources, claudeTranscriptSources } from "../src/claude-transcript-sources"
 import {
   readSessionHandoff,
@@ -44,8 +44,7 @@ interface ClaudeRecording {
 
 interface Launch {
   readonly argv?: readonly string[]
-  /** The session that `legion claude-bridge` started in this pane. */
-  readonly pane?: string
+  readonly bridged?: string
   readonly pluginData?: string
   readonly pod?: string
 }
@@ -59,7 +58,7 @@ async function claudeHome(name: string) {
 
   const begin = async (
     start: ClaudeStart,
-    { argv, pane, pluginData = join(home, "data"), pod }: Launch = {},
+    { argv, bridged, pluginData = join(home, "data"), pod }: Launch = {},
   ): Promise<void> => {
     const transcript = transcriptOf(start.session_id)
     const rows = transcripts[start.session_id] ?? []
@@ -76,7 +75,7 @@ async function claudeHome(name: string) {
       {
         ...env,
         CLAUDE_PLUGIN_DATA: pluginData,
-        ...(pane === undefined ? {} : { LEGION_CLAUDE_SESSION_ID: pane }),
+        ...(bridged === undefined ? {} : { LEGION_CLAUDE_BRIDGE_SESSION: bridged }),
         ...(pod === undefined ? {} : { ENVOY_SESSION_ID: pod }),
       },
       argv,
@@ -134,18 +133,17 @@ test.each(["2.1.311", "2.1.358"])(
   },
 )
 
-test("the session that a Legion pane started is known, and one that its agent starts there is not", async () => {
+test("the session that Legion's bridge started is known, and one that its agent starts there is not", async () => {
   const { begin, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
   const [first, other] = starts
   const statedOf = (session: string) =>
     statedSources(readKeptSourcesSync(transcriptOf(session)), session)
-  const own = { argv: paneArgv.slice(1), pane: first.session_id }
+  const own = { argv: pane.fresh.slice(1), bridged: first.session_id }
 
   await begin(first, own)
   expect(statedOf(first.session_id)).toEqual(NONE)
 
-  const again = paneArgv.slice(1).map((word) => (word === "--session-id" ? "--resume" : word))
-  await begin({ ...first, source: "resume" }, { argv: again, pane: first.session_id })
+  await begin({ ...first, source: "resume" }, { ...own, argv: pane.resumed.slice(1) })
   expect(statedOf(first.session_id)).toEqual(NONE)
 
   await begin({ ...other, rows: 0, source: "startup" }, own)

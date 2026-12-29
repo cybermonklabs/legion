@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,6 +35,8 @@ const saveInterval = 2 * time.Second
 const saveTimeout = 10 * time.Second
 
 const tailWindow = 4096
+
+const wholeFile = math.MaxInt64
 
 const resumeLookupTimeout = 30 * time.Second
 
@@ -207,10 +210,6 @@ func (k *claudeKeeper) nameTranscript(path string) {
 	k.sources.path = strings.TrimSuffix(path, ".jsonl") + SourcesSuffix
 }
 
-// files has the list of sources before the transcript: a pod lost between the two saves must leave no transcript whose list
-// calls itself whole without the session that a later line names.
-func (k *claudeKeeper) files() [3]*keptFile { return [...]*keptFile{k.sources, k.transcript, k.record} }
-
 func (k *claudeKeeper) takeSeams(cfg Config) {
 	if k == nil {
 		return
@@ -239,7 +238,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	if k.transcript.path == "" {
 		return nil
 	}
-	for _, f := range k.files() {
+	for _, f := range [...]*keptFile{k.sources, k.transcript, k.record} {
 		if err := k.restore(ctx, f); err != nil {
 			return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, f.path, err)
 		}
@@ -348,26 +347,41 @@ func (k *claudeKeeper) close() {
 	closeSessions(k.conn)
 }
 
+// save reads the length of the transcript before it reads the list of sources, saves the transcript no further than that, and
+// leaves it out of a pass that could not save the list: a later pod must find no words whose session is missing from a list
+// that calls itself whole. A list that is stopped for good holds nothing back, since the conversation is worth more.
 func (k *claudeKeeper) save(ctx context.Context) {
 	if k.transcript.path == "" {
 		if path := k.find(); path != "" {
 			k.nameTranscript(path)
 		}
 	}
-	for _, f := range k.files() {
-		if f.stopped || f.path == "" {
-			continue
-		}
-		if err := k.saveFile(ctx, f); err != nil {
-			var moved *ompsessions.MovedError
-			if errors.As(err, &moved) {
-				f.stopped = true
-				k.logf("stops saving %s for the rest of the generation: %v; nothing of it is overwritten", f.path, err)
-				continue
-			}
-			k.logf("could not save %s: %v; it is tried again at the next save", f.path, err)
-		}
+	length := int64(0)
+	if info, err := os.Lstat(k.transcript.path); err == nil {
+		length = info.Size()
 	}
+	if k.keep(ctx, k.sources, wholeFile) {
+		k.keep(ctx, k.transcript, length)
+	}
+	k.keep(ctx, k.record, wholeFile)
+}
+
+func (k *claudeKeeper) keep(ctx context.Context, f *keptFile, upTo int64) (settled bool) {
+	if f.stopped || f.path == "" {
+		return true
+	}
+	err := k.saveFile(ctx, f, upTo)
+	var moved *ompsessions.MovedError
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &moved):
+		f.stopped = true
+		k.logf("stops saving %s for the rest of the generation: %v; nothing of it is overwritten", f.path, err)
+		return true
+	}
+	k.logf("could not save %s: %v; it is tried again at the next save", f.path, err)
+	return false
 }
 
 func (k *claudeKeeper) find() string {
@@ -385,8 +399,8 @@ func (k *claudeKeeper) find() string {
 	return ""
 }
 
-func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
-	err := k.saveChanges(ctx, f)
+func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile, upTo int64) error {
+	err := k.saveChanges(ctx, f, upTo)
 	var moved *ompsessions.MovedError
 	if !errors.As(err, &moved) {
 		return err
@@ -396,12 +410,12 @@ func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
 	case readErr != nil:
 		return fmt.Errorf("read the row it moved to: %w", readErr)
 	case adopted:
-		return k.saveChanges(ctx, f)
+		return k.saveChanges(ctx, f, upTo)
 	}
 	return err
 }
 
-func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
+func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile, upTo int64) error {
 	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -415,17 +429,18 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 		return err
 	}
 	dev, ino := fileID(info)
+	size := min(info.Size(), upTo)
 	same := f.extends && dev == f.dev && ino == f.ino
-	if same && info.Size() == f.size && info.ModTime().Equal(f.mtime) {
+	if same && size == f.size && info.ModTime().Equal(f.mtime) {
 		return nil
 	}
 	if err := k.connect(ctx); err != nil {
 		return err
 	}
-	state := keptState{saved: f.saved, dev: dev, ino: ino, tail: f.tail, size: info.Size(), mtime: info.ModTime()}
-	if same && info.Size() >= f.saved {
+	state := keptState{saved: f.saved, dev: dev, ino: ino, tail: f.tail, size: size, mtime: info.ModTime()}
+	if same && size >= f.saved {
 		from := f.saved - int64(len(f.tail))
-		window := make([]byte, info.Size()-from)
+		window := make([]byte, size-from)
 		if _, err := file.ReadAt(window, from); err != nil {
 			return err
 		}
@@ -443,7 +458,7 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 			return k.saveRow(ctx, f, state, true, added)
 		}
 	}
-	content := make([]byte, info.Size())
+	content := make([]byte, size)
 	if _, err := file.ReadAt(content, 0); err != nil {
 		return err
 	}

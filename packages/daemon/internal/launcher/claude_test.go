@@ -34,6 +34,7 @@ type claudeRig struct {
 	conn       *ompsessions.Conn
 	configDir  string
 	transcript string
+	sources    string
 	record     string
 }
 
@@ -56,6 +57,7 @@ func claudeRigOn(t *testing.T, g *rig, dsnFile string) *claudeRig {
 	configDir := t.TempDir()
 	return &claudeRig{rig: g, dsnFile: dsnFile, conn: conn, configDir: configDir,
 		transcript: filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".jsonl"),
+		sources:    filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".envoy-sources.ndjson"),
 		record:     filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json")}
 }
 
@@ -208,7 +210,6 @@ func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 func TestAClaudeSessionKeepsItsListOfSources(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	list := strings.TrimSuffix(c.transcript, ".jsonl") + SourcesSuffix
 	first, second := `{"session":"a","complete":true,"sources":[]}`+"\n", `{"session":"b","complete":false,"sources":[]}`+"\n"
 	generation := uint64(0)
 	resumed := func(want string) {
@@ -218,17 +219,17 @@ func TestAClaudeSessionKeepsItsListOfSources(t *testing.T) {
 		}
 		generation++
 		told := filepath.Join(t.TempDir(), "seen")
-		c.launch(generation, seeing(list, told), true)
+		c.launch(generation, seeing(c.sources, told), true)
 		if got := seen(t, told); got != want {
 			t.Errorf("generation %d finds the list %q at its start, want %q", generation, got, want)
 		}
 	}
 	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
 	resumed("missing")
-	write(t, list, first, time.Now())
+	write(t, c.sources, first, time.Now())
 	c.stopSaving(generation)
 	resumed(first)
-	appendTo(t, list, second)
+	appendTo(t, c.sources, second)
 	c.stopSaving(generation)
 	resumed(first + second)
 	c.stopSaving(generation)
@@ -246,13 +247,77 @@ func TestAClaudeSaveKeepsTheListOfSourcesBeforeTheTranscript(t *testing.T) {
 		}
 	}
 	c.k.appendRow, c.k.replaceRow = record(ompsessions.Append), record(ompsessions.Replace)
-	list := strings.TrimSuffix(c.transcript, ".jsonl") + SourcesSuffix
 	write(t, c.transcript, "{\"n\":1}\n", time.Now())
-	write(t, list, "{\"session\":\"a\"}\n", time.Now())
+	write(t, c.sources, "{\"session\":\"a\"}\n", time.Now())
 	c.save()
-	if want := []string{list, c.transcript}; !slices.Equal(written, want) {
+	if want := []string{c.sources, c.transcript}; !slices.Equal(written, want) {
 		t.Errorf("one save wrote %q, want %q", written, want)
 	}
+}
+
+func TestAClaudeSaveKeepsNoRowBeforeItsLineInTheListOfSources(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	line := func(n int) string { return fmt.Sprintf("{\"session\":\"%d\"}\n", n) }
+	row := func(n int) string { return fmt.Sprintf("{\"n\":%d}\n", n) }
+	begin := func(t *testing.T) *keeperRig {
+		c := newKeeperRig(t, dsnFile)
+		write(t, c.sources, line(1), time.Now())
+		write(t, c.transcript, row(1), time.Now())
+		return c
+	}
+
+	t.Run("a save of the list that failed", func(t *testing.T) {
+		c := begin(t)
+		c.fault = connectionLost
+		c.save()
+		if got, ok, err := ompsessions.Read(context.Background(), c.conn, c.transcript); err != nil || ok {
+			t.Fatalf("beside a list that was not saved the table holds the transcript %q (row %t, %v), want none", got, ok, err)
+		}
+		c.save()
+		c.wantRow(c.sources, line(1), "after the next save")
+		c.wantRow(c.transcript, row(1), "after the next save")
+	})
+
+	t.Run("a line and a row that arrive while the list is saved", func(t *testing.T) {
+		c := begin(t)
+		written := 1
+		arriving := func(write rowWrite) rowWrite {
+			return func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error {
+				if path == c.sources {
+					written++
+					appendTo(t, c.sources, line(written))
+					appendTo(t, c.transcript, row(written))
+				}
+				return write(ctx, conn, path, saved, content, mtime)
+			}
+		}
+		c.k.appendRow, c.k.replaceRow = arriving(ompsessions.Append), arriving(ompsessions.Replace)
+		lines, rows := "", ""
+		for pass := 1; pass <= 3; pass++ {
+			c.save()
+			lines, rows = lines+line(pass), rows+row(pass)
+			c.wantRow(c.sources, lines, fmt.Sprintf("after save %d", pass))
+			c.wantRow(c.transcript, rows, fmt.Sprintf("after save %d", pass))
+		}
+	})
+
+	t.Run("a list that another writer moved", func(t *testing.T) {
+		c := begin(t)
+		c.save()
+		other := "{\"writer\":\"other\"}\n"
+		if err := ompsessions.Append(context.Background(), c.conn, c.sources, int64(len(line(1))), []byte(other), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		appendTo(t, c.sources, line(2))
+		appendTo(t, c.transcript, row(2))
+		c.save()
+		c.wantRow(c.transcript, row(1)+row(2), "in the save that stopped the list")
+		appendTo(t, c.transcript, row(3))
+		c.save()
+		c.wantRow(c.transcript, row(1)+row(2)+row(3), "after the list was stopped")
+		c.wantRow(c.sources, line(1)+other, "after the list was stopped")
+	})
 }
 
 func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
@@ -538,6 +603,7 @@ type keeperRig struct {
 	conn       *ompsessions.Conn
 	log        *lockedBuffer
 	transcript string
+	sources    string
 	record     string
 	fault      rowFault
 }
@@ -553,6 +619,7 @@ func newKeeperRig(t *testing.T, dsnFile string) *keeperRig {
 	configDir := t.TempDir()
 	c := &keeperRig{t: t, conn: conn, log: &lockedBuffer{},
 		transcript: filepath.Join(configDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl"),
+		sources:    filepath.Join(configDir, "projects", "-legion-workspaces-legion-220", claudeSession+".envoy-sources.ndjson"),
 		record:     filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json")}
 	env := []string{"CLAUDE_CONFIG_DIR=" + configDir, claudelaunch.SessionVariable + "=" + claudeSession,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
@@ -726,7 +793,7 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 
 	t.Run("a fifo the save opens", func(t *testing.T) {
 		f := transcript(t, false)
-		refusesFifo(t, f.path, "the save", func() error { return k.saveChanges(ctx, f) })
+		refusesFifo(t, f.path, "the save", func() error { return k.saveChanges(ctx, f, wholeFile) })
 	})
 
 	t.Run("a fifo at the transcript's .legion-saved marker", func(t *testing.T) {

@@ -312,7 +312,10 @@ Every row has a `byte_len` and a `mtime_ms`, the file's mtime when it was saved,
 The launcher holds one connection to the session database for the generation, through the generation's proxy socket under `cloudsql-iam`.
 The keeper checks for changes on a two-second ticker.
 Each periodic save pass runs synchronously with a ten-second timeout.
-It saves the list before the transcript, and each of the two only up to its last newline.
+Each pass takes the length of the transcript, saves the list, and then saves the transcript no further than that length, so the table holds no row of the transcript without the lines of the list that were written before it.
+A pass that could not save the list leaves the transcript for the next pass.
+Only where the launcher has stopped saving the list does it go on with the transcript alone, since the conversation is worth more than the list.
+Each of the two is saved only up to its last newline.
 Each save is one transaction that appends the new bytes as a part, and only over what that launcher saved last; it opens, and is run again on a new connection, as the lookups' transactions are.
 When another writer has moved the row, the launcher stops saving that file and logs it.
 It never overwrites the row.
@@ -331,6 +334,7 @@ A transcript the daemon has recorded is then always in the table: otherwise the 
 After Claude Code exits, the launcher makes one last save before the generation's proxy closes.
 Its deadline is the stop's grace less the proxy's 1 s drain.
 This save is best effort: at the 6 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
+A last save that cannot save the list leaves the transcript as the save before it did.
 A hard kill (a node lost, a SIGKILL) makes no last save.
 The table then holds what the last committed save left: the transcript up to a newline.
 Data written after that save can be lost.

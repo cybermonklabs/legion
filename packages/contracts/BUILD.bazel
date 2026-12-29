@@ -189,6 +189,7 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/claude-pane/argv.json",
         "fixtures/codex-phase/hook-context.json",
         "fixtures/codex-phase/observed-wait-7",
         "fixtures/codex-phase/relay-consumption.json",
@@ -196,7 +197,6 @@ filegroup(
         "fixtures/codex-phase/wait-declaration-sequence",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
-        "fixtures/launcher/claude-pane-argv.json",
         "fixtures/session-grant.json",
     ],
     visibility = ["//packages/claude-envoy:__pkg__"],
@@ -422,7 +422,7 @@ exports_files(
 
 # keep
 exports_files(
-    ["fixtures/launcher/claude-pane-argv.json"],
+    ["fixtures/claude-pane/argv.json"],
     visibility = ["//packages/daemon/internal/claudelaunch:__pkg__"],
 )
 
