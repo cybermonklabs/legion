@@ -73,6 +73,13 @@ func parseReferring(markdown string, labels []string, budget *WriteBudget, parse
 	if err != nil {
 		return plain, err
 	}
+	if budget != nil && budget.definitions {
+		own := FootnoteLabelsOf(plain)
+		referred = slices.DeleteFunc(referred, func(label string) bool { return slices.Contains(own, label) })
+		if len(referred) == 0 {
+			return plain, nil
+		}
+	}
 	doc, err := parse(WithStandInDefinitions(markdown, referred), attempt)
 	if err != nil {
 		return plain, nil

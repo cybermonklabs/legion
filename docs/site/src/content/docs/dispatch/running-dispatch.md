@@ -371,7 +371,7 @@ with Docker, Bun, and Go installed:
    PostgreSQL 18 is the version Dispatch's tests and dev databases run.
    It starts or reuses that container when it is already there.
    Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
-   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
+   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
    With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
    The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
@@ -653,8 +653,8 @@ the pass ends, in place of the attempt before it. A pass records nothing when it
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
-a push of a source's branch imports that source at once, and the architecture import reads a
-source only once an hour has passed since its last successful sync,
+a push of a source's branch imports that source at once, and the architecture import leaves a
+source alone for an hour after its last sync, if that sync succeeded,
 so while pushes keep every source synced its newest attempt can be any age on a healthy server.
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;
 while the architecture folder keeps its tree, a later sync by a server of the same version records
@@ -744,6 +744,7 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters and gauges in the Prometheus text format.
+[Server metrics](/legion/dispatch/server/metrics/) says how to combine a series across processes and when a series has no sample.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
@@ -816,6 +817,16 @@ none for an answer with none before it, such as the first of an hour. GitHub's u
 the whole installation, so a rise can include points another server or program spent. An answer
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
+
+The `github_api_rate_limit_*` series show the budgets of GitHub's installations as one process saw them:
+
+- A `window_slot` is local to its process, so never join two processes by a slot.
+
+- An absent `github_api_rate_limit_refusals_total` series is no zero, and a refusal before the first scrape opens it above 0.
+  A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
+
+- The first counted answer in each clock hour for a credential and resource logs `github_quota_seen`; a `304` does not count.
+  Without that line, the hour says nothing about refusals there.
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
@@ -1576,6 +1587,39 @@ select (select count(*) from session_titles_backfill)
 ```
 
 Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
+`GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
+With `priority=` it leaves that issue out.
+
+After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
+
+```sh
+DATABASE_URL='<your database URL>' envoy-dispatch census --issue-lists
+```
+
+It exits `0` when both tables are right, `1` when a row is not, and `2` when it could not compare them.
+For `issue_resolved` and `priority_members` it prints how many rows are `missing`, `differing` and `unexpected`, and names up to 20 on each side.
+For `priority_members` it also prints `fields_differing`, the rows whose copy of an issue's status, rank or dates is out of date, and `issue_gone`, the rows whose issue does not exist.
+A row that differs is named on both sides, so one such row prints `differing=1` and ends in `REFUSED (2 difference(s))`.
+
+A list mostly reports no error for such a row, so this command is what finds it. What a list does:
+
+- **A row that differs:** the list shows its old value, leaves the issue out (with `priority=`) or puts it in the wrong place. A wrong `repo_too_deep` makes the list answer an error.
+- **A row of `priority_members` that is missing:** the list of that priority (`GET /api/v1/issues?advances=<id>`) leaves the issue out.
+- **A row of `priority_members` whose issue is gone:** the list of its priority answers `500`, or, once it has written, ends its body early.
+
+The command changes nothing and takes no lock that holds up a write.
+It reads both tables whole: about half a second at 30,000 issues, and 5 seconds at 163,710, where it also writes about 300 MB of temporary files on the database's disk.
+
+If the command exits `1`, delete the rows whose issue is gone and write every row again, in this order, then run the command once more:
+
+```sql
+delete from issue_resolved r where not exists (select from issues i where i.key = r.issue_key);
+delete from priority_members m where not exists (select from issues i where i.key = m.issue_key);
+select issue_resolved_recompute(array(select key from issues), false);
+select priority_members_recompute(array(select key from issues), null, false);
+```
+
+While each of the last two runs, writes of issues, of their components and of the priorities they advance wait: about half a second at 30,000 issues, and 4 seconds at 163,710.
 
 **Before a release older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9`, starts on a restored database, raise its event ids by hand.**
 `legion-envoy-v56.0.0` and each later release raise them at each start ([Restoring the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-operations.md#restoring-the-database)), and an older one does not.
@@ -1742,8 +1786,14 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v51.5.9`, the rollback floor: an earlier release reads tables that this version drops,
-so it does not start or never becomes ready. Dispatch can start against a
+`legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor: a build without #14683 takes the owner
+lock of an issue that a write names before it looks for that issue
+([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
+`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.
+Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): #13801 makes a create take its project's rank lock before its project-owner locks.
+Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
+PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load

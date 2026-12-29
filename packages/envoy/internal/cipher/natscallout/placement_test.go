@@ -154,9 +154,8 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags ...string) (Decision, *jwt.UserClaims, *Refusal) {
 	t.Helper()
 	req := r.request(t, occupant, tags)
-	anchor := r.deps.now()
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, fixtureInventory(t), req, anchor, decision, asRefusal(err))
+	user, refused := admit(placementAccount, fixtureInventory(t), req, r.deps.now(), decision, asRefusal(err))
 	return decision, user, refused
 }
 
@@ -226,7 +225,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 }
 
 // With no step tag, which the default render carries, the auth service places every client in the
-// account BROKER_NATS_ACCOUNT names: a client of each kind config declares (config.NATSServiceKinds),
+// account BROKER_NATS_ACCOUNT names: a client of each kind with a grant there (hubServiceKinds),
 // ClickHouse's reader, a session, and the operator in each phase of the
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
 // the source rows of the first hold's moves out of the global account that Operator(held) lacks
@@ -235,7 +234,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 // while the hold row reads held and refused otherwise.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
-	kinds := config.NATSServiceKinds()
+	kinds := hubServiceKinds(t)
 	require.Contains(t, kinds, config.NATSOperator)
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
@@ -699,7 +698,7 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // the grant check then names each.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
-	kinds := config.NATSServiceKinds()
+	kinds := hubServiceKinds(t)
 	require.Contains(t, kinds, config.NATSListener)
 	session, err := natsgrant.Session("s1")
 	require.NoError(t, err)

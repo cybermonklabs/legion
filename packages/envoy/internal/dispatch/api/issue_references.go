@@ -41,7 +41,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteReadShape(r.Context(), shape)
-	_, members, read, err := s.issueReferenceMembers(r.Context(), who, r.PathValue("key"), latestOnly)
+	members, read, err := s.issueReferenceMembers(r.Context(), who, r.PathValue("key"), latestOnly)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -65,16 +65,19 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(answer.Bytes())
 }
 
+// issueReferenceMembers reads the issue's status alone to answer a key no issue has, as
+// pgx.ErrNoRows, before it reads the closure. The whole issue row names events (the close
+// evidence of its blockers, store.IssueUnmetBlockersOf), and this route reads events only under
+// the closure's budget (issueClosure), so a lock on events answers the bounded refusal.
 func (s *server) issueReferenceMembers(
 	ctx context.Context, who model.Actor, key string, latestOnly bool,
-) (model.Issue, []model.ReferenceMember, refs.References, error) {
-	issue, err := s.loadIssue(ctx, s.deps.Store.Pool, key)
-	if err != nil {
-		return model.Issue{}, nil, refs.References{}, err
+) ([]model.ReferenceMember, refs.References, error) {
+	if _, _, err := issueStatus(ctx, key, pooledOwnerRead(s.deps.Store.Pool)); err != nil {
+		return nil, refs.References{}, err
 	}
-	closure, err := s.issueClosure(ctx, who, issue.Key)
+	closure, err := s.issueClosure(ctx, who, key)
 	if err != nil {
-		return model.Issue{}, nil, refs.References{}, err
+		return nil, refs.References{}, err
 	}
 	refKeys := make([]string, len(closure.Members))
 	for index, member := range closure.Members {
@@ -82,23 +85,23 @@ func (s *server) issueReferenceMembers(
 	}
 	artifacts, err := s.loadArtifactsByRefKey(ctx, s.deps.Store.Pool, refKeys, latestOnly)
 	if err != nil {
-		return model.Issue{}, nil, refs.References{}, err
+		return nil, refs.References{}, err
 	}
 	members := make([]model.ReferenceMember, 0, len(closure.Members))
 	for _, closureMember := range closure.Members {
 		artifact, ok := artifacts[closureMember.RefKey]
 		if !ok {
-			return model.Issue{}, nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
+			return nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
 		}
 		members = append(members, model.ReferenceMember{
-			Artifact: *artifact,
+			Artifact: visibleArtifactAttribution(ctx, *artifact),
 			Kind:     closureMember.Kind,
 			Address:  closureMember.Address,
 			Depth:    closureMember.Depth,
 			Via:      closureMember.Via,
 		})
 	}
-	return issue, members, closure, nil
+	return members, closure, nil
 }
 
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {

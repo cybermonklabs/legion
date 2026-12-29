@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var planIssues = `with recursive held(key,title,status,parent,path,visible,closed,rank) as (
@@ -67,11 +68,26 @@ where (link.kind='needs' and link.to_id=any($1)) or
 	visibleDocumentWith("a", "$4", "$5") + ` and ` + refs.VisibleKind("issue", "i.key", "$4") + ` and ` + access.ProjectClause("i.project_key", "$5") + `)
 order by source.id,link.kind,link.to_id`
 
+// planNeedRows reads the stored qualified plan needs of the Plan's issues ($1) into other issues
+// (workflowstore.QualifiedNeedsOfStatement), each target an issue the reader may see ($2, $3), as a
+// blocked_by target must be. A target outside the read's issues still answers, as a serves pointer
+// names a requirement outside them.
+var planNeedRows = `select e.waiter,e.task,e.target,e.reference
+from (` + workflowstore.QualifiedNeedsOfStatement + `) e
+join issues i on i.key=e.target
+where ` + refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.ProjectClause("i.project_key", "$3") + `
+order by e.waiter collate "C",e.target collate "C",e.task collate "C",e.reference collate "C"`
+
+// PlanNeedsKind is the kind of the tuple from a waiting task, or its issue where the Plan holds
+// no row of the task, to the issue a stored qualified plan need of its selected plan names.
+const PlanNeedsKind = "plan_needs"
+
 type planIssue struct {
 	key, title, status, parent string
 	closed                     bool
 	tasks                      []string
 	needs                      []string
+	planNeeds                  []displaymodel.IssueTreeTuple
 }
 
 type planBlock struct {
@@ -129,11 +145,16 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		return Plan{}, err
 	}
 	rows.Close()
+	edges, err := s.planNeeds(ctx, keys)
+	if err != nil {
+		return Plan{}, err
+	}
 	documents, versions, err := s.planDocuments(ctx, keys)
 	if err != nil {
 		return Plan{}, err
 	}
 	if len(documents) == 0 {
+		attachPlanNeeds(edges, issues, nil)
 		return projectPlan(keys, issues, nil), nil
 	}
 	rows, err = s.q.Query(ctx, planBlocks, documents, versions, s.actor)
@@ -209,7 +230,43 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 	if err := rows.Err(); err != nil {
 		return Plan{}, err
 	}
+	attachPlanNeeds(edges, issues, blocks)
 	return projectPlan(keys, issues, blocks), nil
+}
+
+func (s *StoreSource) planNeeds(ctx context.Context, keys []string) ([]workflowstore.QualifiedNeedEdge, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := s.q.Query(ctx, planNeedRows, keys, s.actor, s.viewer)
+	if err != nil {
+		return nil, fmt.Errorf("read Plan qualified needs: %w", err)
+	}
+	return workflowstore.ScanQualifiedNeedEdges(rows)
+}
+
+// attachPlanNeeds puts each stored qualified plan need on the Plan row of its waiting task, the
+// task block of the waiter whose block id is the task's key, else on the waiter's issue row.
+func attachPlanNeeds(edges []workflowstore.QualifiedNeedEdge, issues map[string]*planIssue, blocks map[string]*planBlock) {
+	for _, edge := range edges {
+		waiter := issues[edge.Waiter]
+		if waiter == nil {
+			continue
+		}
+		link := displaymodel.IssueTreeTuple{Kind: PlanNeedsKind, From: displaymodel.IssueTreeEnd{Kind: "issue", ID: edge.Waiter},
+			To: displaymodel.IssueTreeEnd{Kind: "issue", ID: edge.Target}}
+		task := slices.IndexFunc(waiter.tasks, func(id string) bool {
+			b := blocks[id]
+			return b.node.Supertag == "plan_task" && b.node.BlockID == edge.Task
+		})
+		if task < 0 {
+			waiter.planNeeds = append(waiter.planNeeds, link)
+			continue
+		}
+		b := blocks[waiter.tasks[task]]
+		link.From = displaymodel.IssueTreeEnd{Kind: "block", ID: b.node.ID}
+		b.pointers = append(b.pointers, link)
+	}
 }
 
 type planVertex struct {
@@ -332,6 +389,9 @@ func projectPlan(keys []string, issues map[string]*planIssue, blocks map[string]
 		}
 		index[key] = len(projected.Nodes)
 		projected.Nodes = append(projected.Nodes, n)
+		if len(i.planNeeds) > 0 {
+			projected.Pointers[key] = i.planNeeds
+		}
 	}
 	emitBlock := func(id string) {
 		b := blocks[id]

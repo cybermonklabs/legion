@@ -141,7 +141,7 @@ same step before and after its change, and compares the two rows.
 | `routes-INFRA-7548-v1-tenfold.txt` | The route mix of the `/api/v1` issue list at ten times the data: each page and each whole list c-v1-tenfold names, read to its last byte, and the four slow readers of the window's last 5 minutes (The INFRA-7548 mix, below) |
 | `routes-INFRA-7548-v1-tenfold.counts.sql` | The count by SQL of the issues each form of that mix lists, with which the Job's `v1-tenfold` mode judges each read, and the checks of the values the mix writes out (The INFRA-7548 mix, below) |
 | `routes-INFRA-7548-v2-priority-gate.txt` | The query-plan gate's priority forms at ten times the data: `GET /api/v2/issues` and the largest project's route, each with `priority=none`, with every priority level (`priority=0` to `3` and `none`), with the four levels without `none` (`priority=0` to `3`), with `priority=3` and with `advances=none`, as c-v2-tenfold's three readers and as the walk reader `person-11`, whom the Tenfold seed lists on the largest project alone; a form the v2 mix names too is the same line there, and the `advances=none` forms are the gate's alone; the Job's `v2-explain` mode reads it after the v2 mix, and no step runs it (The issue list's checks in a Job, below) |
-| `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
+| `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes-json.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; `issue-list-new-shapes.txt`, the same lines in the text form of an older build; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
 | `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the refusal of the filter by a build that does not take it, `base-refused.json`: the load client's cursor is tested on them |
 | `testdata/heaponly/` | Two made-up `heap-only.json` in `heap_only_summary`'s shape, a base run and a head run, over which `heaponly_test.go` runs `job/issue-list-run.sh heap-only-judge` (The issue list's checks in a Job, below) |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
@@ -1062,7 +1062,8 @@ request line.
 ```
 
 It reads Dispatch's request lines, the one line each served request writes
-(`msg="dispatch: request"`, `internal/dispatch/accesslog`), whose time is in `[--from, --to]`
+(`dispatch: request`, `internal/dispatch/accesslog`), in its JSON form or an older build's text
+form, whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
 the 5xx count (a status of 500 to 599, or a line with `aborted=true`, an answer that ended before
@@ -4900,8 +4901,9 @@ unresponsive session.
 
 ## The access-log report
 
-`loadgen accesslog` reads Dispatch's own access lines (`msg="dispatch: request"`,
-`internal/dispatch/accesslog`), the same slog text in a step's `dispatch.log` and in production's
+`loadgen accesslog` reads Dispatch's own access lines (`dispatch: request`,
+`internal/dispatch/accesslog`), one JSON object each in a step's `dispatch.log` and in production's
+`jsonPayload`, or the text form that an older build wrote and that production's log keeps as
 `textPayload`, and reports each route:
 
 ```bash
@@ -5106,18 +5108,21 @@ agents list's 503 with `roster_wait_ms`, a session's write with `credential=`, a
 --location=global --format='value(textPayload)' --freshness=4d --limit=2`, the filter
 `resource.labels.container_name="envoy-dispatch" AND textPayload:"msg=\"dispatch: request\""`
 and a condition for each shape (`textPayload:"status=499"`, `textPayload:"credential="`, ...),
-on 2026-12-03. Each host, caller, address, peer and credential is a placeholder
+on 2026-12-03. These lines are slog text. A JSON line is in `jsonPayload`: select it with
+`jsonPayload.message="dispatch: request"` and `jsonPayload.status=499`, and read it with
+`--format=json | jq -c '.[].jsonPayload'`. Each host, caller, address, peer and credential is a placeholder
 (`<name>.<tailnet>.ts.net`, `person@example.com`, `192.0.2.1`), and each issue key and id one of
 the stack's. `TestTheAccessLogReaderReadsEveryShapeOfLine` reads every file of that directory.
 
 `testdata/accesslog/issue-list-production.txt` holds production's lines of the issue list, read
 the same way on 2026-12-03: six of `GET /api/v1/issues`, at least one in each size class, and one
-of `GET /api/v2/issues`. `issue-list-new-shapes.txt` holds a line of each shape the request line
-gained for the issue list (a stream with `first_byte_ms`, an early end of each cause, a stream its
-client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them:
+of `GET /api/v2/issues`. `issue-list-new-shapes-json.txt` holds a line of each shape the request
+line gained for the issue list (a stream with `first_byte_ms`, an early end of each cause, a stream
+its client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them,
+and `issue-list-new-shapes.txt` the same lines in the text form of an older build:
 
 ```bash
-cd packages/envoy && go test -tags testhooks -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep 'msg="dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes.txt
+cd packages/envoy && go test -tags testhooks -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep '"message":"dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes-json.txt
 ```
 
 `issue-list-advances-forms.txt` holds the lines of `advances=<id>`, `advances=any`,
@@ -5307,7 +5312,7 @@ mode, which the script's header describes in full:
   From the snapshots, the step's `dispatch.log` and the kinds phase it writes `heap-only.json` and, as tables, `heap-only.md`:
   the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
   the write requests (`POST`, `PUT`, `PATCH` and `DELETE`) and the read requests
-  of the access log's `msg="dispatch: request"` lines between the two snapshots,
+  of the access log's request lines between the two snapshots,
   the mixed window's exact LSN range, its WAL bytes (the LSN difference) and records, each per write request too, its full-page images,
   and all its records by resource manager and by record type, workload and background writes alike (null without `pg_walinspect`),
   for each table its updates, its heap-only (HOT) updates and their share, its measured autovacuum and autoanalyze runs and their time,

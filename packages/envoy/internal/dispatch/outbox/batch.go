@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,11 +26,12 @@ import (
 // role's holder (resolveRoleHolders), nil for every other destination, which is published to
 // subject itself.
 type destination struct {
-	subject string
-	label   string
-	id      string
-	role    string
-	forward *roleForward
+	subject  string
+	label    string
+	id       string
+	role     string
+	forward  *roleForward
+	envelope *contracts.Envelope
 	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
 	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
@@ -58,7 +60,8 @@ const ownerTopicKey = "owner"
 // included, is that session's family too, read before the owner's topic family, so it joins its
 // session's chain and holds back no owner's chain. Every other subject under
 // notifications.dispatch. belongs to that owner's topic family, including both forms of an
-// issue's subject and every event type. A role route's key is its holder's (destination.key). The
+// issue's subject, except a task dependency wake, which goes to an issue that does not own the
+// event and so is a family of its own. A role route's key is its holder's (destination.key). The
 // topic family is the one key that reaches sessions the outbox does not name, every session that
 // follows the owner, so a send to it that has not gone holds back the owner's later events on
 // every key, where a send to any other key holds back that key alone (planChains,
@@ -68,7 +71,7 @@ func destinationKey(subject string) string {
 }
 
 func recordedKeyLane(key string) string {
-	if strings.HasPrefix(key, dispatchTopicPrefix) {
+	if strings.HasPrefix(key, dispatchTopicPrefix) && !strings.HasSuffix(key, "."+report.TaskDependencyChangedEvent) {
 		return ownerTopicKey
 	}
 	return key
@@ -226,6 +229,13 @@ type chainSend struct {
 	turn          *model.SendTurn
 	launchedAhead bool
 	published     string
+}
+
+func (s *chainSend) envelope() contracts.Envelope {
+	if s.dest.envelope != nil {
+		return *s.dest.envelope
+	}
+	return s.event.item
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -565,7 +575,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
-		routed := send.event.item
+		routed := send.envelope()
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
@@ -686,7 +696,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
+			standIn := standInEnvelope(send.envelope())
 			send.standIn = &standIn
 			issue(c)
 			return

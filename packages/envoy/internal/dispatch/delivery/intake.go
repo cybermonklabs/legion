@@ -81,6 +81,12 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		if tuning.repository != "" {
+			tokens := strings.SplitN(msg.Subject, ".", 5)
+			if len(tokens) < 5 || !subjectNamesRepo(tokens, tuning.repository) {
+				return "", nil, false
+			}
+		}
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
 	in.fencedHold = true
