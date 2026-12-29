@@ -743,12 +743,14 @@ function dispatchCompact(
         "previous" in ask.data && ask.data.previous !== undefined
           ? textHead(ask.data.previous.question)
           : undefined;
+      const under = event.type === "ask.opened" ? ask.data.under : undefined;
       record = {
         ...record,
         ...(options.length === 0 ? {} : { options }),
         ...(quote === undefined || quote === "" ? {} : { quote: textHead(quote) }),
         ...(document === undefined ? {} : { document }),
         ...(previous === undefined ? {} : { previous }),
+        ...(under === undefined || under === "" ? {} : { under }),
       };
       break;
     }

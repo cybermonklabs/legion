@@ -331,6 +331,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
+  const under = optionalString(args, "under");
   const question = await writePictures(owner, askQuestionWithRef(args));
   const askInput = {
     question,
@@ -340,6 +341,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
     ...(anchored === undefined ? {} : { anchor: anchored }),
+    ...(under === undefined ? {} : { under }),
     actor,
   };
   const ask =
@@ -369,7 +371,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   return withWriteRecipients(
     {
       text: [
-        `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
+        `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,
@@ -378,6 +380,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       ].join("\n"),
       details: {
         ...(await followedAskDetails(client, ask, resolved?.artifact)),
+        ...(ask.under === undefined ? {} : { under: ask.under }),
         ...(ask.advice === undefined ? {} : { advice: ask.advice }),
       },
     },

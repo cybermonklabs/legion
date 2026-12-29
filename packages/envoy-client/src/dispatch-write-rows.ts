@@ -118,6 +118,7 @@ const askWrite = /* @__PURE__ */ lazySchema("askWrite", () =>
     urgency: z.string(),
     waiting_on_person: z.string().optional(),
     advice: caughtAdvice,
+    under: z.string().optional(),
   })
 );
 
@@ -130,6 +131,7 @@ const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
   ...threadComment,
   ask_waiting_on: z.string().optional(),
   advice,
+  under: z.string().optional(),
 }));
 
 const suggestion = /* @__PURE__ */ lazySchema("suggestion", () => writeObject(threadComment));
