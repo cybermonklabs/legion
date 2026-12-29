@@ -246,7 +246,7 @@ func TestSourceRuleEveryReaderRefusesTheSameStoredCopy(t *testing.T) {
 			relays := &sessionRelays{cfg: harness.config, logger: harness.config.logger}
 			acker := &countingAcker{}
 			msg := bus.SessionMessage{Subject: item.Topic, Data: data, SessionAcker: acker}
-			verdict, taken := relays.judgeFrame(sourceRuleContext(t), "ses_source_twice", msg, framePasses(), nil)
+			verdict, taken := relays.judgeFrame(sourceRuleContext(t), "ses_source_twice", bus.Stream, msg, framePasses(), nil)
 			if verdict.action != frameDrop || verdict.reason != "forged_source" || taken.handled {
 				t.Fatalf("second-path relay verdict %+v, taken %+v", verdict, taken)
 			}
@@ -279,4 +279,21 @@ func TestSourceRuleDurableRefusesBeforeStoppedAgentDelivery(t *testing.T) {
 	}
 	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
 	requireSourceRuleCount(t, harness, "forged_source", "dispatch", 1)
+}
+
+func TestSourceRuleUnsetKeepsCoreFollowedWakeOnTheEnvelopeTopic(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), false))
+	const follower = "ses_source_unset_follower"
+	putWakeFollower(t, harness, follower, followedTeamTopic, true)
+	cfg := harness.config
+	now := time.Now().Truncate(followedWakeInterval)
+	cfg.now = func() time.Time { return now }
+	reports := subscribeWakes(t, harness.client.Conn)
+	item := listenerTestEnvelope(followedTeamTopic, "unset-followed-topic")
+	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: "notifications.team.source-unset-writer", Data: marshalListenerEnvelope(t, item)})
+	requireFollowedWakes(t, heardFollowedWakes(t, harness.client.Conn, reports), followedTeamTopic, follower)
+	if verdict, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1, false); verdict != durableAcknowledge {
+		t.Fatal("the durable needs another delivery after the core path stored this followed topic's wake")
+	}
 }

@@ -76,13 +76,13 @@ func TestSourceRuleRoleSubjectsRequireOneErrorFreeClaim(t *testing.T) {
 			} {
 				item := listenerTestEnvelope(row.topic, "role-mismatch-"+id.New())
 				message := deliveryMessage{subject: row.subject, data: marshalListenerEnvelope(t, item), mode: coreDelivery}
-				if got := sourceDeliveryRefused(harness.config, message); got != on {
+				if got := sourceDeliveryRefused(harness.config, message, nil); got != on {
 					t.Errorf("rule %t, %s topic %s: refused %t", on, row.subject, row.topic, got)
 				}
 			}
 			for _, topic := range []string{"notifications.role.PP.legion-pp-pp-1-implementer", "notifications.role.legion-pp-pp-1-implementer"} {
 				item := listenerTestEnvelope(topic, "role-equivalent-"+id.New())
-				if sourceDeliveryRefused(harness.config, deliveryMessage{subject: "notifications.role.PP.legion-pp-pp-1-implementer", data: marshalListenerEnvelope(t, item), mode: coreDelivery}) {
+				if sourceDeliveryRefused(harness.config, deliveryMessage{subject: "notifications.role.PP.legion-pp-pp-1-implementer", data: marshalListenerEnvelope(t, item), mode: coreDelivery}, nil) {
 					t.Errorf("refused the same Legion claim on topic %s", topic)
 				}
 			}
@@ -181,7 +181,7 @@ func TestSourceRulePublisherAndOwnedLaneTopicsRemainIntentional(t *testing.T) {
 	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true))
 	for _, subject := range []string{"notifications.dispatch.issue.PP.PP-1.changed", "notifications.github.owner.repo.pr.1.opened", "notifications.ci.owner.repo.workflow_job", "notifications.slack.channel.message", "notifications.whatsapp.chat.message", "notifications.ghostwispr.meeting.message", "notifications.envoy.kept.role.PP.writer", "notifications.envoy.takeover.role.PP.writer.old.new", "notifications.envoy.resume.old", "notifications.agent.ses_old"} {
 		item := listenerTestEnvelope("notifications.role.PP.writer", "intentional-"+id.New())
-		if refused := sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, data: marshalListenerEnvelope(t, item), mode: coreDelivery}); refused {
+		if refused := sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, data: marshalListenerEnvelope(t, item), mode: coreDelivery}, nil); refused {
 			t.Errorf("compared an intentional topic difference on %s", subject)
 		}
 	}

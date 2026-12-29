@@ -971,10 +971,12 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
-// StreamSubjects reports the list every consumer filter over the notification subjects takes, the
-// listener's durable's among them: the notification subjects the stream carries (streamSubjects)
-// and the two envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept,
-// resume and takeover lanes are in no filter. The stream's own list is StreamCarriedSubjects.
+// StreamSubjects reports the default notification subjects of the listener's durable and general
+// consumer filters: the notification subjects the stream carries (streamSubjects) and the two
+// envoy lanes it does not carry yet (streamFilterLanes). It leaves out the listener's kept, resume
+// and takeover lanes and the GitHub rate lane. A session can follow the rate lane explicitly;
+// the publisher-source table permits Dispatch and the Legion daemon there. The stream's own list
+// is StreamCarriedSubjects.
 func StreamSubjects() []string {
 	return slices.Concat(streamSubjects, streamFilterLanes)
 }

@@ -14,6 +14,7 @@ body: |-
   sender's dead letter or Dispatch's expiry notice without holding back later messages.
   Publisher copies never lose their origin header to fit the payload limit while the check is on.
   Both message routes refuse source envoy with 400 naming the source while the check is on.
+  The expiry walk records no loss for a message the enabled source or topic rule would refuse.
 time: 2026-12-29T10:00:00Z
 custom:
     Issue: INFRA-9529

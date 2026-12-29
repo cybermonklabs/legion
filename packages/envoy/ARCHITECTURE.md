@@ -529,6 +529,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `ENVOY_LISTENER_SOURCE_CHECK` is off by default and enables one source-first rule on every legacy listener reader before delivery, copying, keeping or handoff.
   The rule takes the first-published subject from the trusted-origin lanes only and the stored subject elsewhere (`native.PublisherSourceAllowed`).
+  Dispatch and the Legion daemon each have the `notifications.envoy.github_rate.` prefix in their source row, since a session may follow that lane.
   A failed source counts only as `forged_source`; an otherwise valid source with a different self-publishable destination counts as `topic_mismatch`.
   Repeated or case-variant source and checked-topic keys are refused, escaped keys use their decoded names, and valid JSON that is no object is refused as `forged_source` with source `other`.
   Role claims must agree without a `RoleClaimOf` error, agent subjects agree by session and by project when both name one, and other subjects agree exactly.
@@ -559,6 +560,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
   The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
   It keeps one message for each set of facts the access rules read, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.
+  With the source rule on, the walk skips a message whose claimed source or topic it would refuse and records no loss for it.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.

@@ -1,5 +1,5 @@
 {
-  "table_version": 6,
+  "table_version": 8,
   "vectors": [
     {
       "source": "dispatch",
@@ -278,7 +278,22 @@
     },
     {
       "source": "legion-daemon",
-      "origin_subject": "notifications.envoy.github_rate.installation.1",
+      "origin_subject": "notifications.envoy.github_rate._none.legion-daemon",
+      "allowed": true
+    },
+    {
+      "source": "legion-daemon",
+      "origin_subject": "notifications.envoy.github_rates.installation.1",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "notifications.envoy.github_rate._none.dispatch",
+      "allowed": true
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "notifications.envoy.github_rates._none.dispatch",
       "allowed": false
     },
     {

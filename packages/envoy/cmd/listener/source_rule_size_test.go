@@ -95,7 +95,7 @@ func TestSourceRuleTakeoverKeepsPublisherOriginOrEndsTheCopy(t *testing.T) {
 					stored := rig.store(t, contracts.LegacyAgentSubject(previous), item, item.DedupeKey, origin)
 					if path == "relay" {
 						acker := &countingAcker{}
-						verdict, taken := relays.judgeFrame(sourceRuleContext(t), previous, bus.SessionMessage{
+						verdict, taken := relays.judgeFrame(sourceRuleContext(t), previous, bus.Stream, bus.SessionMessage{
 							Subject: stored.Subject, Data: stored.Data, Header: storedSourceHeader(stored),
 							StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: 1, SessionAcker: acker,
 						}, framePasses(), nil)

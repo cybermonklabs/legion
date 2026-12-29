@@ -188,11 +188,7 @@ func sourceRole(subject string, frame roleframe.Frame) roleframe.Frame {
 	return frame
 }
 
-func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage) bool {
-	var header nats.Header
-	if message.msg != nil {
-		header = message.msg.Header
-	}
+func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage, header nats.Header) bool {
 	judged := judgeSource(cfg, message.subject, header, message.data)
 	if judged.reason == "" {
 		return false

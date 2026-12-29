@@ -220,7 +220,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 		if durableLaneRefused(cfg, message) {
 			return
 		}
-		if sourceDeliveryRefused(cfg, message) {
+		if sourceDeliveryRefused(cfg, message, msg.Header) {
 			return
 		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
@@ -241,8 +241,8 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		message := deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject, msg: msg}
-		if !sourceDeliveryRefused(cfg, message) {
+		message := deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject}
+		if !sourceDeliveryRefused(cfg, message, msg.Header) {
 			handler(message)
 		}
 	}

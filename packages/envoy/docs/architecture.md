@@ -185,6 +185,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   One switch reaches the listener and bus so the source rule and its origin-header size rule cannot differ.
   The relay checks before takeover or delivery, the role lane before forwarding or keeping, the durable reader before holding, waking or handing off, the takeover and handover passes before copying, and the kept drain before forwarding.
   The first judgment reads the exact `source` field and calls `native.PublisherSourceAllowed`.
+  Dispatch and the Legion daemon each have a row for `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Repeated or case-variant `source` keys count as `forged_source`; repeated or case-variant `topic` keys count as `topic_mismatch` where the topic is checked.
   Escaped keys have their decoded names, and the counter labels the exact last source reading, with `other` for a non-string or unknown source.
   Valid JSON that is no object counts as `forged_source` with source `other`; malformed JSON keeps its existing outcome.
@@ -1210,6 +1211,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **Who is owed a message:** each session with a known-session record whose consumer filter takes it, and always the session's own inbox, whatever topics its record still names.
   A registration that adds a topic saves the stream's last sequence with it, and a message at or below that sequence is not owed on that topic.
   A topic that an earlier build recorded has no such sequence, so in the first `max_age` after the upgrade a session can be told once of a message stored before it followed the topic.
+  With the source rule on, the walk skips a message whose source or topic it would refuse, without counting another refusal or recording a loss for a recipient.
 
 - **What settles a message:** the host's `done`, a frame the listener withheld, a role message the listener copied to its role's lane, or a floor read while the message was still stored.
   The listener records each of the first three before it acknowledges the message, so a message that expires a moment later is not taken for a loss.

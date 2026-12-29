@@ -217,6 +217,8 @@ func TestSourceRuleGenuinePublisherCopiesReachTheHost(t *testing.T) {
 				{"github", "notifications.github.owner.repo.ci.workflow", "notifications.github.owner.repo.ci.workflow"},
 				{"dispatch-repair", "notifications.github.owner.repo.repair", "notifications.github.owner.repo.repair"},
 				{"envoy", "notifications.github.owner.repo.ci.receipt", "notifications.github.owner.repo.ci.receipt"},
+				{"legion-daemon", "notifications.envoy.github_rate._none.legion-daemon", "notifications.envoy.github_rate._none.legion-daemon"},
+				{"dispatch", "notifications.envoy.github_rate._none.dispatch", "notifications.envoy.github_rate._none.dispatch"},
 				{"slack", "notifications.slack.channel.message", "notifications.slack.channel.message"},
 				{"whatsapp", "notifications.whatsapp.chat.message", "notifications.whatsapp.chat.message"},
 				{"ghostwispr", "notifications.ghostwispr.meeting.message", "notifications.ghostwispr.meeting.message"},
@@ -242,7 +244,7 @@ func TestSourceRuleGenuinePublisherCopiesReachTheHost(t *testing.T) {
 				requireFrames(t, standIn.collect(t, 1, 10*time.Second), item)
 			}
 			sourceRuleMarker(t, rig, standIn, sid)
-			for _, source := range []string{"dispatch", "github", "dispatch-repair", "envoy", "slack", "whatsapp", "ghostwispr"} {
+			for _, source := range []string{"dispatch", "github", "dispatch-repair", "envoy", "slack", "whatsapp", "ghostwispr", "legion-daemon"} {
 				requireSourceRuleCount(t, rig.harness, "forged_source", source, 0)
 			}
 		})
