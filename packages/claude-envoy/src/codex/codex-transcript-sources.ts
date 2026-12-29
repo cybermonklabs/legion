@@ -2,6 +2,7 @@ import { open } from "node:fs/promises"
 import { TRANSCRIPT_SOURCES_LIMITS } from "@legion/contracts"
 import { z } from "zod"
 import { type KeptSources, readKeptSources } from "../transcript-sources"
+import { threadRollouts } from "./codex-rollouts"
 import { findTranscript } from "./codex-transcript"
 
 const HeaderSchema = z.object({
@@ -55,6 +56,20 @@ async function readStart(rollout: string): Promise<RolloutStart | undefined> {
     await file.close()
   }
   return start
+}
+
+export async function isForkOf(home: string, rollout: string, source: string): Promise<boolean> {
+  const seen = new Set<string>()
+  for (let path: string | undefined = rollout; path !== undefined; ) {
+    const start: RolloutStart | undefined = await readStart(path)
+    if (start === undefined) throw new Error(`the start of the Codex rollout ${path} is unreadable`)
+    const { parent } = start
+    if (parent === source) return true
+    if (parent === undefined || seen.has(parent)) return false
+    seen.add(parent)
+    path = (await threadRollouts(home, parent))[0]
+  }
+  return false
 }
 
 export interface CodexTranscriptStart {

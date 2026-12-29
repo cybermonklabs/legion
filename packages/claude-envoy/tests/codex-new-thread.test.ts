@@ -1,0 +1,403 @@
+import { expect, test } from "bun:test"
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { legacyAgentSubject, ROLE_TOPIC_PREFIX } from "@legion/contracts"
+import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
+import { codexInboxDirectory, recordQueued, takenBy } from "../src/codex/codex-inbox"
+import { roleStateFile } from "../src/session-identity"
+import {
+  codexConversations,
+  type Fate,
+  hookContextRow,
+  inputRows,
+  type RelayedFrame,
+  type Rollout,
+  toolCallRow,
+  toolResultRow,
+  turnEnded,
+  turnStarted,
+} from "./codex-record-fixture"
+import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
+
+const openConversation = codexConversations()
+const FIRST = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const NEXT = "01a2b5d3-56bd-7681-b489-339810d0ce50"
+const SEND = "019c0000-0000-7000-8000-000000000001"
+const ROLE = "team.keeper"
+
+type Conversation = ReturnType<typeof openConversation>
+
+test.each([
+  ["that no hook took", false],
+  ["whose hook ended without its note", true],
+] as const)(
+  "outside a pod and without a role, a message %s stays with its own session at a /new",
+  async (_, isTaken) => {
+    const run = openConversation(FIRST)
+    const first = run.rollout({ made: 1 })
+    first.append(turnStarted, toolCallRow())
+    await run.start(first)
+    run.send(run.mail("evt-first", "for the first session"))
+    run.send(run.person(SEND, "A person, to the first session."))
+    await run.until("both messages waiting", () => run.waiting() === 2)
+    if (isTaken) {
+      expect(await run.postToolUse()).toContain("A person, to the first session.")
+      rmSync(join(codexInboxDirectory(run.state, FIRST), "finished"), { recursive: true })
+    }
+
+    await run.record(run.rollout({ thread: NEXT, made: 2 }))
+    await run.until("the next session to register", run.subscribed)
+    run.send(run.mail("evt-next", "for the next session"))
+    const queued = await run.nextRun()
+    expect(queued.thread).toBe(NEXT)
+    expect(queued.message).toContain("for the next session")
+    expect(run.queuedRuns()).toBe(1)
+  },
+)
+
+test("a person's prompt in a thread that Codex still holds gives that session its mail again, and a queued turn there does not", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const fork = run.rollout({ thread: NEXT, made: 2, base: first.here(), forkedFrom: FIRST })
+  await run.record(fork)
+  const servesOnly = (one: string, other: string) => () =>
+    run.subscribed(one) && !run.subscribed(other)
+  await run.until("the fork alone to be registered", servesOnly(NEXT, FIRST))
+
+  expect(await run.prompt(first, "queue")).toBe(NEXT)
+  expect(await run.prompt(first, "user")).toBe(FIRST)
+  await run.until("the first session alone to be registered", servesOnly(FIRST, NEXT))
+  const back = run.mail("evt-back", "for the session that the person went back to")
+  expect(await sentUntilTaken(run, back)).toBe("queued")
+  const queued = await run.nextRun()
+  expect(queued.thread).toBe(FIRST)
+  expect(queued.message).toContain("for the session that the person went back to")
+  expect(run.queuedRuns()).toBe(1)
+  queued.end()
+
+  expect(await run.prompt(fork, "user")).toBe(NEXT)
+  await run.until("the fork to be registered again", () => run.subscribed(NEXT))
+})
+
+test("a session goes on with its own follows after its fork ended one and began another", async () => {
+  const own = { topic: ISSUE_MESSAGE_TOPIC, words: "on the source's topic" }
+  const forks = {
+    topic: "notifications.dispatch.issue.CORE-2.message",
+    words: "on the fork's topic",
+  }
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  await run.callTool("envoy_subscribe", { topics: [own.topic] })
+  const follows = (thread: string, since = 0): readonly string[] => {
+    const subject = legacyAgentSubject(thread)
+    const last = run.registrations.slice(since).findLast(({ topics }) => topics.includes(subject))
+    return (last?.topics ?? []).filter((topic) => topic === own.topic || topic === forks.topic)
+  }
+
+  const fork = run.rollout({ thread: NEXT, made: 2, base: first.here(), forkedFrom: FIRST })
+  await run.record(fork, true)
+  await run.until("the fork to take the list along", () => follows(NEXT).includes(own.topic))
+  await run.callTool("envoy_unsubscribe", { topics: [own.topic] })
+  await run.callTool("envoy_subscribe", { topics: [forks.topic] })
+  await run.until("the fork to follow its own topic alone", () => {
+    const [topic, ...others] = follows(NEXT)
+    return topic === forks.topic && others.length === 0
+  })
+
+  const before = run.registrations.length
+  expect(await run.prompt(first, "user")).toBe(FIRST)
+  await run.until("the first session to register its follows again", () => {
+    return run.subscribed(FIRST) && follows(FIRST, before).includes(own.topic)
+  })
+  const post = ({ topic, words }: typeof own): Promise<Fate> =>
+    sentUntilTaken(run, { ...run.mail(`evt-${topic}`, words, topic), subject: topic })
+  const forksPost = await post(forks)
+  expect({ follows: follows(FIRST, before), forksPost }).toEqual({
+    follows: [own.topic],
+    forksPost: "done",
+  })
+  expect(await post(own)).toBe("queued")
+  expect(await shows(run, first)).toContain(own.words)
+  expect(run.queuedRuns()).toBe(1)
+})
+
+async function startWithRole(run: Conversation, journal: Rollout): Promise<void> {
+  const file = roleStateFile(run.state, journal.thread)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify({ session_id: journal.thread, role: ROLE }))
+  await run.start(journal)
+}
+
+const holdsRole = (run: Conversation, { thread }: Rollout): Promise<boolean> =>
+  run.until(
+    `the role with ${thread}`,
+    () => run.subscribed(thread) && run.roleClaims.at(-1)?.session_id === thread,
+  )
+
+const directAndRole = (run: Conversation, name: string) => ({
+  direct: run.mail(`evt-${name}-direct`, `${name}, to the session`),
+  toRole: run.mail(`evt-${name}-role`, `${name}, to the role`, `${ROLE_TOPIC_PREFIX}${ROLE}`),
+})
+
+function listenerCopy({ payload, subject }: RelayedFrame, { thread }: Rollout): RelayedFrame {
+  const item = JSON.parse(payload)
+  const copied =
+    item.topic === subject
+      ? { topic: legacyAgentSubject(thread), dedupe_key: `agent.takeover.${item.event_id}` }
+      : {
+          dedupe_key: `envoy.role.forward.publish.${item.event_id}`,
+          kept_at: item.issued_at + 1_000,
+        }
+  return { subject: legacyAgentSubject(thread), payload: JSON.stringify({ ...item, ...copied }) }
+}
+
+async function sentUntilTaken(run: Conversation, frame: RelayedFrame): Promise<Fate> {
+  for (;;) {
+    const fate = await run.relayOnce(frame)
+    if (fate !== "nak") return fate
+  }
+}
+
+async function shows(run: Conversation, { append, thread }: Rollout): Promise<string> {
+  const queued = await run.nextRun()
+  expect(queued.thread).toBe(thread)
+  queued.end()
+  append(...inputRows(queued.message, queued.clientId))
+  return queued.message
+}
+
+const RELEASES = ["this release", "the release before it"] as const
+
+const waitingFiles = (run: Conversation): string[] =>
+  readdirSync(join(codexInboxDirectory(run.state, FIRST), "waiting"))
+
+function rewriteAsLeftBy(
+  release: (typeof RELEASES)[number],
+  run: Conversation,
+): readonly unknown[] {
+  const waiting = join(codexInboxDirectory(run.state, FIRST), "waiting")
+  return waitingFiles(run).map((name) => {
+    const item = JSON.parse(readFileSync(join(waiting, name), "utf8"))
+    if (release === "this release") return item
+    const { cardIdentity: _card, identity: _own, ...older } = item
+    older.content = withoutCardMark(older.content)
+    writeFileSync(join(waiting, name), JSON.stringify(older))
+    return older
+  })
+}
+
+test.each(RELEASES)(
+  "a message that a killed process of %s left in a session's inbox shows once there, after the person comes back to that session",
+  async (release) => {
+    const run = openConversation(FIRST)
+    const first = run.rollout({ made: 1 })
+    first.append(turnStarted, toolCallRow())
+    await run.start(first)
+    const frame = run.mail("evt-left", "in the inbox at the kill")
+    run.send(frame)
+    await run.until("the message in the inbox", () => run.waiting() === 1)
+    await run.kill()
+    first.append(toolResultRow("done"), turnEnded)
+    const [left] = rewriteAsLeftBy(release, run)
+    if (release === "the release before it") {
+      expect(left).toEqual({ content: run.card(frame), eventId: "evt-left" })
+    }
+
+    await run.start(run.rollout({ thread: NEXT, made: 2 }))
+    expect(waitingFiles(run)).toHaveLength(1)
+    expect(await run.prompt(first, "user")).toBe(FIRST)
+    await run.until("the first session to register again", () => run.subscribed(FIRST))
+    const sent = run.send(frame)
+    expect(await shows(run, first)).toContain("in the inbox at the kill")
+    await run.until("the answer of the message", () => sent.answers().includes("done"))
+    run.send(run.mail("evt-after", "after it"))
+    expect(await shows(run, first)).toContain("after it")
+    expect(run.queuedRuns()).toBe(2)
+    expect(waitingFiles(run)).toEqual([])
+  },
+)
+
+test("a card of which the release before this one left only its queue receipt shows again, and its late line lets no third one through", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  const frame = run.mail("evt-queued", "in Codex's queue at the kill")
+  const card = run.card(frame)
+  const queuedAt = Date.now()
+  const inbox = codexInboxDirectory(run.state, FIRST)
+  recordQueued(inbox, card, { content: card, eventId: "evt-queued" }, queuedAt)
+
+  await run.start(first)
+  const sent = run.send(frame)
+  expect(await shows(run, first)).toContain("in Codex's queue at the kill")
+  await run.until("the answer of the listener's copy", () => sent.answers().includes("done"))
+  first.append(...inputRows(card, Bun.randomUUIDv7("hex", queuedAt)))
+  const handled = { repeat: "done" } as const
+  expect(await run.fates({ repeat: frame })).toEqual(handled)
+  await run.kill()
+  await run.start(first)
+  expect(await run.fates({ repeat: frame })).toEqual(handled)
+  expect(run.queuedRuns()).toBe(1)
+  expect(run.completions().map(({ identity }) => identity.eventId)).toEqual(["evt-queued"])
+  const sameWords = run.mail("evt-later", "in Codex's queue at the kill")
+  expect(await run.fates({ sameWords })).toEqual({ sameWords: "queued" })
+})
+
+test.each([
+  ["this release", "comes before a hook takes the file", true],
+  ["this release", "comes after a hook took the file", false],
+  ["the release before it", "comes before a hook takes the file", true],
+  ["the release before it", "comes after a hook took the file", false],
+] as const)(
+  "a message that a killed process of %s left in an inbox shows once when its session comes back while another message goes to Codex, and its copy %s",
+  async (release, _, isCopyFirst) => {
+    const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
+    const first = run.rollout({ made: 1 })
+    const turnBefore = { turn_id: "01a2b5d3-0000-7000-8000-000000000000" }
+    first.append(
+      { ...turnStarted, payload: { ...turnStarted.payload, ...turnBefore } },
+      toolCallRow("call_before"),
+    )
+    await run.start(first)
+    const [mail, post, send] = ["mail at the kill", "a post at the kill", "a Send at the kill"]
+    const frames = [
+      run.mail("evt-left", mail),
+      run.topicPost("evt-topic", post),
+      run.person(SEND, send),
+    ]
+    for (const frame of frames) run.send(frame)
+    await run.until("the messages in the inbox", () => run.waiting() === 3)
+    await run.kill()
+    first.append(toolResultRow("done", "call_before"), {
+      ...turnEnded,
+      payload: { ...turnEnded.payload, ...turnBefore },
+    })
+    rewriteAsLeftBy(release, run)
+    const inbox = () => waitingFiles(run)
+    const left = inbox()
+
+    const next = run.rollout({ thread: NEXT, made: 2 })
+    next.append(turnStarted, toolCallRow())
+    await run.start(next)
+    run.send(run.mail("evt-next", "for the next session"))
+    await run.until("the message for the next session", () => run.waiting() === 1)
+    next.append(toolResultRow("done"), turnEnded)
+    const placing = await run.nextRun()
+    expect(placing.thread).toBe(NEXT)
+    first.append(turnStarted, toolCallRow())
+    await run.record(first)
+    await run.until("the first session to register again", () => run.subscribed(FIRST))
+    placing.end()
+    run.send(run.mail("evt-during", "during the turn"))
+    await run.until("the message of the running turn", () => run.waiting() === 4)
+    expect(inbox()).toEqual(expect.arrayContaining(left))
+
+    const take = async (): Promise<string> => {
+      const context = await run.postToolUse()
+      first.append(hookContextRow(context))
+      return context
+    }
+    const early = isCopyFirst ? undefined : await take()
+    const sent = frames.map((frame) => run.send(frame))
+    if (isCopyFirst) {
+      await run.until("each copy in place of its file", () => {
+        const files = inbox()
+        return files.length === 4 && !files.some((name) => left.includes(name))
+      })
+    }
+    const context = early ?? (await take())
+    for (const words of [mail, post, send]) expect(context).toContain(words)
+    await run.until("the answer of each copy", () =>
+      sent.every((one) => one.answers().includes("done")),
+    )
+    first.append(toolResultRow("done"), turnEnded)
+    run.send(run.mail("evt-after", "after them"))
+    expect(await shows(run, first)).toContain("after them")
+    expect(inbox()).toEqual([])
+    expect(run.queuedRuns()).toBe(2)
+  },
+)
+
+test.each([
+  ["/new", "whichever of its copies comes first", false],
+  ["/resume", "whichever of its copies comes first", false],
+  ["/new", "also where a restart comes before the listener's copy", true],
+  ["/resume", "also where a restart comes before the listener's copy", true],
+] as const)(
+  "with a role, after %s a message that the plugin held for the left session shows once, %s",
+  async (way, _, restarts) => {
+    const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
+    const first = run.rollout({ made: 1 })
+    const next = run.rollout({ thread: NEXT, made: 2 })
+    await startWithRole(run, first)
+    await holdsRole(run, first)
+    if (way === "/resume") {
+      await run.record(next)
+      await holdsRole(run, next)
+    }
+    const [left, current] = way === "/new" ? [first, next] : [next, first]
+    left.append(turnStarted, toolCallRow())
+    const late = directAndRole(run, "with a hook")
+    for (const frame of Object.values(late)) run.send(frame)
+    await run.until("two messages for the hook", () => run.waiting() === 2)
+    await run.postToolUse()
+    const inbox = codexInboxDirectory(run.state, left.thread)
+    const withHook = readdirSync(join(inbox, "taken"))
+    expect(withHook).toHaveLength(2)
+    const words = "A person, to the left session."
+    const early = directAndRole(run, "waiting")
+    const others = [run.person(SEND, words), run.topicPost("evt-topic", "waiting, to the topic")]
+    for (const frame of [...Object.values(early), ...others]) run.send(frame)
+    await run.until("four waiting messages", () => run.waiting() === 4)
+
+    if (way === "/new") await run.record(current)
+    else expect(await run.prompt(current, "user")).toBe(current.thread)
+    const moved = []
+    for (let shown = 0; shown < 4; shown++) moved.push(await shows(run, current))
+    for (const said of ["waiting, to the session", "waiting, to the role", "to the topic", words]) {
+      expect(moved.filter((message) => message.includes(said))).toHaveLength(1)
+    }
+    await holdsRole(run, current)
+    const copies = (frames: ReturnType<typeof directAndRole>) => ({
+      direct: listenerCopy(frames.direct, current),
+      toRole: listenerCopy(frames.toRole, current),
+    })
+    const copiesOfMoved = () => run.fates({ ...copies(early), person: run.person(SEND, words) })
+    const handled = { direct: "done", toRole: "done" } as const
+    if (!restarts) expect(await copiesOfMoved()).toEqual({ ...handled, person: "done" })
+    const movedIds = ["evt-waiting-direct", "evt-waiting-role", "evt-topic", `event-${SEND}`]
+    await run.until("the current session's record of each moved message", () =>
+      movedIds.every((id) =>
+        run
+          .completions()
+          .some(({ identity, outcome }) => identity.eventId === id && outcome.shown === true),
+      ),
+    )
+    for (const [name, frame] of Object.entries(copies(late))) {
+      const sent = run.send(frame)
+      expect(await shows(run, current)).toContain("with a hook")
+      await run.until(`the answer of the listener's ${name} copy`, () =>
+        sent.answers().includes("done"),
+      )
+    }
+
+    const takers = () => Promise.all(withHook.map((name) => takenBy(inbox, name)))
+    if (restarts) {
+      await run.kill()
+      await run.start(current)
+    }
+    left.append(toolResultRow("done"), turnEnded)
+    if (!restarts) {
+      await run.until("what the hook held to leave the left session's inbox", async () =>
+        (await takers()).every((taker) => taker === "server"),
+      )
+    }
+    expect(await copiesOfMoved()).toEqual({ ...handled, person: "done" })
+    expect(await run.fates(copies(late))).toEqual(handled)
+    run.send(run.mail("evt-after", "after all of them"))
+    expect(await shows(run, current)).toContain("after all of them")
+    expect(run.queuedRuns()).toBe(7)
+    if (restarts) expect(await takers()).toEqual(["hook", "hook"])
+  },
+)

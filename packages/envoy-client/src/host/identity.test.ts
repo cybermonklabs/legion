@@ -3,6 +3,7 @@ import {
   decideDelivery,
   digestOfWords,
   type HandledIdentity,
+  HandledIdentitySchema,
   heldAs,
   type PersonIdentity,
   repeats,
@@ -22,6 +23,14 @@ import { REPEAT_CASES } from "./repeat-cases";
 
 const repeatsForGood = (held: HandledIdentity, next: HandledIdentity): boolean =>
   repeats(heldAs(held, T0), next, T0 + 73 * HOUR);
+
+test("an identity takes no field under a wrong name, and a record keeps the fields of a later build", () => {
+  // @ts-expect-error Code that builds an identity gives only the fields that it names.
+  const mail: HandledIdentity = { sessionId: "recipient-a", source: "agent", words: "plain" };
+  // @ts-expect-error Code that builds a person's identity gives only the fields that it names.
+  const person: PersonIdentity = { ...PERSON.person, editedAt: "2026-12-27T12:01:00Z" };
+  expect(HandledIdentitySchema.parse({ ...mail, person })).toEqual({ ...mail, person });
+});
 
 describe("source-bound handled identities", () => {
   test("keeps source sender words and unrelated content-grouping events distinct", () => {

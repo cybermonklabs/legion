@@ -12,6 +12,10 @@ import type {
   UnconfirmedOutcome,
 } from "./records";
 
+type NamedFields<Value> = Value extends object
+  ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
+  : Value;
+
 export const PersonIdentitySchema = z
   .object({
     resource: z.enum(["message", "comment"]),
@@ -23,7 +27,7 @@ export const PersonIdentitySchema = z
     direct: z.literal(true).optional(),
   })
   .passthrough();
-export type PersonIdentity = z.infer<typeof PersonIdentitySchema>;
+export type PersonIdentity = NamedFields<z.infer<typeof PersonIdentitySchema>>;
 export const HandledIdentitySchema = z
   .object({
     sessionId: z.string().min(1),
@@ -39,7 +43,7 @@ export const HandledIdentitySchema = z
     person: PersonIdentitySchema.optional(),
   })
   .passthrough();
-export type HandledIdentity = z.infer<typeof HandledIdentitySchema>;
+export type HandledIdentity = NamedFields<z.infer<typeof HandledIdentitySchema>>;
 
 export function digestOfWords(words: string): string {
   return createHash("sha256").update(words).digest("hex");

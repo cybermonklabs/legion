@@ -15,7 +15,14 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { until } from "@legion/test-fixtures/wait"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
-import { codexInboxDirectory, hookTakeState, putInbox, takeInbox } from "../src/codex/codex-inbox"
+import {
+  codexInboxDirectory,
+  hookTakeState,
+  noteHookTake,
+  putInbox,
+  takeInbox,
+} from "../src/codex/codex-inbox"
+import { processIdentity } from "../src/codex/codex-process-reads"
 import {
   attemptManagedCodexAdmission,
   codexHookContextDigest,
@@ -30,6 +37,7 @@ import {
   readCodexPhaseNews,
   readCodexWait,
   readManagedCodexHandoff,
+  readManagedCodexHandoffsOf,
   refuseCodexWait,
   retainManagedCodexAcceptance,
   returnCodexHookTake,
@@ -48,6 +56,7 @@ import { codexRoleFixture, registration, threadId } from "./codex-role-fixture"
 import { codexHomes, recordFor, startCodexServer } from "./codex-server-process"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
+import { takenIsShown } from "./taken-is-shown"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const { scratch } = codexRoleFixture()
@@ -282,12 +291,12 @@ test("each step of the lifecycle that meets a locked phase database is done afte
   expect((await readManagedCodexHandoff(source, inbox, "consumed.json"))?.admission).toBe(
     "accepted",
   )
-  expect((await readCodexPhaseNews(source, true)).hooks).toEqual(
-    [taken, untaken].map(({ entry }) => expect.objectContaining({ entry, reservation: null })),
-  )
-  for (const { entry } of [taken, untaken]) {
-    expect(await hookTakeState(inbox, entry)).toBe("waiting")
-  }
+  expect((await readCodexPhaseNews(source, true)).hooks).toEqual([
+    expect.objectContaining({ entry: taken.entry, reservation: taken.reservation }),
+    expect.objectContaining({ entry: untaken.entry, reservation: null }),
+  ])
+  expect(await hookTakeState(inbox, taken.entry)).toBe("hook")
+  expect(await hookTakeState(inbox, untaken.entry)).toBe("waiting")
   expect(await locked.opens()).toBeGreaterThan(20)
 })
 
@@ -367,21 +376,72 @@ test("a wait declared while the phase database is locked is recorded and publish
   expect(database.query("SELECT sequence FROM wait_publication").all()).toEqual([{ sequence }])
 })
 
-test("a hook's take goes back once when both of its transactions meet a lock", async () => {
+test("a hook's take goes back once when its transaction meets a lock at its start and at its commit", async () => {
   const home = scratch()
   const source = sourceIn(home)
   const inbox = codexInboxDirectory(home, threadId)
   const { entry, reservation } = await reserveForHook(source, inbox, crypto.randomUUID())
   await takeByHook(inbox, entry)
   {
-    using locks = meetLocks("a writer", undefined, "a writer", undefined)
+    using locks = meetLocks("a writer", "a reader", undefined)
     await returnCodexHookTake(source, inbox, entry, reservation)
-    expect(locks.opens()).toBe(4)
+    expect(locks.opens()).toBe(3)
   }
   expect(await hookTakeState(inbox, entry)).toBe("waiting")
   expect((await readCodexPhaseNews(source, true)).hooks).toEqual([
     expect.objectContaining({ entry, reservation: null }),
   ])
+})
+
+test("a second return of a hook's take leaves the take of a later hook alone", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  const inbox = codexInboxDirectory(home, threadId)
+  const { entry, messageId, reservation } = await reserveForHook(source, inbox, crypto.randomUUID())
+  await takeByHook(inbox, entry)
+  await returnCodexHookTake(source, inbox, entry, reservation)
+  await returnCodexHookTake(source, inbox, entry, reservation)
+  expect(await hookTakeState(inbox, entry)).toBe("waiting")
+
+  const later = { messageId, turnId: crypto.randomUUID(), reservation: crypto.randomUUID() }
+  expect(await prepareCodexHookNews(source, inbox, entry, later)).toBe(true)
+  await takeByHook(inbox, entry)
+  await returnCodexHookTake(source, inbox, entry, reservation)
+  expect(await hookTakeState(inbox, entry)).toBe("hook")
+  expect((await readCodexPhaseNews(source, true)).hooks).toEqual([
+    expect.objectContaining({ entry, reservation: later.reservation }),
+  ])
+})
+
+test("the end of a turn leaves each take of a hook to the delivery, with a note or without one", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  const inbox = codexInboxDirectory(home, threadId)
+  const turnId = crypto.randomUUID()
+  const older = await reserveForHook(source, inbox, turnId)
+  await takeByHook(inbox, older.entry)
+  const noted = await reserveForHook(source, inbox, turnId)
+  const running = processIdentity(process.pid)
+  await noteHookTake(inbox, noted.entry, {
+    id: noted.reservation,
+    hook: running,
+    codex: running,
+    turnId,
+    toolUseId: "call_1",
+  })
+  await takeByHook(inbox, noted.entry)
+  await using role = await startLifecycle(home, {
+    owed: () => Response.json({ owes: false, work: "" }),
+  })
+  await role.handled()
+  await role.send(
+    { event: "turn-started" },
+    { event: "turn-ended", turnId, lastAssistantText: "Done." },
+  )
+  await role.handled()
+  expect(await hookTakeState(inbox, older.entry)).toBe("hook")
+  expect(await hookTakeState(inbox, noted.entry)).toBe("hook")
+  expect(await role.close()).toBe("")
 })
 
 test("an acceptance that meets a reader keeps the one request that holds the proof", async () => {
@@ -401,6 +461,44 @@ test("an acceptance that meets a reader keeps the one request that holds the pro
   expect(await retainManagedCodexAcceptance(source, messageId, 1)).toMatchObject({
     proof: "the only proof",
   })
+})
+
+test("a card finds the kept handoff of its message once the phase database is free again", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  const messageId = crypto.randomUUID()
+  const kept = await prepareManagedCodexHandoff(
+    source,
+    codexInboxDirectory(home, threadId),
+    "kept.json",
+    { dispatchMessageId: messageId, eventId: "evt-kept", content: "A person's message" },
+  )
+  await using lock = await lockFromAnotherProgram(home)
+  using statements = spyOn(Database.prototype, "exec")
+  const found = readManagedCodexHandoffsOf(source, { messageId, eventId: "evt-kept" }).catch(
+    (error: Error) => error.message,
+  )
+  await until("the read to meet the lock", () =>
+    statements.mock.results.some(({ type }) => type === "throw"),
+  )
+  await lock.release()
+  expect(await found).toEqual([kept])
+})
+
+test("a phase database of an earlier build that meets a writer still gets the attempt's column", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  await readCodexPhaseNews(source, false)
+  using database = new Database(databaseIn(home))
+  database.run("ALTER TABLE managed_handoff DROP COLUMN attempt")
+  {
+    using locks = meetLocks("a writer", undefined)
+    await readCodexPhaseNews(source, false)
+    expect(locks.opens()).toBe(2)
+  }
+  expect(
+    database.query("SELECT name FROM pragma_table_info('managed_handoff')").all(),
+  ).toContainEqual({ name: "attempt" })
 })
 
 test("a queue attempt that meets a reader checks the queue again and places its receipt once", async () => {
@@ -534,6 +632,7 @@ test("a stop at a lock asks the phase database for a waiting message once more, 
   const messageId = crypto.randomUUID()
   let checks = 0
   const delivery = createCodexDelivery({
+    answer: takenIsShown,
     sessionId: () => threadId,
     inboxDirectory: () => inbox,
     async prepareManagedHandoff(proposed, item) {

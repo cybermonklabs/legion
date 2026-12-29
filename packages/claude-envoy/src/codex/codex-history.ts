@@ -15,7 +15,7 @@ import {
   type CodexRowTranscriptEvent,
   codexRow,
 } from "./codex-agent-stream"
-import { inboxDeliveries } from "./codex-inbox"
+import { viewDeliveries } from "./codex-inbox"
 import {
   attachmentNote,
   type CodexNoteCandidate,
@@ -268,7 +268,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     file: FileHandle,
     dispatchMessageIds: WeakMap<CodexRowMessage, string>,
   ): (entry: CodexHistoryEntry) => Promise<CodexRowMessage> {
-    const reader = transcriptReader(inboxDeliveries(this.#inboxDirectory))
+    const reader = transcriptReader(viewDeliveries(this.#inboxDirectory))
     let last: { readonly line: RolloutLine; readonly events: CodexTranscriptEvent[] } | undefined
     const eventsAt = async ({ line }: RolloutRead): Promise<CodexTranscriptEvent[]> => {
       if (last === undefined || last.line !== line) {
@@ -321,7 +321,7 @@ export interface RolloutFollowing {
 
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
-  const read = transcriptReader(inboxDeliveries(options.inboxDirectory))
+  const read = transcriptReader(viewDeliveries(options.inboxDirectory))
   let rollout: CodexRollout | undefined
   let caughtUp: (() => void) | undefined
   if (stream !== undefined) {

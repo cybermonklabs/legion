@@ -18,7 +18,7 @@ import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
 import { z } from "zod"
 import { retryHookTake } from "../codex/codex-inbox"
-import { threadIdShape } from "../codex/codex-thread-id"
+import { hasCodexHostRecords, threadIdShape } from "../codex/codex-thread-id"
 import { withStagedStateFile } from "../session-state"
 import { recordTakenMessage } from "../taken-messages"
 
@@ -76,6 +76,19 @@ async function privateDirectory(path: string): Promise<void> {
   }
 }
 
+function addHandoffAttempt(database: Database): void {
+  const column = database.query(
+    "SELECT 1 FROM pragma_table_info('managed_handoff') WHERE name = 'attempt'",
+  )
+  if (column.get() !== null) return
+  database
+    .transaction(() => {
+      if (column.get() !== null) return
+      database.run("ALTER TABLE managed_handoff ADD COLUMN attempt INTEGER")
+    })
+    .immediate()
+}
+
 async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): Promise<Database> {
   const directory = codexPhaseNewsDirectory(source.home, source.sessionID)
   await privateDirectory(dirname(directory))
@@ -116,6 +129,7 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
       CREATE TABLE IF NOT EXISTS managed_handoff (
         claim_token TEXT NOT NULL,
         message_id TEXT NOT NULL,
+        attempt INTEGER,
         sequence INTEGER NOT NULL UNIQUE,
         client_id TEXT NOT NULL UNIQUE,
         content TEXT NOT NULL,
@@ -153,6 +167,7 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
         PRIMARY KEY (claim_token, wait_id)
       );
     `)
+    addHandoffAttempt(database)
     return database
   } catch (error) {
     database.close()
@@ -438,6 +453,7 @@ export interface ManagedCodexHandoff {
   readonly entry: string
   readonly clientId: string
   readonly messageId: string
+  readonly attempt: number | null
   readonly content: string
   readonly eventId: string | null
   readonly declaration: number | null
@@ -451,7 +467,7 @@ export interface ManagedCodexHandoff {
 
 const managedHandoffs = `
   SELECT hook.inbox, hook.entry, hook.generation, hook.host_confirmed AS hostConfirmed,
-    native.client_id AS clientId, native.message_id AS messageId, native.content,
+    native.client_id AS clientId, native.message_id AS messageId, native.attempt, native.content,
     native.event_id AS eventId, native.admission, hook.reservation,
     (target.sequence IS NOT NULL) AS hookTargetCaptured,
     CASE WHEN target.sequence IS NULL THEN native.declaration ELSE target.declaration END AS declaration,
@@ -583,7 +599,12 @@ export async function prepareManagedCodexHandoff(
   source: PhaseSource,
   inbox: string,
   entry: string,
-  item: { readonly dispatchMessageId: string; readonly content: string; readonly eventId?: string },
+  item: {
+    readonly dispatchMessageId: string
+    readonly dispatchAttempt?: number
+    readonly content: string
+    readonly eventId?: string
+  },
   acceptedAttempt?: number,
 ): Promise<ManagedCodexHandoff> {
   return withPhaseNews(source, (database) => {
@@ -642,11 +663,12 @@ export async function prepareManagedCodexHandoff(
         if (row === null) throw new Error("The accepted Codex handoff was not recorded")
         database.run(
           `INSERT INTO managed_handoff
-           (claim_token, message_id, sequence, client_id, content, event_id, declaration, wait_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           (claim_token, message_id, attempt, sequence, client_id, content, event_id, declaration, wait_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             source.claimToken,
             item.dispatchMessageId,
+            item.dispatchAttempt ?? null,
             row.sequence,
             Bun.randomUUIDv7(),
             item.content,
@@ -677,17 +699,17 @@ export async function readManagedCodexHandoff(
   })
 }
 
-export async function readManagedCodexHandoffOfEvent(
+export async function readManagedCodexHandoffsOf(
   source: PhaseSource,
-  messageId: string,
-  eventId: string | undefined,
-): Promise<ManagedCodexHandoff | null> {
+  message: { readonly messageId: string | undefined; readonly eventId: string | undefined },
+): Promise<readonly ManagedCodexHandoff[]> {
+  const { messageId = null, eventId = null } = message
   return withPhaseNews(source, (database) => {
     return database
-      .query<ManagedCodexHandoff, [string, number, string, string | null]>(
-        `${managedHandoffs} AND native.message_id = ? AND native.event_id IS ?`,
+      .query<ManagedCodexHandoff, [string, number, string | null, string | null]>(
+        `${managedHandoffs} AND (native.message_id = ? OR native.event_id = ?) ORDER BY native.sequence`,
       )
-      .get(source.claimToken, source.generation, messageId, eventId ?? null)
+      .all(source.claimToken, source.generation, messageId, eventId)
   })
 }
 
@@ -712,10 +734,13 @@ export async function recordManagedCodexNativeTake(
   const handoff = await readManagedCodexHandoffByClient(source, clientId)
   if (handoff === null) return
   await acceptManagedCodexAdmission(source, clientId)
-  await recordTakenMessage(dirname(dirname(handoff.inbox)), {
-    sessionId: source.sessionID,
-    messageId: handoff.messageId,
-  })
+  const stateDirectory = dirname(dirname(handoff.inbox))
+  if (!hasCodexHostRecords(stateDirectory, source.sessionID)) {
+    await recordTakenMessage(stateDirectory, {
+      sessionId: source.sessionID,
+      messageId: handoff.messageId,
+    })
+  }
 }
 
 export async function readPreparedCodexHandoffs(
@@ -889,7 +914,6 @@ export async function releaseCodexHookTake(
   })
 }
 
-/** Preserve the target once the hook owns the inbox item, before making it available to the native queue. */
 export async function returnCodexHookTake(
   source: PhaseSource,
   inbox: string,
@@ -897,18 +921,30 @@ export async function returnCodexHookTake(
   reservation: string,
 ): Promise<void> {
   await withPhaseNews(source, (database) => {
-    database.run(
-      `
-      UPDATE hook_wait_target SET taken = 1
-      WHERE sequence IN (SELECT sequence FROM phase_input
+    database
+      .transaction(() => {
+        const take = database
+          .query<{ sequence: number }, [string, number, string, string, string]>(`
+        SELECT sequence FROM phase_input
         WHERE claim_token = ? AND take_generation <= ? AND inbox = ? AND entry = ?
-          AND reservation = ? AND host_confirmed = 0)
-    `,
-      [source.claimToken, source.generation, inbox, entry, reservation],
-    )
+          AND reservation = ? AND host_confirmed = 0
+      `)
+          .get(source.claimToken, source.generation, inbox, entry, reservation)
+        if (take === null) return
+        database.run("UPDATE hook_wait_target SET taken = 1 WHERE sequence = ?", [take.sequence])
+        try {
+          retryHookTake(inbox, entry)
+        } catch (error) {
+          if (!hasErrnoCode(error, "ENOENT")) throw error
+        }
+        database.run(
+          `UPDATE phase_input SET reservation = NULL, output_digest = NULL, update_mark = NULL
+           WHERE sequence = ?`,
+          [take.sequence],
+        )
+      })
+      .immediate()
   })
-  await retryHookTake(inbox, entry)
-  await releaseCodexHookTake(source, inbox, entry, reservation)
 }
 
 export async function completeCodexHookOutput(
@@ -971,7 +1007,7 @@ export async function confirmCodexHookTake(
   return withPhaseNews(source, (database) => {
     const result = database.run(
       `UPDATE phase_input SET host_confirmed = 1
-       WHERE claim_token = ? AND sequence = ? AND reservation = ? AND output_digest = ?`,
+       WHERE claim_token = ? AND sequence = ? AND reservation = ? AND output_digest IS ?`,
       [source.claimToken, receipt.sequence, receipt.reservation, receipt.outputDigest],
     )
     return result.changes === 1

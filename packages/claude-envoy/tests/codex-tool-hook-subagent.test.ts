@@ -6,6 +6,7 @@ import { until } from "@legion/test-fixtures/wait"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { type CodexInboxItem, codexInboxDirectory, putInbox } from "../src/codex/codex-inbox"
 import { recordedTakes } from "./recorded-takes"
+import { takenIsShown } from "./taken-is-shown"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-tool-hook-subagent")
@@ -106,19 +107,16 @@ test.each([
   ],
   ["the inline /review delegate", { transcript_path: rollout(REVIEW) }],
   ["a hosted worker", { transcript_path: rollout(WORKER) }],
-] as const)(
-  "%s leaves the root's message for the root's own PostToolUse",
-  async (_, caller) => {
-    const directory = scratch()
-    const inbox = await waitingMessage(directory)
+] as const)("%s leaves the root's message for the root's own PostToolUse", async (_, caller) => {
+  const directory = scratch()
+  const inbox = await waitingMessage(directory)
 
-    expect(await runHook(directory, caller)).toEqual({ exitCode: 0, stderr: "", stdout: "" })
-    expect(await readdir(join(inbox, "waiting"))).toHaveLength(1)
-    expect(await recordedTakes(directory, ROOT)).toEqual(new Set())
+  expect(await runHook(directory, caller)).toEqual({ exitCode: 0, stderr: "", stdout: "" })
+  expect(await readdir(join(inbox, "waiting"))).toHaveLength(1)
+  expect(await recordedTakes(directory, ROOT)).toEqual(new Set())
 
-    await expectRootTakes(directory, rollout(ROOT))
-  },
-)
+  await expectRootTakes(directory, rollout(ROOT))
+})
 
 test.each([
   ["a new root", rollout(ROOT)],
@@ -156,6 +154,7 @@ test.each([
     const inbox = codexInboxDirectory(directory, ROOT)
     const queued: CodexInboxItem[] = []
     const delivery = createCodexDelivery({
+      answer: takenIsShown,
       inboxDirectory: () => inbox,
       sessionId: () => ROOT,
       queue: async (item) => {

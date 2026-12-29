@@ -27,7 +27,8 @@ import {
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
 } from "../codex/codex-cli"
-import { hookTakeState, retryHookTake } from "../codex/codex-inbox"
+import { hookTakeState } from "../codex/codex-inbox"
+import { hasCodexHostRecords } from "../codex/codex-thread-id"
 import { writeAtomicStateFile } from "../session-state"
 import { recordTakenMessage } from "../taken-messages"
 import { clearUpdateAnswered, readUpdateAnsweredMark } from "../update-answered-marker"
@@ -36,7 +37,6 @@ import {
   completeCodexHookNews,
   confirmCodexHookTake,
   confirmCodexWait,
-  type HookNews,
   hasCompetingCodexWait,
   readCodexPhaseNews,
   readCodexWait,
@@ -45,7 +45,6 @@ import {
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
   retireCodexWait,
-  returnCodexHookTake,
   writeCodexObservedWait,
 } from "./codex-phase-news"
 import { readPrivateRoleState } from "./codex-role-binding"
@@ -329,21 +328,10 @@ export async function runCodexPhaseLifecycle(deps: {
   }
 
   const ignoredUpdateMarks = new Set<string>()
-  const returnHookTake = async (receipt: HookNews, waiting: boolean): Promise<void> => {
-    if (receipt.reservation === null) {
-      if (!waiting) await retryHookTake(receipt.inbox, receipt.entry)
-    } else if (waiting) {
-      await releaseCodexHookTake(phaseSource, receipt.inbox, receipt.entry, receipt.reservation)
-    } else {
-      await returnCodexHookTake(phaseSource, receipt.inbox, receipt.entry, receipt.reservation)
-    }
-  }
-
   const applyPhaseNews = async (
     options: {
       readonly declarationsOnly?: boolean
       readonly hook?: { readonly turnId: string; readonly digest: string }
-      readonly endedTurn?: string
     } = {},
   ) => {
     const phase = await readCodexPhaseNews(phaseSource, options.declarationsOnly !== true)
@@ -360,14 +348,14 @@ export async function runCodexPhaseLifecycle(deps: {
           receipt.generation !== claim.generation ||
           receipt.turnId !== hook.turnId ||
           receipt.outputDigest !== hook.digest
-        ) {
-          if (receipt.turnId === options.endedTurn) await returnHookTake(receipt, false)
+        )
           continue
-        }
         if (!(await confirmCodexHookTake(phaseSource, receipt))) continue
       }
       if (receipt.updateMark !== null) ignoredUpdateMarks.add(receipt.updateMark)
-      await recordTakenMessage(pluginData, taken)
+      if (!hasCodexHostRecords(pluginData, claim.sessionID)) {
+        await recordTakenMessage(pluginData, taken)
+      }
       const target: CodexRelayNewsTarget =
         receipt.waitId === null && receipt.declaration !== null
           ? { kind: "declaration", sequence: receipt.declaration }
@@ -381,12 +369,13 @@ export async function runCodexPhaseLifecycle(deps: {
     return phase.wait
   }
 
-  const requeueUnconfirmedHookTakes = async (): Promise<void> => {
+  const releaseOlderReservations = async (): Promise<void> => {
     const phase = await readCodexPhaseNews(phaseSource, true)
-    for (const receipt of phase.hooks) {
-      if (receipt.generation >= claim.generation || receipt.hostConfirmed !== 0) continue
-      const take = await hookTakeState(receipt.inbox, receipt.entry)
-      if (take === "hook" || take === "waiting") await returnHookTake(receipt, take === "waiting")
+    for (const { inbox, entry, generation, hostConfirmed, reservation } of phase.hooks) {
+      if (generation >= claim.generation || hostConfirmed !== 0 || reservation === null) continue
+      if ((await hookTakeState(inbox, entry)) === "waiting") {
+        await releaseCodexHookTake(phaseSource, inbox, entry, reservation)
+      }
     }
   }
 
@@ -536,7 +525,7 @@ export async function runCodexPhaseLifecycle(deps: {
   try {
     await applyPhaseNews({ declarationsOnly: true })
     writeCodexObservedWait(phaseSource, undefined)
-    await requeueUnconfirmedHookTakes()
+    await releaseOlderReservations()
     await recoverRelayDeliveries(true)
     await stateSaved()
     void reminder.armResumeReminder().catch(() => warn("legion: Codex resume reminder failed"))
@@ -579,7 +568,7 @@ export async function runCodexPhaseLifecycle(deps: {
           const report = turn === "queued"
           turn = undefined
           if (report) await reportOutcome(event.outcome, carried)
-          await applyPhaseNews(event.turnId === undefined ? {} : { endedTurn: event.turnId })
+          await applyPhaseNews()
           const updateMark = readUpdateAnsweredMark(deps.updateDirectory)
           if (updateMark !== undefined && !ignoredUpdateMarks.has(updateMark)) {
             reminder.apply({ kind: "update-answered" })
