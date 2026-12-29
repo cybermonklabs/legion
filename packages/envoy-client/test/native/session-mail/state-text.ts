@@ -29,6 +29,7 @@ export function stateText(state: ServiceState, now: number): string {
           ? {
               connection: asked[item.call]?.connection,
               kind: item.kind,
+              call: item.call,
               at: item.at,
               request: asked[item.call]?.request,
               fault: item.fault,
