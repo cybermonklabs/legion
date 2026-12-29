@@ -44,9 +44,12 @@ login's own statement and idle timeouts hold. It prints how many statements it s
 longest one. When the source refuses a connection for the login's connection limit, it waits 30 s
 and tries again, until --connect-for has passed.
 
-At its start it names on standard error each directory that a killed run of this user left: in the
-temporary directory, and under /tmp where that run had its socket there. The one in the temporary
-directory can hold document text. Delete each directory that it names.
+It resolves the temporary directory once to an absolute path, following symbolic links before
+each "..", and uses that path for discovery and its new cluster. At its start it names on standard
+error directories that a killed run of this user may have left: versions-repack-check- followed
+by one or more decimal digits in the temporary directory, and /tmp/vrc- with the same digits where
+that run had its socket there. The first can hold document text. Inspect each named directory
+before deleting anything.
 
   --source-url-file  a file holding the source database's URL, which no command line carries
   --pg-bin           the directory of PostgreSQL 18's initdb and postgres, whose library holds
@@ -127,8 +130,13 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	nameEarlierRepackRuns(errOut, os.Getuid())
-	cluster, err := startRepackCluster(ctx, *pgBin)
+	base, err := repackTemporaryDirectory()
+	if err != nil {
+		repackSay(errOut, "versions-repack-check: %v\n", err)
+		return 1
+	}
+	nameEarlierRepackRuns(errOut, base, os.Getuid())
+	cluster, err := startRepackCluster(ctx, *pgBin, base)
 	if cluster != nil {
 		defer cluster.stop(errOut)
 	}
@@ -291,8 +299,24 @@ type repackCluster struct {
 	exit        error
 }
 
-func startRepackCluster(ctx context.Context, pgBin string) (*repackCluster, error) {
-	dir, err := os.MkdirTemp(os.TempDir(), repackRunPrefix)
+func repackTemporaryDirectory() (string, error) {
+	base := os.TempDir()
+	if !filepath.IsAbs(base) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("resolve the temporary directory: %w", err)
+		}
+		base = cwd + string(os.PathSeparator) + base
+	}
+	base, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", fmt.Errorf("resolve the temporary directory: %w", err)
+	}
+	return base, nil
+}
+
+func startRepackCluster(ctx context.Context, pgBin, base string) (*repackCluster, error) {
+	dir, err := os.MkdirTemp(base, repackRunPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the cluster's directory: %w", err)
 	}
@@ -416,17 +440,17 @@ func (c *repackCluster) stop(errOut io.Writer) {
 	}
 }
 
-func nameEarlierRepackRuns(errOut io.Writer, uid int) {
-	entries, err := os.ReadDir(os.TempDir())
+func nameEarlierRepackRuns(errOut io.Writer, base string, uid int) {
+	entries, err := os.ReadDir(base)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
 		suffix, ok := strings.CutPrefix(entry.Name(), repackRunPrefix)
-		if !ok {
+		if !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
 			continue
 		}
-		dir := filepath.Join(os.TempDir(), entry.Name())
+		dir := filepath.Join(base, entry.Name())
 		if !ownDirectory(dir, uid) {
 			continue
 		}
@@ -434,9 +458,9 @@ func nameEarlierRepackRuns(errOut io.Writer, uid int) {
 		if err != nil || len(held) == 0 || !repackRunGone(dir) {
 			continue
 		}
-		repackSay(errOut, "versions-repack-check: an earlier run left %s, which can hold document text; delete it\n", dir)
+		repackSay(errOut, "versions-repack-check: an earlier run may have left %s, which can hold document text; inspect it before deleting anything\n", dir)
 		if socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix); ownDirectory(socket, uid) {
-			repackSay(errOut, "versions-repack-check: an earlier run left its socket's directory %s; delete it\n", socket)
+			repackSay(errOut, "versions-repack-check: an earlier run may have left its socket's directory %s; inspect it before deleting anything\n", socket)
 		}
 	}
 }

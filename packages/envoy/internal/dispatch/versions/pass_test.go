@@ -783,135 +783,127 @@ func TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms(t *testing.T)
 	}
 }
 
-// TestThePassLeavesADocumentWhoseRoomIsHeld exercises a save that holds its room through the
-// pass's lock attempt and one that commits between the pass's plan and lock attempt.
-//
-//nolint:paralleltest // it sets the package's hook (SetBeforeWriteForTest), which every pass reads.
-func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
-	for _, test := range []struct {
-		name             string
-		commitBeforeLock bool
-		skipped          int
-	}{
-		{"a save holds the room", false, 2},
-		{"a save commits after the plan is read", true, 1},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			ctx := context.Background()
-			db := storetest.Open(t)
-			held := seedDocument(t, db, "ROM", "ROM-1", 1, "held")
-			free := seedDocument(t, db, "ROM", "ROM-1", 1, "free")
-			texts := distinctTexts("room", 5)
-			writeVersions(t, db, held, texts)
-			writeVersions(t, db, free, texts)
-			single := seedDocument(t, db, "ROM", "ROM-1", 1, "single")
-			writeVersions(t, db, single, distinctTexts("single", 1))
-			tx, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the save: %v", err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			for _, document := range []string{held, single} {
-				if err := docs.LockDocumentRoom(ctx, tx, document); err != nil {
-					t.Fatalf("hold the room: %v", err)
-				}
-			}
-			var stampedBefore time.Time
-			if err := db.Pool.QueryRow(ctx, `select owed_at from artifact_version_pass_owed where artifact_id = $1::uuid`, held).Scan(&stampedBefore); err != nil {
-				t.Fatalf("read the mark before the save: %v", err)
-			}
-			save := func() {
-				t.Helper()
-				statement, args, err := versions.Insert(versions.InsertParams{
-					Columns:       "artifact_id, number, authors",
-					Values:        "$1::uuid, 6, '[]'",
-					Args:          []any{held},
-					Markdown:      "# a sixth text\n",
-					SchemaVersion: 1,
-				})
-				if err != nil {
-					t.Fatalf("versions.Insert: %v", err)
-				}
-				if _, err := tx.Exec(ctx, statement, args...); err != nil {
-					t.Fatalf("save version 6 under the room lock: %v", err)
-				}
-				if err := tx.Commit(ctx); err != nil {
-					t.Fatalf("commit the save: %v", err)
-				}
-			}
-			reached, resume := make(chan struct{}), make(chan struct{})
-			release := sync.OnceFunc(func() { close(resume) })
-			t.Cleanup(release)
-			var stopped atomic.Bool
-			versions.SetBeforeWriteForTest(t, func(artifactID string) {
-				if artifactID != held || !stopped.CompareAndSwap(false, true) {
-					return
-				}
-				close(reached)
-				<-resume
-			})
-			type result struct {
-				report versions.PassReport
-				err    error
-			}
-			done := make(chan result, 1)
-			go func() {
-				report, err := versions.Pass(ctx, db.Pool, noProcessLacks, versions.DefaultPassLimits, passLogger(t))
-				done <- result{report, err}
-			}()
-			select {
-			case <-reached:
-			case <-time.After(time.Minute):
-				t.Fatal("the pass did not reach its write")
-			}
-			if test.commitBeforeLock {
-				save()
-			}
-			release()
-			var first result
-			select {
-			case first = <-done:
-			case <-time.After(time.Minute):
-				t.Fatal("the pass did not end")
-			}
-			if first.err != nil || first.report.Skipped != test.skipped || first.report.Changed != 4 || first.report.Failed != 0 {
-				t.Fatalf("the call reported %+v, %v; want %d skipped documents and only the free document's 4 changes", first.report, first.err, test.skipped)
-			}
-			for number, form := range storedForms(t, db.Pool, held) {
-				if form.form != "whole" {
-					t.Errorf("version %d of the saved document is %+v after the skipped plan", number, form)
-				}
-			}
-			if owed, claimed := markOf(t, db, held); !owed || claimed {
-				t.Errorf("the saved document's mark is owed %t, claimed %t; want owed and unclaimed", owed, claimed)
-			}
-			if owed, claimed := markOf(t, db, single); owed != !test.commitBeforeLock || claimed {
-				t.Errorf("the one-version document's mark is owed %t, claimed %t; want owed %t and unclaimed", owed, claimed, !test.commitBeforeLock)
-			}
-			requireTheRule(t, db.Pool, free, texts)
-			if !test.commitBeforeLock {
-				save()
-			}
-			var stamped time.Time
-			if err := db.Pool.QueryRow(ctx, `select owed_at from artifact_version_pass_owed where artifact_id = $1::uuid`, held).Scan(&stamped); err != nil {
-				t.Fatalf("read the mark after the save: %v", err)
-			}
-			if !stamped.After(stampedBefore) {
-				t.Errorf("the mark's stamp is %s, not after %s", stamped, stampedBefore)
-			}
-			texts = append(texts, "# a sixth text\n")
-			requireTexts(t, db.Pool, held, texts)
-			passToTheEnd(t, db, versions.DefaultPassLimits)
-			if form := storedForms(t, db.Pool, held)[5]; form != (storedForm{"delta", 6}) {
-				t.Errorf("version 5 is %+v; want a delta on the saved version 6", form)
-			}
-			requireTheRule(t, db.Pool, held, texts)
-			requireTexts(t, db.Pool, held, texts)
-			if owed, _ := markOf(t, db, single); owed {
-				t.Errorf("the one-version document is still owed once its room is free")
-			}
-		})
+const sixthText = "# a sixth text\n"
+
+type heldSave struct {
+	db                 *store.Store
+	tx                 pgx.Tx
+	held, free, single string
+	texts              []string
+	stamped            time.Time
+}
+
+func holdSave(t *testing.T) heldSave {
+	t.Helper()
+	ctx := context.Background()
+	s := heldSave{db: storetest.Open(t), texts: distinctTexts("room", 5)}
+	s.held = seedDocument(t, s.db, "ROM", "ROM-1", 1, "held")
+	s.free = seedDocument(t, s.db, "ROM", "ROM-1", 1, "free")
+	writeVersions(t, s.db, s.held, s.texts)
+	writeVersions(t, s.db, s.free, s.texts)
+	s.single = seedDocument(t, s.db, "ROM", "ROM-1", 1, "single")
+	writeVersions(t, s.db, s.single, distinctTexts("single", 1))
+	tx, err := s.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the save: %v", err)
 	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	s.tx = tx
+	for _, document := range []string{s.held, s.single} {
+		if err := docs.LockDocumentRoom(ctx, tx, document); err != nil {
+			t.Fatalf("hold the room: %v", err)
+		}
+	}
+	if err := s.db.Pool.QueryRow(ctx, `select owed_at from artifact_version_pass_owed where artifact_id = $1::uuid`, s.held).Scan(&s.stamped); err != nil {
+		t.Fatalf("read the mark before the save: %v", err)
+	}
+	return s
+}
+
+func (s heldSave) commit(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	statement, args, err := versions.Insert(versions.InsertParams{
+		Columns:       "artifact_id, number, authors",
+		Values:        "$1::uuid, 6, '[]'",
+		Args:          []any{s.held},
+		Markdown:      sixthText,
+		SchemaVersion: 1,
+	})
+	if err != nil {
+		t.Fatalf("versions.Insert: %v", err)
+	}
+	if _, err := s.tx.Exec(ctx, statement, args...); err != nil {
+		t.Fatalf("save version 6 under the room lock: %v", err)
+	}
+	if err := s.tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the save: %v", err)
+	}
+}
+
+func (s heldSave) requireLeft(t *testing.T, report versions.PassReport, skipped int) {
+	t.Helper()
+	if report.Skipped != skipped || report.Changed != 4 || report.Failed != 0 {
+		t.Fatalf("the call reported %+v; want %d skipped documents and only the free document's 4 changes", report, skipped)
+	}
+	for number, form := range storedForms(t, s.db.Pool, s.held) {
+		if form.form != "whole" {
+			t.Errorf("version %d of the saved document is %+v after the skipped plan", number, form)
+		}
+	}
+	if owed, claimed := markOf(t, s.db, s.held); !owed || claimed {
+		t.Errorf("the saved document's mark is owed %t, claimed %t; want owed and unclaimed", owed, claimed)
+	}
+	requireTheRule(t, s.db.Pool, s.free, s.texts)
+}
+
+func (s heldSave) requireRepackedAfterCommit(t *testing.T) {
+	t.Helper()
+	var stamped time.Time
+	if err := s.db.Pool.QueryRow(context.Background(), `select owed_at from artifact_version_pass_owed where artifact_id = $1::uuid`, s.held).Scan(&stamped); err != nil {
+		t.Fatalf("read the mark after the save: %v", err)
+	}
+	if !stamped.After(s.stamped) {
+		t.Errorf("the mark's stamp is %s, not after %s", stamped, s.stamped)
+	}
+	texts := append(s.texts, sixthText)
+	requireTexts(t, s.db.Pool, s.held, texts)
+	passToTheEnd(t, s.db, versions.DefaultPassLimits)
+	if form := storedForms(t, s.db.Pool, s.held)[5]; form != (storedForm{"delta", 6}) {
+		t.Errorf("version 5 is %+v; want a delta on the saved version 6", form)
+	}
+	requireTheRule(t, s.db.Pool, s.held, texts)
+	requireTexts(t, s.db.Pool, s.held, texts)
+	if owed, _ := markOf(t, s.db, s.single); owed {
+		t.Errorf("the one-version document is still owed once its room is free")
+	}
+}
+
+func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
+	t.Parallel()
+	s := holdSave(t)
+	s.requireLeft(t, passOnce(t, s.db, versions.DefaultPassLimits), 2)
+	if owed, claimed := markOf(t, s.db, s.single); !owed || claimed {
+		t.Errorf("the one-version document's mark is owed %t, claimed %t; want owed and unclaimed", owed, claimed)
+	}
+	s.commit(t)
+	s.requireRepackedAfterCommit(t)
+}
+
+//nolint:paralleltest // it sets the package's hook (SetBeforeWriteForTest), which every pass reads.
+func TestThePassLeavesADocumentSavedAfterItsPlan(t *testing.T) {
+	s := holdSave(t)
+	var once sync.Once
+	versions.SetBeforeWriteForTest(t, func(artifactID string) {
+		if artifactID == s.held {
+			once.Do(func() { s.commit(t) })
+		}
+	})
+	s.requireLeft(t, passOnce(t, s.db, versions.DefaultPassLimits), 1)
+	if owed, claimed := markOf(t, s.db, s.single); owed || claimed {
+		t.Errorf("the one-version document's mark is owed %t, claimed %t; want no mark", owed, claimed)
+	}
+	s.requireRepackedAfterCommit(t)
 }
 
 func orphanForms(t *testing.T, db *store.Store) int {

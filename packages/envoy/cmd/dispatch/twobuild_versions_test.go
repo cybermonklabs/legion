@@ -519,6 +519,7 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 		approveVersion(t, p, dispatchTestLogin, document.id, number)
 		w.approvals = append(w.approvals, &servedApproval{document: document, number: number})
 	}
+	awaitNothingOwed(t, builds.database)
 	return w
 }
 
@@ -783,6 +784,22 @@ func recordManifest(t *testing.T, reads []versionRead, read func(versionRead) ve
 	return manifest
 }
 
+func startVersionReadBackUpgrade(t *testing.T, builds *twoBuilds) *dispatchProcess {
+	t.Helper()
+	builds.migrateLane(t, builds.executable)
+	env := versionPassEvery200ms()
+	env[blockIndexWakeSetting] = "1"
+	return builds.startCurrent(t, env)
+}
+
+func awaitVersionReadBackUpgrade(t *testing.T, builds *twoBuilds, world *previousWorld) {
+	t.Helper()
+	waitForVersionPass(t, builds.database)
+	assertVersionForms(t, builds.database)
+	awaitNothingOwed(t, builds.database)
+	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
+}
+
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -792,7 +809,6 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	previous := builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	world := writePreviousWorld(t, builds)
-	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, 0)
 	reads := world.reads(t)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, previous)
@@ -862,18 +878,12 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			world.cut, abbreviatedBody(textAtTheCut.body), readBackChainAtTheCut, abbreviatedBody(versionAtTheCut.body))
 	}
 
-	builds.migrateLane(t, builds.executable)
-	passEnv := versionPassEvery200ms()
-	passEnv[blockIndexWakeSetting] = "1"
-	current := builds.startCurrent(t, passEnv)
+	current := startVersionReadBackUpgrade(t, builds)
 	if !hasTable(t, builds.database, "artifact_version_forms") {
 		t.Fatalf("the %s's migrate step ran on the database and it holds no artifact_version_forms: its migrations did not run", builds.currentName())
 	}
 	awaitNothingOwed(t, builds.database)
-	waitForVersionPass(t, builds.database)
-	assertVersionForms(t, builds.database)
-	awaitNothingOwed(t, builds.database)
-	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
+	awaitVersionReadBackUpgrade(t, builds, world)
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
 	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
@@ -997,8 +1007,6 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	}
 
 	written, approved := writeHeadVersions(t, builds, world)
-	waitForVersionPass(t, builds.database)
-	assertVersionForms(t, builds.database)
 	for _, version := range written {
 		path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(version.number)
 		for _, reader := range []*dispatchProcess{previous, current} {
@@ -1616,21 +1624,12 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) 
 	tools := storetest.RequireClients(t, builds.database)
 	builds.startPrevious(t, map[string]string{blockIndexWakeSetting: "1"})
 	world := writePreviousWorld(t, builds)
-	awaitNothingOwed(t, builds.database)
-	builds.migrateLane(t, builds.executable)
-	env := versionPassEvery200ms()
-	env[blockIndexWakeSetting] = "1"
-	builds.startCurrent(t, env)
-	waitForVersionPass(t, builds.database)
-	assertVersionForms(t, builds.database)
-	awaitNothingOwed(t, builds.database)
-	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
+	startVersionReadBackUpgrade(t, builds)
+	awaitVersionReadBackUpgrade(t, builds, world)
 	for _, approval := range world.approvals {
 		approveVersion(t, builds.current(), readBackReviewer, approval.document.id, approval.number)
 	}
 	written, _ := writeHeadVersions(t, builds, world)
-	waitForVersionPass(t, builds.database)
-	assertVersionForms(t, builds.database)
 	checkTheRestore(t, builds, tools, world, world.reads(t), written)
 }
 
@@ -1858,6 +1857,8 @@ func writeHeadVersions(t *testing.T, builds *twoBuilds, world *previousWorld) ([
 	if saved := written[len(written)-1]; saved.text != approved.text {
 		t.Fatalf("the unchanged named save of %s wrote version %d as\n%s\nwant the text of version %d,\n%s", world.chain.name, saved.number, saved.text, approved.number, approved.text)
 	}
+	waitForVersionPass(t, builds.database)
+	assertVersionForms(t, builds.database)
 	return written, approved
 }
 

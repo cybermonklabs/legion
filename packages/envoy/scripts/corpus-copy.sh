@@ -407,11 +407,22 @@ load_rows() {
     fi
   done
   rm -f -- "$pg_data/corpus-copy-psql.log"
-  restore_version_texts
 }
 
 restore_version_texts() {
-  psql_copy >/dev/null <<'SQL'
+  psql_copy >> "$report" <<'SQL'
+BEGIN;
+CREATE TEMP TABLE corpus_copy_version_reads ON COMMIT DROP AS
+WITH newest AS (
+  SELECT artifact_id, max(number) AS number FROM public.artifact_versions
+  WHERE markdown IS NOT NULL GROUP BY artifact_id
+)
+SELECT DISTINCT v.artifact_id
+FROM public.artifact_versions v
+JOIN public.artifact_version_forms f ON f.version_id = v.id
+LEFT JOIN newest USING (artifact_id)
+WHERE (v.markdown IS NOT NULL AND f.text_form = 2)
+   OR (v.markdown IS NULL AND f.delta_base > newest.number);
 UPDATE public.artifact_version_forms f SET delta_base = newest.number
   FROM public.artifact_versions v
   JOIN (SELECT artifact_id, max(number) AS number FROM public.artifact_versions
@@ -419,16 +430,56 @@ UPDATE public.artifact_version_forms f SET delta_base = newest.number
  WHERE v.id = f.version_id AND v.markdown IS NULL AND f.delta_base > newest.number;
 DO $$
 DECLARE
-  v record;
+  unreadable record;
 BEGIN
-  FOR v IN SELECT artifact_id, number FROM public.artifact_versions ORDER BY artifact_id, number LOOP
-    PERFORM public.artifact_version_text(v.artifact_id, v.number);
+  WITH RECURSIVE metadata AS MATERIALIZED (
+    SELECT v.artifact_id, v.number, v.markdown IS NOT NULL AS whole, f.text_form, f.delta_base
+    FROM public.artifact_versions v
+    LEFT JOIN public.artifact_version_forms f ON f.version_id = v.id
+  ), reached (artifact_id, number, hops) AS (
+    SELECT artifact_id, number, 0 FROM metadata WHERE whole
+    UNION ALL
+    SELECT d.artifact_id, d.number, r.hops + 1
+    FROM reached r
+    JOIN metadata d ON d.artifact_id = r.artifact_id AND d.delta_base = r.number
+    WHERE NOT d.whole AND d.text_form = 2 AND d.number < r.number AND r.hops < 15
+  )
+  SELECT d.artifact_id, d.number INTO unreadable
+  FROM metadata d
+  WHERE NOT d.whole AND d.text_form = 2
+    AND NOT EXISTS (
+      SELECT FROM reached r WHERE r.artifact_id = d.artifact_id AND r.number = d.number
+    )
+  ORDER BY d.artifact_id, d.number LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'cannot read document % version %: SQLSTATE XX001: delta chain does not reach a copied whole version within 15 increasing steps',
+      unreadable.artifact_id, unreadable.number USING ERRCODE = 'XX001';
+  END IF;
+END $$;
+DO $$
+DECLARE
+  checked record;
+BEGIN
+  FOR checked IN
+    SELECT v.artifact_id, v.number FROM public.artifact_versions v
+    JOIN corpus_copy_version_reads s USING (artifact_id)
+    LEFT JOIN public.artifact_version_forms f ON f.version_id = v.id
+    WHERE v.markdown IS NOT NULL OR f.text_form = 2
+    ORDER BY v.artifact_id, v.number
+  LOOP
+    IF public.artifact_version_text(checked.artifact_id, checked.number) IS NULL THEN
+      RAISE EXCEPTION 'document version reads no text' USING ERRCODE = 'XX001';
+    END IF;
   END LOOP;
 EXCEPTION WHEN OTHERS THEN
-  RAISE EXCEPTION 'cannot read document % version %: %', v.artifact_id, v.number,
-    CASE WHEN SQLSTATE = 'XX001' THEN SQLERRM ELSE 'SQLSTATE ' || SQLSTATE END
+  RAISE EXCEPTION 'cannot read document % version %: %', checked.artifact_id, checked.number,
+    CASE WHEN SQLSTATE = 'XX001' THEN 'SQLSTATE XX001: ' || SQLERRM ELSE 'SQLSTATE ' || SQLSTATE END
     USING ERRCODE = SQLSTATE;
 END $$;
+SELECT jsonb_build_object('kind', 'ignored', 'name', 'artifact_version_forms', 'rows', count(*))
+FROM public.artifact_version_forms f
+WHERE NOT EXISTS (SELECT FROM public.artifact_versions v WHERE v.id = f.version_id);
+COMMIT;
 SQL
 }
 
@@ -608,6 +659,7 @@ run_stage read_versions read_versions
 run_stage migrate apply_migrations
 run_stage prepare prepare_tables
 run_stage load load_rows
+run_stage version_texts restore_version_texts
 run_stage sequences reset_sequences
 run_stage keys prune_and_validate
 run_stage labels refuse_unlabelled_vectors
