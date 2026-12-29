@@ -364,8 +364,11 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 	if page.View != conversationView || page.Cursor != nil || page.Remaining != nil {
 		t.Fatalf("view=%q cursor=%v remaining=%v, want conversation on one page", page.View, page.Cursor, page.Remaining)
 	}
-	if page.AgentThreads == nil || *page.AgentThreads != 2 {
-		t.Fatalf("agent_threads = %v, want 2: the agents' comment thread and message thread", page.AgentThreads)
+	if page.AgentThreads == nil {
+		t.Fatal("the page has no agent_threads")
+	}
+	if *page.AgentThreads != 2 {
+		t.Fatalf("agent_threads = %d, want 2: the agents' comment thread and message thread", *page.AgentThreads)
 	}
 	byName := map[string]displaymodel.IssueTreeNode{}
 	for index, name := range cvFixtureOrder {
@@ -593,8 +596,11 @@ func TestConversationThreadsStandWhereAPersonWroteOrANodeStands(t *testing.T) {
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
 		t.Fatalf("nodes = %v, want %v", cvNames(ids, got), order)
 	}
-	if page.AgentThreads == nil || *page.AgentThreads != 4 {
-		t.Fatalf("agent_threads = %v, want 4: the agent-only comment, the thread whose person reply is deleted, the agents' message and the thread a session wrote in in a person's name", page.AgentThreads)
+	if page.AgentThreads == nil {
+		t.Fatal("the page has no agent_threads")
+	}
+	if *page.AgentThreads != 4 {
+		t.Fatalf("agent_threads = %d, want 4: the agent-only comment, the thread whose person reply is deleted, the agents' message and the thread a session wrote in in a person's name", *page.AgentThreads)
 	}
 }
 
@@ -844,8 +850,11 @@ func TestAThreadOnADocumentsTextStandsInTheReadOnlyWhileARequirementStandsInIt(t
 	onNotes := c.anchoredComment(cvPerson, "Night is vague.", cvAt(6), notes.ID, "runs at night")
 	want := func(when string, page displaymodel.IssueTreeRead, ids ...string) {
 		t.Helper()
-		if !slices.Equal(cvIDs(page.Nodes), ids) || page.AgentThreads == nil || *page.AgentThreads != 1 {
-			t.Fatalf("%s: nodes %v with agent_threads %v, want %v and 1: the agent's thread alone", when, cvIDs(page.Nodes), page.AgentThreads, ids)
+		if page.AgentThreads == nil {
+			t.Fatalf("%s: the page has no agent_threads", when)
+		}
+		if !slices.Equal(cvIDs(page.Nodes), ids) || *page.AgentThreads != 1 {
+			t.Fatalf("%s: nodes %v with agent_threads %d, want %v and 1: the agent's thread alone", when, cvIDs(page.Nodes), *page.AgentThreads, ids)
 		}
 	}
 	want("with no requirement on the text", c.read("alice", "", false), root)
