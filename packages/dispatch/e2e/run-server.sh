@@ -443,6 +443,12 @@ rum_secret_env=()
 if [ -n "$rum_application_id" ]; then
   rum_secret_env=(DISPATCH_RUM_APPLICATION_ID="$rum_application_id" DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token")
 fi
+# The server starts from an empty environment, but keeps the caller's AWS values, as main's launcher did.
+# The fixture and file-store settings below come later, so their AWS values win.
+aws_env=()
+for name in $(compgen -e); do
+  case "$name" in AWS_*) aws_env+=("$name=${!name}") ;; esac
+done
 if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
@@ -450,6 +456,7 @@ exec env -i \
   PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
   LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" GODEBUG="${GODEBUG:-}" \
   DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem" \
+  "${aws_env[@]}" \
   "${signin_secret_env[@]}" "${github_link_secret_env[@]}" "${push_env[@]}" "${rum_secret_env[@]}" \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \

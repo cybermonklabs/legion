@@ -140,6 +140,24 @@ test("OIDC uses the fake embedder without enabling development sign-in", async (
   expect(result.environment.DISPATCH_DEV_EMBEDDER).toBeUndefined();
 });
 
+test("the fake embedder's AWS values replace the caller's", async () => {
+  const result = await launch([], {
+    AWS_ACCESS_KEY_ID: "caller-key",
+    AWS_ENDPOINT_URL_BEDROCK_RUNTIME: "https://bedrock.example",
+    DISPATCH_E2E_EMBEDDER: "fake",
+    FAKE_EMBEDDER_PORT: "17005",
+    DISPATCH_E2E_SIGNIN: "oidc",
+    DISPATCH_E2E_SIGNIN_ISSUER_PORT: "17006",
+    DISPATCH_E2E_SIGNIN_CLIENT_ID: "fixture-client",
+    DISPATCH_E2E_SIGNIN_CLIENT_SECRET: "fixture-secret",
+    DISPATCH_E2E_SIGNIN_GROUP: "fixture-group",
+    DISPATCH_E2E_SIGNING_KEY: "fixture-key",
+  });
+  expect(result.code).toBe(0);
+  expect(result.environment.AWS_ACCESS_KEY_ID).toBe("e2e");
+  expect(result.environment.AWS_ENDPOINT_URL_BEDROCK_RUNTIME).toBe("http://127.0.0.1:17005");
+});
+
 test("an OIDC launch cannot turn the development embedder into a safe local mode", async () => {
   const result = await launch([], {
     ...local,
