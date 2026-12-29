@@ -171,7 +171,7 @@ describe("whether the window's tool time and model cost are read", () => {
     });
   });
 
-  test("the item seeks cached and timed call rows by the selected session", () => {
+  test("the item seeks cached and timed call rows by session", () => {
     using model = experimentModel();
     model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
     workHour(model, measured, day.from + hour);
@@ -196,14 +196,18 @@ describe("whether the window's tool time and model cost are read", () => {
         ]);
       }
     }
-    model.db.run("ANALYZE");
 
     const callTable = /\bexperiment_(?:cost_(?:hours|points)|tool_(?:hours|slices))\b/;
-    const sessionSeek = /USING PRIMARY KEY \(host=\? AND session_id=\? AND hour/;
+    const sessionSeek =
+      /\((?:host=\? AND session_id=\? AND hour|hour=\? AND host=\? AND session_id=\?)/;
+    const outsideLookback = /\bFROM used u\b/;
     const plans = new Map<string, string[]>();
     const query = model.db.query.bind(model.db);
     const spy = spyOn(model.db, "query").mockImplementation((sql: string) => {
-      if (callTable.test(sql) && /\bFROM ids i\b|\$listed/.test(sql)) {
+      if (
+        callTable.test(sql) &&
+        (/\bFROM ids i\b|\$listed/.test(sql) || outsideLookback.test(sql))
+      ) {
         const statement = model.db.prepare<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`);
         try {
           plans.set(
@@ -226,8 +230,21 @@ describe("whether the window's tool time and model cost are read", () => {
     } finally {
       spy.mockRestore();
     }
-    expect([...plans.values()].map((rows) => rows.length)).toEqual([2, 2, 6, 2]);
-    expect([...plans.values()].flat().filter((row) => !sessionSeek.test(row))).toEqual([]);
+    const selectedPlans = [...plans]
+      .filter(([sql]) => !outsideLookback.test(sql))
+      .map(([, plan]) => plan);
+    expect(selectedPlans.map((rows) => rows.length)).toEqual([2, 2, 6, 2]);
+    expect(selectedPlans.flat().filter((row) => !sessionSeek.test(row))).toEqual([]);
+    const outsidePlans = [...plans]
+      .filter(([sql]) => outsideLookback.test(sql))
+      .map(([, plan]) => plan);
+    expect(outsidePlans).toHaveLength(1);
+    expect(
+      outsidePlans
+        .flat()
+        .filter((row) => sessionSeek.test(row))
+        .map((row) => row.match(callTable)?.[0])
+    ).toEqual(["experiment_cost_hours", "experiment_cost_points"]);
   });
 
   test("the exact call window joins one whole hour with both clipped edges", () => {
