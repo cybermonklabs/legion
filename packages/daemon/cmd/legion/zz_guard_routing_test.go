@@ -393,6 +393,86 @@ func parseDiag(t *testing.T, probePath string) []diagEntry {
 	return entries
 }
 
+// validateDelivery checks a per-request payload count sequence for exactly
+// one clean delivery. Each element is the number of times the payload appears
+// across all input items in a single model request. A valid single delivery
+// is a sequence where exactly one request introduces the payload (count goes
+// from 0 to 1), subsequent requests carry it (count stays 1), and no request
+// ever contains more than one copy or loses a copy that was present before.
+//
+// Returns the number of valid deliveries (0 or 1) and a reason if rejected.
+func validateDelivery(seq []int) (int, string) {
+	if len(seq) == 0 {
+		return 0, ""
+	}
+	deliveries := 0
+	for i, cur := range seq {
+		if cur < 0 {
+			return -1, fmt.Sprintf("request %d: negative count %d", i, cur)
+		}
+		if cur > 1 {
+			return -1, fmt.Sprintf("request %d: duplicate payload (count=%d)", i, cur)
+		}
+		if i == 0 {
+			if cur == 1 {
+				return -1, "request 0: payload present before any delivery"
+			}
+			continue
+		}
+		prev := seq[i-1]
+		switch {
+		case prev == 0 && cur == 1:
+			deliveries++
+			if deliveries > 1 {
+				return -1, fmt.Sprintf("request %d: second delivery", i)
+			}
+		case prev == 1 && cur == 0:
+			return -1, fmt.Sprintf("request %d: payload disappeared", i)
+		case prev == 0 && cur == 0:
+			// Not yet delivered.
+		case prev == 1 && cur == 1:
+			// Carried history.
+		}
+	}
+	return deliveries, ""
+}
+
+func TestDeliverySeqValidation(t *testing.T) {
+	tests := []struct {
+		name       string
+		seq        []int
+		wantCount  int
+		wantReject bool
+	}{
+		{name: "empty", seq: nil, wantCount: 0},
+		{name: "no_delivery", seq: []int{0, 0, 0}, wantCount: 0},
+		{name: "single_delivery", seq: []int{0, 1, 1}, wantCount: 1},
+		{name: "carried_history", seq: []int{0, 1, 1, 1}, wantCount: 1},
+		{name: "duplicate_in_request", seq: []int{0, 2, 2}, wantCount: -1, wantReject: true},
+		{name: "pre_existing", seq: []int{1, 1, 1}, wantCount: -1, wantReject: true},
+		{name: "payload_disappears", seq: []int{0, 1, 0}, wantCount: -1, wantReject: true},
+		{name: "second_delivery", seq: []int{0, 1, 0, 1}, wantCount: -1, wantReject: true},
+		{name: "triple_copy", seq: []int{0, 3, 3}, wantCount: -1, wantReject: true},
+		{name: "negative_count", seq: []int{0, -1}, wantCount: -1, wantReject: true},
+		{name: "late_delivery", seq: []int{0, 0, 1}, wantCount: 1},
+		{name: "immediate_delivery", seq: []int{0, 1}, wantCount: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, reason := validateDelivery(tt.seq)
+			if got != tt.wantCount {
+				t.Errorf("validateDelivery(%v) = %d, want %d (reason: %s)", tt.seq, got, tt.wantCount, reason)
+			}
+			if tt.wantReject && reason == "" {
+				t.Errorf("validateDelivery(%v) accepted but should reject", tt.seq)
+			}
+			if !tt.wantReject && reason != "" {
+				t.Errorf("validateDelivery(%v) rejected: %s", tt.seq, reason)
+			}
+		})
+	}
+}
+
 func copyPlugin(t *testing.T, srcPlugin, destDir string) string {
 	t.Helper()
 	if err := filepath.WalkDir(srcPlugin, func(path string, d fs.DirEntry, err error) error {
@@ -522,21 +602,13 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	childToolStarted := make(chan struct{}, 1)
 	messageInjected := make(chan struct{})
 	postChildPhase := false
-	helperPayloadDeliveries := 0
-	rootPayloadDeliveries := 0
+	var helperPayloadSeq []int
+	var rootPayloadSeq []int
 	helperRequests := 0
 	rootPostToolReqs := 0
 	childFollowupHasOutput := false
 	postchildProbeReceived := false
-	helperPrevPayload := 0
-	rootPrevPayload := 0
 
-	// countPayload counts payload occurrences across all input items in a
-	// single model request. Since the conversation accumulates, counting
-	// across requests double-counts: a hook output with the canary appears
-	// in the tool result AND in every subsequent request's history. To count
-	// distinct deliveries, track the previous request's total and increment
-	// only when the current request has more occurrences than the previous.
 	countPayload := func(body fixtureModelRequest) int {
 		count := 0
 		for _, input := range body.Input {
@@ -563,11 +635,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			mu.Lock()
 			helperRequests++
 			reqNum := helperRequests
-			cur := countPayload(body)
-			if cur > helperPrevPayload {
-				helperPayloadDeliveries++
-			}
-			helperPrevPayload = cur
+			helperPayloadSeq = append(helperPayloadSeq, countPayload(body))
 			mu.Unlock()
 			if reqNum == 1 {
 				select {
@@ -597,11 +665,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			mu.Lock()
 			postChildPhase = true
 			rootPostToolReqs++
-			cur := countPayload(body)
-			if cur > rootPrevPayload {
-				rootPayloadDeliveries++
-			}
-			rootPrevPayload = cur
+			rootPayloadSeq = append(rootPayloadSeq, countPayload(body))
 			mu.Unlock()
 			// A tool call in the postchild turn triggers PostToolUse after the
 			// canary has been injected. Without this, the hook never runs on a
@@ -776,6 +840,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
 	waitingDir := filepath.Join(inboxDir, "waiting")
 	takenDir := filepath.Join(inboxDir, "taken")
+	queuedDir := filepath.Join(inboxDir, "queued")
 
 	go func() {
 		select {
@@ -790,11 +855,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			close(messageInjected)
 			return
 		}
-		// status:true makes the item invisible to the server taker
-		// (takeInbox skips status items for taker "server"), preventing a
-		// race between the envoy-channel background process and the
-		// PostToolUse hook. Only the hook can take this item.
-		item := map[string]any{"content": payload, "eventId": "guard-canary-" + randomHex(4), "status": true}
+		item := map[string]string{"content": payload, "eventId": "guard-canary-" + randomHex(4)}
 		data, _ := json.Marshal(item)
 		mu.Lock()
 		canaryName = inboxItemName()
@@ -827,13 +888,16 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	mu.Lock()
 	gotCanaryName := canaryName
-	gotHelperPayload := helperPayloadDeliveries
-	gotRootPayload := rootPayloadDeliveries
+	gotHelperSeq := append([]int(nil), helperPayloadSeq...)
+	gotRootSeq := append([]int(nil), rootPayloadSeq...)
 	gotHelperReqs := helperRequests
 	gotRootPostReqs := rootPostToolReqs
 	gotChildFollowupOutput := childFollowupHasOutput
 	gotPostchildProbe := postchildProbeReceived
 	mu.Unlock()
+
+	rootDeliveries, rootReason := validateDelivery(gotRootSeq)
+	helperDeliveries, helperReason := validateDelivery(gotHelperSeq)
 
 	if gotCanaryName == "" {
 		t.Fatal("canary file was not written to waiting/")
@@ -845,6 +909,12 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			takenFiles = append(takenFiles, e.Name())
 		}
 	}
+	var queuedFiles []string
+	if entries, err := os.ReadDir(queuedDir); err == nil {
+		for _, e := range entries {
+			queuedFiles = append(queuedFiles, e.Name())
+		}
+	}
 
 	canaryTaken := false
 	for _, name := range takenFiles {
@@ -853,9 +923,16 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			break
 		}
 	}
+	canaryQueued := false
+	for _, name := range queuedFiles {
+		if name == gotCanaryName {
+			canaryQueued = true
+			break
+		}
+	}
 
-	t.Logf("helperPayload=%d rootPayload=%d helperReqs=%d rootPostReqs=%d childFollowup=%t postchildProbe=%t canaryTaken=%t takenCount=%d",
-		gotHelperPayload, gotRootPayload, gotHelperReqs, gotRootPostReqs, gotChildFollowupOutput, gotPostchildProbe, canaryTaken, len(takenFiles))
+	t.Logf("helperSeq=%v rootSeq=%v helperReqs=%d rootPostReqs=%d childFollowup=%t postchildProbe=%t canaryTaken=%t canaryQueued=%t takenCount=%d queuedCount=%d",
+		gotHelperSeq, gotRootSeq, gotHelperReqs, gotRootPostReqs, gotChildFollowupOutput, gotPostchildProbe, canaryTaken, canaryQueued, len(takenFiles), len(queuedFiles))
 
 	// Count inbox files without logging paths.
 	var inboxFileCount int
@@ -928,24 +1005,51 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	if expectHelperSees {
 		// Pre-fix control: both guards removed (agent_id and transcript_path).
 		// Without the guards, the child's PostToolUse can process the root's
-		// inbox and deliver the canary to the helper's model request.
-		if gotHelperPayload == 0 {
-			t.Error("pre-fix control: helper did not see canary (expected wrong delivery)")
+		// inbox and deliver the canary to the helper's model request. The
+		// envoy-channel background server also races to take the canary
+		// (ordinary item, no status flag), so the hook may lose the race.
+		// When the hook wins, canary lands in taken/ and the helper model
+		// request carries it. When the server wins, canary lands in queued/.
+		// Either way the canary must leave waiting/.
+		if !canaryTaken && !canaryQueued {
+			t.Error("pre-fix control: canary not in taken/ or queued/")
 		}
-		if !canaryTaken {
-			t.Error("pre-fix control: canary file was not moved to taken/")
+		if canaryTaken {
+			// Hook won the race: the canary should appear in the helper's
+			// model request exactly once.
+			if helperDeliveries < 1 {
+				t.Errorf("pre-fix control: hook took canary but helper did not receive it (seq=%v reason=%s)", gotHelperSeq, helperReason)
+			}
+			if helperReason != "" {
+				t.Errorf("pre-fix control: helper delivery sequence invalid (seq=%v reason=%s)", gotHelperSeq, helperReason)
+			}
+		} else {
+			// Server won the race: canary is in queued/. The hook never
+			// processed it, so the helper should not have received it.
+			t.Logf("pre-fix control: server took canary to queued/ before hook")
 		}
 	} else {
 		// Current hook: both guards present. Only the root's PostToolUse
-		// processes the inbox. The canary appears in the root's model request.
-		if gotRootPayload != 1 {
-			t.Errorf("rootPayloadDeliveries=%d, want exactly 1", gotRootPayload)
+		// processes the inbox. The canary appears in the root's model
+		// request exactly once, then carries in subsequent history.
+		if rootDeliveries != 1 {
+			t.Errorf("rootDeliveries=%d, want exactly 1 (seq=%v reason=%s)", rootDeliveries, gotRootSeq, rootReason)
 		}
-		if gotHelperPayload != 0 {
-			t.Errorf("helperPayloadDeliveries=%d, want 0 (helper should not see canary)", gotHelperPayload)
+		if rootReason != "" {
+			t.Errorf("root delivery sequence invalid (seq=%v reason=%s)", gotRootSeq, rootReason)
+		}
+		if helperDeliveries != 0 {
+			t.Errorf("helperDeliveries=%d, want 0 (seq=%v reason=%s)", helperDeliveries, gotHelperSeq, helperReason)
+		}
+		if helperReason != "" {
+			t.Errorf("helper delivery sequence invalid (seq=%v reason=%s)", gotHelperSeq, helperReason)
 		}
 		if !canaryTaken {
-			t.Errorf("canary file was not moved to taken/")
+			if canaryQueued {
+				t.Errorf("canary was taken by server (queued/) instead of hook (taken/)")
+			} else {
+				t.Errorf("canary file was not moved to taken/ or queued/")
+			}
 		}
 	}
 }
