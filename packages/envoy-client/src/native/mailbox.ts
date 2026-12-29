@@ -21,6 +21,7 @@ export interface Mailbox {
   readonly version: number;
   readonly number: Spot;
   readonly copies: readonly SessionCopyId[];
+  readonly lastHandled?: SessionCopyId;
   readonly done: ReadonlyMap<string, { readonly byHost: boolean; readonly highest: bigint }>;
   readonly savedGaps: readonly SessionMailGap[];
   readonly reach: bigint;
@@ -271,6 +272,7 @@ export function takePage(
   }
   copies.sort((a, b) => (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0));
   const { otherStore, ...reading } = current;
+  const lastHandled = handled(current, page.log_id);
   const next = {
     ...reading,
     ...(otherStore !== undefined && after.otherStore !== otherStore ? { otherStore } : {}),
@@ -279,6 +281,7 @@ export function takePage(
     reading: "stands" as const,
     reach: number.seq >= current.reach ? 0n : current.reach,
     copies,
+    ...(lastHandled === null ? {} : { lastHandled }),
     done,
     confirmedInRead: [],
     rest: until !== undefined ? { until } : page.more ? ("more" as const) : ("none" as const),
@@ -337,7 +340,7 @@ export function place(state: Mailbox): Spot | undefined {
 }
 
 export function handled(state: Mailbox, log: string): SessionCopyId | null {
-  let highest: SessionCopyId | null = null;
+  let highest = state.lastHandled ?? null;
   for (const copy of state.copies) {
     if (!state.done.get(copy.message_id)?.byHost) continue;
     if (
