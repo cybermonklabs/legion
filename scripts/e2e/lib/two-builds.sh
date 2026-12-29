@@ -148,23 +148,19 @@ two_builds_prerequisites() {
 }
 
 two_builds_build() {
-  local head_source=${2-} head_tree=$root base_flags=() head_flags=()
+  local head_source=$2 head_tree=$root
   work=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXXXX")
   evidence=$work
   note "work directory $work"
   mkdir -p "$work/bin" "$work/base" "$work/web-dist" "$work/logs"
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
     fail "could not take the tree of $base_sha"
-  if [ -n "$head_source" ]; then
-    base_flags=(-ldflags "-X main.buildCommit=$base_sha")
-    head_flags=(-ldflags "-X main.buildCommit=$head_source")
-    [ "$head_source" != "$base_sha" ] || head_tree=$work/base
-  fi
-  go -C "$work/base/packages/envoy" build -tags testhooks "${base_flags[@]}" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
+  [ "$head_source" != "$base_sha" ] || head_tree=$work/base
+  go -C "$work/base/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$base_sha" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
     fail "the base build's ./cmd/dispatch did not build"
-  go -C "$head_tree/packages/envoy" build -tags testhooks "${head_flags[@]}" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
+  go -C "$head_tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_source" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
     fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
-  note "built the base build from $base_sha and the head build from $head_tree${head_source:+, stamped $base_sha and $head_source}"
+  note "built the base build from $base_sha and the head build from $head_tree, stamped $base_sha and $head_source"
 }
 
 two_builds_reset_database() {
