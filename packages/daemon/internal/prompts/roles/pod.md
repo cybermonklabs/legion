@@ -110,6 +110,7 @@
   An empty or missing `wait-until.d/<owner>/` means no wait for that owner.
   Before each GitHub call other than the one `gh api rate_limit` read, read the largest time in `wait-until.d/<owner>/` for the owner whose token sends the call, in lower case.
   While that time has not passed, wait until it, then read that directory again.
+  If a file in `wait-until.d/<owner>/` holds anything other than a whole number of Unix seconds, such as a time in milliseconds (13 digits) or text, report its path and text at once: a subagent to its caller, and a role in the task's Dispatch thread.
   During the wait, do other work.
   If no work is left, sleep in the shell until the wait ends.
   As a phase worker, you can declare a wait with `wake_at` at that time instead.

@@ -15,6 +15,7 @@ body: |-
   If neither the answer nor that read shows a budget at 0 with its reset, the wait after a primary refusal lasts at least 60 min, also when the read fails, shows budget left or is skipped, unless the answer shows a later end.
   When the role knows the wait's end, it writes the end time once, to a new file in `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>/`.
   Each agent and script reads the largest time there before a call with that owner's token, and reads it again after it waits.
+  An agent that finds a hold file whose content is not a whole number of Unix seconds (for example milliseconds or text) reports the file's path and text at once: a subagent to its caller, and a role in the task's Dispatch thread.
   The role does other work or sleeps in the shell, then resends the refused call at most 2 times, the second after a wait at least twice as long as the first, and reports the call as unread if GitHub refuses the second resend.
   If the call that started the wait got its data (a 2xx answer with no `errors` entry), the role keeps its result, resends nothing, and goes on with the next call after the wait.
   A subagent CI read follows the same wait and resends.
