@@ -2714,7 +2714,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
 - **A head got no `CI settled` message.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
   Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then
-  logged it, and no pod logs it again after a restart or a take-over.
+  logged it.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished, `suites` names each check suite that holds it,

@@ -3341,9 +3341,9 @@ message's JetStream stream sequence, so only that message's next delivery gives 
 and a redelivery of a message this listener never sent back (an expired ack wait) frees nothing.
 A slot whose message never comes back here (the stream dropped or purged it, or its redelivery
 reached another subscriber) expires after the wait plus 120 s, 180 s at the default: the 6 s ack
-wait after a lost NAK, then the redelivery's wait in the pod's local queue behind a 30 s handling
-limit or a settle hold, with margin (`unplaceableDeferralExpiry`). That is the longest a waiting
-message can stay pending, so such slots cannot hold the budget for longer than that.
+wait after a lost NAK, then the redelivery's wait in the pod's local queue behind the message in
+hand or a settle hold, with margin (`unplaceableDeferralExpiry`). So such slots hold the budget for
+no longer than that.
 
 A role lane publishes its exception on the attempt itself, since nothing redelivers a core message.
 No path NAKs a message because its exception could not be published. Such a failure logs ERROR
