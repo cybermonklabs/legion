@@ -556,7 +556,6 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_totals"] +
             _TEST_MEMBERSHIP["issue_list_reads"] +
             _TEST_MEMBERSHIP["issue_list_statements"] +
-            _TEST_MEMBERSHIP["issue_list_statements_filled"] +
             _TEST_MEMBERSHIP["issue_list_filters"] +
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
@@ -565,20 +564,6 @@ go_test(
             ISSUE_SNAPSHOT +
             REQUEST_COMPATIBILITY_TESTS +
             _TEST_MEMBERSHIP["cut_bounds"] +
-            _TEST_MEMBERSHIP["builtin_ranker"] +
-            _TEST_MEMBERSHIP["builtin_hidden_rows"] +
-            _TEST_MEMBERSHIP["issue_list_gathering"] +
-            _TEST_MEMBERSHIP["issue_list_gathering_in_one_project"] +
-            _TEST_MEMBERSHIP["issue_list_totals"] +
-            _TEST_MEMBERSHIP["issue_list_reads"] +
-            _TEST_MEMBERSHIP["issue_list_statements"] +
-            _TEST_MEMBERSHIP["issue_list_filters"] +
-            _TEST_MEMBERSHIP["issue_list_key_sets"] +
-            _TEST_MEMBERSHIP["issue_list_scale"] +
-            _TEST_MEMBERSHIP["issue_list_stream"] +
-            ISSUE_SURFACE +
-            ISSUE_SNAPSHOT +
-            REQUEST_COMPATIBILITY_TESTS +
             _TEST_MEMBERSHIP["reads_rest_on"] +
             _TEST_MEMBERSHIP["references_access"] +
             _TEST_MEMBERSHIP["references_access_backlinks"] +

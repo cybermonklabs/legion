@@ -54,8 +54,9 @@ The check keeps batch members and transaction statements, excludes owner-role wo
 A statement whose every sender lies in a `_test.go` file or in `storetest` is not judged at process end and is counted in the summary line as `N sent by tests alone`; if a production file also sends the same SQL text, the production sender's text, place and arguments are judged.
 A production function called from a test counts as a server sender from its production source file, including when a `_test.go` `Queryer` or `Tx` wrapper forwards its `Exec`, `Query`, `QueryRow` or `SendBatch` call.
 A direct read or write of a table whose request policy is `false` also fails, including when `dispatch_app` privileges on that table are revoked, unless its sending function has a documented server-table use.
-Schema-constrained one-row tables are reported separately; other protected tables must have enough seeded rows to distinguish a lookup from a whole read.
+Schema-constrained one-row tables are reported separately; each other protected table must hold 100 seeded rows, because Postgres does not use the large-table statistics that the check sets while a table holds no page.
 The sixteen controls calibrate plans and closed-table detection, not the bodies of owner-run functions.
+The check names each control whose table has no policy as not applicable, and fails where no control that reads a table applies.
 The summary line names the PostgreSQL version, which a Bazel run takes from `bazel/postgres/extensions.bzl`.
 PostgreSQL 18.7 drops an index condition that applies a leaky function to a value from an outer query ([CVE-2026-116327](https://www.postgresql.org/docs/release/18.7/)).
 An older server keeps it and would hide the loss, so there the check at process end judges nothing, writes no evidence and says so.
@@ -71,7 +72,6 @@ Set `TEST_INDEX_EVIDENCE_DIR` to retain each process-end judgement in `process.j
 The directory has mode `0700` and its files `0600`, because the evidence includes captured function arguments beside SQL, routes, plans, row counts, settings, scan counters and faults.
 An evidence directory, encoding or write failure fails the check.
 Without the variable, the check writes no evidence file.
-
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
 Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.

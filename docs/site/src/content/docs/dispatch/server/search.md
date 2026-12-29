@@ -464,7 +464,8 @@ It orders the matches by how many of the question's words the item holds, then b
 An issue or a document whose name holds every word of the question also takes a place in the title list, in the same order.
 A document's stored vector holds its body alone, so the read joins its name to it at a title's weight; a document whose vector has no room for its name under PostgreSQL's limit of 1 MiB ranks by its body alone.
 The access rule stands inside the read, before its limit, for every kind, and a status comment ranks on the text its reader may see, so a row the reader may not read moves nothing in the answer.
-The read has no cap on the rows it ranks: one that passes the statement's bound answers `503 SEARCH_TIMEOUT`, as any search does.
+The read ranks at most 100,001 matching items, the most that the owner-run function `dispatch_search_items` answers one statement, so past that number it ranks some of the matches and not all.
+A read that passes the statement's bound answers `503 SEARCH_TIMEOUT`, as any search does.
 The meaning half, the counts, the pages, the snippets and the marks are the same with both rankings.
 
 ### Moving a database to BM25
