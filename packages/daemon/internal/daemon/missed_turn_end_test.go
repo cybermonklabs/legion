@@ -25,33 +25,34 @@ import (
 )
 
 const lostEndTurn = `
-	until [ -e "$dir/start" ]; do sleep 0.02; done
+	await start
 	printf '{"type":"agent_start"}\n'
-	until [ -e "$dir/end" ]; do sleep 0.02; done
+	await end
 	printf '{"type":"agent_end"}\n'
 `
 
 const retriedTurn = `
-	until [ -e "$dir/start" ]; do sleep 0.02; done
+	await start
 	printf '{"type":"agent_start"}\n'
-	until [ -e "$dir/agent-end" ]; do sleep 0.02; done
+	await agent-end
 	printf '{"type":"agent_end","messages":[],"isTerminal":false,"yielded":false}\n'
 	printf '{"type":"agent_start"}\n'
 	printf '{"type":"tool_execution_start","toolCallId":"in-the-retry","toolName":"read","args":{}}\n'
-	until [ -e "$dir/end" ]; do sleep 0.02; done
+	await end
 	printf '{"type":"agent_end","messages":[],"isTerminal":true,"yielded":true}\n'
 `
 
 const waitingTurn = `
-	until [ -e "$dir/start" ]; do sleep 0.02; done
+	await start
 	printf '{"type":"agent_start"}\n'
-	until [ -e "$dir/agent-end" ]; do sleep 0.02; done
+	await agent-end
 	printf '{"type":"agent_end","messages":[],"isTerminal":false,"yielded":true,"awaitingAsyncWork":true}\n'
 `
 
 func turnHarness(turn string) string {
 	return `dir=$LEGION_TEST_HARNESS
 answer() { printf '{"type":"response","id":"%s","command":"%s","success":true%s}\n' "$1" "$2" "$3"; }
+await() { until [ -e "$dir/$1" ]; do [ -d "$dir" ] || exit; sleep 0.02; done; }
 (` + turn + `) &
 while IFS= read -r line; do
 	printf '%s\n' "$line" >>"$dir/stdin"
@@ -151,10 +152,14 @@ func TestARetrysAgentEndLeavesTheTurnOpenAndTheTaskHeldBehindIt(t *testing.T) {
 
 func TestTheAgentEndOfAnAgentThatWaitsForABackgroundJobSendsTheHeldTask(t *testing.T) {
 	t.Parallel()
-	_, _, harness, task := taskHeldBehindATurn(t, waitingTurn)
+	d, token, harness, task := taskHeldBehindATurn(t, waitingTurn)
 
 	touchHarness(t, filepath.Join(harness, "agent-end"))
-	testwait.Eventually(t, "the task to reach the agent while its background job runs", func() bool { return harnessPrompted(t, harness, task) })
+	if !testwait.Holds(lostEndBound, testwait.Poll, func() bool { return harnessPrompted(t, harness, task) }) {
+		c := d.claim(token)
+		t.Fatalf("the task %s did not reach the agent within %s of the agent_end of an agent that waits for a background job: the claim is %s (inTurn %t) holding %+v",
+			task, lostEndBound, c.State, c.InTurn, c.Pending)
+	}
 }
 
 func taskHeldBehindATurn(t *testing.T, turn string) (d *daemon, token claim.Token, harness, task string) {
