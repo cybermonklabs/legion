@@ -11,8 +11,12 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -235,16 +239,22 @@ func TestSparseBatchOperationsSeeTheirOwnWritesAndKeepOtherBlocksUnread(t *testi
 
 func TestSparseBatchVersionKeepsUnreadTasksAndSourceState(t *testing.T) {
 	t.Parallel()
-	service, id := newTestService(t)
+	database := storetest.Open(t)
+	service := newTestServiceOn(t, database)
+	id := taskCountDocument(t, database, "TASKS-1", 1)
 	service.settle = time.Hour
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	const original = "Lead paragraph.\n\nTarget paragraph.\n\n:::plan_task{#steady steps=\"tester\"}\nKeep testing.\n:::\n\n- [x] Already done\n"
-	seedServiceText(t, service, id, original)
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.SnapshotVersion(ctx, id, actor)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	for _, text := range []struct {
+		markdown string
+		created  bool
+	}{{"# First\n", true}, {original, false}} {
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			_, err := WriteDocumentText(ctx, service, id, text.markdown, actor, nil, text.created, nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	reconcileBlockIndex(t, service, "")
 	if err := service.warmLiveDocument(context.Background(), id); err != nil {
@@ -312,8 +322,11 @@ func TestAnOwedIndexPaidInsideASparseEditEqualsTheWholeIndex(t *testing.T) {
 	seedServiceText(t, service, id, "Lead paragraph.\n\nTarget paragraph.\n\n::::decision{#d1}\nWe ship on Friday.\n\n"+
 		":::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\nTail paragraph.\n")
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.SnapshotVersion(ctx, id, actor)
-		return err
+		written, err := service.SnapshotVersion(ctx, id, actor)
+		if err != nil {
+			return err
+		}
+		return queueRequestVersionEvent(ctx, service, id, actor, written)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -330,8 +343,11 @@ func TestAnOwedIndexPaidInsideASparseEditEqualsTheWholeIndex(t *testing.T) {
 		if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "replace", Find: "Target paragraph.", With: "Target changed."}}, actor, nil); err != nil {
 			return err
 		}
-		_, err := service.SnapshotVersion(ctx, id, actor)
-		return err
+		written, err := service.SnapshotVersion(ctx, id, actor)
+		if err != nil {
+			return err
+		}
+		return queueRequestVersionEvent(ctx, service, id, actor, written)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -355,6 +371,32 @@ func TestAnOwedIndexPaidInsideASparseEditEqualsTheWholeIndex(t *testing.T) {
 	owe()
 	reconcileBlockIndex(t, service, "")
 	assertIndexHeldAsBefore(t, service.store, id, paid, "the whole reconciliation", "the edit's")
+}
+
+func queueRequestVersionEvent(ctx context.Context, service *Service, artifactID string, actor model.Actor, written VersionResult) error {
+	if !written.Wrote {
+		return nil
+	}
+	tx, _ := txFromContext(ctx)
+	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	if err != nil {
+		return err
+	}
+	event := model.Event{
+		IssueKey: owner.IssueKey, Type: "artifact.version", Actor: actor,
+		Payload: ArtifactVersionEventPayload(artifactID, owner.Name, written.Version, nil, written.Changes),
+	}
+	if owner.IssueKey == nil {
+		event.ArtifactID = &artifactID
+	}
+	return ledgerFrom(ctx).Queue(func(b *store.WriteBatch) error {
+		if err := service.events.QueueAppend(b, event, func(model.Event) {}); err != nil {
+			return err
+		}
+		refs.QueueStamp(b, "artifact", artifactID)
+		graphstore.QueueCaused(b, written.Blocks, graphstore.LatestEvent)
+		return nil
+	})
 }
 
 func TestAnOwedIndexDeferredByASparseEditEqualsTheWholeIndex(t *testing.T) {

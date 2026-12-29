@@ -174,6 +174,19 @@ func TestVersionTotalsAndStateMigrationsKeepReaderAccessAndCascade(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := lockDocumentRoom(t.Context(), tx, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		versions.DeleteVersionsOf,
+		`delete from doc_updates where artifact_id = $1`,
+		`delete from doc_snapshots where artifact_id = $1`,
+		`delete from doc_checkpoints where artifact_id = $1`,
+	} {
+		if _, err := tx.Exec(t.Context(), statement, id); err != nil {
+			t.Fatalf("clear the document before its removal (%s): %v", statement, err)
+		}
+	}
 	var totals, states int
 	if err := tx.QueryRow(t.Context(), `select
 		(select count(*) from document_version_totals where artifact_id=$1),
