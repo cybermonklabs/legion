@@ -1,6 +1,7 @@
 package wake
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -45,14 +48,22 @@ type hub struct {
 
 func startHub(t *testing.T) *hub {
 	t.Helper()
+	grant := natsgrant.BrokerWake()
+	permissions, err := json.Marshal(testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	server, _ := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
 authorization {
   users = [
     { user: "admin", password: "admin" }
-    { user: "service", password: %q, permissions: { publish: %q, subscribe: %q } }
+    { user: "service", password: %q, permissions: %s }
   ]
 }
-`, hubToken, native.BrokerWakePrefix+"*", bus.BrokerWakeInbox+".>"), []string{"-js"}, false)
+`, hubToken, permissions), []string{"-js"}, false)
 	admin := strings.Replace(server.URL(), "://", "://admin:admin@", 1)
 	bustest.ProvisionURL(t, admin, 1)
 	bustest.ProvisionStream(t, []string{admin}, testnatsstream.Settings{Replicas: 1})
@@ -165,6 +176,56 @@ func idsOf(t *testing.T, messageID string, data []byte) wakeIDs {
 
 func recordedIDs(owed owedWake) wakeIDs {
 	return wakeIDs{"brokerwake." + owed.Nonce, owed.EventID, owed.DedupeKey}
+}
+
+// The broker's publisher receives the stream's acknowledgement under its real grant, but the
+// server refuses a subscription for that acknowledgement under another inbox.
+func TestTheBrokerWakePublisherUsesItsGrantedInbox(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	owed := owedWake{
+		Nonce: "0123456789abcdef0123456789abcdef", EventID: "fedcba9876543210fedcba9876543210",
+		DedupeKey: "publish.example", SessionID: "ses-granted",
+		RequestID: requestID, State: "expired", Lane: true, RecordedAt: time.Now(),
+	}
+	lane := openLane(t, hub.url)
+	allowed, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
+	lane.conn.SetErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, _ error) { stop() })
+	if err := lane.send(allowed, owed); err != nil {
+		t.Fatalf("publish under the broker's grant: %v", err)
+	}
+	stored := storedOn(t, hub.client, laneOf(t, owed.SessionID))
+	if len(stored) != 1 {
+		t.Fatalf("the stream holds %d wakes; want one", len(stored))
+	}
+	if got, want := idsOf(t, stored[0].MsgID, stored[0].Data), recordedIDs(owed); got != want {
+		t.Fatalf("the stored wake has %+v; want %+v", got, want)
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	refused := make(chan error, 1)
+	conn, err := natsgo.Connect(hub.url, natsgo.UserInfo("service", hubToken),
+		natsgo.CustomInboxPrefix("_INBOX_other.broker_wake"), natsgo.NoReconnect(),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+			refused <- err
+			cancel()
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &Lane{conn: conn, js: js}
+	if err := other.send(ctx, owed); err == nil {
+		t.Fatal("a wake with another reply inbox was acknowledged")
+	}
+	if err := testwait.Receive(t, "the server to refuse the other inbox", refused); !errors.Is(err, natsgo.ErrPermissionViolation) || !strings.Contains(err.Error(), "_INBOX_other.broker_wake") {
+		t.Fatalf("the other inbox was not refused by its grant: %v", err)
+	}
 }
 
 // A wake on the lane goes out under the ids that its row held before anything was published, and the

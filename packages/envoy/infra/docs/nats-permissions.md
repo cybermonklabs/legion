@@ -895,9 +895,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   operator grant itself can store only a server JSON document, and the held operator writes
   keys by design. BrokerWake, on a hub with no layout step, can have the stream's acknowledgement
   of its own publish, whose text it does not choose, stored under a reply subject that it names;
-  from the first hold on, its account has no way to a store. Session grants hold no
-  `$JS.API.` publish. So no
-  record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
+  from the first hold on, its acknowledgement returns to an account that has no store.
+  Session grants hold no `$JS.API.` publish.
+  So no record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
   decides), and every reader of a bucket value decodes strictly and fails closed on a value that is
   not an exact record of its key's kind;
 - `prepare`, a hold being prepared while every client is still admitted: also
