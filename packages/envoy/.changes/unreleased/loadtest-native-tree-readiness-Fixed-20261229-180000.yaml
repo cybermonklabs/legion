@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Refuse an image-migrated load-test copy whose completed native display-tree fill left eligible texts without trees, naming the kind and count at the fill's parser version and cutoff.
+  Check only the fill's native text kinds within its recorded thirty-day window, not document versions or older texts.
+custom:
+  Issue: loadtest-native-tree-readiness
