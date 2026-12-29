@@ -870,7 +870,15 @@ func TestAnAskAndACommentStandUnderARequirementOrCheckThatIsAcceptedProposedOrRe
 func TestUnderARequirementOrCheckOfAnotherIssueOrTakenOffItsIssueIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
-	other := createInteractionIssue(t, rig.handler, "TREE", "Another tree", "The lazy dog sleeps.\n")
+	issued := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "TREE", "title": "Another tree", "spec": "The lazy dog sleeps.\n",
+	}, "alice")
+	if issued.Code != http.StatusCreated {
+		t.Fatalf("create another issue of TREE: status=%d body=%s", issued.Code, issued.Body.String())
+	}
+	other := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, issued)
 	otherSource := "dispatch://" + other.Key + "/message/" + rig.item("message", "/api/v1/issues/"+other.Key+"/messages", map[string]any{"body": "Another rule."}, "alice")
 	created := rig.sendTo(other.Key, "bob", map[string]any{"op": "create", "kind": "requirement", "text": "Another rule holds.", "under": otherSource})
 	if created.Code != http.StatusOK {
