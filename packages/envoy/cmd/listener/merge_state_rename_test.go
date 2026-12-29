@@ -42,15 +42,23 @@ func conflictingRead(pulls []mergestate.PullRequest, head string) mergestate.Rea
 
 //nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 func TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice(t *testing.T) {
-	formerNameNotice(t, "cybermonklabs/legion")
+	formerNameNotice(t, "cybermonklabs/legion", "notifications.github.sjawhar.legion.pr.6058.>")
 }
 
 //nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 func TestMergeStateMixedCaseCurrentNameDeliversToFormerSubscriber(t *testing.T) {
-	formerNameNotice(t, "CyberMonkLabs/Legion")
+	formerNameNotice(t, "CyberMonkLabs/Legion", "notifications.github.sjawhar.legion.pr.6058.>")
 }
 
-func formerNameNotice(t *testing.T, current string) {
+// A subscription to the former name in another letter case than the configured rename names the
+// same topic, as discovery matches one: the session gets the one canonical notice.
+//
+//nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
+func TestMergeStateFormerNameInAnotherCaseReceivesExactlyOneCanonicalNotice(t *testing.T) {
+	formerNameNotice(t, "cybermonklabs/legion", "notifications.github.Sjawhar.Legion.pr.6058.>")
+}
+
+func formerNameNotice(t *testing.T, current, oldTopic string) {
 	client := setupTestNATS(t)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -59,7 +67,6 @@ func formerNameNotice(t *testing.T, current string) {
 	if err := registry.WaitForCacheReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	oldTopic := "notifications.github.sjawhar.legion.pr.6058.>"
 	if _, err := registry.Upsert(store.Interest{SessionID: "ses_rename", MachineID: "machine-1"}, []string{oldTopic}); err != nil {
 		t.Fatal(err)
 	}

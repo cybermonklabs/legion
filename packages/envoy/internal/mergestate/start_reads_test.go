@@ -737,3 +737,67 @@ func TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain(t *testing.T) {
 			canonical.Owner, canonical.Repo, canonical.Number, reads)
 	}
 }
+
+// While the write of one record of a topic keeps failing, the topic record stays missing, and each
+// scan that runs only after another record's 90-second lease lapsed takes that record for one whose
+// session returned: it reads it again with no change of session. This is a named limit, with this
+// bound: one more read of a record for each lease period of such a storage failure that a scan
+// starts only after the record's lease lapsed, none while the scans run on time, and one read of the
+// failing record when its writes succeed again. The test pins those counts.
+func TestASiblingWriteFailureReadsARecordAgainOnlyAfterItsLeaseLapsed(t *testing.T) {
+	t.Parallel()
+	topic := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
+	served := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
+	failing := PullRequest{Owner: "acme", Repo: "site_io", Number: "1"}
+	r := newPacedRig(t)
+	lookups := 0
+	r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+		lookups++
+		return []PullRequest{served, failing}, nil
+	})
+	holdRecords(t, r.bucket,
+		Record{PullRequest: served, Base: "main", OwedSeq: 1, Observed: []string{"s1"}},
+		Record{PullRequest: failing, Base: "main", OwedSeq: 1, Observed: []string{"s1"}})
+	hooked := &hookBucket{Bucket: r.bucket, refuse: map[string]int{}}
+	listener, _, _ := newTestListener(nil)
+	listener.Bucket, listener.Now = hooked, func() time.Time { return r.now }
+	listener.Subscribers = topicSubscribers{subject: topic, sessions: []string{"s1"}}
+	if err := listener.RefreshSubscribed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.runResolving(ScanInterval, nil)
+	reads := func() (int, int) { return queriesNaming(r, served), queriesNaming(r, failing) }
+	if s, f := reads(); s != 1 || f != 1 {
+		t.Fatalf("control: the start read acme/site.io#1 %d times and acme/site_io#1 %d times, want 1 and 1", s, f)
+	}
+	hooked.refuse[Key(failing)] = 1 << 20
+	failedScan := func() {
+		t.Helper()
+		if err := listener.Scan(); err == nil {
+			t.Fatal("control: the bucket refused no write, so the scan wrote the topic record")
+		}
+	}
+	for range 2 {
+		// This scan runs only after the lease of acme/site.io#1 lapsed.
+		r.runResolving(r.at()+3*ScanInterval+PassInterval, nil)
+		failedScan()
+	}
+	for range 3 {
+		r.runResolving(r.at()+ScanInterval, nil)
+		failedScan()
+	}
+	r.runResolving(r.at()+ScanInterval, nil)
+	if s, f := reads(); s != 3 || f != 1 {
+		t.Errorf("two delayed scans and three on time while acme/site_io#1 could not be written read acme/site.io#1 %d times and acme/site_io#1 %d times in all, want 3 (the start's read and one for each delayed scan) and 1", s, f)
+	}
+	hooked.refuse[Key(failing)] = 0
+	for range 3 {
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		r.runResolving(r.at()+ScanInterval, nil)
+	}
+	if s, f := reads(); s != 3 || f != 2 || lookups != 1 {
+		t.Errorf("once acme/site_io#1 could be written again, acme/site.io#1 was read %d times and acme/site_io#1 %d times in all, and their topic resolved %d times, want 3, 2 and 1", s, f, lookups)
+	}
+}
