@@ -32,7 +32,7 @@ What each component does with an input you leave out:
 | `listenHost`, `natsReplicas` (listener) | `0.0.0.0`, so the target group and in-VPC callers reach the listener, and `1`, the one server `aws:NatsService` runs. |
 | `alarmTopicArn` (listener) | `<N>-alarms`, an SNS topic with no subscription, encrypted under `<N>-alarms-key` (see [Safe defaults](#safe-defaults)): subscribe to it (the `alarmTopicArn` output's topic) to receive the alarms. |
 | `apiTokenSecretArn` + `apiTokenSecretVersionId` (listener) | `<N>-api-token`: a 64-character random token (letters and digits, `<N>-api-token-value`) in a secret the component makes, its version `<N>-api-token-version`; the `apiTokenSecretArn` output names it. Both or neither. |
-| `targetGroupArn` (listener) | Required while `webhooks` lists one: a webhook needs your public way in. With `webhooks: []` the service registers in no load balancer. A target group takes tasks only in its own VPC, so `targetGroupArn` needs your `subnetIds` in that VPC. |
+| `targetGroupArn` (listener) | Required while `webhooks` lists one: a webhook needs your public way in. With `webhooks: []` the service registers in no load balancer. A target group takes tasks only in its own VPC, so `targetGroupArn` needs your `subnetIds` in that VPC. Its health check should ask `/livez` on port 9020 and take `204`, the status that `/livez` answers: a target group takes only `200` unless its matcher says otherwise. `/healthz` answers `503` while NATS is away, and ECS then replaces the task and the reports it kept are lost. |
 | `natsServiceArn` (listener) | The listener's service is ordered after nothing. |
 
 ### Safe defaults
@@ -315,8 +315,10 @@ policy attachments, the rules, the route table associations, the token and its v
 filters carry none.
 
 The container, `envoy-listener`, runs `/usr/local/bin/envoy-listener` from `image` on port 9020.
-Its health check fetches `/healthz` on the task's own address, the one the target group probes. Its
-environment, in this order:
+Its health check fetches `/healthz` on the task's own address until that has passed once, so a task
+that never gets ready is unhealthy and its rollout is rolled back. From then on it fetches `/livez`,
+which needs no NATS: a stop of NATS does not end the task, and the listener sends the reports it
+kept afterwards. Its environment, in this order:
 
 | Variable | Value |
 | --- | --- |

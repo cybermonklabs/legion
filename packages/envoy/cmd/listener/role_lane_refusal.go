@@ -23,6 +23,5 @@ func publishRefusalException(cfg listenerDeliveryHandlerConfig, item contracts.E
 	if !ok {
 		return
 	}
-	cfg.reports.open(report)
-	go cfg.reports.try(context.Background(), report)
+	cfg.reports.start(context.Background(), report, func() {})
 }

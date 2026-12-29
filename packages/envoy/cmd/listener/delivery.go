@@ -309,7 +309,7 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 		logger:    logger,
 		lostLine:  exceptionPublishFailedLine,
 		lostLevel: slog.LevelError,
-		bytes:     reportBytes(exception),
+		bytes:     reportBytes(exception, item.Topic, item.EventID, item.DedupeKey),
 		core:      client.UsesCoreTransport(exception.Topic),
 		send: func(ctx context.Context) error {
 			ctx, cancel := clock.WithShownTimeout(clk, ctx, bus.PublishBound)
@@ -346,8 +346,9 @@ type deliveryOutcome struct {
 
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
 	key := bus.MsgIDKey(item)
+	var attempt uint64
 	if outcome.recordAttempt {
-		cfg.attemptCache.Record(key, outcome.sessionID)
+		attempt = cfg.attemptCache.Record(key, outcome.sessionID)
 	}
 	if outcome.metricStatus != "" {
 		cfg.messagesDelivered.Inc([2]string{"delivery_status", outcome.metricStatus})
@@ -365,11 +366,10 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 			var lost func()
 			if outcome.exceptionFailureClearsAttempt {
 				attempts, sessionID := cfg.attemptCache, outcome.sessionID
-				lost = func() { attempts.Clear(key, sessionID) }
+				lost = func() { attempts.ClearTurn(key, sessionID, attempt) }
 			}
 			if report, ok := newExceptionReport(cfg, reportKindDelivery, item, outcome.exceptionReason, outcome.sessionID, 0, lost); ok {
-				cfg.reports.open(report)
-				cfg.reports.try(context.Background(), report)
+				cfg.reports.send(context.Background(), report)
 			}
 		}
 	}

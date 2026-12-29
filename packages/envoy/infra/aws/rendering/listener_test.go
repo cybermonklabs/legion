@@ -1,8 +1,16 @@
 package rendering_test
 
 import (
+	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +33,52 @@ func listenerEnv() rendering.ListenerEnv {
 
 func withoutGitHub(e *rendering.ListenerEnv) {
 	e.ReviewerAppId, e.VerdictAppId, e.MentionTrigger = nil, nil, nil
+}
+
+func TestTheListenersHealthCommandAsksForReadinessOnceAndThenForLife(t *testing.T) {
+	t.Parallel()
+	env := listenerEnv()
+	env.NatsUrls, env.Webhooks = []string{"nats://hub.internal.example:4222"}, nil
+	withoutGitHub(&env)
+	rendered, err := rendering.ListenerContainerDefinitions(rendering.ListenerContainer{Env: env, ApiTokenSecretArn: "arn:example"})
+	require.NoError(t, err)
+	var containers []struct {
+		HealthCheck struct{ Command []string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(rendered), &containers))
+	require.Len(t, containers, 1)
+	require.Equal(t, "CMD-SHELL", containers[0].HealthCheck.Command[0])
+
+	var ready atomic.Bool
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/livez" {
+			w.WriteHeader(http.StatusNoContent)
+		} else if r.URL.Path != "/healthz" || !ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	host, port, err := net.SplitHostPort(listener.Listener.Addr().String())
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hostname"), []byte("#!/bin/sh\necho "+host+" 192.0.2.1\n"), 0o755))
+	command := strings.NewReplacer(":9020", ":"+port, "/tmp/was-healthy", filepath.Join(dir, "was-healthy")).Replace(containers[0].HealthCheck.Command[1])
+	require.Contains(t, command, dir)
+	healthy := func() bool {
+		check := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
+		check.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+		output, err := check.CombinedOutput()
+		t.Logf("%v %s", err, output)
+		return err == nil
+	}
+	require.False(t, healthy(), "a listener that was never ready")
+	require.False(t, healthy(), "a listener that is still not ready")
+	ready.Store(true)
+	require.True(t, healthy(), "a ready listener")
+	ready.Store(false)
+	require.True(t, healthy(), "a listener that was ready and lost NATS")
+	listener.Close()
+	require.False(t, healthy(), "a listener that answers nothing")
 }
 
 func TestListenerEnvCheck(t *testing.T) {

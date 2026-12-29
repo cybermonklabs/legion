@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -73,8 +74,15 @@ type listenerReport struct {
 	over  bool
 }
 
-func reportBytes(item contracts.Envelope) int {
-	return keptReportOverhead + len(item.Topic) + len(item.Payload)
+func reportBytes(item contracts.Envelope, retained ...string) int {
+	bytes := keptReportOverhead
+	if raw, err := json.Marshal(item); err == nil {
+		bytes += len(raw)
+	}
+	for _, text := range retained {
+		bytes += len(text)
+	}
+	return bytes
 }
 
 type reportKeeper struct {
@@ -110,14 +118,32 @@ func newReportKeeper(clk clock.Clock, dropped *metrics.Counter) *reportKeeper {
 	}
 }
 
-func (k *reportKeeper) open(report *listenerReport) {
+func (k *reportKeeper) send(ctx context.Context, report *listenerReport) (waits bool) {
+	k.open(report)
+	return k.try(ctx, report)
+}
+
+func (k *reportKeeper) start(ctx context.Context, report *listenerReport, after func()) {
+	first := func() {
+		defer after()
+		k.try(ctx, report)
+	}
+	if !k.open(report) {
+		first()
+		return
+	}
+	go first()
+}
+
+func (k *reportKeeper) open(report *listenerReport) (opened bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.ended {
-		return
+		return false
 	}
 	k.reports[report] = struct{}{}
 	k.unsent.Add()
+	return true
 }
 
 func (k *reportKeeper) try(ctx context.Context, report *listenerReport) (waits bool) {
@@ -144,15 +170,15 @@ func (k *reportKeeper) try(ctx context.Context, report *listenerReport) (waits b
 	first := waits && !report.kept
 	if waits {
 		k.keepLocked(report)
-	} else {
-		k.closeLocked(report)
+	} else if k.closeLocked(report) {
+		defer k.unsent.Done()
 	}
 	k.mu.Unlock()
 	switch {
 	case first:
 		report.logger.Warn(reportKeptLine, report.named(slog.String("error", err.Error()))...)
 	case cause != "":
-		k.drop(report, cause)
+		k.drop(report, cause, err)
 	case err == nil && report.sent != nil:
 		report.sent(report.tries)
 	}
@@ -174,16 +200,15 @@ func (k *reportKeeper) keepLocked(report *listenerReport) {
 	}
 }
 
-func (k *reportKeeper) closeLocked(report *listenerReport) {
+func (k *reportKeeper) closeLocked(report *listenerReport) (opened bool) {
 	report.over = true
 	if report.kept {
 		k.kept--
 		k.bytes -= report.bytes
 	}
-	if _, opened := k.reports[report]; opened {
-		delete(k.reports, report)
-		k.unsent.Done()
-	}
+	_, opened = k.reports[report]
+	delete(k.reports, report)
+	return opened
 }
 
 func (k *reportKeeper) retry() {
@@ -270,14 +295,19 @@ func (k *reportKeeper) stop(ctx context.Context) {
 	k.mu.Unlock()
 	k.end()
 	for _, report := range left {
-		k.drop(report, reportDroppedStopped)
+		k.drop(report, reportDroppedStopped, report.err)
+		k.unsent.Done()
 	}
 }
 
-func (k *reportKeeper) drop(report *listenerReport, cause string) {
+func (k *reportKeeper) drop(report *listenerReport, cause string, err error) {
 	k.dropped.Inc([2]string{"kind", report.kind}, [2]string{"cause", cause})
-	report.logger.LogEvent(report.lostLevel, report.lostLine, report.named(slog.String("cause", cause),
-		slog.Int("attempts", report.tries), slog.String("error", report.err.Error()))...)
+	level := report.lostLevel
+	if cause == reportDroppedFull {
+		level = slog.LevelError
+	}
+	report.logger.LogEvent(level, report.lostLine, report.named(slog.String("cause", cause),
+		slog.Int("attempts", report.tries), slog.String("error", err.Error()))...)
 	if report.lost != nil {
 		report.lost()
 	}

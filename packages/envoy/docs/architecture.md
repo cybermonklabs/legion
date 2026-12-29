@@ -180,6 +180,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
   A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
   Three consecutive unrepaired terminal faults still terminate it for restart.
+  A lost NATS connection is no such fault, however long it lasts: `nats.go` reconnects without a limit, `bus.Client` replaces a connection that was closed for good, and a restart would lose the reports that the listener keeps ("Kept reports", below).
   At each `defaultKeepInterval` (`internal/bus/keeper.go`) the keeper of any other shared listener restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
@@ -2924,12 +2925,13 @@ It ends in one of three ways:
 - The listener ends.
   The stop tries what is kept again at once, within its 10 s for the HTTP server (`stopHTTPGrace`) and before the NATS client drains.
 
-The keeper holds at most 10,000 reports and 32 MiB of them (`keptReportsMax`, `keptReportBytesMax`), counted as each report's topic and payload and 1 KiB.
+The keeper holds at most 10,000 reports and 32 MiB of them (`keptReportsMax`, `keptReportBytesMax`), counted as each report's whole message, the texts kept beside it and 1 KiB.
 The smallest listener that the infrastructure components build has 512 MiB, of which webhook bodies may take 64 MiB.
 
 A report that NATS refused, that found no room, or that was left at the end logs one line with its `kind`, `report_topic`, `dedupe_key`, `cause` and `attempts`, and counts in `envoy_listener_reports_dropped_total`.
-The line is ERROR `listener exception publish failed` for an exception and WARN `legion wake report not published` for a wake.
-A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
+The line is ERROR `listener exception publish failed` for an exception and WARN `legion wake report not published` for a wake, or ERROR where the wake found no room.
+The stop waits for that line within its 10 s, also where NATS refused the report just then.
+A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, and no later one of the same key, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
 An exception that is kept leaves that record.
 
 ### Stored notices to a project's daemon

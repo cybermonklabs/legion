@@ -272,7 +272,7 @@ func (s wakeStore) newWakeReport(keeper *reportKeeper, client *bus.Client, logge
 		logger:    logger,
 		lostLine:  wakeReportLostLine,
 		lostLevel: slog.LevelWarn,
-		bytes:     reportBytes(item),
+		bytes:     reportBytes(item, report.Role, report.Session, report.Topic),
 		send: func(ctx context.Context) (err error) {
 			if project == nil {
 				decided := decide(ctx)
@@ -290,8 +290,7 @@ func (s wakeStore) publishWakeReport(keeper *reportKeeper, client *bus.Client, l
 	if !ok {
 		return nil
 	}
-	keeper.open(wake)
-	keeper.try(keeper.lifetime, wake)
+	keeper.send(keeper.lifetime, wake)
 	return wake
 }
 
@@ -388,15 +387,10 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key str
 	select {
 	case r.slots <- struct{}{}:
 	default:
-		wake.err = errFirstTriesFull
-		r.keeper.drop(wake, reportDroppedFull)
+		r.keeper.drop(wake, reportDroppedFull, errFirstTriesFull)
 		return
 	}
-	r.keeper.open(wake)
-	go func() {
-		defer func() { <-r.slots }()
-		r.keeper.try(r.keeper.lifetime, wake)
-	}()
+	r.keeper.start(r.keeper.lifetime, wake, func() { <-r.slots })
 }
 
 func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept bool) {

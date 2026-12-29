@@ -328,8 +328,6 @@ func rebuildListenerDependencies(
 	return err
 }
 
-const disconnectedFailureThreshold = 20
-
 const attemptCacheTTL = 5 * time.Minute
 
 func runSelfHealthMonitor(
@@ -349,7 +347,6 @@ func runSelfHealthMonitor(
 	defer ticks.Stop()
 	failures := 0
 	terminalFailures := 0
-	disconnectedFailures := 0
 	readsDisconnected := func() bool { return connected != nil && !connected() }
 	for ; ; ticks.Next() {
 		select {
@@ -367,29 +364,8 @@ func runSelfHealthMonitor(
 		}
 		if err != nil {
 			failures++
-			disconnected := readsDisconnected()
-			bound := threshold
-			if disconnected {
-				bound = disconnectedFailureThreshold
-			}
-			logger.Warn("self-health probe failed", slog.Int("consecutive", failures), slog.Int("threshold", bound), slog.String("error", err.Error()))
-			if disconnected {
-				disconnectedFailures++
-				terminalFailures = 0
-				if disconnectedFailures >= disconnectedFailureThreshold {
-					logger.Error("self-health disconnected failure threshold exceeded; terminating for restart",
-						slog.Int("consecutive", disconnectedFailures),
-						slog.String("error", err.Error()),
-					)
-					if terminate != nil {
-						terminate()
-					}
-					return
-				}
-				continue
-			}
-			disconnectedFailures = 0
-			if isUnrecoverable == nil || !isUnrecoverable(err) {
+			logger.Warn("self-health probe failed", slog.Int("consecutive", failures), slog.Int("threshold", threshold), slog.String("error", err.Error()))
+			if readsDisconnected() || isUnrecoverable == nil || !isUnrecoverable(err) {
 				terminalFailures = 0
 				continue
 			}
@@ -409,9 +385,7 @@ func runSelfHealthMonitor(
 					}
 					if err != nil {
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
-						if readsDisconnected() {
-							disconnectedFailures = 1
-						} else if rebuildCannotRepair(err) {
+						if readsDisconnected() || rebuildCannotRepair(err) {
 							terminalFailures = 0
 						}
 					}
@@ -424,7 +398,6 @@ func runSelfHealthMonitor(
 			}
 			failures = 0
 			terminalFailures = 0
-			disconnectedFailures = 0
 			continue
 		}
 		if terminalFailures < threshold {

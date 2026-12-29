@@ -686,13 +686,17 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 
 func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	t.Helper()
-	held := heldToTheGiveUp(t)
-	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithPublishAcknowledgementClock(held))
+	return newWakeReporter(newTestReportKeeper(t, heldToTheGiveUp(t)), rigWakeClient(t, url))
+}
+
+func rigWakeClient(t *testing.T, url string) *bus.Client {
+	t.Helper()
+	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the wake reporter's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return newWakeReporter(newTestReportKeeper(t, held), client)
+	return client
 }
 
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {

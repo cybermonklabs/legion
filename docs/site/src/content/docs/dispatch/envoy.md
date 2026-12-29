@@ -1285,6 +1285,7 @@ start and every five minutes.
 The shared subject carries every wake and `listener_ready`.
 The listener keeps its own reports, these wakes and the exceptions of messages it could not deliver,
 until NATS has them, however long NATS is away.
+It does not end itself for a lost connection.
 It gives one up only where NATS refuses it for good, where 10,000 reports or 32 MiB of them already
 wait, where 64 other wake reports are being sent for the first time, or where the listener itself
 stops.
