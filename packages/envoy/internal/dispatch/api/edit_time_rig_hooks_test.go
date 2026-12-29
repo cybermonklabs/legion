@@ -235,13 +235,17 @@ type editServer struct {
 
 const editProject = "EDIT"
 
-func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *editServer {
+func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer, configure ...func(*testServerOptions)) *editServer {
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
-	handler, deps, _, stop := newStoppableTestServer(t, testServerOptions{
+	options := testServerOptions{
 		store: database, tracer: tracer, settle: time.Hour, documentSocket: true, leavesOwedSettlements: true,
 		logger: quiet, documentLogger: quiet, graphExcerptLogs: quiet,
-	})
+	}
+	for _, set := range configure {
+		set(&options)
+	}
+	handler, deps, _, stop := newStoppableTestServer(t, options)
 	testcleanup.Add(t, stop)
 	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
 }
@@ -385,7 +389,7 @@ type editRig struct {
 	tracer *editTracer
 }
 
-func newEditRig(t *testing.T, database *store.Store) *editRig {
+func newEditRig(t *testing.T, database *store.Store, configure ...func(*testServerOptions)) *editRig {
 	t.Helper()
 	tracer := &editTracer{}
 	counts := func(kind string, bytes int) {
@@ -396,7 +400,9 @@ func newEditRig(t *testing.T, database *store.Store) *editRig {
 	testcleanup.Add(t, docs.CountStoredWorkForTest(func(work docs.StoredWork) { counts(string(work.Kind), work.Bytes) }))
 	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { counts(workBlock, bytes) }))
 	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { counts(workReadBack, bytes) }))
-	return &editRig{editServer: newEditServer(t, database, tracer), second: newEditServer(t, database, nil), tracer: tracer}
+	return &editRig{
+		editServer: newEditServer(t, database, tracer, configure...), second: newEditServer(t, database, nil, configure...), tracer: tracer,
+	}
 }
 
 var errEditLoadedNothingBefore = errors.New("the edit had loaded nothing before the lock, so nothing can act between the load and the lock")
@@ -426,6 +432,17 @@ func (e timedEdit) bytes(kind string, phases ...editPhase) int {
 
 func (e timedEdit) allBytes(kind string) int {
 	return e.bytes(kind, beforeTheLock, underTheLock, afterTheCommit)
+}
+
+func (e timedEdit) phaseAt(at time.Time) editPhase {
+	switch {
+	case at.Before(e.granted):
+		return beforeTheLock
+	case at.Before(e.granted.Add(e.hold)):
+		return underTheLock
+	default:
+		return afterTheCommit
+	}
 }
 
 func (e timedEdit) loadedBeforeTheLock() bool { return e.bytes(workDecode, beforeTheLock) > 0 }

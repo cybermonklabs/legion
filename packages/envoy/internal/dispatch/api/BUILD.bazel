@@ -193,6 +193,7 @@ _TEST_MEMBERSHIP = {
         "cut_bounds",
         "dispatch_cli",
         "edit_time_rig",
+        "edit_time_servers",
         "either_ranker",
         "issue_list_filters",
         "issue_list_gathering",
@@ -1024,6 +1025,23 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TEST_MEMBERSHIP["edit_time_rig"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    env = _API_ENV,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_edit_time_servers_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["edit_time_servers"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
