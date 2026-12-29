@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/relay_intent.go	2026-12-29 17:23:41.767132879 +0000
++++ b/packages/envoy/internal/dispatch/api/relay_intent.go	2026-12-29 17:23:41.851132741 +0000
+@@ -93,9 +93,6 @@
+ 	if err != nil {
+ 		return model.IntentOutcome{}, err
+ 	}
+-	if !state.done {
+-		intent.FirstTriedAt = state.firstTried
+-	}
+ 	intent.FoundNobody = state.foundNobody && s.deps.RoleSender == nil
+ 	switch {
+ 	case state.laterRelease:
