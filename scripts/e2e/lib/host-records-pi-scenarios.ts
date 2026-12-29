@@ -109,6 +109,7 @@ export class PiScenarios extends Scenarios {
       run
     );
     this.hosts.push(host);
+    this.relay.recordFiles.push({ session: () => host.id, path: () => host.recordsPath() });
     return host;
   }
   answering(): OpenSession {

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
+import { killedAtTheRow, watchForRow } from "./host-records-kill-at-the-row";
 import type { PiHost } from "./host-records-pi-host";
 import { piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { aged, type Json, jsonl, until } from "./host-records-runtime";
+import { aged, type Json, jsonl, Refusal, until } from "./host-records-runtime";
+
+const STALL_MS = 20_000;
 
 const boundaries = [
   { name: "before-effect", rows: 0, completed: false },
@@ -297,6 +301,10 @@ export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<vo
 
 export async function modelWaitsForLine(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay, door } = scenarios;
+  if (!scenarios.rig.confirms)
+    throw new Refusal(
+      "outage/database-stall needs an Oh My Pi that confirms a saved line; run outage/database-answers-again on this one"
+    );
   const host = scenarios.pi(dir, { storage: "sql" });
   await host.start();
   const release = await host.holdDatabase();
@@ -369,6 +377,48 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
   await scenarios.shown(host, words, 2);
 }
 
+/** PostgreSQL saves nothing of the session for a while, and then answers again. */
+export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string): Promise<void> {
+  const { relay } = scenarios;
+  const host = scenarios.pi(dir, { storage: "sql" });
+  await host.start();
+  const sent: { words: string; delivery: Json }[] = [];
+  const release = await host.holdDatabase();
+  try {
+    for (const from of ["session", "person"]) {
+      const words = piTag(`during-the-stall-${from}`);
+      sent.push({ words, delivery: await scenarios.send(host, words, from === "person") });
+    }
+    await Bun.sleep(STALL_MS);
+    for (const { words } of sent)
+      assert.equal(
+        (await scenarios.rows(host, words)).length,
+        0,
+        "PostgreSQL saved a message while its row was held, so nothing was stalled"
+      );
+  } finally {
+    await release();
+  }
+  for (const { words, delivery } of sent) {
+    await scenarios.shown(host, words);
+    await scenarios.committed(host, delivery);
+    await relay.done(delivery);
+  }
+  for (const { words, delivery } of sent) await scenarios.again(host, delivery, words);
+  await scenarios.restart(host);
+  for (const { delivery } of sent) await relay.replay(delivery, host.id);
+  const last = piTag("after-the-repeats");
+  const delivery = await scenarios.send(host, last);
+  await scenarios.shown(host, last);
+  await scenarios.committed(host, delivery);
+  for (const { words } of sent)
+    assert.equal(
+      (await scenarios.rows(host, words)).length,
+      1,
+      "A message from the stall showed again after the restart"
+    );
+}
+
 export async function streamRestored(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);
@@ -396,4 +446,46 @@ export async function streamRestored(scenarios: PiScenarios, dir: string): Promi
   );
   for (const { words, delivery } of handled) await scenarios.again(host, delivery, words);
   scenarios.note(host, "restored-stream", { lost, reused });
+}
+
+/** The plugin runs inside Oh My Pi, so the whole program is stopped as soon as the row is in its journal. */
+export async function killAtTheRow(scenarios: PiScenarios, dir: string): Promise<void> {
+  const host = scenarios.pi(dir);
+  await host.start();
+  const first = piTag("before-the-kills");
+  const delivery = await scenarios.send(host, first);
+  await scenarios.shown(host, first);
+  const completion = await scenarios.committed(host, delivery);
+  await scenarios.relay.done(delivery);
+  scenarios.relay.assertRecordedFirst(delivery, completion.id);
+  await killedAtTheRow({
+    relay: scenarios.relay,
+    id: host.id,
+    dir,
+    tries: 12,
+    stopAtTheRow: async (words, sort) => {
+      const file = host.journalFile();
+      assert(file !== undefined, "The session has no journal file");
+      const { pid } = await host.state();
+      const stopped = await watchForRow({
+        file,
+        words,
+        pid,
+        evidence: join(dir, `row-watch-${randomUUID()}`),
+      });
+      const sent = await scenarios.send(host, words, sort === "person");
+      await stopped();
+      return sent;
+    },
+    rows: async (words) => (await scenarios.rows(host, words)).length,
+    isRecorded: async (sent) => {
+      const { event_id: eventId } = JSON.parse(sent.data);
+      return (await scenarios.records(host, "completion")).some(
+        ({ payload }) => payload.identity.eventId === eventId
+      );
+    },
+    kill: () => host.kill(),
+    start: () => host.start(true),
+    capture: (label) => host.capture(label),
+  });
 }

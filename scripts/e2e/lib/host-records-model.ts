@@ -59,9 +59,11 @@ export class Model {
         const asked = text(prompt?.content);
         const [marker = "", hold] =
           [...this.held].find(([each]) =>
-            this.working.has(each)
-              ? isToolResult(last) && asked.includes(each)
-              : words.includes(each)
+            this.shells.has(each)
+              ? false
+              : this.working.has(each)
+                ? isToolResult(last) && asked.includes(each)
+                : words.includes(each)
           ) ?? [];
         const isSilent = this.silent.has(marker);
         if (this.working.has(marker)) this.worked.add(marker);
@@ -175,6 +177,12 @@ export class Model {
   asked(mark: string): number {
     return this.questions.filter((question) => question === mark).length;
   }
+  /** Keeps the shell command of `marker` from its end, and holds no request of the model that names it. */
+  holdShell(marker: string): void {
+    this.shells.add(marker);
+    this.hold(marker);
+  }
+  private readonly shells = new Set<string>();
   hold(marker: string): void {
     this.held.set(marker, Promise.withResolvers<void>());
   }

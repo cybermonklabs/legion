@@ -2,7 +2,7 @@ import { fstatSync, openSync, readSync } from "node:fs";
 
 const [path, from, words, target] = process.argv.slice(2);
 if (!path || !from || !words || !target)
-  throw new Error("Usage: host-records-codex-freeze.ts ROLLOUT OFFSET WORDS PID");
+  throw new Error("Usage: host-records-row-freeze.ts FILE OFFSET WORDS PID");
 const pid = Number(target);
 const marker = Buffer.from(words);
 const file = openSync(path, "r");

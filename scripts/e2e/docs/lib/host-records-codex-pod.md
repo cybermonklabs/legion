@@ -1,8 +1,8 @@
 # lib/host-records-codex-pod.ts
 
 `podRun` proves the message records of a Codex whose session id its pod gives, in the `handled` schedules `pod-*` of the [relay proof](../host-records-relay.md).
-Its three `new-thread-*` schedules prove a `/new` outside a pod.
 One session id then stands over several Codex threads.
+The schedules `new-thread-*` and `turn-interrupted` prove the same cases outside a pod.
 
 The host gets the id in `AGENT_SESSION_OMP_ID`.
 The process that serves the threads names itself in `CODEX_ENVOY_POD_REGISTRATION_PID`, as the pod's launcher does: a shell puts its own process id there and then becomes Codex.
@@ -20,11 +20,14 @@ A side question must have been asked once, and Dispatch must hold its one answer
 | `pod-new-thread-queued` | `/new`, and before the new thread's first prompt one message each comes to the session, the topic and the role while the older thread is free. One more stands in the older thread's own Codex queue at that prompt | Each shows once, in the older thread, which looks into its queue every 10 seconds |
 | `pod-new-thread-interrupted` | Esc ends a turn of the older thread. Then `/new`, and a message stands in that thread's own Codex queue at the new thread's first prompt | It shows once, in the new thread, since Codex runs nothing by itself in an interrupted thread |
 | `new-thread-interrupted` | The same **outside a pod,** where the new thread is a session of its own. Then a person resumes the older one | No thread shows it before the resume. After it, the older one shows it once |
+| `pod-turn-interrupted` | Esc ends a turn. Then a session's message and a person's message come, and nobody types for 60 seconds | Neither shows until the person's next prompt. After it, each shows once |
+| `turn-interrupted` | The same **outside a pod** | As above |
 | `pod-thread-unloaded` | As `pod-new-thread`, in an app server that serves several threads, where the mail moves once Codex unloads the older thread. Four messages a second come until then | Each shows once, in the new thread. No message that the older thread showed shows again |
 | `pod-thread-unloaded-own-process` | As `pod-new-thread`, with the same messages until Codex unloads the older thread. The plugin process of that thread then ends, and the new thread's own one takes over | As above |
 | `new-thread-unloaded` | **Outside a pod,** where the new thread is a session of its own: `/new`, and four messages a second to the new session until Codex unloads the older thread | Each shows once, and does not show again |
 | `pod-thread-unloaded-queued` | `/new`, and one message each to the session, the topic and the role stands in the older thread's own Codex queue when Codex unloads that thread, before it has looked there | Each shows once, in the new thread, and leaves the older thread's queue |
 | `new-thread-unloaded-queued` | The same with one message **outside a pod.** Then a person resumes the older session | No thread shows it before the resume. After it, the older one shows it once |
+| `new-thread-unloaded-shared` | **Outside a pod,** in an app server that serves several threads. Esc ends a turn of the older thread, so a message stays in its queue. Then `/new`, four messages a second to the new session until Codex unloads the older thread, and one after that. Then the driver stops the app server, starts it again and resumes the older session | Each message to the new session shows once, there. The one that waited shows in no thread before the resume. After it, the older one shows it once |
 | `pod-thread-deleted` | Codex deletes the older thread, whose messages are recorded, and the session starts again | New mail comes, and no recorded message shows again |
 | `pod-thread-archived` | A kill leaves a line without a record, Codex archives that thread, and a new one starts | The message does not show again |
 | `pod-thread-unreadable` | A kill leaves a line without a record, and the file of that thread gets the mode 0. Two messages come, and a new thread starts. Later the file can be read again | As the [unanswered records](host-records-unanswered-records.md) require at a start. The older message does not show again |

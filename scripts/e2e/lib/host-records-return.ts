@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import type { Relay } from "./host-records-relay-wire";
-import { type Json, until } from "./host-records-runtime";
+import { DeadlineError, type Json, record, until } from "./host-records-runtime";
+
+const SHOWN_AGAIN_MS = 15_000;
 
 export type ReturnedMessage = { words: string; delivery: Json };
 
 export interface ReturnAndBackOptions {
   readonly relay: Relay;
+  /** Where the evidence of the session goes. */
+  readonly dir: string;
   readonly handle: (label: string, from: "session" | "person") => Promise<ReturnedMessage>;
   readonly changeBuild: (build: "base" | "head", between?: () => Promise<unknown>) => Promise<void>;
   readonly follow: (topic: string) => Promise<void>;
@@ -20,8 +25,19 @@ export interface ReturnAndBackOptions {
 }
 
 export async function returnAndBack(options: ReturnAndBackOptions): Promise<void> {
-  const { relay, handle, changeBuild, follow, unfollow, interests, session, shown, rows, again } =
-    options;
+  const {
+    relay,
+    dir,
+    handle,
+    changeBuild,
+    follow,
+    unfollow,
+    interests,
+    session,
+    shown,
+    rows,
+    again,
+  } = options;
   const topic = (name: string): string => `notifications.team.host-records-${name}-${randomUUID()}`;
   const [left, added] = [topic("left"), topic("added")];
   const both = async (build: string): Promise<ReturnedMessage[]> => [
@@ -50,9 +66,15 @@ export async function returnAndBack(options: ReturnAndBackOptions): Promise<void
   );
   const alone = await rows(ofHead.words);
   await relay.done(await relay.deliverDirectly(session(), ofHead.delivery.data));
-  await until("the base release to show a message of the head again", async () =>
-    (await rows(ofHead.words)) > alone ? true : undefined
-  );
+  const isShownAgain = await until(
+    "the base release to show a message of the head again",
+    async () => ((await rows(ofHead.words)) > alone ? true : undefined),
+    SHOWN_AGAIN_MS
+  ).catch((error: unknown) => {
+    if (error instanceof DeadlineError) return false;
+    throw error;
+  });
+  record(join(dir, "return.jsonl"), { isShownAgain, rows: await rows(ofHead.words) });
 
   const [owed, notOwed] = [
     `HOST-RECORDS-owed-${randomUUID()}`,

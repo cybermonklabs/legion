@@ -20,6 +20,18 @@ import {
 } from "./lib/host-records-runtime";
 import { Scenarios } from "./lib/host-records-scenarios";
 
+/** The lines of the product that the checkout changes on top of its commit, as `file:first-last`. */
+async function changedLines(root: string): Promise<string[]> {
+  const diff = await command(["git", "-C", root, "diff", "HEAD", "--unified=0", "--", "packages"]);
+  let file = "";
+  return diff.split("\n").flatMap((line) => {
+    if (line.startsWith("+++ ")) file = line.slice("+++ b/".length);
+    const hunk = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk === null) return [];
+    const first = Number(hunk[1]);
+    return [`${file}:${first}-${first + Math.max(Number(hunk[2] ?? 1), 1) - 1}`];
+  });
+}
 async function main(): Promise<void> {
   const placement = process.env.HOST_RECORDS_PLACEMENT === "pod" ? "pod" : "local";
   const selection = await select(process.argv.slice(2), placement);
@@ -51,6 +63,7 @@ async function main(): Promise<void> {
   );
   const sha = (await command(["git", "-C", root, "rev-parse", "HEAD"])).trim();
   const diff = await command(["git", "-C", root, "diff", "HEAD", "--binary"]);
+  const patchedLines = await changedLines(root);
   const hostPins: Json = { bun: Bun.version };
   writeFileSync(join(evidence, "source.patch"), diff, { mode: 0o600 });
   writeFileSync(
@@ -253,6 +266,7 @@ async function main(): Promise<void> {
         {
           selection,
           testedCommit: sha,
+          patchedLines,
           hostPins,
           schedules: selected,
           complete,

@@ -3,7 +3,6 @@
 Claude Code message-handling schedules called by `Scenarios` in the [relay proof](../host-records-relay.md), and three of them in the [pod proof](../host-records-pod-kind.md).
 Each exported runner takes the shared scenario context and a started host.
 They have no separate host, provider or record store.
-`offers` waits until the listener lists the session as one that takes a person's messages in a mode, since Dispatch refuses a message in any other.
 
 `messageKinds` kills session messages, topic posts, steer messages and asides at `findRow`, after row confirmation and after the completion append.
 It checks the relay subject for topic posts, the person UUID saved for steer and aside input, and one row after recovery and new-sequence repeats.

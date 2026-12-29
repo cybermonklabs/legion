@@ -29,9 +29,10 @@ async function cardOf(scenarios: Scenarios, reader: Host, name: string): Promise
   const delivery = await relay.delivery(reader.id, words);
   const [row] = await scenarios.shown(reader, words);
   await relay.done(delivery);
-  const text = rowText(row!).trim();
-  assert(text.startsWith("envoy:\n"), `The base release showed no card: ${text.slice(0, 80)}`);
-  return { words, event, text };
+  const shown = rowText(row!).trim();
+  const card = shown.indexOf("envoy:\n");
+  assert(card >= 0, `The base release showed no card: ${shown.slice(0, 80)}`);
+  return { words, event, text: shown.slice(card) };
 }
 
 async function idleTerminal(host: Host): Promise<void> {

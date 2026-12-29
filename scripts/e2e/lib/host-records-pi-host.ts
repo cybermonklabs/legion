@@ -97,6 +97,12 @@ export class PiHost extends Host {
       : undefined;
     return name === undefined ? undefined : join(directory, name);
   }
+  protected override bundle(): string {
+    return this.rig.plugin;
+  }
+  override recordsPath(): string | undefined {
+    return this.storage === "file" ? this.journalFile() : undefined;
+  }
   async sqlTranscriptPath(session = this.id): Promise<string> {
     const rows = await this.sql(
       `select row_to_json(t) from (select path from public.omp_session_files where right(path,43)='_${session}.jsonl') t`

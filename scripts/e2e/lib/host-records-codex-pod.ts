@@ -339,11 +339,34 @@ async function queuedInTheOlderThread(session: PodSession): Promise<void> {
   await goesOn(session, "after-the-queued-message");
 }
 
-async function queuedBehindAnInterrupt(running: Running): Promise<string> {
-  const { scenarios, host } = running;
+async function interruptATurn({ scenarios, host }: Running): Promise<void> {
   await scenarios.handled(host, marker("before-the-interrupt"));
   await scenarios.busyWithTool(host, 60);
   await host.interrupt();
+}
+
+async function waitsForThePrompt(running: Running): Promise<void> {
+  const { scenarios, host } = running;
+  await interruptATurn(running);
+  const card = marker("after-the-interrupt-card");
+  const person = marker("after-the-interrupt-person");
+  await scenarios.send(host, card);
+  await scenarios.send(host, person, "person");
+  await Bun.sleep(6 * QUEUE_LOOK_MS);
+  assert.deepEqual(
+    [card, person].flatMap((words) => threadsThatShow(host, words)),
+    [],
+    "A message showed in an interrupted thread before the person's next prompt"
+  );
+  await host.prompt(marker("the-next-prompt"));
+  const mail: Mail[] = [];
+  for (const words of [card, person]) mail.push(await shownOnce(running, words));
+  await bringAgain(running, mail, "after the prompt that followed the interrupt");
+}
+
+async function queuedBehindAnInterrupt(running: Running): Promise<string> {
+  const { scenarios, host } = running;
+  await interruptATurn(running);
   const words = marker("in-the-interrupted-threads-queue");
   await newThreadBehindAQueue(running, async () => {
     await scenarios.relay.publish(host.id, words);
@@ -445,6 +468,28 @@ async function unloadedOutsideAPod(scenarios: CodexScenarios, dir: string): Prom
   await bringAgain(session, mail, "after Codex unloaded the older thread");
 }
 
+async function unloadedInTheSharedServer(scenarios: CodexScenarios, dir: string): Promise<void> {
+  const host = scenarios.host(dir, "shared");
+  const running = { scenarios, host };
+  unloadThreadsSoon(host);
+  await host.start();
+  const older = host.thread;
+  await interruptATurn(running);
+  const waiting = marker("in-the-older-sessions-queue");
+  await scenarios.relay.publish(host.id, waiting);
+  await host.queues.ended(await host.queues.next(waiting));
+  assert(isQueued(host, older, waiting), "The older thread did not leave its message in the queue");
+  await host.newSession(false);
+  const mail: Mail[] = [];
+  for (const words of await mailUntilTheUnload(running, older))
+    mail.push(await shownOnce(running, words));
+  const after = marker("after-the-unload");
+  await scenarios.relay.publish(host.id, after);
+  mail.push(await shownOnce(running, after));
+  await bringAgain(running, mail, "after the shared server unloaded the older session's thread");
+  await staysUntilTheResume(running, older, waiting);
+}
+
 async function deletedThread(session: PodSession): Promise<void> {
   const { host } = session;
   const older = host.thread;
@@ -534,6 +579,12 @@ const runs: Readonly<Record<string, Run>> = {
   "new-thread-unloaded": unloadedOutsideAPod,
   "new-thread-interrupted": interruptedOutsideAPod,
   "new-thread-unloaded-queued": unloadedWithAQueueOutsideAPod,
+  "new-thread-unloaded-shared": unloadedInTheSharedServer,
+  "turn-interrupted": async (scenarios, dir) => {
+    const host = scenarios.host(dir);
+    await host.start();
+    await waitsForThePrompt({ scenarios, host });
+  },
   "pod-restart-and-kills": inPod(kills),
   "pod-new-thread": inPod((session) => replacedThread(session)),
   "pod-new-thread-interrupted": inPod(interruptedThread),
@@ -543,6 +594,10 @@ const runs: Readonly<Record<string, Run>> = {
   "pod-thread-unloaded-queued": inPod(unloadedWithAQueue, { unloadsSoon: true }),
   "pod-thread-deleted": inPod(deletedThread),
   "pod-thread-archived": inPod(archivedThread),
+  "pod-turn-interrupted": inPod(async (session) => {
+    await waitsForThePrompt(session);
+    await goesOn(session, "after-the-interrupted-turn");
+  }),
   "pod-thread-unreadable": inPod(unreadableThread),
 };
 

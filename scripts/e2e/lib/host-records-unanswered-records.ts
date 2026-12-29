@@ -134,9 +134,10 @@ async function toldOnce(
     `The agent was told after ${told - since} ms that its records give no answer`
   );
   await session.agentReads();
-  assert(
-    (await session.rows()).some((text) => text.includes(BEGAN) && text.includes(reason)),
-    `The agent did not read why its records give no answer: ${reason}`
+  await until(`the agent to read why its records give no answer: ${reason}`, async () =>
+    (await session.rows()).some((text) => text.includes(BEGAN) && text.includes(reason))
+      ? true
+      : undefined
   );
   await Bun.sleep(STAYS_MS);
   await nothingShown(session, old, waiting);

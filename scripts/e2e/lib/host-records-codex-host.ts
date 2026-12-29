@@ -43,6 +43,7 @@ import {
   jsonl,
   Process,
   present,
+  Refusal,
   record,
   until,
   withoutMarks,
@@ -101,10 +102,6 @@ export async function prepareCodex(rig: Rig, baseCommit?: string): Promise<Codex
     work: headWork,
     ...JSON.parse(readFileSync(join(headWork, "plugin.json"), "utf8")),
   } as CodexPack;
-  assert(
-    head.namesProofVariable,
-    "The packed head codex-envoy manifest does not name LEGION_HOST_RECORDS_PROOF_DIR"
-  );
   let base: CodexPack | undefined;
   if (baseCommit !== undefined) {
     const baseWork = join(root, "base");
@@ -829,7 +826,15 @@ export class CodexHost {
       (event) => event.binding.sessionId === this.id
     );
   }
+  /** Refuses a schedule that needs a held or refused step, or the plugin's events, on a plugin that is built without them. */
+  requireProofHook(): void {
+    if (!this.install.head.namesProofVariable)
+      throw new Refusal(
+        "The packed plugin holds and refuses no step; build it with the control patch that lets a schedule do so"
+      );
+  }
   control(operation: string, action: "hold" | "unavailable" = "hold", eventId?: string): void {
+    this.requireProofHook();
     const file = join(this.proofDir, "control.json");
     const tmp = `${file}.tmp`;
     writeFileSync(

@@ -9,6 +9,7 @@ The producer must rotate actual credentials, keep at least one shared readable p
 The shared access helper supplies this contract, including pod-readable credential files.
 
 Schedules cover session switching, listener-only follows, retained or moved roles, release, missing holders and refused claims.
+For the listener-only follow, the stopped session is registered with the listener once more, as a process of an older release does that keeps no records, and with one topic that the session's own records do not name.
 Owed posts must be shown once after restart; ending a role must remove its exclusive topic without removing the session's own topic, which the role names too.
 The release schedule cuts the session's connection first, so that no owed post shows before the session gives the role up.
 It then waits until the listener no longer names the session as the holder, because the release follows the tool's answer.

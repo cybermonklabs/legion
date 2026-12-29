@@ -27,6 +27,7 @@ import {
   jsonl,
   lines,
   Process,
+  Refusal,
   Rpc,
   record,
   until,
@@ -122,6 +123,7 @@ export class Host {
   server?: Server;
   rpc?: Rpc;
   private launcherExit?: Json;
+  private recordsEnding?: "ndjson" | "jsonl";
   readonly launcherSockets = new Set<Socket>();
   active = false;
   opened = false;
@@ -303,6 +305,7 @@ export class Host {
       controlPort: this.placement === "pod" ? 8787 : 0,
       environment: this.environment,
       files: this.files,
+      recordsFile: this.recordsFile(),
     };
   }
   async start(resume = false, plugin = this.rig.plugin, waitForRegistration = true): Promise<void> {
@@ -815,7 +818,22 @@ export class Host {
     assert(answer.ok, await answer.clone().text());
     assert((await answer.json()).presses > 0, "The terminal had ended before Ctrl-C");
   }
+  /** The file of the packed plugin that would hold or refuse a step. */
+  protected bundle(): string {
+    return join(this.rig.plugin, "dist", "envoy-channel.js");
+  }
+  /** Refuses a schedule that needs a held or refused step, or the plugin's events, on a plugin that is built without them. */
+  requireProofHook(): void {
+    if (
+      this.placement === "local" &&
+      !readFileSync(this.bundle(), "utf8").includes("LEGION_HOST_RECORDS_PROOF_DIR")
+    )
+      throw new Refusal(
+        "The packed plugin holds and refuses no step; build it with the control patch that lets a schedule do so"
+      );
+  }
   async control(operation: string, action = "hold", eventId?: string): Promise<void> {
+    this.requireProofHook();
     assert(
       (await this.request("/control", { operation, action, ...(eventId ? { eventId } : {}) })).ok
     );
@@ -827,6 +845,17 @@ export class Host {
     const answer = await this.request("/socket", { kind, body });
     assert(answer.ok, await answer.clone().text());
     return answer.json();
+  }
+  /** The path under which the session's records are kept, on the disk or in the session database. */
+  recordsFile(): string {
+    this.recordsEnding ??= readFileSync(this.bundle(), "utf8").includes(".ndjson")
+      ? "ndjson"
+      : "jsonl";
+    return join(this.root, "config", `envoy-host-records-${this.id}.${this.recordsEnding}`);
+  }
+  /** The local file that holds the session's records, or `undefined` where the session database holds them. */
+  recordsPath(): string | undefined {
+    return this.placement === "local" && !this.localKeeper ? this.recordsFile() : undefined;
   }
   async file(name: string): Promise<string> {
     const answer = await this.request(`/files?name=${encodeURIComponent(name)}`);
@@ -903,10 +932,7 @@ export class Host {
       await this.saveFile(name, destination);
       return;
     }
-    const path =
-      name === "transcript"
-        ? await this.sqlTranscriptPath()
-        : join(this.root, "config", `envoy-host-records-${this.id}.jsonl`);
+    const path = name === "transcript" ? await this.sqlTranscriptPath() : this.recordsFile();
     await this.saveSqlStored(path, destination);
   }
   async sqlFile(file: string, sql: string): Promise<Json[]> {
@@ -957,16 +983,10 @@ export class Host {
   async stored(name: "transcript" | "records"): Promise<string> {
     if (this.placement === "local" && !this.localKeeper) {
       if (this.active) return this.file(name);
-      const path =
-        name === "transcript"
-          ? this.localTranscript()
-          : join(this.root, "config", `envoy-host-records-${this.id}.jsonl`);
+      const path = name === "transcript" ? this.localTranscript() : this.recordsFile();
       return existsSync(path) ? readFileSync(path, "utf8") : "";
     }
-    const path =
-      name === "transcript"
-        ? await this.sqlTranscriptPath()
-        : join(this.root, "config", `envoy-host-records-${this.id}.jsonl`);
+    const path = name === "transcript" ? await this.sqlTranscriptPath() : this.recordsFile();
     const escaped = path.replaceAll("'", "''");
     const rows = await this.sql(
       `select row_to_json(t) from (select kind,start_offset,content from (select 0 kind,0::bigint start_offset,content from public.omp_session_files where path='${escaped}' union all select 1,start_offset,content from public.omp_session_files_parts where path='${escaped}') p order by kind,start_offset) t`
@@ -1032,7 +1052,7 @@ export class Host {
         ? this.placement === "pod"
           ? await this.sqlTranscriptPath()
           : this.localTranscript()
-        : join(this.root, "config", `envoy-host-records-${this.id}.jsonl`);
+        : this.recordsFile();
     if (this.placement === "local") {
       if (content === undefined) rmSync(path);
       else writeFileSync(path, content);

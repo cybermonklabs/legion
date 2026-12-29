@@ -29,7 +29,7 @@ export async function cutCommand(options: CutCommandOptions): Promise<void> {
   const { baseTells, mayShow } = options;
   const mark = randomUUID();
   const body = command(mark);
-  model.hold(mark);
+  model.holdShell(mark);
 
   await handle("before-the-upgrade");
   await changeBuild("head");
