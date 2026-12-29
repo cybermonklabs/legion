@@ -223,6 +223,84 @@ test.each([
   }
 });
 
+function GrowingList({
+  answer,
+  box: Box,
+  control,
+  redraws,
+}: {
+  answer: Promise<void>;
+  box: "article" | "section";
+  control: "after the rows" | "before the rows";
+  redraws: boolean;
+}): ReactNode {
+  const [held, setHeld] = useState(false);
+  const [landed, setLanded] = useState(false);
+  const stood = control === "after the rows" ? ["One", "Two"] : [];
+  const names = landed ? ["One", "Two", "Three", "Four"] : stood;
+  const more = landed ? null : (
+    <p>
+      <button
+        {...heldPress(held, () => {
+          setHeld(true);
+          void answer.then(() => setLanded(true));
+        })}
+        type="button"
+      >
+        More
+      </button>
+    </p>
+  );
+  return (
+    <main>
+      <button type="button">Filter</button>
+      <Box>
+        {control === "before the rows" ? more : null}
+        {names.length === 0 ? null : (
+          <ul>
+            {names.map((name) => (
+              <li key={landed && redraws ? `${name} redrawn` : name}>
+                <button type="button">{name}</button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {control === "after the rows" ? more : null}
+      </Box>
+    </main>
+  );
+}
+
+test.each([
+  ["rows arriving above it", "Two", "section", "after the rows", false],
+  ["rows arriving below it", "Filter", "section", "before the rows", false],
+  ["rows arriving below it in its own card", "One", "article", "before the rows", false],
+  ["every row drawn again", "Four", "section", "after the rows", true],
+] as const)(
+  "when the landing takes a held press's control away with %s, the focus goes to %s",
+  async (_rows, name, box, control, redraws) => {
+    const answer = Promise.withResolvers<void>();
+    const user = userEvent.setup();
+    const view = render(
+      <GrowingList answer={answer.promise} box={box} control={control} redraws={redraws} />
+    );
+    try {
+      const more = screen.getByRole("button", { name: "More" });
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(more).toHaveFocus();
+      await act(async () => answer.resolve());
+      await afterFrameAndTasks();
+      expect(more).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name })).toHaveFocus();
+    } finally {
+      disarm();
+      view.unmount();
+    }
+  }
+);
+
 test.each([
   ["heldChoice refuses a change and keeps the checked box focused", true],
   ["heldChoice arms the hand-off before accepting a change", false],

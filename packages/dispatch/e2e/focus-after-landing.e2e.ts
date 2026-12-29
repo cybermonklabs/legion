@@ -250,11 +250,11 @@ async function tabFromLastCardToLoadMore(page: Page, todo: Locator, more: Locato
   await expect(more, "the next Tab reaches Load more while its read runs").toBeFocused();
 }
 
-async function expectFocusOnACardOf(page: Page, todo: Locator) {
+async function expectFocusOnACardOf(page: Page, cards: Locator, which: string) {
   await afterPress(page);
   await expect(
-    todo.getByRole("article").locator(":focus"),
-    "the focus Load more had goes to a card's control in its column, not BODY"
+    cards.locator(":focus"),
+    `the focus Load more had goes to a control of ${which}, not BODY`
   ).toHaveCount(1);
 }
 
@@ -271,7 +271,11 @@ test("Board Load more reached from the keyboard hands the focus on once its last
   }
   await expect(todo.getByRole("article"), "the last page lands").toHaveCount(52);
   await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
-  await expectFocusOnACardOf(page, todo);
+  await expectFocusOnACardOf(
+    page,
+    todo.getByRole("article").nth(49),
+    "the last card that stood above it"
+  );
 });
 
 test("Board Load more pressed with Enter hands the focus on once its last page lands", async ({
@@ -306,7 +310,7 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
   }
   await expect(todo.getByRole("article"), "the last page lands").toHaveCount(102);
   await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
-  await expectFocusOnACardOf(page, todo);
+  await expectFocusOnACardOf(page, todo.getByRole("article"), "a card in its column");
 });
 
 const inboxWrites = [

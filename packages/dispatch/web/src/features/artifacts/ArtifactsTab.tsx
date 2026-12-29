@@ -3,7 +3,7 @@ import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
 import { issueArtifactsQuery } from "../../api/queries";
 import {
   issueReferenceCountsQuery,
@@ -21,6 +21,7 @@ import type {
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
+import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
@@ -425,7 +426,7 @@ function PagedReferenceDisclosure({
             />
           ) : page.hasNextPage ? (
             <Button
-              onClick={() => void page.fetchNextPage()}
+              onClick={heldPress(page.isFetching, () => void page.fetchNextPage()).onClick}
               pending={page.isFetching}
               type="button"
               variant="ghost"

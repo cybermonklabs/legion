@@ -911,6 +911,20 @@ test("an armed press whose commit takes its control away hands the focus to the 
   });
 });
 
+test("an armed press whose commit puts new controls where its own stood hands the focus to the control after them", async () => {
+  const landed = await inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: LINE });
+    try {
+      clickPress(line.button("Two"));
+      line.redraw({ labels: ["One", "Undo", "Edit", "Three"] });
+      return landing();
+    } finally {
+      line.remove();
+    }
+  });
+  expect(landed).toBe("Three");
+});
+
 test("an armed press whose commit leaves its container nothing walks back over the main content to the nearest control in sight", async () => {
   const landed: Record<string, string | null> = {};
   for (const way of ["the line goes", "the line keeps only a disabled box"] as const) {

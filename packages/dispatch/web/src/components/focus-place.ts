@@ -91,15 +91,15 @@ function atPlaceOf(rows: readonly Element[], within: Element): (control: Element
   return (control) => own.some((row) => row.contains(control));
 }
 
-function placeIn(container: Element, element: Element): { index: number; counted: boolean } {
-  let index = 0;
+function placeIn(container: Element, element: Element): { counted: boolean; stood: Element[] } {
+  const stood: Element[] = [];
   for (const control of container.querySelectorAll(FOCUSABLE)) {
     if (control.closest("[hidden]") !== null) continue;
-    if (control === element) return { counted: true, index };
+    if (control === element) return { counted: true, stood };
     if (!(control.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
-    index += 1;
+    stood.push(control);
   }
-  return { counted: false, index };
+  return { counted: false, stood };
 }
 
 interface Place {
@@ -109,17 +109,18 @@ interface Place {
   index: number;
   readonly portal: Element | null;
   spots: readonly Spot[];
+  stood: readonly Element[];
 }
 
 interface RegionPlace {
-  index: number;
   readonly region: HTMLElement;
   spots: readonly Spot[];
+  stood: readonly Element[];
 }
 
 function regionPlaceOf(region: HTMLElement | null, element: Element): RegionPlace | null {
   if (region === null || region.matches("html, body") || !region.contains(element)) return null;
-  return { index: placeIn(region, element).index, region, spots: spotsOf(element, region) };
+  return { region, spots: spotsOf(element, region), stood: placeIn(region, element).stood };
 }
 
 function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | null {
@@ -128,7 +129,7 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
   const drawn = drawnIn(region);
   const back = walkBack(
     drawn,
-    placeLeft({ ...around, element }, region, drawn),
+    placeLeft({ ...around, element, index: around.stood.length }, region, drawn),
     atPlaceOf(rowsIn(spots), region)
   );
   const landed = landFirstInSight(back);
@@ -206,13 +207,14 @@ export function useFocusPlace(
     if (held === null) return;
     if (held.element === document.activeElement) {
       if (held.container.contains(held.element)) {
-        const { counted, index } = placeIn(held.container, held.element);
-        if (counted) held.index = index;
+        const { counted, stood } = placeIn(held.container, held.element);
+        if (counted) held.index = stood.length;
         held.spots = spotsOf(held.element, held.container);
+        held.stood = stood;
         const { around } = held;
         if (around?.region.contains(held.element)) {
-          around.index = placeIn(around.region, held.element).index;
           around.spots = spotsOf(held.element, around.region);
+          around.stood = placeIn(around.region, held.element).stood;
         }
       }
       return;
@@ -276,14 +278,15 @@ export function useFocusPlace(
           : { ...carried, element, portal: portalRegionOf(container, element) };
       return;
     }
-    const { counted, index } = placeIn(container, element);
+    const { counted, stood } = placeIn(container, element);
     place.current = {
       around: regionPlaceOf(handOffRegionAround(container), element),
       container,
       element,
-      index: counted ? index : (carried?.index ?? -1),
+      index: counted ? stood.length : (carried?.index ?? -1),
       portal: null,
       spots: spotsOf(element, container),
+      stood,
     };
   };
 }
@@ -1687,12 +1690,35 @@ export function inSightWhole(element: Element, clips: Map<Element, boolean>): bo
   return liesWithin(boxOf(element), sightOf(clippingBoxes(element, clips)));
 }
 
+function withoutNewRows(
+  controls: readonly Element[],
+  index: number,
+  { spots, stood }: Pick<Place, "spots" | "stood">,
+  within: Element
+): number {
+  if (stood.at(-1)?.isConnected === false) return index;
+  const before = new Set(stood);
+  const own = rowsIn(spots);
+  const inNewRow = (control: Element) =>
+    !before.has(control) &&
+    inRowWithin(control, within) &&
+    !own.some((row) => row === control.closest(ROW_SELECTOR));
+  let left = index;
+  for (const control of controls.slice(0, index).reverse()) {
+    if (!inNewRow(control)) break;
+    left -= 1;
+  }
+  return left;
+}
+
 function placeLeft(
-  lost: { readonly element: Element; readonly index: number; readonly spots: readonly Spot[] },
+  lost: Pick<Place, "element" | "index" | "spots" | "stood">,
   within: Element,
   controls: readonly Element[]
 ): number {
   if (lost.element.isConnected) return countBefore(controls, lost.element);
   const spot = lost.spots.find((each) => goneFrom(each, within));
-  return spot === undefined ? lost.index : placeOfRemoval(controls, spot);
+  return spot === undefined
+    ? lost.index
+    : withoutNewRows(controls, placeOfRemoval(controls, spot), lost, within);
 }
