@@ -86,6 +86,9 @@ func (w volumeWindow) close(t *testing.T) map[string]int {
 				continue
 			}
 			message := volumeMessage(t, line)
+			if message == "" {
+				continue
+			}
 			if message == legacySubjectsLogLine {
 				t.Error("volume fixture crossed the next one-minute legacy-subjects reading")
 			}
@@ -103,7 +106,13 @@ func volumeMessage(t *testing.T, line string) string {
 	var record map[string]any
 	if json.Unmarshal([]byte(line), &record) == nil {
 		if message, ok := record["msg"].(string); ok {
+			if message == censusRecordMessage {
+				return ""
+			}
 			return message
+		}
+		if event, ok := record["event"].(string); ok && record["message"] == event {
+			return ""
 		}
 		t.Fatalf("a structured log line has no message: %s", line)
 	}
