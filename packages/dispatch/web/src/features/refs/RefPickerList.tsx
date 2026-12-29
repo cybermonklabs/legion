@@ -1,3 +1,4 @@
+import { Button, Listbox, ListboxRow } from "@legion/design/ui";
 import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
 import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
@@ -120,16 +121,15 @@ export function RefPartsControl({
 }): ReactNode {
   if (row.parts === undefined) return null;
   return (
-    <button
-      className={`shrink-0 rounded px-2 py-1 text-xs font-medium ${textOptionDescription}`}
+    <Button
       onClick={(event) => {
         event.stopPropagation();
         picker.openParts(row.id);
       }}
-      type="button"
+      variant="ghost"
     >
       {words.parts[row.parts.kind].control}
-    </button>
+    </Button>
   );
 }
 
@@ -351,11 +351,11 @@ export function RefPickerList({
     );
   };
   const row = (one: RefPickerRow) => (
-    <div
+    <ListboxRow
+      active={one.id === picker.activeId}
       aria-describedby={sessionLineId(one)}
       aria-disabled={one.held || undefined}
-      aria-selected={one.id === picker.activeId}
-      className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${surfaceMutedHoverBg} ${
+      className={`flex w-full items-center gap-2 rounded-lg px-3 py-1 text-left text-sm ${surfaceMutedHoverBg} ${
         one.id === picker.activeId ? selectedCardBg : ""
       }`}
       id={one.id}
@@ -370,8 +370,6 @@ export function RefPickerList({
       onMouseEnter={() => picker.highlight(one.id)}
       ref={one.id === picker.activeId ? activeOption : undefined}
       data-ref-kind={one.kind}
-      role="option"
-      tabIndex={-1}
       title={tooltips ? sessionOf(one) : undefined}
     >
       <RefKindIcon kind={one.kind} />
@@ -382,18 +380,17 @@ export function RefPickerList({
       </span>
       {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
       <span className="sr-only"> {words.kinds[one.kind]}</span>
-    </div>
+    </ListboxRow>
   );
   return (
-    <div
+    <Listbox
       aria-label={words.label}
       className={`max-h-52 overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
       data-testid="ref-picker"
       id={id}
-      role="listbox"
     >
       {picker.rows.map(row)}
       <RefPickerNotes picker={picker} words={words} />
-    </div>
+    </Listbox>
   );
 }
