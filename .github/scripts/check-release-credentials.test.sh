@@ -10,7 +10,17 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
+prof_t0=${EPOCHREALTIME/./}
+prof_runs=0; prof_run_us=0; prof_mut=0; prof_mut_us=0; prof_fix=0; prof_fix_us=0
+
 fixture() {
+  local pt0=${EPOCHREALTIME/./}
+  _fixture "$@"
+  local rc=$?
+  printf '%s\n' "$(( ${EPOCHREALTIME/./} - pt0 ))" >> "$work/prof-fix"
+  return $rc
+}
+_fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
@@ -27,13 +37,22 @@ fixture() {
 
 run_check() {
   local root=$1
+  local pt0=${EPOCHREALTIME/./}
   set +e
   out=$(cd "$root" && "./.github/scripts/check-release-credentials.sh" 2>&1 | tr -d '\000')
   status=$?
   set -e
+  prof_runs=$((prof_runs + 1)); prof_run_us=$((prof_run_us + ${EPOCHREALTIME/./} - pt0))
 }
 
 mutate() {
+  local pt0=${EPOCHREALTIME/./}
+  _mutate "$@"
+  local rc=$?
+  prof_mut=$((prof_mut + 1)); prof_mut_us=$((prof_mut_us + ${EPOCHREALTIME/./} - pt0))
+  return $rc
+}
+_mutate() {
   python3 - "$1" "$2" "$3" "${4:-0}" <<'PY'
 import sys
 
@@ -2537,5 +2556,36 @@ for mutation in checkout dependency tripwire admission; do
   check "refuses mismatched $mutation admission boundary" "$(is "$status" 1)"
   check "names the atomic planning boundary" "$(contains "$out" "^::error::$PLAN_RESERVE:[0-9]*: job 'plan_releases'")"
 done
+
+prof_total_us=$(( ${EPOCHREALTIME/./} - prof_t0 ))
+prof_fix=0; prof_fix_us=0
+while IFS= read -r us; do prof_fix=$((prof_fix + 1)); prof_fix_us=$((prof_fix_us + us)); done < "$work/prof-fix"
+echo "PROFILE nproc=$(nproc) loadavg=$(</proc/loadavg)"
+echo "PROFILE total_s=$((prof_total_us / 1000)) ms; check runs=$prof_runs sum=$((prof_run_us / 1000)) ms; mutate calls=$prof_mut sum=$((prof_mut_us / 1000)) ms; fixtures=$prof_fix sum=$((prof_fix_us / 1000)) ms"
+echo "PROFILE times (shell user/sys, children user/sys):"; times
+bench() {
+  local label=$1; shift
+  local i t0 ms=""
+  for i in 1 2 3 4 5; do
+    t0=${EPOCHREALTIME/./}
+    "$@" >/dev/null 2>&1 || echo "PROFILE bench $label exit $?"
+    ms+=" $(( (${EPOCHREALTIME/./} - t0) / 1000 ))"
+  done
+  echo "PROFILE bench $label ms:$ms"
+}
+yaml_dir=$(python3 -c 'import os, yaml; print(os.path.dirname(yaml.__file__))')
+echo "PROFILE yaml=$yaml_dir libyaml=$(python3 -c 'import yaml; print(yaml.__with_libyaml__)') python=$(python3 -c 'import sys; print(sys.version.split()[0])') PYTHONPATH=${PYTHONPATH:-}"
+bench_root=$(fixture prof-green)
+bench python-pass python3 -c pass
+bench import-yaml env PYTHONDONTWRITEBYTECODE=1 python3 -c 'import yaml'
+bench check-green bash -c 'cd "$1" && ./.github/scripts/check-release-credentials.sh' _ "$bench_root"
+bench fixture-mutate bash -c 'cp "$1/.github/workflows/release.yaml" "$1/r.tmp"' _ "$bench_root"
+bench mutate-one mutate "$bench_root/$RELEASE" $'      - run: echo hello\n' $'      - run: echo hello\n'
+bench parse-8 env PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys, glob, yaml; [yaml.load(open(f), Loader=yaml.SafeLoader) for f in glob.glob(sys.argv[1] + "/.github/workflows/*.y*ml")]' "$bench_root"
+pyc=$work/pyc
+PYTHONPYCACHEPREFIX=$pyc python3 -m compileall -q "$yaml_dir" "$script_dir/shell_commands.py" "$script_dir/workflow_conditions.py" >/dev/null 2>&1 || echo "PROFILE compileall failed"
+bench import-yaml-pyc env PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=$pyc python3 -c 'import yaml'
+bench check-green-pyc env PYTHONPYCACHEPREFIX=$pyc bash -c 'cd "$1" && ./.github/scripts/check-release-credentials.sh' _ "$bench_root"
+bench parse-8-pyc env PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=$pyc python3 -c 'import sys, glob, yaml; [yaml.load(open(f), Loader=yaml.SafeLoader) for f in glob.glob(sys.argv[1] + "/.github/workflows/*.y*ml")]' "$bench_root"
 
 summary "check-release-credentials.sh"
