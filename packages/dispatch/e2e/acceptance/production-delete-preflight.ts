@@ -9,7 +9,7 @@ import {
 import {
   type Control,
   deploymentEvidence,
-  enabledDeleteFlag,
+  enabledDeleteMode,
   readOrigin,
   record,
   releaseCommitPattern,
@@ -46,17 +46,15 @@ function request(origin: string, path: string, init?: RequestInit): Promise<Resp
   );
 }
 
-async function checkHealth(origin: string, project: string, mode: Scenario["mode"]) {
+async function checkHealth(origin: string, mode: Scenario["mode"]) {
   const response = await request(origin, "/healthz");
   const body: unknown = await response?.json().catch(() => undefined);
   if (
     response?.status !== 200 ||
     !record(body) ||
-    !enabledDeleteFlag(body.document_delete, project, mode)
+    !enabledDeleteMode(body.document_delete, mode)
   ) {
-    throw new ScenarioSetupError(
-      "/healthz does not report an allowed delete flag for this mode and project"
-    );
+    throw new ScenarioSetupError("/healthz does not report an allowed document-delete mode");
   }
   if (mode === "deployment" && (!Array.isArray(body.fleet_pods) || body.fleet_pods.length === 0)) {
     throw new ScenarioSetupError("UNKNOWN: /healthz reported no production fleet pods");
@@ -289,7 +287,7 @@ export async function prepareSafeDeleteRun(
       };
   let deployment: Preflight["deployment"];
   if (mode === "test") {
-    const { commit } = await checkHealth(origin, project, mode);
+    const { commit } = await checkHealth(origin, mode);
     deployment = {
       health: {
         commit: typeof commit === "string" && /^[0-9a-f]{7,40}$/u.test(commit) ? commit : null,
@@ -307,7 +305,7 @@ export async function prepareSafeDeleteRun(
     }
     const kubernetes =
       route === undefined ? { context: "none", skipped: true } : readKubernetes(env, route.kube);
-    const health = await checkHealth(origin, project, mode);
+    const health = await checkHealth(origin, mode);
     const releases = {
       s1: release("S1"),
       s2,
@@ -333,7 +331,7 @@ export async function prepareSafeDeleteRun(
       kubernetes,
       ...(testHarness ? { testHarness: true } : {}),
     };
-    deploymentEvidence(deployment, project, mode);
+    deploymentEvidence(deployment, mode);
     if (mode === "deployment") verifyServedRelease(deployment, env, checkout);
   }
   const prepared: Omit<Preflight, "context" | "revoke"> = {

@@ -71,7 +71,7 @@ async function withFixture(check: (fixture: Fixture) => Promise<void>) {
   const podFile = join(directory, "pods.json");
   const routeFile = join(directory, "production-route.json");
   const { mergeCommit, s2Tag, served: commit } = releaseHistory(directory);
-  const fleet = [{ pod: "dispatch-1", commit, document_delete: "project:FIXTURE" }];
+  const fleet = [{ pod: "dispatch-1", commit, document_delete: "project" }];
   const requests: string[] = [];
   const fakeFetch = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
@@ -83,7 +83,7 @@ async function withFixture(check: (fixture: Fixture) => Promise<void>) {
           return Response.json({
             commit,
             fleet_commit: commit,
-            document_delete: "project:FIXTURE",
+            document_delete: "project",
             fleet_pods: fleet,
           });
         }
@@ -243,8 +243,8 @@ test("production accepts a served descendant of the S2 merge and still checks ev
       health: {
         commit: served,
         fleet_commit: served,
-        document_delete: "project:FIXTURE",
-        fleet_pods: [{ pod: "dispatch-1", commit: served, document_delete: "project:FIXTURE" }],
+        document_delete: "project",
+        fleet_pods: [{ pod: "dispatch-1", commit: served, document_delete: "project" }],
       },
       kubernetes: {
         context: "fixture",
@@ -252,7 +252,7 @@ test("production accepts a served descendant of the S2 merge and still checks ev
         pods: [{ name: "dispatch-1", phase: "Running", ready: true, digest: laterImage }],
       },
     };
-    expect(() => deploymentEvidence(evidence, "FIXTURE", "deployment")).not.toThrow();
+    expect(() => deploymentEvidence(evidence, "deployment")).not.toThrow();
     writeS2MergeFixture(checkout, mergeCommit);
     const env = {
       PATH: checkout,
@@ -277,7 +277,7 @@ test("production accepts a served descendant of the S2 merge and still checks ev
       ...pod,
       commit: s2Tag,
     }));
-    expect(() => deploymentEvidence(wrongPod, "FIXTURE", "deployment")).toThrow(
+    expect(() => deploymentEvidence(wrongPod, "deployment")).toThrow(
       "pod commit does not match"
     );
 
@@ -286,7 +286,7 @@ test("production accepts a served descendant of the S2 merge and still checks ev
       ...pod,
       digest: image,
     }));
-    expect(() => deploymentEvidence(wrongImage, "FIXTURE", "deployment")).toThrow(
+    expect(() => deploymentEvidence(wrongImage, "deployment")).toThrow(
       "image digest does not match"
     );
   } finally {

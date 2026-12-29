@@ -61,14 +61,14 @@ if [[ $case_name == staging-* ]]; then
   export DISPATCH_CHECK_S2_COMMIT=c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
   env -u DATABASE_URL bash "$acceptance/production-delete-check.sh"
   smoke=$DISPATCH_CHECK_DIR/staging-smoke.json
-  jq -e --arg flag "$flag" --arg commit "$DISPATCH_CHECK_S2_COMMIT" '
+  jq -e --arg mode "${flag%%:*}" --arg commit "$DISPATCH_CHECK_S2_COMMIT" '
     .mode == "staging" and .verdict == "PASS" and .reasons == [] and
     .otherProject == "OTHER" and .smokeProject.issueKey != null and
     (.smokeProject.issueKey | startswith("OTHER-")) and
     .deployment.kubernetes == {context: "none", skipped: true} and
-    .deployment.health.document_delete == $flag and .deployment.health.commit == $commit and
+    .deployment.health.document_delete == $mode and .deployment.health.commit == $commit and
     .deployment.health.fleet_commit == $commit and
-    (.deployment.health.fleet_pods | length == 1 and all(.[]; .commit == $commit and .document_delete == $flag)) and
+    (.deployment.health.fleet_pods | length == 1 and all(.[]; .commit == $commit and .document_delete == $mode)) and
     ([.documents[].path] == ["page", "cli"]) and all(.documents[]; .storage == "NOT_RUN")
   ' "$smoke" >/dev/null
   for unexpected in scenario.json read-request.json doc-updates-read.sql final.json; do

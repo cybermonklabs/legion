@@ -131,12 +131,11 @@ export function readOrigin(value: unknown, mode: Scenario["mode"]): string {
   return url.origin;
 }
 
-export function enabledDeleteFlag(
+export function enabledDeleteMode(
   value: unknown,
-  project: string,
   mode: Scenario["mode"]
-): value is string {
-  return value === `project:${project}` || (mode === "staging" && value === "on");
+): value is "project" | "on" {
+  return value === "project" || (mode === "staging" && value === "on");
 }
 
 function iso(value: unknown): value is string {
@@ -291,7 +290,6 @@ function readSocket(value: unknown, reason: string): SocketEvidence {
 
 export function deploymentEvidence(
   value: Record<string, unknown>,
-  project: string,
   mode: "deployment" | "staging"
 ) {
   const { health, releases, kubernetes } = value;
@@ -341,8 +339,8 @@ export function deploymentEvidence(
     "the fleet commit does not match the selected release"
   );
   requireEvidence(
-    enabledDeleteFlag(health.document_delete, project, mode),
-    "the health delete flag is not valid for the scenario mode and project"
+    enabledDeleteMode(health.document_delete, mode),
+    "the health delete flag mode is invalid for the scenario"
   );
   const fleet = health.fleet_pods;
   const skipped =
@@ -373,7 +371,7 @@ export function deploymentEvidence(
     requireEvidence(entry.commit === commit, "a pod commit does not match the selected release");
     requireEvidence(
       entry.document_delete === health.document_delete,
-      "a pod's delete flag does not match the project"
+      "a pod's delete flag mode does not match the health mode"
     );
     names.add(entry.pod);
   }
@@ -420,7 +418,7 @@ export function readScenario(value: unknown): Scenario {
   const privateSmoke = value.mode === "staging" && value.deployment.testHarness === true;
   const origin = readOrigin(value.origin, privateSmoke ? "test" : value.mode);
   requireEvidence(origin === value.origin, "the scenario did not record a canonical origin");
-  if (value.mode !== "test") deploymentEvidence(value.deployment, value.project, value.mode);
+  if (value.mode !== "test") deploymentEvidence(value.deployment, value.mode);
   const storage = value.mode === "staging" ? "NOT_RUN" : "PENDING";
   const source = value.documents;
   const runId = value.runId;

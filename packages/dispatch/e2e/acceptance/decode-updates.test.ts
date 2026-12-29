@@ -739,11 +739,11 @@ const stagingFleet = {
     },
     health: {
       commit: stagingCommit,
-      document_delete: "project:TEST",
+      document_delete: "project",
       fleet_commit: stagingCommit,
       fleet_pods: [
-        { pod: "dispatch-1", commit: stagingCommit, document_delete: "project:TEST" },
-        { pod: "dispatch-0", commit: stagingCommit, document_delete: "project:TEST" },
+        { pod: "dispatch-1", commit: stagingCommit, document_delete: "project" },
+        { pod: "dispatch-0", commit: stagingCommit, document_delete: "project" },
       ],
     },
     kubernetes: {
@@ -867,7 +867,7 @@ function decodeStagingFleet(
   }
 }
 
-function stagingSmoke(flag: "on" | "project:SDCHECK"): Scenario {
+function stagingSmoke(flag: "on" | "project"): Scenario {
   const source = structuredClone(stagingFleet);
   const { health, releases } = source.deployment;
   return {
@@ -944,7 +944,7 @@ fi
   }
 }
 
-for (const flag of ["on", "project:SDCHECK"] as const) {
+for (const flag of ["on", "project"] as const) {
   test(`staging smoke with flag ${flag} skips Kubernetes and never decodes database evidence`, async () => {
     const scenario = stagingSmoke(flag);
     const paths: string[] = [];
@@ -1049,7 +1049,7 @@ for (const flag of ["on", "project:SDCHECK"] as const) {
 }
 
 test("production refuses the staging record before requesting or decoding the read", () => {
-  const stage = stagingSmoke("project:SDCHECK");
+  const stage = stagingSmoke("project");
   for (const [scenario, file, kubeContext, why] of [
     [stage, "staging-smoke.json", "", "staging smoke records do not have a database read"],
     [stage, "scenario.json", "", "staging smoke records do not have a database read"],
@@ -1171,9 +1171,7 @@ test("production rejects a global flag despite a matching observed fleet", () =>
   for (const pod of scenario.deployment.health.fleet_pods) pod.document_delete = "on";
   const decoded = decodeStagingFleet(scenario);
   expect(decoded.status, decoded.stderr).toBe(3);
-  expect(decoded.stderr).toContain(
-    "the health delete flag is not valid for the scenario mode and project"
-  );
+  expect(decoded.stderr).toContain("the health delete flag mode is invalid for the scenario");
 });
 
 test("production rejects a skipped Kubernetes read", () => {
@@ -1268,7 +1266,14 @@ const badFleetCases: [string, (deployment: StagingDeployment) => void, string][]
     "pod roster",
   ],
   [
-    "one pod has the flag set for another project",
+    "one pod reports a different mode",
+    ({ health }) => {
+      health.fleet_pods[1].document_delete = "off";
+    },
+    "delete flag mode",
+  ],
+  [
+    "one pod reports a project key in place of a mode",
     ({ health }) => {
       health.fleet_pods[1].document_delete = "project:OTHER";
     },
