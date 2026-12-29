@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
-const priorityIDFixturePath = "../../../../contracts/fixtures/priority-ids.json"
+const priorityIDFixturePath = "../../../../../../contracts/fixtures/priority-ids.json"
 
 type priorityIDCase struct {
 	Title string `json:"title"`

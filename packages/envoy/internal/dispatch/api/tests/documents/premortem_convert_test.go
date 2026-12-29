@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -379,6 +380,8 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{Metrics: registry})
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
+	rig.Deps.Events.Count(registry)
+	beforeRows := apitest.EventTypeRows(t, rig.Database)
 	before := apitest.RoomSyncRemovals(t, registry)
 
 	previewed := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": true}, "alice")
@@ -387,6 +390,9 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	}
 	if rose := apitest.RoomSyncRemovals(t, registry) - before; rose != 0 {
 		t.Fatalf("the dry run raised the dispatch_doc_removed sends by %d, want 0", rose)
+	}
+	if rows, counted := apitest.GainedSince(beforeRows, apitest.EventTypeRows(t, rig.Database)), apitest.CommittedCounts(t, registry); len(rows) != 0 || len(counted) != 0 {
+		t.Fatalf("the dry run persisted %v and counted %v, want neither after its savepoint rolled back and outer transaction committed", rows, counted)
 	}
 	converted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": rig.PremortemMap()}, "alice")
 	if converted.Code != http.StatusOK {
@@ -397,6 +403,10 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	}
 	if rose := apitest.RoomSyncRemovals(t, registry) - before; rose != 1 {
 		t.Errorf("the conversion raised the dispatch_doc_removed sends by %d, want 1", rose)
+	}
+	want := map[string]int64{"document.retired": 1}
+	if rows, counted := apitest.GainedSince(beforeRows, apitest.EventTypeRows(t, rig.Database)), apitest.CommittedCounts(t, registry); !maps.Equal(rows, want) || !maps.Equal(counted, want) {
+		t.Fatalf("the conversion persisted %v and counted %v, want %v", rows, counted, want)
 	}
 }
 

@@ -60,7 +60,10 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	}
 	privacyTestState(t, read("/api/v2/projects/PHASE/privacy-state", listed), "PHASE", "public", 0)
 	testserver.SeedPrivacyPreparation(t, f, "PHASE", "preparing", 8)
-	testserver.SeedPrivacyPreparation(t, f, "HIDDEN", "committed", 9)
+	var switched int64
+	if err := f.Database.Pool.QueryRow(t.Context(), `select revision from project_privacy_preparations where project_key = 'HIDDEN'`).Scan(&switched); err != nil {
+		t.Fatalf("read the switch that made HIDDEN private: %v", err)
+	}
 	broker := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 	unlisted := privacyTestToken(t, issuer, "system:serviceaccount:stores:unlisted")
 	mint := f.Send(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
@@ -76,7 +79,7 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 		hidden := prefix + "HIDDEN/privacy-state"
 		missing := prefix + "MISSING/privacy-state"
 		privacyTestState(t, read(open, listed), "PHASE", "preparing", 8)
-		privacyTestState(t, read(hidden, listed), "HIDDEN", "private", 9)
+		privacyTestState(t, read(hidden, listed), "HIDDEN", "private", switched)
 		apitest.WantAccess(t, "listed store reads an unknown project", read(missing, listed), http.StatusNotFound, apicode.ProjectNotFound)
 		apitest.WantAccess(t, "access-account credential is not a store credential", read(open, broker), http.StatusUnauthorized, apicode.Unauthorized)
 		apitest.WantAccess(t, "unlisted service credential cannot read privacy state", read(open, unlisted), http.StatusUnauthorized, apicode.Unauthorized)
