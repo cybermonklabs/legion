@@ -135,7 +135,7 @@ func TestAPartsReadMadeAheadIsNotUsedOnceTheQueueWent(t *testing.T) {
 	}
 }
 
-func TestWithoutAQueueUnsentRefusesAPlanAndKeepsNothing(t *testing.T) {
+func TestWithoutAQueueUnsentRefusesReadsAndSettlement(t *testing.T) {
 	var unsent *Unsent
 	if err := unsent.QueueReads(&pgx.Batch{}, "ask"); !errors.Is(err, writequeue.ErrNoQueue) {
 		t.Fatalf("queue reads: %v, want ErrNoQueue", err)
