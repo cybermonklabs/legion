@@ -1,6 +1,6 @@
 # lib/host-records-pi-startup.ts
 
-The Oh My Pi start check, called by `PiScenarios` in the [relay proof](../host-records-relay.md) and selected by [`host-records-startup.sh --host pi`](../host-records-startup.md).
+The Oh My Pi start check, called by `PiScenarios` in the [relay proof](../host-records-relay.md) and run by [`host-records-startup.sh`](../host-records-startup.md) where no other host is named.
 
 `waitingMail` resumes one stopped session twice: first with no mail, then with a session's card and a person's message that came while it was down.
 Each start ends when the packed plugin is registered and the start prompt is a saved row.

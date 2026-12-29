@@ -3,21 +3,29 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Model } from "./host-records-model";
 import type { Relay } from "./host-records-relay-wire";
-import { type Json, record, until } from "./host-records-runtime";
+import { record, until } from "./host-records-runtime";
 
 export interface CutCommandOptions {
   readonly relay: Relay;
+  /** Counts the runs of the command, and keeps it from its end. */
   readonly model: Model;
   readonly session: string;
   readonly dir: string;
+  /** The text of a message that holds `mark` and makes the host run the model's command for it; asked for before the upgrade. */
   readonly command: (mark: string) => string;
+  /** Sends a session's message and waits until the conversation shows it. */
   readonly handle: (label: string) => Promise<unknown>;
   readonly changeBuild: (build: "base" | "head", between?: () => Promise<unknown>) => Promise<void>;
   readonly rows: (words: string) => Promise<number>;
+  /** Whether the base release tells the person that the result of a started command is not known. */
   readonly baseTells: boolean;
+  /** Whether the base release may show the command to the agent as a card. */
   readonly mayShow: boolean;
+  /** Runs before the head first starts; the schedule ends there if it returns true. */
+  readonly boundary?: () => Promise<boolean>;
 }
 
+/** A command that the head runs is cut off by a return to the base release, and then the head comes back. */
 export async function cutCommand(options: CutCommandOptions): Promise<void> {
   const { relay, model, session, dir, command, handle, changeBuild, rows } = options;
   const { baseTells, mayShow } = options;
@@ -26,6 +34,7 @@ export async function cutCommand(options: CutCommandOptions): Promise<void> {
   model.holdShell(mark);
 
   await handle("before-the-upgrade");
+  if (await options.boundary?.()) return;
   await changeBuild("head");
   const { id } = await relay.person(session, body);
   const delivery = await relay.delivery(session, mark);
@@ -40,13 +49,10 @@ export async function cutCommand(options: CutCommandOptions): Promise<void> {
   });
   await relay.settled(session, mark, floor, 180_000);
   const seen = async (build: "base" | "head") => {
-    const { replies = [] } = await relay.messageThread(id);
     const counts = {
       ran: model.ran(mark),
       rows: await rows(mark),
-      told: replies.filter(
-        (reply: Json) => reply.in_reply_to === id && /not known|unknown/i.test(reply.body)
-      ).length,
+      told: (await relay.repliesTo(id)).filter((reply) => /not known|unknown/i.test(reply)).length,
     };
     record(join(dir, "cut-command.jsonl"), { build, stood, ...counts });
     return counts;

@@ -11,6 +11,7 @@ import { Relay } from "./lib/host-records-relay-wire";
 import {
   cleanEnvironment,
   command,
+  driverAddress,
   type Json,
   Process,
   present,
@@ -19,7 +20,14 @@ import {
   until,
 } from "./lib/host-records-runtime";
 import { Scenarios } from "./lib/host-records-scenarios";
+import {
+  checkHalf,
+  endsAtTheUpgrade,
+  halves,
+  requireFirstHalf,
+} from "./lib/host-records-upgrade-boundary";
 
+/** The lines of the product that the checkout changes on top of its commit, as `file:first-last`. */
 async function changedLines(root: string): Promise<string[]> {
   const diff = await command(["git", "-C", root, "diff", "HEAD", "--unified=0", "--", "packages"]);
   let file = "";
@@ -35,10 +43,12 @@ async function main(): Promise<void> {
   const placement = process.env.HOST_RECORDS_PLACEMENT === "pod" ? "pod" : "local";
   const selection = await select(process.argv.slice(2), placement);
   const selected = await selectedSchedules(selection);
+  checkHalf(selection, selected);
   if (process.env.HOST_RECORDS_VALIDATE_ONLY === "1") {
     console.log(JSON.stringify({ selection, schedules: selected }));
     return;
   }
+  const address = driverAddress(placement);
   const root = resolve(import.meta.dir, "../..");
   const inside = relative(root, selection.evidence);
   if (inside === "" || !inside.startsWith(".."))
@@ -89,9 +99,7 @@ async function main(): Promise<void> {
       HOST_RECORDS_BASE: selection.base,
       HOST_RECORDS_HOSTS: hosts.join(","),
       HOST_RECORDS_PLACEMENT: placement,
-      HOST_RECORDS_BIND_HOST: placement === "pod" ? "0.0.0.0" : "127.0.0.1",
-      HOST_RECORDS_ADVERTISE_HOST:
-        placement === "pod" ? process.env.HOST_RECORDS_ADVERTISE_HOST : "127.0.0.1",
+      HOST_RECORDS_ADVERTISE_HOST: address,
       HOST_RECORDS_CLAUDE_VERSION: selection.claude,
       HOST_RECORDS_CLAUDE_PACKAGE: claudeInstall(selection.claude).packageFiles,
       TMPDIR: process.env.TMPDIR,
@@ -135,11 +143,7 @@ async function main(): Promise<void> {
       );
     };
     if (hosts.some((host) => host !== "codex"))
-      model = new Model(
-        join(evidence, "model-requests.jsonl"),
-        placement === "pod" ? "0.0.0.0" : "127.0.0.1",
-        placement === "pod" ? process.env.HOST_RECORDS_ADVERTISE_HOST : "127.0.0.1"
-      );
+      model = new Model(join(evidence, "model-requests.jsonl"), address);
     relay = await Relay.open(rig, join(evidence, "relay.jsonl"));
     for (const host of hosts) {
       const hostEvidence = join(evidence, host);
@@ -182,6 +186,7 @@ async function main(): Promise<void> {
       let problem: unknown;
       try {
         await scenarios.run(schedule, dir);
+        requireFirstHalf(schedule, dir);
       } catch (error) {
         problem = error;
       } finally {
@@ -191,8 +196,11 @@ async function main(): Promise<void> {
           problem ??= error;
         }
       }
-      const outcome: { verdict: "pass" | "refused" | "fail"; reason?: string } =
-        problem === undefined ? { verdict: "pass" } : failure(problem);
+      const outcome: { verdict: "pass" | "first-half" | "refused" | "fail"; reason?: string } =
+        problem === undefined
+          ? { verdict: endsAtTheUpgrade() ? "first-half" : "pass" }
+          : failure(problem);
+      const half = halves(schedule, dir);
       const result = {
         ...schedule,
         placement,
@@ -200,6 +208,7 @@ async function main(): Promise<void> {
         endedAt: Date.now(),
         hostPins: hostPins[schedule.host],
         ...outcome,
+        ...half,
         ...(problem instanceof StartupFailure
           ? { startupFailure: problem.reason, ...(problem.log ? { startupLog: problem.log } : {}) }
           : {}),
@@ -209,7 +218,7 @@ async function main(): Promise<void> {
       results.push(result);
       record(join(evidence, "verdicts.jsonl"), result);
       writeFileSync(join(dir, "verdict.json"), JSON.stringify(result, null, 2));
-      const line = `${result.verdict.toUpperCase()} ${schedule.host}/${placement}/${schedule.case}/${schedule.name}`;
+      const line = `${result.verdict.toUpperCase()} ${schedule.host}/${placement}/${schedule.case}/${schedule.name}${half.firstHalf === undefined ? "" : ` (first half ${half.firstHalf})`}`;
       if (problem === undefined) console.log(line);
       else console.error(`${line}: ${problem instanceof Error ? problem.message : problem}`);
       if (
@@ -268,12 +277,19 @@ async function main(): Promise<void> {
           patchedLines,
           hostPins,
           schedules: selected,
-          complete,
+          complete: complete && !endsAtTheUpgrade(),
+          onlyFirstHalf: endsAtTheUpgrade(),
           results,
           startupGate,
           notRun: selected.slice(results.length),
           stackExit: status,
-          verdict: failed ? "fail" : refused ? "refused" : "pass",
+          verdict: failed
+            ? "fail"
+            : refused
+              ? "refused"
+              : endsAtTheUpgrade()
+                ? "first-half"
+                : "pass",
         },
         null,
         2

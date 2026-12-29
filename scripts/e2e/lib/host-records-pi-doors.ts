@@ -16,8 +16,7 @@ export class PiModelDoor {
   constructor(
     readonly model: Model,
     readonly evidence: string,
-    hostname: string,
-    advertise: string
+    hostname: string
   ) {
     const server = Bun.serve({
       hostname,
@@ -26,11 +25,12 @@ export class PiModelDoor {
       fetch: (request) => this.answer(request),
     });
     server.unref();
-    this.url = `http://${advertise}:${server.port}`;
+    this.url = `http://${hostname}:${server.port}`;
   }
   command(mark: string, then = ""): string {
     return `!${this.model.command(mark)}${then}`;
   }
+  /** Words that make the agent run a command which leaves `mark`, unless they come with the line that they may be a repeat. */
   counted(mark: string): string {
     return `HOST-RECORDS-COUNT:${mark}`;
   }
@@ -135,6 +135,7 @@ export class PiModelDoor {
   }
 }
 
+/** An HTTP route of one host to the listener or to Dispatch, which can keep a request back. */
 export class PiHttpGate {
   readonly url: string;
   readonly calls: Json[] = [];

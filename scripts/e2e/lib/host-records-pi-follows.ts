@@ -9,6 +9,8 @@ import { piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
+const STAYS_MS = 12_000;
+
 export interface PiAccessPhase {
   readonly listener: string;
   readonly environment: Readonly<Record<string, string>>;
@@ -95,12 +97,16 @@ async function roleEnded(scenarios: PiScenarios, host: PiHost, roles: Roles): Pr
   const own = await post(scenarios, host, roles.own, "own-after-role-end");
   await shownOnce(scenarios, host, [own]);
   await scenarios.relay.done(await scenarios.relay.delivery(host.id, late.words));
+  for (const end = Date.now() + STAYS_MS; Date.now() < end; await Bun.sleep(1_000))
+    assert(
+      (await scenarios.topics(host.id)).includes(roles.roleOnly),
+      "The topic of a role that ended left the listener's row"
+    );
   assert.equal(
     (await scenarios.rows(host, late.words)).length,
     0,
     "A post on the topic of a role the session lost was shown"
   );
-  await scenarios.awaitFollow(host.id, roles.roleOnly, false);
   await scenarios.awaitFollow(host.id, roles.own, true);
 }
 async function roleStands(scenarios: PiScenarios, host: PiHost, roles: Roles): Promise<void> {
@@ -121,6 +127,7 @@ const owedPosts = async (scenarios: PiScenarios, host: PiHost, roles: Roles): Pr
   await post(scenarios, host, roles.own, "owed-own"),
 ];
 
+/** Registers the stopped session as a process of an older release does, which keeps no records of what it follows. */
 async function registeredByAnOlderRelease(
   scenarios: PiScenarios,
   host: PiHost,

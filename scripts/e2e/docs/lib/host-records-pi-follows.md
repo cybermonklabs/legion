@@ -10,12 +10,13 @@ The shared access helper supplies this contract, including pod-readable credenti
 
 Schedules cover session switching, listener-only follows, retained or moved roles, release, missing holders and refused claims.
 For the listener-only follow, the stopped session is registered with the listener once more, as a process of an older release does that keeps no records, and with one topic that the session's own records do not name.
-Owed posts must be shown once after restart; ending a role must remove its exclusive topic without removing the session's own topic, which the role names too.
+Owed posts must be shown once after restart.
+The end of a role must close its exclusive topic for the session and leave the session's own topic open, which the role names too.
 The release schedule cuts the session's connection first, so that no owed post shows before the session gives the role up.
 It then waits until the listener no longer names the session as the holder, because the release follows the tool's answer.
 The end of a role's topic is read from the session's records.
 A post stored after it, past the plugin's clock allowance, still reaches the session and must not show.
-Only that frame lets the topic leave the listener's row, so the schedule checks the row last.
+The plugin keeps a role's topics registered with the listener, so that topic must stay in the listener's row for 12 seconds after the post is answered, which is longer than one heartbeat.
 A role that nobody holds is not a successful release: its topic stays while the session's claim waits.
 The local missing-holder and refusal controls purge the session's own fixture claim and hold the real claim request.
 The start sends that claim from the role that its transcript names, and reads no holder first.

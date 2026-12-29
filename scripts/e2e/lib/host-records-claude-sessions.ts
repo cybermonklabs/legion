@@ -6,6 +6,7 @@ import { follow, handed, handled, interests, repeated, tag } from "./host-record
 import { DatabaseGate } from "./host-records-database-gate";
 import type { Host } from "./host-records-host";
 import {
+  driverAddress,
   hostRecords,
   type Json,
   jsonl,
@@ -19,6 +20,7 @@ import { unseenPost } from "./host-records-unseen-post";
 
 const SESSION_FILE = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/;
 const CLEAR_MS = 3_000;
+/** Where Claude Code keeps the data of a plugin that `--plugin-dir` loads, which a session after `/clear` shares. */
 export const PLUGIN_DIR_DATA = "plugins/data/claude-envoy-inline";
 
 function sessionsUnder(root: string): string[] {
@@ -33,6 +35,7 @@ async function rows(host: Host, words: string): Promise<number> {
   return matching(await host.stored("transcript"), host.id, words).length;
 }
 
+/** Types `/clear` into the running terminal, and gives the session that Claude Code starts after it. */
 export async function sessionAfterClear(scenarios: Scenarios, host: Host): Promise<Host> {
   const known = new Set(sessionsUnder(host.root));
   await host.prompt("/clear");
@@ -49,6 +52,7 @@ export async function sessionAfterClear(scenarios: Scenarios, host: Host): Promi
   return next;
 }
 
+/** A person's `/clear` in the running terminal: one process, and a session of its own after it. */
 export async function clearedSession(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
   const topic = `notifications.team.host-records-clear-${randomUUID()}`;
@@ -127,10 +131,10 @@ export async function clearedSession(scenarios: Scenarios, host: Host): Promise<
   await host.capture("before-clear-resumed");
 }
 
+/** In a pod: the old pod goes on with a message after its replacement read the transcript, and before it reads the records. */
 export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
-  const advertised = process.env.HOST_RECORDS_ADVERTISE_HOST;
-  assert(advertised, "The replacement needs an address of this machine for its database route");
+  const address = driverAddress(host.placement);
   const before = await handled(scenarios, host, "before-the-replacement");
   const typed = tag("only-in-the-transcript");
   await host.prompt(typed);
@@ -146,12 +150,13 @@ export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promi
   assert.equal(await rows(host, words), 0, "The old pod saved the message before its replacement");
 
   const gate = await DatabaseGate.open(
-    new URL(readFileSync(scenarios.rig.databaseFile, "utf8").trim())
+    new URL(readFileSync(scenarios.rig.databaseFile, "utf8").trim()),
+    address
   );
   try {
     const next = scenarios.host(join(host.dir, "replacement"), false, host.id, host.run);
     next.generation = host.generation;
-    next.sessionDatabase = { host: advertised, port: gate.port };
+    next.sessionDatabase = { host: address, port: gate.port };
     gate.holdAfterReading(typed);
     const starting = next.start(true);
     await Promise.race([
@@ -213,6 +218,7 @@ export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promi
   }
 }
 
+/** The upgrade of a session whose older record file is gone, with a post that it was never shown. */
 export async function upgradedWithoutRecord(scenarios: Scenarios, host: Host): Promise<void> {
   await unseenPost({
     relay: scenarios.relay,
