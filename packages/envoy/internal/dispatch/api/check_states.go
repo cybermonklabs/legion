@@ -927,6 +927,19 @@ func (p checkStatesPlacement) linkedParentRecorded(result displaymodel.CheckResu
 	return slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool { return linkedParentHeadRecorded(head, result) })
 }
 
+// linkedParentFormerRecorded is whether result is recorded, under the issue's link, at former, a
+// former head of a parent's pull request the issue links whose head is another repository's commit
+// (linkedParentRecordedAt). The lifetime lookup (checkStateSubjects) keeps that pull request's row
+// repository and number on former; main named the former head by the parent and published the
+// result there (review of 49e9b5cf, finding 4).
+func (p checkStatesPlacement) linkedParentFormerRecorded(result displaymodel.CheckResult, former *checkStateSubject) bool {
+	return slices.ContainsFunc(former.pullRequests, func(pr checkStatePullRequest) bool {
+		return pr.isFormer && slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool {
+			return head.Number == pr.number && strings.EqualFold(head.Repo, pr.rowRepo) && linkedParentRecordedAt(head, former.head, result)
+		})
+	})
+}
+
 func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
@@ -949,7 +962,8 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 			switch {
 			case !inScope:
 			case former != nil:
-				if (scope == "" || scope == former.repo || fallback) && p.at(*result, former.repo, former.head) {
+				if (scope == "" || scope == former.repo || fallback) && p.at(*result, former.repo, former.head) ||
+					p.linkedParentFormerRecorded(*result, former) {
 					stands = model.CommitAtBasis
 				}
 			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
