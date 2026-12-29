@@ -57,16 +57,11 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 
 // WithBeforeRequestWriteCommit adds a step to every transaction a Pool opens under ctx or a context
 // derived from it, but a ReadSnapshot, before the ordinary steps (WithBeforeCommit). Steps in this
-// slot run in the order of their installation. An independent side effect must use
-// WithoutRequestWriteCommit to omit them without removing ordinary steps.
+// slot run in the order of their installation. A write beside the request begins under
+// AsideFromRequest, which omits the steps of both slots.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
-}
-
-// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
-func WithoutRequestWriteCommit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 
 // WithBeforeCommit returns ctx carrying step, which every transaction a Pool opens under ctx, or a
@@ -92,7 +87,8 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // for a write nobody made. A transaction that keeps the request's own books alone needs no such
 // context, since its record holds no write.
 func AsideFromRequest(ctx context.Context) context.Context {
-	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
+	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
 // RefusedMethodError is a way to send SQL past the record of a transaction, refused before
@@ -124,7 +120,6 @@ type transactionState struct {
 
 var _ pgx.Tx = (*classedTx)(nil)
 
-// A comment or a quote in the first statement can hide where it ends.
 var plainBegin = regexp.MustCompile(`^begin[a-z ]*$`)
 
 // RecordedStatement is a statement that a transaction sent, with the class that its record took.
@@ -195,8 +190,6 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		t.endSavepoint(true)
 		return err
 	}
-	// The state stays open until COMMIT returns: where a step panics, the caller's deferred Rollback
-	// still ends the transaction and gives its connection back.
 	wrote := t.state.holdsWrite()
 	if writeOracle != nil {
 		if err := writeOracle(ctx, t.inner.Conn(), wrote, t.state.statements); err != nil {
@@ -289,13 +282,16 @@ func (t *classedTx) recordBatch(batch *pgx.Batch) error {
 	if t.closed {
 		return pgx.ErrTxClosed
 	}
-	for _, item := range batch.QueuedQueries {
-		if _, err := admittedClass(item.SQL, item.Arguments); err != nil {
+	classes := make([]Class, len(batch.QueuedQueries))
+	for i, item := range batch.QueuedQueries {
+		class, err := admittedClass(item.SQL, item.Arguments)
+		if err != nil {
 			return err
 		}
+		classes[i] = class
 	}
-	for _, item := range batch.QueuedQueries {
-		t.state.record(item.SQL, statementClasses.of(item.SQL).class)
+	for i, item := range batch.QueuedQueries {
+		t.state.record(item.SQL, classes[i])
 	}
 	return nil
 }

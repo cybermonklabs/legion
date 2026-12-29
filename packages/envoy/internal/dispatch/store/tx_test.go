@@ -167,7 +167,7 @@ func TestATransactionCountsWhatItsBeginSent(t *testing.T) {
 		"begin; create table begun (id int)":                                             true,
 		"begin; set local statement_timeout = 5000; insert into begun_before values (1)": true,
 		"start transaction; select 1":                                                    true,
-		"begin /* ; */; create table begun_behind_a_comment (id int)":                    true,
+		"begin /* ; select 1 -- */; create table begun_behind_a_comment (id int)":        true,
 	} {
 		t.Run(begin, func(t *testing.T) {
 			if _, err := pool.Exec(ctx, `create table if not exists begun_before (id int)`); err != nil {

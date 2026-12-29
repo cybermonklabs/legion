@@ -34,7 +34,9 @@ func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
 
 // SetWriteOracleForTest has each transaction of a Pool ask oracle before it commits, ahead of its
 // steps: conn is its connection, recorded is whether its record holds a write, and statements is what
-// it sent. An error rolls the transaction back.
-func SetWriteOracleForTest(oracle func(ctx context.Context, conn *pgx.Conn, recorded bool, statements []RecordedStatement) error) {
+// it sent. An error rolls the transaction back. restore puts back the oracle that stood before.
+func SetWriteOracleForTest(oracle func(ctx context.Context, conn *pgx.Conn, recorded bool, statements []RecordedStatement) error) (restore func()) {
+	before := writeOracle
 	writeOracle = oracle
+	return func() { writeOracle = before }
 }
