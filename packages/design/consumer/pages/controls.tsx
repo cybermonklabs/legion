@@ -12,6 +12,7 @@ import {
   Kbd,
   Radio,
   RadioGroup,
+  SOLID_ICONS,
   Switch,
   Textarea,
   TextButton,
@@ -22,10 +23,12 @@ import { type ReactNode, useId, useState } from "react";
 
 export const title = "Controls";
 
+const OUTLINE_ICONS = ICON_NAMES.filter((name) => !SOLID_ICONS.has(name));
+
 const ICON_ROWS = [
-  ["icons", ICON_NAMES.slice(0, 4)],
-  ["icons-more", ICON_NAMES.slice(4, 9)],
-  ["icons-solid", ICON_NAMES.slice(9)],
+  ["icons", OUTLINE_ICONS.slice(0, 4)],
+  ["icons-more", OUTLINE_ICONS.slice(4)],
+  ["icons-solid", ICON_NAMES.filter((name) => SOLID_ICONS.has(name))],
 ] as const;
 
 const LONG_CHOICE =

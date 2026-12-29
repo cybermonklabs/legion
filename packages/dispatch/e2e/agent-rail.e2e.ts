@@ -3,6 +3,7 @@
  *  nothing, and out of this browser's own old list into what Dispatch stores */
 import { agentRow, type FakeSession, setLiveSessions } from "./agents";
 import { createAgentMessage, getAgentStates, putAgentState, replyToMessageDelivery } from "./api";
+import { designFindings } from "./design-audits";
 import {
   closeRail,
   expectRailAgents,
@@ -15,7 +16,7 @@ import {
   railAgentsFold,
   railIsSheet,
 } from "./rail";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const ALPHA = "01a0e200-4848-7473-acc5-00000000000a";
@@ -68,6 +69,31 @@ async function openLiveViewFromAgentsPage(page: Page, sessionId: string, title: 
     .getByRole("link", { name: `Open live conversation with ${title}` })
     .click();
   await expect(page.getByTestId("agent-view-header")).toBeVisible();
+}
+
+async function narrowUntilTheLineBreaksAtThePin(line: Locator, pin: Locator): Promise<boolean> {
+  return line.evaluate(
+    (node, button) => {
+      if (!(node instanceof HTMLElement) || button === null) return false;
+      for (let width = node.offsetWidth; width > 200; width -= 2) {
+        node.style.width = `${width}px`;
+        const own = button.getBoundingClientRect();
+        const met = [...node.querySelectorAll("a, button")].some((control) => {
+          const box = control.getBoundingClientRect();
+          const middle = box.left + box.width / 2;
+          return (
+            getComputedStyle(control).visibility === "visible" &&
+            (box.bottom <= own.top || box.top >= own.bottom) &&
+            middle > own.left &&
+            middle < own.right
+          );
+        });
+        if (met) return true;
+      }
+      return false;
+    },
+    await pin.elementHandle()
+  );
 }
 
 // SLOW(>=2s): a reset, two seeded replies and the shell's first load before the rail is read.
@@ -278,6 +304,43 @@ test("the rail lists the pinned agents oldest pin first", async ({ browser }) =>
     await putAgentState(GAMMA, { pinned: true });
     await expect(railAgentRow(page, GAMMA)).toHaveCount(1);
     await expectRailAgents(page, [BETA, ALPHA, GAMMA]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the Agents page and one live view, each narrowed step by step and then pressed all over.
+test("on a touch screen 1440 px wide, a press on a control over or under the pin lands on that control, in a row of the Agents page and in a live view's header", async ({
+  browser,
+}) => {
+  await setLiveSessions(railSessions());
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    const rowPin = agentsPagePin(page, ALPHA, "Pin Alpha");
+    await expect(rowPin).toBeVisible();
+    const rowLine = agentRow(page, ALPHA).locator("> div").first();
+    expect(await narrowUntilTheLineBreaksAtThePin(rowLine, rowPin)).toBe(true);
+    const row = await designFindings(
+      page,
+      `[data-agent-row="${ALPHA}"] > div:first-child`,
+      "presses"
+    );
+    expect.soft(row.filter((line) => !line.endsWith("px square miss it"))).toEqual([]);
+
+    await page.reload();
+    await openLiveViewFromAgentsPage(page, ALPHA, "Alpha");
+    const header = page.getByTestId("agent-view-header");
+    await expect(header.getByRole("button", { name: /^Close/ })).toBeVisible();
+    expect(await narrowUntilTheLineBreaksAtThePin(header, liveViewPin(page, "Pin Alpha"))).toBe(
+      true
+    );
+    const live = await designFindings(page, '[data-testid="agent-view-header"]', "presses");
+    expect.soft(live.filter((line) => !line.endsWith("px square miss it"))).toEqual([]);
   } finally {
     await context.close();
   }

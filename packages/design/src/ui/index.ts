@@ -70,7 +70,7 @@ export {
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
-export { ICON_NAMES, type IconName } from "./icons";
+export { ICON_NAMES, type IconName, SOLID_ICONS } from "./icons";
 export { Kbd } from "./Kbd";
 export {
   Listbox,
@@ -151,6 +151,7 @@ export {
   type TabsProps,
 } from "./Tabs";
 export { TextButton, type TextButtonProps } from "./TextButton";
+export { ToggleIconButton, type ToggleIconButtonProps } from "./ToggleIconButton";
 export {
   ToolbarButton,
   type ToolbarButtonProps,

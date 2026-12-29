@@ -366,7 +366,7 @@ export function AgentConversationPage({
       ref={viewRef}
     >
       <header
-        className="flex flex-wrap items-center gap-x-3 gap-y-1"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 xl:any-pointer-coarse:gap-y-3"
         data-testid="agent-view-header"
       >
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">

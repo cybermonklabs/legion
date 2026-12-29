@@ -40,6 +40,7 @@
   --color-badge-info-raised: var(--color-sky-100);
   --color-badge-danger-ink: var(--color-rose-800);
   --color-badge-danger-raised: var(--color-rose-100);
+  --color-ink-muted: var(--color-slate-500);
   --color-ink-muted-strong: var(--color-slate-600);
   --color-surface-muted-strong: var(--color-slate-200);
   --color-surface-recessed: var(--color-white);
@@ -74,6 +75,7 @@
     --color-badge-info-raised: var(--color-sky-900);
     --color-badge-danger-ink: var(--color-rose-300);
     --color-badge-danger-raised: var(--color-rose-900);
+    --color-ink-muted: var(--color-slate-400);
     --color-ink-muted-strong: var(--color-slate-400);
     --color-surface-muted-strong: var(--color-slate-700);
     --color-surface-recessed: var(--color-slate-950);
