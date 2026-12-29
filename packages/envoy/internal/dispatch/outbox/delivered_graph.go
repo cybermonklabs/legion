@@ -110,7 +110,7 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 	sessions := map[string]int64{}
 	var sessionOrder []string
 	var write graphWrite
-	stated := map[mentionAttempt]struct{}{}
+	stated := map[deliveredMention]struct{}{}
 	recordSession := func(id string, event int64) {
 		if id == "" {
 			return
@@ -339,20 +339,20 @@ func deliveredItem(event model.Event) (kind, id string, ok bool) {
 // not running, and it reaches that session when it runs again, so the later move of such an
 // attempt to answered states nothing new. The session is trimmed as graphstore.QueueReached
 // trims it, so the tuple points at the node that settle made.
-func mentionReached(event model.Event) (mentionAttempt, bool) {
+func mentionReached(event model.Event) (deliveredMention, bool) {
 	if event.Type != "comment.delivery" || !model.DeliveryTaken(payloadString(event.Payload, "state")) {
-		return mentionAttempt{}, false
+		return deliveredMention{}, false
 	}
 	values, _ := event.Payload.(map[string]any)
 	attempt, _ := values["attempt"].(float64)
-	reached := mentionAttempt{
+	reached := deliveredMention{
 		comment: payloadString(event.Payload, "comment_id"), target: payloadString(event.Payload, "target"),
 		attempt: int(attempt), session: strings.TrimSpace(payloadString(event.Payload, "session_id")),
 	}
 	return reached, reached.comment != "" && reached.session != ""
 }
 
-type mentionAttempt struct {
+type deliveredMention struct {
 	comment, target, session string
 	attempt                  int
 }

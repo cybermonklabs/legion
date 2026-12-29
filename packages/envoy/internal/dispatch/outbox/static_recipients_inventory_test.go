@@ -758,7 +758,7 @@ func insertPendingMentionIntent(t *testing.T, database *store.Store, event model
 			addressee, reason, delivery, dedupe_id)
 		values ('comment', $1, $2, 1, $3, 'issue:' || $4, $5, $6, 'mention', 'steer', $7)
 	`, comment, target, event.ID, *event.IssueKey, event.Seq, sessionID,
-		model.CommentMentionIdempotencyKey(comment, target, "steer")); err != nil {
+		model.CommentMentionIdempotencyKey(comment, target, "steer", 1)); err != nil {
 		t.Fatalf("write the pending intent of event %d's mention of %s: %v", event.ID, sessionID, err)
 	}
 }
