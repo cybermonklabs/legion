@@ -52,7 +52,7 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		undeclaredKeyRefusal, valuePastBoundRefusal, anchorInvalidRefusal, artifactNotDocumentRefusal,
 		askInvalidRefusal, assigneeNotSignedInRefusal,
 		{Condition: apicode.AskKindRefused, Code: apicode.AskKindInput},
-	}...), append([]apicode.Refusal{sessionOutsideProjectRefusal, envoyUnreachableRefusal}, more...)...)
+	}...), more...)
 }
 
 var (

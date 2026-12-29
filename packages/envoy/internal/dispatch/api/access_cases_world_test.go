@@ -243,12 +243,8 @@ func (world *accessCaseWorld) seedThreads(t *testing.T) {
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	seedMember(t, world.database, world.deps, accessCaseLastWriter, "full", privateTestProject)
 	visibility := func(to string) {
-		var restrict func(context.Context, pgx.Tx) error
-		if to == model.ProjectPrivate {
-			restrict = noWaitRestriction
-		}
 		accessWrite(t, world.database, "make "+privateTestProject+" "+to, func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(ctx, tx, world.deps.Events, privateTestProject, to, by, restrict)
+			_, _, err := access.SetVisibility(ctx, tx, world.deps.Events, privateTestProject, to, by)
 			return err
 		})
 	}
@@ -443,7 +439,7 @@ func (world *accessCaseWorld) seedCase12(t *testing.T) {
 		if _, _, err := access.SetOwner(ctx, tx, world.deps.Events, accessCasePrivateX, brokerTestPerson, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(ctx, tx, world.deps.Events, accessCasePrivateX, model.ProjectPrivate, by, noWaitRestriction)
+		_, _, err := access.SetVisibility(ctx, tx, world.deps.Events, accessCasePrivateX, model.ProjectPrivate, by)
 		return err
 	})
 	answer := liveNamedToken(world.caller.jkt)

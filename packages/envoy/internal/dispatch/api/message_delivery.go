@@ -70,15 +70,6 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
 		return
 	}
-	if prepared, ok := s.prepareRecipientRequest(w, r, []string{*message.Target}); !ok {
-		return
-	} else {
-		r = prepared
-	}
-	if err := s.refuseStoredRecipients(r.Context(), s.deps.Store.Pool, "messages", message.ID, []string{*message.Target}, "receive this message"); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var attempt model.MessageDelivery
 	var committed retriedIntent
 	if err := s.recordPendingMessageDelivery(r.Context(), message, actor, delivery,
@@ -448,11 +439,7 @@ func lockWithdrawnMessages(ctx context.Context, tx pgx.Tx, ids []string) error {
 
 type pendingMessageDelivery struct {
 	attemptClaim
-	resolved ResolvedMention
-	// unseen is messageRelay's. holderUnseen is that the writer may not see the holder of the role that the message
-	// is addressed to, so the row names no session.
-	unseen        bool
-	holderUnseen  bool
+	resolved      ResolvedMention
 	urgency       *string
 	connectedOnly bool
 	frame         []byte
@@ -556,9 +543,6 @@ func (s *server) recordPendingMessageDelivery(
 		failed = &stranded
 	}
 	if err := retry(ctx, tx, pending, failed); err != nil {
-		return err
-	}
-	if err := s.refuseStoredRecipients(ctx, tx, "messages", message.ID, []string{target}, "receive this message"); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

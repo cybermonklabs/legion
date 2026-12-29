@@ -17,8 +17,6 @@ const SessionLockNamespace int32 = 0x53455353
 
 const firstUseLock = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 
-const sessionRowLock = `select from public.agent_sessions where id = $1 for update`
-
 const limitSessionUse = `
 	select set_config('transaction_timeout', '0', true) where current_setting('transaction_timeout')::interval > interval '5 s';
 	select set_config('transaction_timeout', '5s', true) where current_setting('transaction_timeout') = '0';
@@ -41,19 +39,14 @@ func tryLockFirstUses(ctx context.Context, tx pgx.Tx, sessions []string) (bool, 
 // SessionUse is one use of an agent session: a credential proved the session, or named it as the writer of a request.
 // Person is the canonical login of the person whom the credential acts for, and empty for a credential of no person.
 // Project is the one project that the credential itself is held to, whoever it acts for. Projects are the projects that
-// its list names, and none where it has no list. Broker says that the secrets broker issued it, and not Dispatch. AtEdge
-// says that an edge listener reports the use: it stands at a public address, and whoever breaks into it can name any
-// session and any credential.
+// its list names, and none where it has no list. Broker says that the secrets broker issued it, and not Dispatch.
 type SessionUse struct {
 	Session  string
 	Person   string
 	Project  string
 	Projects []string
 	Broker   bool
-	AtEdge   bool
 }
-
-func (use SessionUse) proves() bool { return use.Broker && !use.AtEdge }
 
 // RecordSessionUse records use in the session's row of agent_sessions, and makes the row at the
 // session's first use. The first credential that is held to one project gives the session that
@@ -65,13 +58,6 @@ func (use SessionUse) proves() bool { return use.Broker && !use.AtEdge }
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
 //
-// The report of an edge listener only hides a session. It adds its projects to those that a reader of
-// the transcript must see, and ends another only person. Where the session has no row, it makes one
-// with its project, so that the session is hidden from the start, and marks it (placed_by_edge). A
-// marked row gives nobody the transcript, a message or a person's rights. The first use by a broker's
-// credential that no edge reports proves the session: it decides the row as a first use does, without
-// a person if another use came before it, and takes the mark away.
-//
 // It answers false while a later identical use can still place the session: its project may not
 // exist yet, its only project is not held until the person becomes a limited member, or nothing
 // proves yet that the person is the session's only user.
@@ -80,7 +66,7 @@ func (use SessionUse) proves() bool { return use.Broker && !use.AtEdge }
 // nothing itself. So Postgres ends the transaction of a use after at most 5 seconds and closes its connection, and
 // ends a wait for a lock sooner, which keeps the connection. A longer limit goes to 0 first, since Postgres arms the
 // limit of a running transaction anew only from 0, and a stricter one stays. A caller does no other work in a
-// transaction that it passes. The first use takes its locks in statements of their own, because a statement does not see
+// transaction that it passes. The first use takes its lock in a statement of its own, because a statement does not see
 // what committed while it waited.
 func RecordSessionUse(ctx context.Context, q Queryer, use SessionUse) (bool, error) {
 	if len(use.Session) > MaxSessionIDBytes {
@@ -110,17 +96,12 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 		return false, fmt.Errorf("limit the transaction that records a use of the session %s: %w", use.Session, err)
 	}
 	var known bool
-	if err := tx.QueryRow(ctx, `select exists (select from public.agent_sessions where id = $1 and not (placed_by_edge and $2))`,
-		use.Session, use.proves()).Scan(&known); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select from public.agent_sessions where id = $1)`, use.Session).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether the session %s was used before: %w", use.Session, err)
 	}
 	if !known {
-		locks := &pgx.Batch{}
-		QueueLockWait(locks, "wait for what names the session "+use.Session, firstUseLock, SessionLockNamespace, use.Session)
-		// A writer that names a session with a row holds the row, and not the first-use lock.
-		QueueLockWait(locks, "wait for what names the reported session "+use.Session, sessionRowLock, use.Session)
-		if err := tx.SendBatch(ctx, locks).Close(); err != nil {
-			return false, err
+		if err := lockFirstUse(ctx, tx, use.Session); err != nil {
+			return false, fmt.Errorf("wait for what names the session %s: %w", use.Session, err)
 		}
 	}
 	projects := use.Projects
@@ -128,7 +109,7 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 		projects = []string{}
 	}
 	var settled bool
-	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker, use.AtEdge, use.proves()).Scan(&settled); err != nil {
+	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker).Scan(&settled); err != nil {
 		return false, fmt.Errorf("record a use of the session %s: %w", use.Session, err)
 	}
 	return settled, nil
@@ -146,36 +127,30 @@ const recordSessionUse = `
 				select from public.people member where member.email = $2::text and member.member_kind is distinct from 'full')
 				then ($4::text[])[1] end as project) held
 	), first_use as (
-		select case when exists (select from public.agent_sessions s where s.id = $1::text and (not s.placed_by_edge or s.seen_before)) then false
+		select case when exists (select from public.agent_sessions s where s.id = $1::text) then false
 			else not exists (select from public.events e where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = $1::text)
 				and not exists (select from public.session_owners o where o.session_id = $1::text)
 				and not exists (select from public.events e where e.actor -> 'act' ->> 'session' = $1::text)
 			end as is_first
 	), written as (
-		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, placed_by_edge, target_project_keys)
-		select $1::text, case when first_use.is_first and not $6::boolean then c.person end, placed.project,
-			case when placed.project is not null and not $6::boolean then c.broker end, $6::boolean,
+		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, target_project_keys)
+		select $1::text, case when first_use.is_first then c.person end, placed.project, case when placed.project is not null then c.broker end,
 			array(select distinct listed from unnest(c.projects) listed order by listed)
 		from credential c left join first_use on true
-		cross join lateral (select case when $7::boolean or (first_use.is_first and (c.broker or c.person is not null)) then c.project end as project) placed
+		cross join lateral (select case when c.broker or (first_use.is_first and c.person is not null) then c.project end as project) placed
 		on conflict (id) do update set
-			person = case when held.placed_by_edge and $7::boolean then excluded.person when held.person = $2::text then held.person end,
-			project_key = case when held.placed_by_edge and $7::boolean then excluded.project_key when held.placed_by_edge or $6::boolean then held.project_key
-				else coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)) end,
-			placed_by_broker = case when held.placed_by_edge and $7::boolean then excluded.placed_by_broker when held.placed_by_edge or $6::boolean then held.placed_by_broker
-				else coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)) end,
-			placed_by_edge = held.placed_by_edge and not $7::boolean,
-			seen_before = held.seen_before or (held.placed_by_edge and not $5::boolean and not $6::boolean),
+			person = case when held.person = $2::text then held.person end,
+			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
+			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed)
 		where held.person <> $2::text
 			or not held.target_project_keys @> $4::text[]
-			or held.placed_by_edge and ($7::boolean or not ($5::boolean or $6::boolean or held.seen_before))
-			or not (held.placed_by_edge or $6::boolean) and held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
-		returning project_key, person, placed_by_edge
+			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
+		returning project_key, person
 	)
 	select coalesce(
-		(select not s.placed_by_edge and (s.project_key is not null or (not c.broker and s.person is distinct from c.person)) from written s),
-		(select not s.placed_by_edge and (s.project_key is not null or (not c.broker and s.person is distinct from c.person))
+		(select s.project_key is not null or (not c.broker and s.person is distinct from c.person) from written s),
+		(select s.project_key is not null or (not c.broker and s.person is distinct from c.person)
 			from public.agent_sessions s where s.id = $1::text), false)
 		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1))
 	from credential c`

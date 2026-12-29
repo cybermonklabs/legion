@@ -149,9 +149,10 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // role lookup keeps failing would hold every session's copy - and the owner's later events to
 // those sessions - for as long as the intent retries (model.IntentMaxRetryAge, a day).
 //
-// A role whose holder cannot be read may be held by sessionID, so the copy waits, until the
-// attempt reads abandoned (model.MentionAbandonedSQL): no send is coming for the attempt while it
-// reads so, and the copy goes out rather than waiting on a holder nothing can name.
+// A role whose holder cannot be read may be held by sessionID, so the copy waits; that wait is
+// bounded as the base bounded it, by the attempt reading abandoned
+// (model.MentionAbandonedSQL): past it no send is coming for the attempt while it reads so, and
+// the copy goes out rather than waiting on a holder nothing can name.
 func copyWaitsForIntentAttempt(
 	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
 ) bool {
@@ -214,12 +215,14 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 // chain have settled:
 //   - an attempt of a mention of role itself that is taken (sent, or queued as the listener's own
 //     keep for that role) delivered the comment to the role's next holder already, so the copy is
-//     skipped;
+//     skipped, as the base's writer marks with suppress_route and the base's batch reads
+//     (suppressesCurrentRoute);
 //   - otherwise the keep goes out carrying, for each session a mention of the comment named, the
 //     key of that session's settled mention (contracts.Envelope.MentionDedupeKeys,
 //     roleForward.keep): a delivered mention beats a failed one, and of two of one kind the lowest
-//     target wins (settledMention.beats). The session that claims the role next drops the copy when
-//     its host already holds that mention.
+//     target wins (settledMention.beats), as the base's batch builds the map
+//     (loadMentionDeliveries). The session that claims the role next drops the copy when its host
+//     already holds that mention.
 func decideKeptIntentCopy(
 	ctx context.Context, deps Deps, commentID, role string, targets []string,
 ) (skip bool, settledKeys map[string]string, err error) {

@@ -185,7 +185,6 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 ## Dispatch receiving credentials
 
 Publishing a Dispatch item to an agent subject does not authorize its final delivery.
-The outbox checks the receiving registration's credential against the stored item's canonical protection and current grants.
 The listener repeats that check at the final relay and when releasing a kept role copy, and rejects a verdict if the receiving registration changed during the check.
 An absent or unreadable authorization verdict leaves the durable delivery pending.
 The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
@@ -213,8 +212,6 @@ A fresh `open` answer, or one never stored, preserves public delivery without a 
 A stored `restricted` answer requires item-specific authorization; an unknown answer holds Dispatch items for retry.
 Each answer expires 30 seconds after the read starts on either the monotonic or wall clock, so neither a slow read nor a host suspension extends public permission.
 The answer has its own provisioned bucket: only Dispatch writes it, and an older private-projects sync cannot erase it.
-Every restricting write stores a new `restricted` answer under one transaction lock and waits 35 seconds before changing the database.
-The reconciler opens it only under that lock after a fresh database read on its own connection and a conditional hub write at the revision it read.
 Use reports and item checks retain separate bounded service capacity.
 
 Registration and claims that hold or replace a registration store the receiving credential independently of their report to Dispatch's canonical session-use writer; a non-broker claim on an existing own registration keeps its scope and credential unchanged and reports no use.
@@ -2520,17 +2517,6 @@ document a document event is about: the first such note of a role on an issue op
 window, every later note of that role there joins it, and once the hour has ended the outbox
 posts one message naming every event of the window, through the issue message route's own writer
 (`api.Background.PostSystemMessage`) under the same system actor, so it wakes no route either.
-The writer records the role and exact source event IDs before inserting that message, so its
-stored protection includes every counted source's projects, required parties and author readers.
-The note and the `role.undelivered` event retain their copied source protection too.
-A retry that attaches verified source identities to an existing message accumulates protection
-without removing projects or readers already copied, or broadening its required parties.
-An unresolved summary from the outbox's system author retains unknown source protection until
-verified source identities are attached; it cannot satisfy the canonical completeness check.
-An unresolved row keeps the canonical unfilled-row read rule; it does not block unrelated ordinary messages or events.
-An older build's later `message_id` mark appends durable repair work without locking a message or a fill cursor.
-The existing outbox expiry pass claims at most `store.UndeliveredMarksBatch` (100) queue rows and repairs only verified marked identities.
-Each message is repaired in its own savepoint with non-waiting row locks; busy or unverifiable messages remain queued without holding later marks back.
 The window is kept in Postgres, and its message is written under an id derived from the issue,
 the role, the moment the window opened and the events it names. So a restart does not lose the
 window, and a post made again after a crash between the post and its mark writes no second

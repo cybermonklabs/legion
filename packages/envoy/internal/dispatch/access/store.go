@@ -317,21 +317,13 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). Private is refused with store.ErrRowSecurityNotReady while a request can
 // still run without the row policies, and tx may hold a project's lock only after store.LockRestriction
-// (LockForAccessWrite). Private also requires restrict (privacyanswer.Guard.Restrict), so that no
-// listener keeps an open answer at the commit. It runs after that refusal, so that a refused write
-// stores no answer.
-func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor, restrict func(context.Context, pgx.Tx) error) (model.ProjectAccess, model.Event, error) {
+// (LockForAccessWrite).
+func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
 	if visibility == model.ProjectPrivate {
-		if restrict == nil {
-			return model.ProjectAccess{}, model.Event{}, errors.New("making a project private requires a privacy answer guard")
-		}
 		if err := store.RequireRowSecurity(ctx, tx); err != nil {
-			return model.ProjectAccess{}, model.Event{}, err
-		}
-		if err := restrict(ctx, tx); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 	}

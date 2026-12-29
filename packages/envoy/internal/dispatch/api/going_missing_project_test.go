@@ -181,7 +181,7 @@ func TestARunLeavesOutAProjectThatDoesNotExist(t *testing.T) {
 					if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, missing, brokerTestPerson, by); err != nil {
 						return err
 					}
-					_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, missing, model.ProjectPrivate, by, noWaitRestriction)
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, missing, model.ProjectPrivate, by)
 					return err
 				})
 			}

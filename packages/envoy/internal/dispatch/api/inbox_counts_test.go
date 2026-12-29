@@ -98,7 +98,7 @@ func makeInboxFixtureProjectPrivate(t *testing.T, database *store.Store, deps De
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, countsPrivateProject, by.ID, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, countsPrivateProject, model.ProjectPrivate, by, noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, countsPrivateProject, model.ProjectPrivate, by)
 		return err
 	})
 }

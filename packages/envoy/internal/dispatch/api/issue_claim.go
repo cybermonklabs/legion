@@ -465,11 +465,6 @@ func (s *server) claimWrite(
 		}); err != nil {
 			return claimApplied{}, err
 		}
-		if change.holder != nil {
-			if err := s.refuseStoredRecipients(ctx, tx, "issues", key, sessionTarget(*change.holder), "claim this issue"); err != nil {
-				return claimApplied{}, err
-			}
-		}
 		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
 	}
 	if err := mutation.keepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
@@ -540,15 +535,6 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
-	if actor.Kind == "session" {
-		if r, ok = s.prepareRecipientRequest(w, r, sessionTarget(actor)); !ok {
-			return
-		}
-		if err := s.refuseStoredRecipients(r.Context(), s.deps.Store.Pool, "issues", key, []string{"session:" + actor.ID}, "claim this issue"); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.ClosedAt != nil {

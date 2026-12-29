@@ -368,14 +368,6 @@ func (s *server) writeBroadcast(
 	if err != nil {
 		return broadcastRead{}, nil, err
 	}
-	targets := make([]string, len(recipients))
-	for index, recipient := range recipients {
-		targets[index] = "session:" + recipient.sessionID
-	}
-	ctx, err = s.prepareRecipientCheck(ctx, targets)
-	if err != nil {
-		return broadcastRead{}, nil, err
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return broadcastRead{}, nil, err
@@ -416,9 +408,6 @@ func (s *server) writeBroadcast(
 		}); err != nil {
 			return broadcastRead{}, nil, err
 		}
-		if err := s.refuseStoredRecipients(ctx, tx, "messages", message.ID, []string{target}, "receive this broadcast"); err != nil {
-			return broadcastRead{}, nil, err
-		}
 		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, message.Body, s.deps.Origins, message.CreatedAt, nil, nil); err != nil {
 			return broadcastRead{}, nil, err
 		}
@@ -457,7 +446,6 @@ func (s *server) writeBroadcast(
 				delivery:      delivery,
 				connectedOnly: false,
 				dedupeID:      model.MessageIdempotencyKey(message.ID, delivery),
-				projects:      senderProjects(ctx),
 			}, &intentIDs)
 			return nil
 		}); err != nil {
