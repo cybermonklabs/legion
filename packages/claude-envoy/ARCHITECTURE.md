@@ -29,6 +29,45 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.
   A message that comes again is written only where the conversation in the transcript does not hold it: Claude Code can save a waiting row as it exits, and a row of a turn that it took back can stand in the file outside the conversation.
 
+- In Codex, the shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.
+  The completion record is confirmed separately before the relay receives `done`.
+  Claude Code shares the server and the file store, and starts no session with records yet: it answers a repeat from `turns/<session>.json` and the delivery ledger.
+
+- A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
+  The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.
+  Going back starts another rollout under the same thread ID, and a fork's rollout names its source in `history_base`.
+  The thread's records belong to one journal over all of its rollouts, so going back does not change it, while each row names the rollout that holds it.
+  A hook's context labels a person's words with their message and attempt.
+  Where the hook's own record of that context is lost, or names no identity because an earlier release put the message in the inbox, the label says which accepted attempt was shown.
+  A label without an attempt, which an earlier release wrote, stands for the latest attempt accepted before the row.
+  The reader takes each rollout of the thread whole, and each rollout of another thread only up to the point that names it, so a message that the source got after the fork still reaches the fork.
+  A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
+  A rollout of the thread, or of an older thread of the session, that is there only in Codex's compressed form counts as unreadable, since a row that no record names would otherwise show again.
+  Codex names a new session's rollout before the file exists, so a missing file at that path alone does not make the records unavailable.
+  When a fork's records open, one look at its rollouts is enough, since Codex queues the SessionStart hook only once the fork's own rollout holds its history or the reference to it (https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/session/session.rs#L2162-L2179), and only that hook opens them.
+  Codex writes on in a rollout that is archived or deleted while its session runs, so the transcript follower leaves its file only for a newer one.
+  The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
+  Opening a session's records again uses the store of the first opening, since only that store still holds a rollout that was deleted meanwhile.
+  A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
+  Only a file that is still at a path can confirm a row.
+
+- A person's words carry no mark in a Codex rollout, so the server records each `codex queue` run of them before the run starts.
+  A run without Codex's own answer that it stored nothing counts as one that Codex can hold.
+  The completion itself names the run that its row used, so a crash cannot save one without the other.
+  Codex writes an input's client ID in a row of its own, after the input, and gives words typed at its terminal an ID that is no UUIDv7.
+  It takes its queue in order, so an input without a client ID belongs to the oldest open run of its words.
+  A person can paste or quote a card, so words typed at the terminal are no card, and after a person's words in a hook context only a card's own mark counts.
+  A queued post is no card either: a run names its message, and only the plugin's own card of that message prints the message's ID. The takeover reads an earlier release's runs before it reads the cards.
+  A Codex delivery holds its place from the call that hands it over, so the next message does not wait for its row, and the cards of one turn share a hook.
+  What Codex's own queue is given is on record first, so a server that starts later looks for it there before it gives the message again.
+  A Retry waits for its first attempt in the same way, also in the server that gave it: the first attempt's line answers for both, and the Retry goes to Codex only once Codex has the first no more and wrote no line of it.
+  A message that finds the turn over, by its own look at the transcript or while it is prepared, first hands Codex what waited in that turn, so no message goes before an earlier one.
+  A hook takes at most `HOOK_CONTEXT_MAX_BYTES` of cards, since Codex cuts the middle out of a longer context, and no row then shows a message that was cut.
+
+- File-backed records use an OS advisory lock on a stable sidecar inode.
+  The lock protects short read, repair, append and sync operations, and ends with its process.
+  It is not a claim over delivery: no lock is held while a harness takes a message.
+
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
   The role process keeps the issued secret in the bridge's private temporary directory before requesting readiness.
@@ -45,7 +84,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   If the reply is lost, the lifecycle can reconcile an exact standing wait from the daemon.
   Receipts remain pending when the standing wait cannot identify their declaration.
   A PostToolUse take reserves its inbox receipt before moving the item.
-  The relay acknowledges the take after the native app server reports successful hook context for the parent turn and the lifecycle matches its digest with the protected receipt.
+  The inbox settles the take after the native app server reports successful hook context for the parent turn and the lifecycle matches its digest with the protected receipt.
+  The relay receives `done` only after the shared coordinator has also recorded the conversation row.
   Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
   Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.

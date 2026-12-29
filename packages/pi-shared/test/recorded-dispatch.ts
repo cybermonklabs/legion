@@ -29,10 +29,12 @@ export class RecordedDispatch {
   oncePerMessage: boolean;
   refusesWithdrawn: boolean;
   readonly #attempts: Map<string, StoredAttempt>;
+  readonly #replyKeys: Set<string>;
 
   constructor(earlier?: RecordedDispatch) {
     this.oncePerMessage = earlier?.oncePerMessage ?? false;
     this.refusesWithdrawn = earlier?.refusesWithdrawn ?? false;
+    this.#replyKeys = new Set(earlier === undefined ? [] : earlier.#replyKeys);
     this.#attempts = new Map(
       [...(earlier === undefined ? [] : earlier.#attempts)].map(([key, attempt]) => [
         key,
@@ -192,7 +194,17 @@ export class RecordedDispatch {
         );
   }
 
-  #reply(path: string, id: string, body: Reply, headers: Record<string, string>): Response {
+  #reply(
+    path: string,
+    id: string,
+    body: Reply,
+    key: string | null,
+    headers: Record<string, string>
+  ): Response {
+    if (key !== null && this.#replyKeys.has(key)) {
+      return Response.json({}, { status: 201, headers });
+    }
+    if (key !== null) this.#replyKeys.add(key);
     this.replies.push({ path, body });
     const stored = this.#attempts.get(`${id}#${body.attempt}`);
     if (stored !== undefined && !stored.replied) {
@@ -220,7 +232,7 @@ export class RecordedDispatch {
         this.refusedReplies.push({ code, body });
         return Response.json({ code, error: "the reply is refused" }, { status, headers });
       }
-      return this.#reply(url.pathname, id, body, headers);
+      return this.#reply(url.pathname, id, body, key, headers);
     }
     if (path[2] === undefined) return this.#read(id, headers);
     return Response.json({ code: "NOT_FOUND", error: "no message" }, { status: 404, headers });
