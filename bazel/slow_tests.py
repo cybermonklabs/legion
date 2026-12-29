@@ -704,9 +704,14 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
 
         for report, copies in sorted(found.items()):
             index = owner.get(report)
-            key = results[index]["key"] if index is not None else attempt_of(within(report, target), entry["keys"]) if entry else None
-            cached = bool(entry) and (entry["cached"][key] == entry["keys"][key] > 0 if key else
-                                      +entry["cached"] == entry["keys"])
+            if index is not None:
+                cached = results[index]["cached"]
+            elif entry:
+                key = attempt_of(within(report, target), entry["keys"])
+                cached = (entry["cached"][key] == entry["keys"][key] > 0 if key else
+                          +entry["cached"] == entry["keys"])
+            else:
+                cached = False
             for xml in copies:
                 report_dirs[index].add(xml.with_suffix(".outputs"))
                 kind, times, failure_names, native_names = parsed[xml]

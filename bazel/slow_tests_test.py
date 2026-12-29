@@ -641,6 +641,28 @@ class CaseTimes(unittest.TestCase):
         refusal = next(line for line in output.splitlines() if "TestOther took" in line)
         self.assertNotIn("cache", refusal)
 
+    def test_reports_with_the_same_attempt_coordinates_use_their_own_cache_status(self):
+        label = "//pkg:go_test"
+        cached = result(label, status="PASSED", cachedLocally=True)
+        cached["id"]["testResult"]["configuration"] = {"id": "cached"}
+        fresh = result(label, status="PASSED")
+        fresh["id"]["testResult"]["configuration"] = {"id": "fresh"}
+        for slow in ("cached", "fresh"):
+            with self.subTest(slow=slow):
+                files = {}
+                for config, case in (("cached", "TestCached"), ("fresh", "TestFresh")):
+                    digest = hashlib.sha256(config.encode()).hexdigest()
+                    seconds = 61 if config == slow else 5
+                    files[f"logs/pkg/go_test/run-1-shard-1-attempt-1/{digest}/test.xml"] = go_report(
+                        seconds, (case, seconds))
+                status, output = self.judge(files, bep=[cached, fresh, summary(label, "PASSED")])
+                self.assertEqual(status, 1)
+                self.assertIn("timed 2 cases", output)
+                refusals = [line for line in output.splitlines() if line.startswith("slow test case: ")]
+                self.assertEqual(len(refusals), 1, output)
+                self.assertIn(f"Test{slow.title()} took 61.0 s", refusals[0])
+                self.assertEqual("(a cached result:" in refusals[0], slow == "cached", output)
+
     def test_another_runners_case_over_60_s_is_refused(self):
         report = ('<testsuites id="" name="" tests="1" failures="0" time="71"><testsuite name="a.spec.ts" hostname="chromium" '
                   'tests="1" time="70.5"><testcase name="slow step" classname="a.spec.ts" time="70.5"></testcase>'
