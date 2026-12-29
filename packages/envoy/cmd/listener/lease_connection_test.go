@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuffer) *lease {
@@ -46,6 +48,37 @@ func watchListenerState(t *testing.T, uri string) bus.KeyValue {
 		t.Fatalf("open the listener state bucket beside the lease: %v", err)
 	}
 	return kv
+}
+
+// A link that is back 2 s after its loss costs the holder neither limit of its term. Its receive
+// connection is back within leaseReceiveLost. Its lease's connection is back before the last retry
+// inside the validity, even where the loss came a whole renewal interval after the last renewal.
+func TestALinkBackAfterTwoSecondsEndsNoTerm(t *testing.T) {
+	t.Parallel()
+	const lost, connect = 2 * time.Second, 150 * time.Millisecond
+	draws := rand.New(rand.NewPCG(557, 15296))
+	var back time.Duration
+	for range 200_000 {
+		var at time.Duration
+		for pass := 1; at < lost; pass++ {
+			at += listenerRedialWait(pass, natsconn.PromptRedialWait(pass, draws.Int64N))
+		}
+		back = max(back, at)
+	}
+	back += connect
+	var short time.Duration
+	for pass := 1; pass <= listenerShortRedials; pass++ {
+		short += listenerRedialWait(pass, natsconn.PromptRedialWait(pass, func(int64) int64 { return 0 }))
+	}
+	if short <= lost {
+		t.Errorf("the short waits of an outage can end after %s, want them to last past a loss of %s", short, lost)
+	}
+	if back >= leaseReceiveLost {
+		t.Errorf("a connection lost for %s is back after up to %s, want under leaseReceiveLost, %s", lost, back, leaseReceiveLost)
+	}
+	if renewed, validity := leaseRenewEvery+back+leaseRetryEvery, leaseTTL-leaseMargin; renewed >= validity {
+		t.Errorf("a lease whose connection was lost for %s is renewed up to %s after its last renewal, want under its validity, %s", lost, renewed, validity)
+	}
 }
 
 // The delivery lease rides a NATS connection of its own (openDeliveryLease). A link that goes
@@ -136,9 +169,9 @@ func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwentyDeliveries(t *tes
 	}
 }
 
-// A connection that closes for good - an nkey refused twice in a row, which nats.go answers by
-// closing the connection, or any other close nats.go makes - leaves the lease's bucket handle on a
-// connection that answers every call with nats.ErrConnectionClosed. The lease dials its connection
+// A connection that closes for good, as nats.go closes one on a server error that it does not know,
+// leaves the lease's bucket handle on a connection that answers every call with
+// nats.ErrConnectionClosed. The lease dials its connection
 // again and reopens the bucket on it, so the pod holds the lease again: without that it never
 // renews its record again while /livez and /healthz say it is well. The row closes the lease's
 // connection as nats.go would, and reads the record renewed again through a handle on another
