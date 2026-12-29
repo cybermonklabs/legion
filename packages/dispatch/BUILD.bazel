@@ -1853,8 +1853,20 @@ genrule(
 
 genrule(
     name = "two_builds_postgres_template",
+    srcs = [
+        "e2e/two-builds-unpublish.sql",
+        ":web_dist",
+        "//packages/envoy:dispatch_e2e_binaries",
+    ],
     outs = ["two-builds-postgres.tar"],
-    cmd = 'bash $(location e2e/build-layout-postgres.sh) two-builds "$(location //bazel/postgres:bin_postgres)" "$@"',
+    cmd = " ".join([
+        "TWO_BUILDS_UNPUBLISH_SQL=\"$$(realpath $(location e2e/two-builds-unpublish.sql))\"",
+        "bash $(location e2e/build-layout-postgres.sh) two-builds",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        '"$@"',
+        '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
+        '"$(location :web_dist)"',
+    ]),
     tools = [
         "e2e/build-layout-postgres.sh",
         "//bazel/postgres",
@@ -2100,5 +2112,33 @@ exports_files(
     visibility = [
         "//packages/envoy/scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+bun_script_test(
+    name = "postgres_archive_equivalence_probe",
+    size = "small",
+    command = _BUILT + [
+        "bun",
+        "e2e/postgres-archive-proof.ts",
+        "--hosted",
+        "$(rlocationpath :layout_postgres_template)",
+        "$(rlocationpath :two_builds_postgres_template)",
+    ],
+    data = _BUILT_DATA + [
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+        ":two_builds_postgres_template",
+        "e2e/build-layout-postgres.sh",
+        "e2e/migrate-database.sh",
+        "e2e/postgres-archive-proof.ts",
+        "e2e/two-builds-unpublish.sql",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE,
+    tags = ["x86_64"],
+    tools = [
+        "postgresql_server",
+        "tar",
     ],
 )

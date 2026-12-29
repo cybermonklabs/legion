@@ -718,8 +718,8 @@ Runs outside Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets require a lazy file unique to each
 declared web build before running Playwright.
-They run two current server executables with different web distributions on a copy of `:two_builds_postgres_template`, a cluster seeded with `dispatch_e2e` and the `vector` extension.
-Both builds publish their assets at startup, as they do when the harness creates a fresh database outside Bazel.
+They run two current server executables with different web distributions on a copy of `:two_builds_postgres_template`, a cluster seeded with `dispatch_e2e`, the `vector` extension and the tree's migrations applied, with no published dashboard asset in it (`e2e/two-builds-unpublish.sql`).
+Both builds publish their assets at startup, as they do when the harness creates a fresh database outside Bazel, and neither waits for the other's migration.
 Outside Bazel, `DISPATCH_E2E_PG_TEMPLATE` can name the same archive.
 Both the direct walk and the
 open tab kept across a rollout check the search bar's answer with the stand-in
