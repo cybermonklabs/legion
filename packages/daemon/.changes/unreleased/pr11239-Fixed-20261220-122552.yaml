@@ -12,11 +12,10 @@ body: |-
   Deploy only where the merge window's conflict worker computes `base_merges_only`: Dispatch
   sends the field always, so an older worker reaches this daemon as an explicit false, which
   sends a task whose pass a merge of main carries back to its implementation step.
-  Rollback: follow docs/rollbacks/sections/rolling-back-the-release-that-asks-a-carry-read.md:
-  with the project's daemon stopped, delete its queued Carry reads with store's
-  forward_merge_carry_way_back.sql, which the release before refuses to decode, then start the
-  earlier release; a task whose pull request moved after its pass then waits at its merge's gate
-  again, as before.
+  Rollback:
+  with the project's daemon stopped, delete its queued Carry reads, which the release before
+  refuses to decode, then start the earlier release; a task whose pull request moved after its
+  pass then waits at its merge's gate again, as before.
 time: 2026-12-20T12:25:52Z
 custom:
   Issue: pr11239
