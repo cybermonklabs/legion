@@ -4677,8 +4677,11 @@ func TestTheSettlerReadsSharedCIOnceAndStoresExpiryOnBothPullRequestRows(t *test
 	rig.settler.ciRecords = counting
 	settleOwed(t, rig)
 
-	if reads := counting.reads.Load(); reads != 1 {
-		t.Errorf("settling the shared head read %d CI records, want 1", reads)
+	// k3 names no ci_repo, so the settle asks the listener whether it holds a record of the parent's
+	// pull request at the head (ciRecordHead); it holds none, so k3 reads the fork's record of #70,
+	// which both rows share, once.
+	if reads := counting.reads.Load(); reads != 2 {
+		t.Errorf("settling the shared head read %d CI records, want 2: the parent's once for a fact of the head, the shared fork's once", reads)
 	}
 	for _, repo := range []string{parent, ciJobRepository} {
 		var stored *time.Time
