@@ -1232,7 +1232,10 @@ type Config struct {
 	// BROKER_NATS_SERVER_NAMES is the name of every server of the hub, and of no other, parted by commas,
 	// each as the server reports its server_name. The cut of a connection whose right has ended needs it and
 	// a connection-cut entry in BROKER_NATS_SERVICES, and the broker refuses to start with one of the two
-	// alone. Without both, no connection is cut, and the start says so in one log line.
+	// alone. With both, it also needs NATS_SERVICE_TOKEN_FILE, the file with the pod's own token for the
+	// audience of BROKER_NATS_K8S_AUDIENCE, by which the broker signs in at the hub to list and end
+	// connections. Without both, no connection is cut, the operator can end no pod and no account, and the
+	// start says so in one log line.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
@@ -1485,6 +1488,7 @@ type NATSCallout struct {
 	Account                                string
 	ClickHouseIssuer                       string
 	ServerNames                            []string
+	ServiceTokenFile                       string
 	SessionPaths                           NATSSessionPaths
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool

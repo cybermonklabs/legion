@@ -298,14 +298,15 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	const cut = " connection-cut/-/*=system:serviceaccount:example-ns:example-broker"
+	const cut, token = " connection-cut/-/*=system:serviceaccount:example-ns:example-broker", "/var/run/secrets/tokens/nats"
 	for _, row := range []struct {
-		name, entry, servers string
-		want                 []string
-		refusal              []string
+		name, entry, servers, token string
+		want                        []string
+		refusal                     []string
 	}{
 		{name: "neither"},
-		{name: "both", entry: cut, servers: " hub-0, hub-1 ,hub-2", want: []string{"hub-0", "hub-1", "hub-2"}},
+		{name: "both", entry: cut, servers: " hub-0, hub-1 ,hub-2", token: token, want: []string{"hub-0", "hub-1", "hub-2"}},
+		{name: "both without the broker's own token", entry: cut, servers: "hub-0", refusal: []string{"BROKER_NATS_SERVER_NAMES", "NATS_SERVICE_TOKEN_FILE"}},
 		{name: "the entry alone", entry: cut, refusal: []string{"BROKER_NATS_SERVER_NAMES", "BROKER_NATS_SERVICES", "connection-cut"}},
 		{name: "the names alone", servers: "hub-0", refusal: []string{"BROKER_NATS_SERVER_NAMES", "BROKER_NATS_SERVICES", "connection-cut"}},
 		{name: "an empty name", entry: cut, servers: "hub-0,,hub-2", refusal: []string{"BROKER_NATS_SERVER_NAMES entry 2"}},
@@ -317,11 +318,11 @@ func TestNATSCalloutSettings(t *testing.T) {
 			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "broker"
 			e["BROKER_NATS_K8S_AUDIENCE"] = "envoy-nats"
 			e["BROKER_NATS_SERVICES"] += row.entry
-			e["BROKER_NATS_SERVER_NAMES"] = row.servers
+			e["BROKER_NATS_SERVER_NAMES"], e["NATS_SERVICE_TOKEN_FILE"] = row.servers, row.token
 			cfg, err := Load(env(e))
 			if row.refusal == nil {
-				if err != nil || !slices.Equal(cfg.NATS.ServerNames, row.want) {
-					t.Fatalf("read the server names %q with the error %v, want %q", cfg.NATS.ServerNames, err, row.want)
+				if err != nil || !slices.Equal(cfg.NATS.ServerNames, row.want) || cfg.NATS.ServiceTokenFile != row.token {
+					t.Fatalf("read the server names %q and the token file %q with the error %v, want %q and %q", cfg.NATS.ServerNames, cfg.NATS.ServiceTokenFile, err, row.want, row.token)
 				}
 				return
 			}
