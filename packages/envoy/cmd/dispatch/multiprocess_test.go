@@ -749,6 +749,7 @@ const (
 
 type healthReport struct {
 	NATS            *bool     `json:"nats"`
+	OutboxInbox     *string   `json:"outbox_inbox"`
 	MissingStreams  *[]string `json:"missing_streams"`
 	OutboxPublisher *bool     `json:"outbox_publisher"`
 }
@@ -787,7 +788,10 @@ func (p *dispatchProcess) natsReading(ctx context.Context) (string, bool) {
 	if report.NATS == nil {
 		return "no nats field in /healthz", false
 	}
-	return fmt.Sprintf("nats=%t", *report.NATS), *report.NATS
+	if report.OutboxInbox == nil {
+		return fmt.Sprintf("nats=%t, no outbox_inbox field in /healthz", *report.NATS), false
+	}
+	return fmt.Sprintf("nats=%t outbox_inbox=%s", *report.NATS, *report.OutboxInbox), *report.NATS && *report.OutboxInbox == "confirmed"
 }
 
 func publisherRound(ctx context.Context, pair *dispatchPair) (*dispatchProcess, time.Time, string) {

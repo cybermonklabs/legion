@@ -9,6 +9,7 @@ go_library(
         "fixture.go",
         "legacy.go",
         "narrow.go",
+        "no_batches.go",
         "provision.go",
         "unreadable.go",
     ],
