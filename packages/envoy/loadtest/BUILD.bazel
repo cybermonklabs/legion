@@ -29,6 +29,10 @@ _MIX_TARGET_IDENTITY_CASES = [
     "TestReplayFedRetroFamiliesSurviveReload",
 ]
 
+_SEARCH_CASES = [
+    "TestSearchTextFormsFollowTheProfile",
+]
+
 _SEED_CASES = [
     "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
 ]
@@ -63,6 +67,7 @@ _COPY_MARKED_SEED_CASES = [
 _PART_CASES = (
     _COPY_PROTOCOL_CASES +
     _MIX_TARGET_IDENTITY_CASES +
+    _SEARCH_CASES +
     _SEED_CASES +
     _SEED_PHASE_CASES +
     _SEED_ROUTE_CASES +
@@ -1238,6 +1243,7 @@ go_test(
 # gazelle:exclude roster_authors_copy_test.go
 # gazelle:exclude mix_registered_test.go
 # gazelle:exclude mix_replay_test.go
+# gazelle:exclude mix_search_test.go
 # gazelle:exclude mix_targets_test.go
 # gazelle:exclude mix_target_identity_test.go
 # gazelle:exclude mix_topup_test.go
@@ -1281,6 +1287,7 @@ go_test(
         "mix_reads_test.go",
         "mix_registered_test.go",
         "mix_replay_test.go",
+        "mix_search_test.go",
         "mix_target_identity_test.go",
         "mix_targets_test.go",
         "mix_topup_test.go",
@@ -1398,6 +1405,16 @@ go_test_part(
         ]),
     },
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_search_mix_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEARCH_CASES),
+    ],
 )
 
 # keep
