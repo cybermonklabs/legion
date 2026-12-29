@@ -253,6 +253,7 @@ import {
   userTurnStateFile,
 } from "./user-turn-state"
 import { inboundUnavailableWithTopics } from "./withheld-topics-outage"
+import { writeReceipts } from "./write-receipts"
 
 const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -4227,6 +4228,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     (text) => serverStderr(`envoy-channel: ${text}\n`),
   )
 
+  const receipts = writeReceipts(stateDirectory, (text) => serverStderr(`envoy-channel: ${text}\n`))
   const router = (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
@@ -4245,6 +4247,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         ),
       rowOnDisk: (sessionId, rows) =>
         claudeRowOnDisk(receiptConfigDir, transcriptSessionId(sessionId, environment), rows),
+      receipts,
       refreshSettings: () => agentStream?.refresh(),
       reply,
       session: claude,
