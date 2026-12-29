@@ -12,6 +12,7 @@ import {
   getIssueEvents,
   listComments,
   resolveAsk,
+  resolveComment,
 } from "./api";
 import { askBack } from "./ask-card";
 import { conversationFilter, marginCard, openSpec, threadCard } from "./editor";
@@ -27,6 +28,8 @@ const bobSession = {
 };
 
 const TOUCH_1440 = { hasTouch: true, viewport: { height: 900, width: 1440 } };
+const WCAG_TEXT_SPACING =
+  "* { letter-spacing: 0.12em !important; word-spacing: 0.16em !important; }";
 
 async function expandedThread(page: Page, rootId: string): Promise<Locator> {
   const card = threadCard(page, rootId);
@@ -64,13 +67,14 @@ async function boxOf(each: Locator) {
   return box;
 }
 
-async function tappedOver(page: Page, name: Locator, link: Locator): Promise<string> {
-  const [over, under] = [await boxOf(name), await boxOf(link)];
-  const left = Math.max(over.x, under.x);
-  const right = Math.min(over.x + over.width, under.x + under.width);
-  expect(right, "the name stands over the link").toBeGreaterThan(left);
-  expect(under.y, "the link is on the line under the name").toBeGreaterThan(over.y);
-  return await tapped(page, (left + right) / 2, over.y + over.height - 2);
+async function tappedBeside(page: Page, name: Locator, link: Locator): Promise<string> {
+  const [own, other] = [await boxOf(name), await boxOf(link)];
+  const left = Math.max(own.x, other.x);
+  const right = Math.min(own.x + own.width, other.x + other.width);
+  expect(right, "the name and the link stand over one another").toBeGreaterThan(left);
+  const below = other.y >= own.y + own.height;
+  expect(below || other.y + other.height <= own.y, "each is on a line of its own").toBe(true);
+  return await tapped(page, (left + right) / 2, below ? own.y + own.height - 2 : own.y + 2);
 }
 
 test("an ask is a thread: replies before and after answering, then a live agent reply", async ({
@@ -358,8 +362,8 @@ test("only comment authors edit root and reply text in Conversation", async ({ b
   }
 });
 
-// SLOW(>=2s): a thread with two delivered mentions, seeded and opened in the Conversation
-test("on a touch screen 1440 px wide, a tap on an agent's name over a comment's Resolve or a reply's Edit takes the agent, not the link", async ({
+// SLOW(>=2s): two threads, seeded with delivered mentions and a resolver, read in the Conversation
+test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or Edit, or under Edit, takes the agent, not the link", async ({
   browser,
 }) => {
   await setLiveSessions([plannerSession]);
@@ -379,6 +383,18 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over a comment's 
     anchor: { artifact: "spec", quote: "brown" },
   });
   await createComment(issue.key, { ...asked, reply_to: root.id });
+  const settled = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Settled by an agent.",
+  });
+  await resolveComment(settled.id, {
+    actor: {
+      id: plannerSession.session_id,
+      kind: "session",
+      origin: { session_title: plannerSession.title },
+    },
+    as: "agent",
+  });
   const alice = await asUser(browser, "alice", TOUCH_1440);
 
   try {
@@ -392,15 +408,29 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over a comment's 
     await expect(recipients).toHaveCount(2);
     await expect(edits).toHaveCount(2);
     const resolve = card.getByRole("button", { exact: true, name: "Resolve" });
-    expect(await tappedOver(page, recipients.first(), resolve)).toContain(plannerSession.title);
-    expect(await tappedOver(page, recipients.last(), edits.last())).toContain(plannerSession.title);
+    expect(await tappedBeside(page, recipients.first(), resolve)).toContain(plannerSession.title);
+    expect(await tappedBeside(page, recipients.last(), edits.last())).toContain(
+      plannerSession.title
+    );
+
+    const resolved = await expandedThread(page, settled.id);
+    const resolver = resolved
+      .getByText(/^Resolved by/)
+      .getByRole("link", { name: plannerSession.title });
+    expect(
+      await tappedBeside(
+        page,
+        resolver,
+        resolved.getByRole("button", { exact: true, name: "Edit" })
+      )
+    ).toContain(plannerSession.title);
   } finally {
     await alice.close();
   }
 });
 
 // SLOW(>=2s): an edit left open while its comment is deleted, on the document's own page
-test("on a touch screen 1440 px wide, a tap 20 px from the middle of Copy my edit, Discard my edit or Resolve takes that link where a narrow margin stacks them", async ({
+test("on a touch screen 1440 px wide, a tap 20 px from the middle of Copy my edit, Discard my edit or Resolve takes that link where wide-set text stacks them", async ({
   browser,
 }) => {
   await createProject({ key: "TAP", name: "Taps on a card" });
@@ -421,6 +451,7 @@ test("on a touch screen 1440 px wide, a tap 20 px from the middle of Copy my edi
       localStorage.setItem("dispatch.shell.margin-width:alice", "280");
     });
     await openSpec(page, issue.key, "The quick brown fox");
+    await page.addStyleTag({ content: WCAG_TEXT_SPACING });
     const card = marginCard(page, root.id);
     await card.getByRole("button", { expanded: false }).click();
     await card.getByRole("button", { exact: true, name: "Edit" }).click();

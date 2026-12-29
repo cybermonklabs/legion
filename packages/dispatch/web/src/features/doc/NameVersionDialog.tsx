@@ -92,7 +92,6 @@ export function NameVersionDialog({
               }}
               pending={held}
               refused={refusal}
-              title={refusal}
               variant="primary"
             >
               {held ? "Saving…" : "Save"}

@@ -732,7 +732,7 @@ export function ThreadCard({
               </div>
             )}
             {thread.resolved && root.resolved_by !== null && root.resolved_at !== null ? (
-              <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
+              <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
                 {resolutionLabel} by <AgentName actor={root.resolved_by} inline /> ·{" "}
                 <Timestamp at={root.resolved_at} />
               </p>
