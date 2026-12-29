@@ -2161,10 +2161,10 @@ The reservation pass of a broker whose settings do not name the pilot, as a repl
 rollout that adds or changes `BROKER_ACTOR_PILOT`, does not give that hold an expiry while the
 binding is live: the pass, which it runs once before its first token exchange or delegation,
 gives each name held with no expiry that its own settings do not fix a 90-day expiry, but never
-the session of a live actor binding. When such a broker
-cannot tell whom the pilot acts for, it also refuses a pane registration under the pilot's session
-that the route's earlier checks let through with `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and
-writes no pane row, while that hold has no expiry.
+the session of a live actor binding. When such a broker cannot tell whom that hold's holder acts
+for, it also refuses a pane registration under the pilot's session that the route's earlier checks
+let through with `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and writes no pane row, while that
+hold has no expiry.
 The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
 The answer carries `binding_id`, `owner` and `binding_generation`.
 To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.
