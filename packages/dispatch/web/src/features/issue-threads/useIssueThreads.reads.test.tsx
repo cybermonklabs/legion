@@ -737,3 +737,31 @@ test("Show more after a failed read loads the next page of the read that answere
     more.mockRestore();
   }
 });
+
+test("a page of older threads keeps every entry already drawn as the same object", async () => {
+  const client = seededClient({
+    comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
+    more: true,
+  });
+  const list = hookOf("all", client);
+  const drawn = list.current.rows;
+  expect(drawn.map(entryRecord)).toEqual(["c-5", "c-4"]);
+
+  await act(async () => {
+    client.setQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey, {
+      pageParams: [null, CURSOR],
+      pages: [
+        {
+          before: CURSOR,
+          remaining: 1,
+          threads: [commentThread("c-5", 5), commentThread("c-4", 4)],
+        },
+        { before: null, remaining: 0, threads: [commentThread("c-3", 3)] },
+      ],
+    });
+  });
+
+  expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
+  expect(list.current.rows[0]).toBe(drawn[0]);
+  expect(list.current.rows[1]).toBe(drawn[1]);
+});

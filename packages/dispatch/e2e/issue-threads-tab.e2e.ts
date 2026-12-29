@@ -1125,7 +1125,7 @@ test("a failed read of one kind of thread leaves the other threads in the list, 
     ] as const) {
       await page.setViewportSize({ height, width });
       await page.goto(threadsAt(issue.key));
-      const kept = page.locator("[data-issue-threads-list]");
+      const kept = page.locator("#issue-threads-panel");
       await expect(kept.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
       await expect(kept.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(1);
       await expect(
@@ -1140,7 +1140,7 @@ test("a failed read of one kind of thread leaves the other threads in the list, 
 
     await page.unroute(comments);
     await page
-      .locator("[data-issue-threads-list]")
+      .locator("#issue-threads-panel")
       .getByRole("button", { exact: true, name: "Retry" })
       .click();
     await expect(row(page, comment.id)).toBeVisible();

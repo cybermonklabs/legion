@@ -1,5 +1,6 @@
 import {
   infiniteQueryOptions,
+  replaceEqualDeep,
   useInfiniteQuery,
   useQueries,
   useQuery,
@@ -400,6 +401,7 @@ export function useIssueThreads(
     loadingMore || moreFailed || reads.some((read) => read.isFetching),
     fetchNext
   );
+  const rows = useSteadyEntries(merged?.rows);
   return {
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
@@ -418,9 +420,29 @@ export function useIssueThreads(
       for (const read of reads) if (read.isError) void read.refetch();
       if (section === "agents" && handoffs.isError) void handoffs.refetch();
     },
-    rows: merged?.rows ?? [],
+    rows,
     waiting: waiting?.length,
   };
+}
+
+const NO_ENTRIES: readonly IssueThreadsEntry[] = [];
+
+function useSteadyEntries(
+  rows: readonly IssueThreadsEntry[] | undefined
+): readonly IssueThreadsEntry[] {
+  const held = useRef(new Map<string, IssueThreadsEntry>());
+  return useMemo(() => {
+    if (rows === undefined) return NO_ENTRIES;
+    const kept = new Map<string, IssueThreadsEntry>();
+    const steady = rows.map((entry) => {
+      const id = `${entry.row.kind} ${entryRecord(entry)}`;
+      const same = replaceEqualDeep(held.current.get(id), entry);
+      kept.set(id, same);
+      return same;
+    });
+    held.current = kept;
+    return steady;
+  }, [rows]);
 }
 
 function useRefill(

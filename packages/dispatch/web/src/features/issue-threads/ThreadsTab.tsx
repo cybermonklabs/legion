@@ -1,6 +1,15 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
@@ -16,7 +25,7 @@ import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
 import { type PhoneMore, PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
-import { sectionOf } from "../inbox/sections";
+import { type InboxSection, sectionOf } from "../inbox/sections";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import {
@@ -207,6 +216,70 @@ function paneNote(opened: IssueThreadOpening | undefined, looped: boolean): Reac
   return note("Opening the thread…");
 }
 
+const ThreadsListRow = memo(function ThreadsListRow({
+  age,
+  issueKey,
+  onSelect,
+  phone,
+  row,
+  section,
+  selected,
+  viewer,
+}: {
+  readonly age: string | undefined;
+  readonly issueKey: string;
+  readonly onSelect: (selectId: string) => void;
+  readonly phone: boolean;
+  readonly row: ThreadsRow;
+  readonly section: InboxSection;
+  readonly selected: boolean;
+  readonly viewer: string;
+}): ReactNode {
+  if (row.kind === "handoff") {
+    return (
+      <HandoffShortRow
+        handoff={row.handoff}
+        onSelect={onSelect}
+        phone={phone}
+        selected={selected}
+      />
+    );
+  }
+  if (row.kind === "ask") {
+    return (
+      <InAskRowContext value>
+        <AskShortRow
+          age={age}
+          ask={row.ask}
+          group="threads"
+          onSelect={onSelect}
+          ordinal={undefined}
+          phone={phone}
+          row={row}
+          section={section}
+          selected={selected}
+          viewer={viewer}
+          withinIssue={issueKey}
+        />
+      </InAskRowContext>
+    );
+  }
+  return row.kind !== "thread" ? null : (
+    <ThreadShortRow
+      group="threads"
+      onSelect={onSelect}
+      ordinal={undefined}
+      phone={phone}
+      row={row}
+      section="human"
+      selected={selected}
+      thread={row.thread}
+      titleOpensRow
+      withinIssue={issueKey}
+    />
+  );
+});
+
 function threadRow(thread: MyReplyRow): InboxListRow {
   return { kind: "thread", thread };
 }
@@ -322,6 +395,11 @@ export default function ThreadsTab({
     return next === undefined ? undefined : () => open(next, true);
   };
   const clock = Date.now();
+  const selecting = useRef<(selectId: string) => void>(() => undefined);
+  useLayoutEffect(() => {
+    selecting.current = (selectId) => open(recordOf(selectId));
+  });
+  const select = useCallback((selectId: string) => selecting.current(selectId), []);
   const showMore =
     list.more === undefined && !list.loadingMore ? null : (
       <div className="flex flex-wrap items-center gap-2">
@@ -345,51 +423,17 @@ export default function ThreadsTab({
       {shown.map((row) => {
         const id = threadsRowId(row);
         const rowRecord = recordOf(id);
-        const onSelect = (selectId: string) => open(recordOf(selectId));
-        const selected = rowRecord !== undefined && rowRecord === record;
-        if (row.kind === "handoff") {
-          return (
-            <HandoffShortRow
-              handoff={row.handoff}
-              key={id}
-              onSelect={onSelect}
-              phone={!columns}
-              selected={selected}
-            />
-          );
-        }
-        if (row.kind === "ask") {
-          return (
-            <InAskRowContext key={id} value>
-              <AskShortRow
-                age={compactInboxRowAge(atOf(row), clock)}
-                ask={row.ask}
-                group="threads"
-                onSelect={onSelect}
-                ordinal={undefined}
-                phone={!columns}
-                row={row}
-                section={sectionOf(row, clock) ?? "human"}
-                selected={selected}
-                viewer={viewer ?? ""}
-                withinIssue={issueKey}
-              />
-            </InAskRowContext>
-          );
-        }
-        return row.kind !== "thread" ? null : (
-          <ThreadShortRow
-            group="threads"
+        return (
+          <ThreadsListRow
+            age={row.kind === "handoff" ? undefined : compactInboxRowAge(atOf(row), clock)}
+            issueKey={issueKey}
             key={id}
-            onSelect={onSelect}
-            ordinal={undefined}
+            onSelect={select}
             phone={!columns}
             row={row}
-            section="human"
-            selected={selected}
-            thread={row.thread}
-            titleOpensRow
-            withinIssue={issueKey}
+            section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
+            selected={rowRecord !== undefined && rowRecord === record}
+            viewer={viewer ?? ""}
           />
         );
       })}
