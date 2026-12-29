@@ -675,6 +675,11 @@ All take the earlier server and web app from
 `//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
+
+The regular dashboard shards run the two raw store cases with both servers built from this tree.
+The previous-release targets run the cross-build cases, including the two raw store cases with the released server as B.
+`//packages/dispatch:e2e_cross_build_roster` checks that each case has one owner for its server combination.
+
 To supply B yourself outside Bazel:
 
 ```bash

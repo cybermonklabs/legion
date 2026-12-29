@@ -247,6 +247,21 @@ func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) 
 		}
 	})
 
+	t.Run("control: the statement before the id table answers the other session's file and scans the table", func(t *testing.T) {
+		const before = byName + " LIMIT 1"
+		suffix := "_" + podSessionID + ".jsonl"
+		var newest storedFile
+		if err := fixture.QueryRow(ctx, before, len(suffix), suffix).Scan(&newest.Path, &newest.MtimeMS); err != nil {
+			t.Fatal(err)
+		}
+		if newest.Path != foreign {
+			t.Errorf("the statement before the id table answers %s, want %s, the newer file of another session: the fixture shows nothing", newest.Path, foreign)
+		}
+		if plan := explain(t, fixture, before, len(suffix), suffix); !slices.ContainsFunc(plan, func(line string) bool { return strings.Contains(line, "Seq Scan on omp_session_files") }) {
+			t.Errorf("the plan of the statement before the id table does not scan omp_session_files whole:\n%s", strings.Join(plan, "\n"))
+		}
+	})
+
 	t.Run("a file named for the id that has no row in the id table is found by its name", func(t *testing.T) {
 		id := podSessionID[:30] + "28aa02"
 		want := podFolder + "/2026-11-19T22-15-27-829Z_" + id + ".jsonl"
@@ -411,8 +426,9 @@ func TestFindByIDLogsEachFileThatNamesTheSessionWhereTheIDTableListsSeveral(t *t
 		if caller.Err() != nil {
 			t.Errorf("the diagnostic spent the caller's remaining deadline: %v", caller.Err())
 		}
-		if len(got) != 1 || !strings.Contains(got[0].Error, copies[1].Path) {
-			t.Fatalf("FindByID logged %+v; want the later header's timeout", got)
+		if len(got) != 1 || !strings.Contains(got[0].Error, copies[1].Path) ||
+			!strings.Contains(got[0].Error, context.DeadlineExceeded.Error()) {
+			t.Fatalf("FindByID logged %+v; want the later header's deadline exceeded", got)
 		}
 		got[0].Error = ""
 		if want := (copiesLine{Level: "WARN", Session: id, SessionFile: copies[0].Path, Copies: copies[:1]}); !reflect.DeepEqual(got[0], want) {
@@ -510,7 +526,7 @@ func TestFindByIDReadsByNameWhereTheIDTableLeadsToNoFile(t *testing.T) {
 	})
 
 	t.Run("a key that is no absolute path of a .jsonl file is passed over", func(t *testing.T) {
-		for _, path := range []string{"sessions/2026-11-19T22-12-27-829Z_misplaced.jsonl", podFolder + "/misplaced", podSessionID} {
+		for _, path := range []string{"sessions/2026-11-19T22-12-27-829Z_misplaced.jsonl", podFolder + "/misplaced", podFolder + "/.jsonl", podSessionID} {
 			putSession(t, fixture, path, "misplaced", podSessionWritten)
 			list(t, path, "misplaced")
 		}

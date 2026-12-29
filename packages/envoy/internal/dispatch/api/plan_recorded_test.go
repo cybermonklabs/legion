@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -346,4 +348,108 @@ func TestPlanRecordEventsFollowTheirIssueVisibility(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
+	t.Parallel()
+	sent := &roundTrips{}
+	rig := newPrivateProjectRig(t, testServerOptions{store: tracePublicSocketStore(t, storetest.Open(t), sent)})
+	source := rig.issue(t, brokerTestProject, "The issue of the plans", nil)
+	seen := rig.issue(t, brokerTestProject, "A seen issue", nil)
+	hidden := rig.issue(t, privateTestProject, "A hidden issue", nil)
+	rig.makePrivate(t)
+	first := eventHead(t, rig.database) + 1
+	record := func(actor, tasks string) {
+		t.Helper()
+		payload := fmt.Sprintf(`{"issue": %q%s}`, source, strings.NewReplacer("HIDDEN", hidden, "SEEN", seen).Replace(tasks))
+		seedExec(t, rig.database, "a recorded plan", `
+			insert into events (seq, type, actor, payload, notify) values (0, $1, $2::text::jsonb, $3::text::jsonb, false)
+		`, model.PlanRecordedEventType, actor, payload)
+	}
+	shapes := []struct {
+		tasks string
+		loses bool
+	}{
+		{`, "tasks": [{"id": "a", "needs": [], "child_issue": "HIDDEN"}]`, true},
+		{`, "tasks": [{"id": "a", "needs": [], "child_issue": "SEEN"}]`, false},
+		{`, "tasks": [{"id": "a", "needs": ["HIDDEN#x", "SEEN#x"], "qualified_needs": [
+			{"issue": "HIDDEN", "reference": "HIDDEN#x"}, {"issue": "SEEN", "reference": "SEEN#x"}]}]`, true},
+		{`, "tasks": [{"id": "a", "needs": ["SEEN#x"], "qualified_needs": [{"issue": "SEEN", "reference": "SEEN#x"}]}]`, false},
+		{`, "tasks": [{"id": "a", "dependency_inputs": [{"issue": "HIDDEN", "evidence": "1"}, {"issue": "SEEN", "evidence": "2"}]}]`, true},
+		{`, "tasks": [{"id": "a", "dependency_inputs": [{"issue": "SEEN", "evidence": "2"}]}]`, false},
+		{`, "tasks": [{"id": "a", "child_issue": "SEEN"}, {"id": "b", "needs": ["HIDDEN#x"], "child_issue": "HIDDEN",
+			"qualified_needs": [{"issue": "HIDDEN", "reference": "HIDDEN#x"}], "dependency_inputs": [{"issue": "HIDDEN"}]}]`, true},
+		{`, "tasks": [{"id": "a", "needs": ["b"]}, {"id": "b", "needs": []}]`, false},
+		{`, "tasks": null`, false},
+		{``, false},
+	}
+	for _, actor := range []string{`{"kind": "user", "id": "alice"}`, `{"kind": "session", "id": "legion-daemon:` + privateTestProject + `"}`} {
+		for _, shape := range shapes {
+			record(actor, shape.tasks)
+		}
+	}
+
+	request := withAdmittedCaller(t, rig.served, rig.caller.presenting(t, http.MethodGet, "/api/v1/events/log", scopedToken, nil))
+	who := rig.served.requestReader(request)
+	ctx := withRequestViewer(context.WithValue(request.Context(), countedRead{}, true), who)
+	viewer, err := rig.served.requestViewer(ctx)
+	if err != nil {
+		t.Fatalf("resolve what the reader sees: %v", err)
+	}
+	stored, err := rig.served.readEventsAfterID(withHeldViewer(ctx, *model.ServerViewer), model.Actor{}, first-1, first+100, maxEventReplay)
+	if err != nil || len(stored) != 2*len(shapes) {
+		t.Fatalf("the log holds %d plans, want %d: %v", len(stored), 2*len(shapes), err)
+	}
+	alone := func(event *model.Event) error {
+		_, err := rig.served.projectEventRelationships(ctx, event, viewer, func() bool { return false })
+		return err
+	}
+	want := slices.Clone(stored)
+	for index := range want {
+		if err := alone(&want[index]); err != nil {
+			t.Fatalf("filter plan %d alone: %v", index, err)
+		}
+		before, after := string(stored[index].Payload.(json.RawMessage)), string(want[index].Payload.(json.RawMessage))
+		if loses := shapes[index%len(shapes)].loses; (before != after) != loses || strings.Contains(after, hidden) {
+			t.Fatalf("plan %d alone reads %s, stored as %s; want a change: %t", index, after, before, loses)
+		}
+	}
+	if want[0].Actor != stored[0].Actor || want[len(shapes)].Actor == stored[len(shapes)].Actor {
+		t.Fatalf("the actors read %+v and %+v, want the hidden project's daemon hidden alone", want[0].Actor, want[len(shapes)].Actor)
+	}
+
+	page := func(after int64, plans []model.Event) []string {
+		t.Helper()
+		sent.take()
+		events, err := rig.served.readEventsAfterID(ctx, who, after, first+100, len(plans))
+		statements := sent.take()
+		if err != nil || len(events) != len(plans) {
+			t.Fatalf("a page of %d plans after event %d holds %d: %v", len(plans), after, len(events), err)
+		}
+		for index, event := range events {
+			if !reflect.DeepEqual(event, plans[index]) {
+				t.Errorf("plan %d of a page of %d reads %s by %+v, want it as it reads alone, %s by %+v",
+					index, len(plans), event.Payload, event.Actor, plans[index].Payload, plans[index].Actor)
+			}
+		}
+		return statements
+	}
+	one := page(first-1, want[:1])
+	for _, plans := range []int{2, len(want)} {
+		if statements := page(first-1, want[:plans]); len(statements) != len(one) {
+			t.Errorf("a page of %d plans sends %d statements, and a page of one sends %d; want one number:\n%s",
+				plans, len(statements), len(one), strings.Join(statements, "\n"))
+		}
+	}
+	if statements := page(want[6].ID, want[7:10]); len(statements) != len(one)-1 {
+		t.Errorf("a page of plans that name no issue sends %d statements, want no read of the issues beside the page's %d:\n%s",
+			len(statements), len(one)-1, strings.Join(statements, "\n"))
+	}
+
+	record(`{"kind": "user", "id": "alice"}`, `, "tasks": "no list"`)
+	broken := model.Event{ID: eventHead(t, rig.database), Type: model.PlanRecordedEventType, Payload: json.RawMessage(`{"tasks": "no list"}`)}
+	fault := alone(&broken)
+	if _, err := rig.served.readEventsAfterID(ctx, who, first-1, first+100, maxEventReplay); fault == nil || err == nil || err.Error() != fault.Error() {
+		t.Errorf("a page with a plan whose tasks are no list fails with %v, want %v", err, fault)
+	}
 }
