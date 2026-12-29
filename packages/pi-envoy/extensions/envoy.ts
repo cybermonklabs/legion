@@ -366,8 +366,8 @@ import {
   ENDED_SUBAGENT_MAIL_ENTRY,
   EndedSubagentMail,
   type SubagentMessage,
-  subagentMessage,
   subagentMailKey,
+  subagentMessage,
 } from "../src/ended-subagent-mail";
 import {
   createWorkerDirectReplyLink,
@@ -3737,8 +3737,7 @@ function* acceptPersonTurn(
       if (held.cancellation.signal.aborted) return undefined;
       const endedAs =
         ended ?? (shown === undefined ? undefined : stopOutcome(shown, session, delivery));
-      held.mayBeRepeat ||=
-        shown?.delivery.accepted_at != null && owner.earlier.attempts.has(key);
+      held.mayBeRepeat ||= shown?.delivery.accepted_at != null && owner.earlier.attempts.has(key);
       if (endedAs !== undefined) {
         endAs(endedAs);
         return undefined;
@@ -4507,8 +4506,14 @@ function installDelivery(
     if (claim !== undefined && isUserTurnCandidate(rendered)) {
       const { delivery } = rendered;
       input = newPendingInput({
-        session, delivery, identity, claim, work,
-        mayBeRepeat: owner.earlier.cards.some((card) => repeats(heldAs(card, STILL_HELD), identity, 0)),
+        session,
+        delivery,
+        identity,
+        claim,
+        work,
+        mayBeRepeat: owner.earlier.cards.some((card) =>
+          repeats(heldAs(card, STILL_HELD), identity, 0)
+        ),
       });
       if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
     }
@@ -5358,11 +5363,7 @@ function installDelivery(
         const identities = messages.map(({ identity }) => identity);
         for (const identity of identities) await records.save("hand-over", { identity });
         const eventId = `ended-subagent.${createHash("sha256")
-          .update(
-            JSON.stringify(
-              identities.map(subagentMailKey).sort()
-            )
-          )
+          .update(JSON.stringify(identities.map(subagentMailKey).sort()))
           .digest("hex")}`;
         unwritten.sendCard(
           session,

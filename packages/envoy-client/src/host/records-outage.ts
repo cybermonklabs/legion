@@ -56,9 +56,14 @@ export function recordsOutage({
     const [oldest] = waiting;
     const heldSince = opening ? Number.NEGATIVE_INFINITY : oldest?.since;
     if (
-      closed || isTold || began === undefined || last === undefined ||
-      heldSince === undefined || stopping()
-    ) return;
+      closed ||
+      isTold ||
+      began === undefined ||
+      last === undefined ||
+      heldSince === undefined ||
+      stopping()
+    )
+      return;
     const remaining = TOLD_AFTER_MS + 1 - (now() - Math.max(began, heldSince));
     if (remaining > 0) {
       timer = setTimeout(check, remaining);

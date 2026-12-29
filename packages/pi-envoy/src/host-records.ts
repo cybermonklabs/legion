@@ -132,10 +132,7 @@ function endedSubagentMessages(identity: unknown): readonly HandledIdentity[] {
 function cardIdentities(sessionId: string, card: object): readonly HandledIdentity[] {
   const identity = cardIdentity(sessionId, card);
   if (identity === undefined) return [];
-  return [
-    identity,
-    ...endedSubagentMessages(identity).map((member) => ({ ...member, sessionId })),
-  ];
+  return [identity, ...endedSubagentMessages(identity).map((member) => ({ ...member, sessionId }))];
 }
 
 const field = (holder: unknown, key: string): unknown =>
@@ -376,7 +373,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     if (
       card &&
       (cardSession === undefined ? into.copiedThrough >= 0 : cardSession !== binding.sessionId)
-    ) return;
+    )
+      return;
     if (!card) return;
     into.cards.push(stored);
     for (const key of storedCardKeys(entry)) push(into.cardsByKey, key, stored);
@@ -680,7 +678,10 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       const walked = await walk(binding);
       if (walked.kind !== "found") return walked;
       const { cards, tagged, olderEntries, used, copiedThrough } = walked.value;
-      return { kind: "found", value: { entries, cards, tagged, olderEntries, used, copiedThrough } };
+      return {
+        kind: "found",
+        value: { entries, cards, tagged, olderEntries, used, copiedThrough },
+      };
     },
     effectOf: (row) => effectOf(binding, row),
     untilSaved,

@@ -496,8 +496,10 @@ async function startParent(
         written: async () => {
           const entry = childRows.findLast(
             (entry): entry is { readonly customType: string; readonly details?: unknown } =>
-              typeof entry === "object" && entry !== null &&
-              "customType" in entry && entry.customType === "envoy-message"
+              typeof entry === "object" &&
+              entry !== null &&
+              "customType" in entry &&
+              entry.customType === "envoy-message"
           );
           if (entry === undefined) throw new Error("the child has no written message");
           await child.handlers.get("message_end")?.({ message: entry }, childContext);

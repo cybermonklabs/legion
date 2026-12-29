@@ -105,7 +105,8 @@ function printedCards(
           : undefined,
         "sessionId"
       ) !== sessionId
-    ) return [];
+    )
+      return [];
     if (printed === undefined) return [];
     const dedupeKey = printed.dedupeKey ?? keysByEvent.get(printed.eventId ?? "");
     return [{ stored, identity: legacyCardIdentity(printed, dedupeKey) }];
@@ -131,13 +132,13 @@ function personTraces(
     if (copiedThrough >= 0) {
       const following = entries.slice(ordinal + 1);
       const next = following.findIndex(
-        (candidate) => stringField(customData(candidate, HANDLED_ATTEMPT_ENTRY), "message_id") === id
+        (candidate) =>
+          stringField(customData(candidate, HANDLED_ATTEMPT_ENTRY), "message_id") === id
       );
       const own = (next < 0 ? following : following.slice(0, next)).some((candidate) => {
         const taken = customData(candidate, MESSAGE_TAKEN_ENTRY);
         return (
-          stringField(taken, "session_id") === sessionId &&
-          stringField(taken, "message_id") === id
+          stringField(taken, "session_id") === sessionId && stringField(taken, "message_id") === id
         );
       });
       if (!own) continue;

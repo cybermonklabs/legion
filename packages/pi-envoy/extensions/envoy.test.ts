@@ -4970,7 +4970,9 @@ describe("envoy OMP extension", () => {
       await until("the returned Send to reach the host as a user turn", () => inputs.length > 0);
       expect(accepts).toHaveLength(1);
       expect(inputs).toEqual([{ text: DIRECT_MESSAGE_BODY, options: { tag: DIRECT_MESSAGE_ID } }]);
-      expect(fixture.deliveries.filter(({ content }) => content.includes(DIRECT_MESSAGE_BODY))).toEqual([]);
+      expect(
+        fixture.deliveries.filter(({ content }) => content.includes(DIRECT_MESSAGE_BODY))
+      ).toEqual([]);
       expect(replies).toEqual([]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     } finally {
@@ -4991,8 +4993,9 @@ describe("envoy OMP extension", () => {
       const cwd = makeCommandDirectory();
       let host = "ses_delivery";
       try {
-        const { accepts, agent, context, fixture, inputs, replies } =
-          await bootDirectSession(slug, {
+        const { accepts, agent, context, fixture, inputs, replies } = await bootDirectSession(
+          slug,
+          {
             cwd,
             accept: () => ({ accepted: true, body }),
             dispatchCredential: "broker",
@@ -5007,7 +5010,8 @@ describe("envoy OMP extension", () => {
             },
             hostSessionID: () => host,
             sendUserInput: async () => ({ handled: "prompt" }),
-          });
+          }
+        );
         const inbox = `_INBOX.${slug}`;
         const frame = (key: string) => directDispatchEnvelope("steer", key, { body });
         const answers = (subject: string) =>
@@ -5055,12 +5059,14 @@ describe("envoy OMP extension", () => {
           expect(fixture.userMessages).toEqual([]);
           expect(fixture.deliveries.filter(({ content }) => content.includes(body))).toEqual(
             kind === "shell"
-              ? [expect.objectContaining({
-                  customType: "envoy-message",
-                  content: expect.stringContaining("The command printed nothing."),
-                  details: { dispatchMessageId: DIRECT_MESSAGE_ID, localNotice: true },
-                  options: { deliverAs: "nextTurn", triggerTurn: false },
-                })]
+              ? [
+                  expect.objectContaining({
+                    customType: "envoy-message",
+                    content: expect.stringContaining("The command printed nothing."),
+                    details: { dispatchMessageId: DIRECT_MESSAGE_ID, localNotice: true },
+                    options: { deliverAs: "nextTurn", triggerTurn: false },
+                  }),
+                ]
               : []
           );
         } finally {
@@ -24339,7 +24345,10 @@ describe("envoy OMP extension", () => {
       await envoyExtension(
         sendMessage === undefined
           ? fixture.pi
-          : { ...fixture.pi, sendMessage: (message) => sendMessage(message.content, message.details) }
+          : {
+              ...fixture.pi,
+              sendMessage: (message) => sendMessage(message.content, message.details),
+            }
       );
       const initial = sessionWithTranscript(id, file, heartbeats);
       const context =

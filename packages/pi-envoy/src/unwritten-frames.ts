@@ -401,13 +401,16 @@ export class UnwrittenFrames {
 
   #tellWithdrawn(turn: WithdrawnTurn): Promise<void> {
     this.#untold.delete(turn);
-    return this.#tellStopped(
-      turn.messageID, turn, turn.mayBeRepeat !== true, () => this.#untold.add(turn)
+    return this.#tellStopped(turn.messageID, turn, turn.mayBeRepeat !== true, () =>
+      this.#untold.add(turn)
     );
   }
 
   #tellStopped(
-    messageID: string, turn: HandedTurn, withdrawn: boolean, keep: () => void
+    messageID: string,
+    turn: HandedTurn,
+    withdrawn: boolean,
+    keep: () => void
   ): Promise<void> {
     return this.#host.tellStopped(turn, withdrawn).then(
       (outcome) => {

@@ -42,50 +42,47 @@ function oncePerMessage(): RecordedDispatch {
 }
 
 describe("a card whose hand-over is saved first", () => {
-  test(
-    "ten cards for a working agent all reach its next step, in their order, with a store that needs 28 ms for a save",
-    () =>
-      onPassClock(async (clock) => {
-        const journal = new ConfirmedJournal();
-        const host = await bootRecordedHost("burst", journal);
-        const save = journal.save.bind(journal);
-        const waiting: { readonly at: number; readonly ready: () => void }[] = [];
-        journal.save = async () => {
-          const ready = Promise.withResolvers<void>();
-          waiting.push({ at: clock.now() + SLOW_SAVE_MS, ready: ready.resolve });
-          await ready.promise;
-          await save();
-        };
-        await host.startTurn();
-        const began = clock.now();
-        const numbers = Array.from({ length: 10 }, (_, index) => index + 1);
-        const inboxes = numbers.map((number) =>
-          host.relay(number, sessionMail(`burst-${String(number).padStart(2, "0")}`))
-        );
-        while (host.queuedCards() < numbers.length && clock.now() - began < 2_000) {
-          await clock.advance(SLOW_SAVE_MS);
-          for (const wait of waiting.splice(0)) {
-            if (wait.at <= clock.now()) wait.ready();
-            else waiting.push(wait);
-          }
+  test("ten cards for a working agent all reach its next step, in their order, with a store that needs 28 ms for a save", () =>
+    onPassClock(async (clock) => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("burst", journal);
+      const save = journal.save.bind(journal);
+      const waiting: { readonly at: number; readonly ready: () => void }[] = [];
+      journal.save = async () => {
+        const ready = Promise.withResolvers<void>();
+        waiting.push({ at: clock.now() + SLOW_SAVE_MS, ready: ready.resolve });
+        await ready.promise;
+        await save();
+      };
+      await host.startTurn();
+      const began = clock.now();
+      const numbers = Array.from({ length: 10 }, (_, index) => index + 1);
+      const inboxes = numbers.map((number) =>
+        host.relay(number, sessionMail(`burst-${String(number).padStart(2, "0")}`))
+      );
+      while (host.queuedCards() < numbers.length && clock.now() - began < 2_000) {
+        await clock.advance(SLOW_SAVE_MS);
+        for (const wait of waiting.splice(0)) {
+          if (wait.at <= clock.now()) wait.ready();
+          else waiting.push(wait);
         }
-        expect(host.queuedCards()).toBe(numbers.length);
-        expect(clock.now() - began).toBeLessThan(2_000);
-        journal.save = save;
-        for (const wait of waiting.splice(0)) wait.ready();
-        await host.step();
-        expect(
-          host.shown("words burst-").map(({ content }) => /words burst-(\d+)/.exec(content)?.[1])
-        ).toEqual(numbers.map((number) => String(number).padStart(2, "0")));
-        await clock.steppingUntil(
-          "every card's settlement",
-          () => inboxes.every((inbox) => host.settled(inbox).includes("done")),
-          2_000,
-          28
-        );
-        expect(inboxes.map(host.settled)).toEqual(inboxes.map(() => ["done"]));
-      })
-  );
+      }
+      expect(host.queuedCards()).toBe(numbers.length);
+      expect(clock.now() - began).toBeLessThan(2_000);
+      journal.save = save;
+      for (const wait of waiting.splice(0)) wait.ready();
+      await host.step();
+      expect(
+        host.shown("words burst-").map(({ content }) => /words burst-(\d+)/.exec(content)?.[1])
+      ).toEqual(numbers.map((number) => String(number).padStart(2, "0")));
+      await clock.steppingUntil(
+        "every card's settlement",
+        () => inboxes.every((inbox) => host.settled(inbox).includes("done")),
+        2_000,
+        28
+      );
+      expect(inboxes.map(host.settled)).toEqual(inboxes.map(() => ["done"]));
+    }));
 
   test.each([
     ["the note saves", false, "withdrawn", 0],
@@ -182,10 +179,12 @@ describe("a card whose hand-over is saved first", () => {
         );
         expect(back.dispatch.replies).toEqual(
           expected === "withdrawn"
-            ? [{
-                path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
-                body: expect.objectContaining({ attempt, error: STOP_NOT_SAVED }),
-              }]
+            ? [
+                {
+                  path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+                  body: expect.objectContaining({ attempt, error: STOP_NOT_SAVED }),
+                },
+              ]
             : []
         );
         const next = back.relay(3, personMail({ attempt: attempt + 1 }), { delivered: 1 });

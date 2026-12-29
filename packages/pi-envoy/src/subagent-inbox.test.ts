@@ -65,12 +65,19 @@ for (const failure of ["refused", "hung"] as const) {
       const first = host.inbox.deliver(identity, "first message");
       await clock.steps(1_000, 100);
       const second = host.inbox.deliver(
-        { ...identity, eventId: "mail-b", publicationDigest: "publication-b", wordsDigest: "words-b" },
+        {
+          ...identity,
+          eventId: "mail-b",
+          publicationDigest: "publication-b",
+          wordsDigest: "words-b",
+        },
         "second message"
       );
       await clock.steps(60_500, 500);
       expect(host.sent).toEqual(["first message"]);
-      expect(host.notices.filter((text) => text.includes("Envoy inbound unavailable"))).toHaveLength(1);
+      expect(
+        host.notices.filter((text) => text.includes("Envoy inbound unavailable"))
+      ).toHaveLength(1);
       await clock.steps(5_000, 500);
       expect(host.notices).toHaveLength(1);
       saving = true;
@@ -78,16 +85,20 @@ for (const failure of ["refused", "hung"] as const) {
       await clock.steps(2_000, 100);
       await Promise.all([first, second]);
       expect(host.sent).toEqual(["first message", "second message"]);
-      expect(host.notices.filter((text) => text.includes("Envoy inbound restored"))).toHaveLength(1);
+      expect(host.notices.filter((text) => text.includes("Envoy inbound restored"))).toHaveLength(
+        1
+      );
       await host.inbox.close();
-    })
-  );
+    }));
 }
 
 test("a host without save confirmation logs once for its subagent session", async () => {
   const host = fixture();
   await host.inbox.deliver(identity, "first message");
-  await host.inbox.deliver({ ...identity, eventId: "mail-b", publicationDigest: "publication-b" }, "second message");
+  await host.inbox.deliver(
+    { ...identity, eventId: "mail-b", publicationDigest: "publication-b" },
+    "second message"
+  );
   expect(host.sent).toEqual(["first message", "second message"]);
   expect(host.logs).toHaveLength(1);
   expect(host.logs[0]).toContain("counts as saved once it is written");
@@ -99,13 +110,19 @@ for (const answer of [true, false]) {
     const host = fixture(async () => undefined);
     await host.inbox.deliver(identity, "first message");
     const entries = [...host.entries];
-    if (answer) entries.push({ type: "message", message: { role: "assistant", stopReason: "stop" } });
+    if (answer)
+      entries.push({ type: "message", message: { role: "assistant", stopReason: "stop" } });
     const back = fixture(async () => undefined);
     back.entries.push(...entries);
     await back.inbox.deliver(identity, "first message");
     expect(back.sent).toEqual(answer ? [] : [`first message\n${MAY_BE_A_REPEAT}`]);
     await back.inbox.deliver(
-      { ...identity, eventId: "mail-b", publicationDigest: "publication-b", wordsDigest: "words-b" },
+      {
+        ...identity,
+        eventId: "mail-b",
+        publicationDigest: "publication-b",
+        wordsDigest: "words-b",
+      },
       "second message"
     );
     expect(back.sent.at(-1)).toBe("second message");

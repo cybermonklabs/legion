@@ -7,7 +7,7 @@ import {
   STILL_HELD,
 } from "@legion/envoy-client/host/identity";
 import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery";
-import { recordsOutage, type RecordsOutage } from "@legion/envoy-client/host/records-outage";
+import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
 import type { ContentBlock, SessionContext } from "@legion/pi-shared/pi-types";
 import { stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
@@ -15,9 +15,7 @@ import { CHILD_SAVE_NOT_CONFIRMED, subagentMailKey } from "./ended-subagent-mail
 import { ENVOY_MESSAGE, withRepeatNote } from "./missed-messages";
 
 function messageOf(entry: unknown): unknown {
-  return typeof entry === "object" && entry !== null && "message" in entry
-    ? entry.message
-    : entry;
+  return typeof entry === "object" && entry !== null && "message" in entry ? entry.message : entry;
 }
 
 function identityOf(entry: unknown): HandledIdentity | undefined {
@@ -45,11 +43,16 @@ function matchingLine(entries: readonly unknown[], identity: HandledIdentity): n
 
 function answered(entries: readonly unknown[], identity: HandledIdentity): boolean {
   const line = matchingLine(entries, identity);
-  return line !== -1 && entries.slice(line + 1).some((entry) => {
-    const message = messageOf(entry);
-    const reason = stringField(message, "stopReason");
-    return stringField(message, "role") === "assistant" && reason !== "aborted" && reason !== "error";
-  });
+  return (
+    line !== -1 &&
+    entries.slice(line + 1).some((entry) => {
+      const message = messageOf(entry);
+      const reason = stringField(message, "stopReason");
+      return (
+        stringField(message, "role") === "assistant" && reason !== "aborted" && reason !== "error"
+      );
+    })
+  );
 }
 
 interface PendingMail {
@@ -87,7 +90,8 @@ export class SubagentInbox {
     this.#outage = recordsOutage({ show: host.notice, stopping: () => !host.open() });
     this.#hold = createStoreHold({
       awaitRetry: () => this.#pause(),
-      refused: (answer, askedAt) => this.#outage.refused(answer, "the subagent's conversation", askedAt),
+      refused: (answer, askedAt) =>
+        this.#outage.refused(answer, "the subagent's conversation", askedAt),
       answered: () => this.#outage.answered(),
     });
   }
@@ -98,8 +102,10 @@ export class SubagentInbox {
     mayBeRepeat = false
   ): Promise<void> {
     const key = subagentMailKey(identity);
-    if (this.#pending.has(key)) throw new Error("the task subagent is still writing this Envoy message");
-    if (this.#handled.some((previous) => repeats(heldAs(previous, STILL_HELD), identity, 0))) return;
+    if (this.#pending.has(key))
+      throw new Error("the task subagent is still writing this Envoy message");
+    if (this.#handled.some((previous) => repeats(heldAs(previous, STILL_HELD), identity, 0)))
+      return;
     const context = this.#host.context();
     if (context === undefined || !this.#host.open()) throw new Error("the task subagent is closed");
     const pending: PendingMail = {
@@ -119,7 +125,10 @@ export class SubagentInbox {
       );
       await this.#until(Promise.all(earlier));
       if (this.#hold.waiting()) {
-        await this.#hold.ask(() => this.#save(context, pending.host), (work) => this.#until(work));
+        await this.#hold.ask(
+          () => this.#save(context, pending.host),
+          (work) => this.#until(work)
+        );
         if (pending.ended.signal.aborted) throw pending.ended.signal.reason;
       }
       if (!this.#host.open()) throw new Error("the task subagent is closed");
@@ -129,7 +138,10 @@ export class SubagentInbox {
         const repeat = mayBeRepeat || matchingLine(entries, identity) !== -1;
         const words = repeat ? withRepeatNote(content) : content;
         pending.handed = true;
-        const sending = this.#host.send(words, { subagentDelivery: key, subagentIdentity: identity });
+        const sending = this.#host.send(words, {
+          subagentDelivery: key,
+          subagentIdentity: identity,
+        });
         if (sending === undefined && context.sessionManager.flushSyncThenConfirm === undefined) {
           this.#fallback();
           pending.written.resolve();
@@ -158,25 +170,29 @@ export class SubagentInbox {
   async close(): Promise<void> {
     this.#closed.abort(new Error("the task subagent is closing"));
     this.#outage.close();
-    await Promise.all([...this.#pending.values()].map(async (pending) => {
-      pending.ended.abort(new Error("the task subagent ended while saving its message"));
-      if (!pending.handed && pending.saving === undefined) {
-        pending.written.reject(new Error("the task subagent closed before it received the message"));
-        return;
-      }
-      try {
-        if (pending.saving !== undefined) await pending.saving;
-        else if (answered(pending.context.sessionManager.getEntries(), pending.identity)) {
-          const saved = await this.#save(pending.context, pending.host, pending.identity);
-          if (saved.kind === "unavailable") throw new Error(saved.reason);
-          pending.written.resolve();
-        } else {
-          throw new Error("the task subagent closed before it answered the message");
+    await Promise.all(
+      [...this.#pending.values()].map(async (pending) => {
+        pending.ended.abort(new Error("the task subagent ended while saving its message"));
+        if (!pending.handed && pending.saving === undefined) {
+          pending.written.reject(
+            new Error("the task subagent closed before it received the message")
+          );
+          return;
         }
-      } catch (error) {
-        pending.written.reject(new Error(CHILD_SAVE_NOT_CONFIRMED, { cause: error }));
-      }
-    }));
+        try {
+          if (pending.saving !== undefined) await pending.saving;
+          else if (answered(pending.context.sessionManager.getEntries(), pending.identity)) {
+            const saved = await this.#save(pending.context, pending.host, pending.identity);
+            if (saved.kind === "unavailable") throw new Error(saved.reason);
+            pending.written.resolve();
+          } else {
+            throw new Error("the task subagent closed before it answered the message");
+          }
+        } catch (error) {
+          pending.written.reject(new Error(CHILD_SAVE_NOT_CONFIRMED, { cause: error }));
+        }
+      })
+    );
   }
 
   #fallback(): void {
@@ -191,7 +207,9 @@ export class SubagentInbox {
     context: SessionContext,
     host: string,
     identity?: HandledIdentity
-  ): Promise<{ readonly kind: "saved" } | { readonly kind: "unavailable"; readonly reason: string }> {
+  ): Promise<
+    { readonly kind: "saved" } | { readonly kind: "unavailable"; readonly reason: string }
+  > {
     if (context.sessionManager.flushSyncThenConfirm === undefined) {
       this.#fallback();
       return { kind: "saved" as const };
@@ -201,7 +219,10 @@ export class SubagentInbox {
       if (context.sessionManager.getSessionId() !== host) {
         throw new Error("the child's session changed while its store saved");
       }
-      if (identity !== undefined && matchingLine(context.sessionManager.getEntries(), identity) === -1) {
+      if (
+        identity !== undefined &&
+        matchingLine(context.sessionManager.getEntries(), identity) === -1
+      ) {
         throw new Error("the child's journal does not list the message it was given");
       }
       return { kind: "saved" as const };

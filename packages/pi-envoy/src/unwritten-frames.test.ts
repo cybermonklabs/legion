@@ -840,12 +840,19 @@ describe("a person's turn withdrawn by Stop", () => {
   test("a possible-repeat turn is stopped as not known even before its new copy reaches Pi", async () => {
     const { frames, told, toldAsWithdrawn, withdrawn } = harness();
     const { claim, became } = notingClaim();
-    expect(await frames.withdrawUnhanded(
-      "m-1", { ...turnOf(frameOf(1), claim), mayBeRepeat: true }, REASON
-    )).toBe(false);
+    expect(
+      await frames.withdrawUnhanded(
+        "m-1",
+        { ...turnOf(frameOf(1), claim), mayBeRepeat: true },
+        REASON
+      )
+    ).toBe(false);
     expect(told).toEqual(["event-1"]);
     expect(toldAsWithdrawn).toEqual([false]);
-    expect(withdrawn).toEqual([["s1", "m-1"], ["s1", "m-1"]]);
+    expect(withdrawn).toEqual([
+      ["s1", "m-1"],
+      ["s1", "m-1"],
+    ]);
     expect(became).toEqual(["stop-not-known"]);
     frames.handBackWithdrawn();
     await settled();
@@ -857,9 +864,13 @@ describe("a person's turn withdrawn by Stop", () => {
     const { frames, state, failures, toldAsWithdrawn } = harness();
     const { claim, became } = notingClaim();
     state.refuseTell = true;
-    expect(await frames.withdrawUnhanded(
-      "m-1", { ...turnOf(frameOf(1), claim), mayBeRepeat: true }, REASON
-    )).toBe(false);
+    expect(
+      await frames.withdrawUnhanded(
+        "m-1",
+        { ...turnOf(frameOf(1), claim), mayBeRepeat: true },
+        REASON
+      )
+    ).toBe(false);
     expect(failures).toEqual(["m-1: Dispatch did not answer"]);
     expect(became).toEqual([]);
     state.refuseTell = false;
