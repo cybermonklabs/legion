@@ -1,7 +1,10 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,11 +15,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type goingPostArguments map[string]any
@@ -53,13 +58,19 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 		if err := itemblocks.Check("body", body); err != nil {
 			return goingplan.Words{}, goingplan.Refusal{Reason: err.Error()}
 		}
+		if strings.TrimSpace(body) == "" {
+			return goingplan.Words{}, goingplan.Refusal{Reason: "the comment has no words"}
+		}
 		after := map[string]any{"body": body}
 		reaches, err := b.commentReaches(ctx, body)
 		if err != nil {
 			return goingplan.Words{}, err
 		}
 		if len(reaches) != 0 {
-			after["reaches"], after["delivery"] = reaches, "steer"
+			after["reaches"] = reaches
+		}
+		if slices.ContainsFunc(reaches, func(reach string) bool { return !strings.HasPrefix(reach, "person:") }) {
+			after["delivery"] = "steer"
 		}
 		return goingplan.Words{Item: issue.Key, Issue: issue.Key, Fields: []string{"comment"}, After: after,
 			Call: goingplan.Call{Method: http.MethodPost, Path: "/api/v2/issues/" + url.PathEscape(issue.Key) + "/comments",
@@ -75,15 +86,14 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 		if err := itemblocks.Check("body", body); err != nil {
 			return goingplan.Words{}, goingplan.Refusal{Reason: err.Error()}
 		}
-		titles, err := delivery.ResolveSessionTitles(ctx, b.q, []string{session})
+		if strings.TrimSpace(body) == "" {
+			return goingplan.Words{}, goingplan.Refusal{Reason: "the message has no words"}
+		}
+		names, err := b.sessionNames(ctx, []string{session}, args.text("issue"))
 		if err != nil {
 			return goingplan.Words{}, err
 		}
-		to := titles[session]
-		if to == "" {
-			to = session
-		}
-		shown := map[string]string{"to": to, "session": session, "delivery": mode, "body": body}
+		shown := map[string]string{"to": names[session], "session": session, "delivery": mode, "body": body}
 		if args.text("issue") == "" {
 			return goingplan.Words{Item: session, Fields: []string{"message"}, After: shown,
 				Call: goingplan.Call{Method: http.MethodPost, Path: "/api/v2/agents/" + url.PathEscape(session) + "/messages",
@@ -101,8 +111,9 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 	}
 }
 
-// commentReaches names the agents and roles a comment's dispatch links send it to, as the comment
-// route reads them, each session by its title where it has one.
+// commentReaches names whom a comment's dispatch links send it to, as the comment route reads
+// them: the agents and roles, each session by its title where the person may see it, then the
+// people it mentions.
 func (b *planBackend) commentReaches(ctx context.Context, body string) ([]string, error) {
 	var parties commentParties
 	if unroutable, found := readBodyParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyReferences(body, b.server.deps.Origins)); found {
@@ -117,18 +128,140 @@ func (b *planBackend) commentReaches(ctx context.Context, body string) ([]string
 			sessions = append(sessions, id)
 		}
 	}
-	titles, err := delivery.ResolveSessionTitles(ctx, b.q, sessions)
+	names, err := b.sessionNames(ctx, sessions, "")
 	if err != nil {
 		return nil, err
 	}
-	reaches := make([]string, 0, len(parties.targets))
+	reaches := make([]string, 0, len(parties.targets)+len(parties.people))
 	for _, target := range parties.targets {
-		if title := titles[strings.TrimPrefix(target, "session:")]; title != "" {
-			target = title + " (" + target + ")"
+		if id, session := strings.CutPrefix(target, "session:"); session && names[id] != id {
+			target = names[id] + " (" + target + ")"
 		}
 		reaches = append(reaches, target)
 	}
+	for _, login := range parties.people {
+		reaches = append(reaches, "person:"+login)
+	}
 	return reaches, nil
+}
+
+// sessionNames names sessions on a row as the person sees them. A session the person may see, by
+// the rule of the agent list, takes the title the listener last gave the agent list, else the title
+// Dispatch stored; any other session, and one with no title, is its bare id. When another session
+// the person sees has the same title, the name adds what tells them apart: the role, else being on
+// the row's issue, else the id. Every read goes through b.q, since a review names the rows again
+// inside its transaction.
+func (b *planBackend) sessionNames(ctx context.Context, ids []string, issue string) (map[string]string, error) {
+	names := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return names, nil
+	}
+	if !poolguard.HoldsPooledConnection(ctx) {
+		// Outside a transaction, refresh the listener's answer as the agent list does, so that the
+		// stored answer a review reads again inside its transaction is the one this plan showed.
+		if _, err := b.server.readRouteRoster(ctx); err != nil {
+			return nil, err
+		}
+	}
+	listed, err := b.server.listedSessions(ctx, b.q)
+	if err != nil {
+		return nil, err
+	}
+	all := slices.Clone(ids)
+	for id := range listed {
+		if !slices.Contains(all, id) {
+			all = append(all, id)
+		}
+	}
+	visibility, err := b.server.agentRosterVisibilityOf(ctx, b.q, b.viewer, all, false)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := delivery.ResolveSessionTitles(ctx, b.q, ids)
+	if err != nil {
+		return nil, err
+	}
+	var onIssue map[string]bool
+	for _, id := range ids {
+		title := strings.TrimSpace(cmp.Or(listed[id].Title, stored[id]))
+		if !visibility.seen[id] || title == "" {
+			names[id] = id
+			continue
+		}
+		var alike []envoy.Session
+		for other, session := range listed {
+			if other != id && visibility.seen[other] && strings.EqualFold(strings.TrimSpace(session.Title), title) {
+				alike = append(alike, session)
+			}
+		}
+		roles := strings.Join(listed[id].Roles, ", ")
+		switch {
+		case len(alike) == 0:
+			names[id] = title
+		case roles != "" && !slices.ContainsFunc(alike, func(other envoy.Session) bool { return strings.Join(other.Roles, ", ") == roles }):
+			names[id] = title + " (" + roles + ")"
+		default:
+			if onIssue == nil && issue != "" {
+				if onIssue, err = sessionsOnIssue(ctx, b.q, issue); err != nil {
+					return nil, err
+				}
+			}
+			if onIssue[id] && !slices.ContainsFunc(alike, func(other envoy.Session) bool { return onIssue[other.SessionID] }) {
+				names[id] = title + " (on " + issue + ")"
+			} else {
+				names[id] = title + " (" + id + ")"
+			}
+		}
+	}
+	return names, nil
+}
+
+// sessionsOnIssue names the agent sessions that work on an issue, as its collaborators list them,
+// leaving out a role holder another session replaced.
+func sessionsOnIssue(ctx context.Context, q queryer, issue string) (map[string]bool, error) {
+	_, sessions, held, err := tallyIssueCollaborators(ctx, q, issue)
+	if err != nil {
+		return nil, err
+	}
+	agents := chooseCollaboratorAgents(sessions, roleHolderAgentsOf(issue, held))
+	on := make(map[string]bool, len(agents))
+	for _, agent := range agents {
+		if agent.Legion == nil || agent.Legion.ReplacedBy == nil {
+			on[agent.SessionID] = true
+		}
+	}
+	return on, nil
+}
+
+// listedSessions gives the sessions of the listener's last answer that Dispatch stored, read
+// through q without asking the listener. A process that keeps no answer asks the listener.
+func (s *server) listedSessions(ctx context.Context, q queryer) (map[string]envoy.Session, error) {
+	listed := map[string]envoy.Session{}
+	var sessions []envoy.Session
+	switch {
+	case s.deps.Envoy == nil:
+	case s.deps.ListenerRosterUncached:
+		sessions = s.listRouteRoster(ctx).sessions
+	default:
+		var answered bool
+		var stored []byte
+		err := q.QueryRow(ctx, `select answered, sessions from route_roster`).Scan(&answered, &stored)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return listed, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the stored listener answer: %w", err)
+		}
+		if answered && stored != nil {
+			if err := json.Unmarshal(stored, &sessions); err != nil {
+				return nil, fmt.Errorf("read the stored listener answer: %w", err)
+			}
+		}
+	}
+	for _, session := range sessions {
+		listed[session.SessionID] = session
+	}
+	return listed, nil
 }
 
 func goingPost(class goingtools.WriteClass) bool {
@@ -140,13 +273,72 @@ func goingPostUndo(effect *goingplan.Effect, line *goingplan.UndoLine) (goingpla
 	case "comment":
 		field := undoneGoingField("comment")
 		if len(effect.Delivered) != 0 {
-			field.Message = "deleted; " + strings.Join(effect.Delivered, ", ") + " had already been sent it"
+			field.Message = "deleted; whether " + listedTargets(effect.Delivered) + " had it cannot be known"
 		}
 		line.Fields = append(line.Fields, field)
 		return goingplan.Call{Method: http.MethodDelete, Path: "/api/v2/comments/" + url.PathEscape(effect.Comment)}, true
 	default:
 		return goingplan.Call{}, false
 	}
+}
+
+// deliveredWords says what an Undo's delete of a comment did to each target the comment named,
+// from the comment's delivery attempts as the delete read them under the comment's lock: a target
+// the listener took (sent or queued) had already been sent it, one still pending is stopped by the
+// delete, one whose attempts failed never got it, and of one with no attempt it cannot be known.
+// It also gives the targets that had been sent it.
+func deliveredWords(named []string, attempts []model.CommentDelivery) (string, []string) {
+	targets := slices.Clone(named)
+	state, attempt := map[string]string{}, map[string]int{}
+	for _, one := range attempts {
+		if !slices.Contains(targets, one.Target) {
+			targets = append(targets, one.Target)
+		}
+		switch {
+		case state[one.Target] == "took":
+		case one.State == model.DeliveryStateSent || one.State == model.DeliveryStateQueued:
+			state[one.Target] = "took"
+		case one.Attempt >= attempt[one.Target]:
+			state[one.Target], attempt[one.Target] = one.State, one.Attempt
+		}
+	}
+	var reached, stopped, never, unknown []string
+	for _, target := range targets {
+		switch state[target] {
+		case "took":
+			reached = append(reached, target)
+		case model.DeliveryStatePending:
+			stopped = append(stopped, target)
+		case model.DeliveryStateFailed:
+			never = append(never, target)
+		default:
+			unknown = append(unknown, target)
+		}
+	}
+	var parts []string
+	if len(reached) != 0 {
+		parts = append(parts, listedTargets(reached)+" had already been sent it")
+	}
+	if len(stopped) != 0 {
+		parts = append(parts, "it was deleted before it reached "+listedTargets(stopped))
+	}
+	if len(never) != 0 {
+		parts = append(parts, listedTargets(never)+" never got it")
+	}
+	if len(unknown) != 0 {
+		parts = append(parts, "whether "+listedTargets(unknown)+" had it cannot be known")
+	}
+	if len(parts) == 0 {
+		return "reversed", nil
+	}
+	return "deleted; " + strings.Join(parts, "; "), reached
+}
+
+func listedTargets(targets []string) string {
+	if last := len(targets) - 1; last > 0 {
+		return strings.Join(targets[:last], ", ") + " and " + targets[last]
+	}
+	return strings.Join(targets, "")
 }
 
 func (m *goingRouteMutation) keepMessage(ctx context.Context, tx pgx.Tx, issue, target *string, id string) error {

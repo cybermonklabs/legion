@@ -4,6 +4,9 @@
     "after": {},
     "arguments": {},
     "before": {},
+    "changed": {
+      "type": "string"
+    },
     "claim": {
       "$ref": "#/components/schemas/GoingPlanHolder"
     },
@@ -20,6 +23,15 @@
       "type": "string"
     },
     "created": {
+      "type": "string"
+    },
+    "delivered": {
+      "enum": [
+        "sent",
+        "queued",
+        "waiting",
+        "refused"
+      ],
       "type": "string"
     },
     "fields": {

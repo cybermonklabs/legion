@@ -27,20 +27,26 @@ type Holder struct {
 // Observation is the person-visible result of inspecting a proposed change.
 // Before may include inherited priority for display; it is not a value to write back.
 type Observation struct {
-	Item    string          `json:"item"`
-	Issue   string          `json:"issue,omitempty"`
-	Fields  []string        `json:"fields,omitempty"`
-	Before  json.RawMessage `json:"before"`
-	After   json.RawMessage `json:"after"`
-	Claim   *Holder         `json:"claim,omitempty"`
-	Deleted bool            `json:"-"`
+	Item   string          `json:"item"`
+	Issue  string          `json:"issue,omitempty"`
+	Fields []string        `json:"fields,omitempty"`
+	Before json.RawMessage `json:"before"`
+	After  json.RawMessage `json:"after"`
+	Claim  *Holder         `json:"claim,omitempty"`
+	// Changed says, on a comment or message sent back by a review, why its words may no longer
+	// hold: the review changed a row it needs after the words were written.
+	Changed string `json:"changed,omitempty"`
+	Deleted bool   `json:"-"`
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
 // key of the issue a done row filed, Reason says in words why a row failed or was skipped, and
 // Result says whether Undo reversed a done row (undone), reversed a comment whose links had
-// already reached agents (undone_delivered), or whether a sent row stays sent (sent_not_undone);
-// only a read of the plan fills them, from what the rows' landings recorded.
+// already reached agents (undone_delivered), or whether a sent row stays sent (sent_not_undone).
+// Delivered says of a done message row whether the listener sent the message to the running
+// session (sent), keeps it for a session that is not running (queued), has not taken it yet
+// (waiting), or refused it (refused, with the listener's words in Reason). Only a read of the plan
+// fills these, from what the rows' landings and the message's delivery attempts recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
@@ -51,6 +57,7 @@ type Row struct {
 	Created   string                `json:"created,omitempty"`
 	Reason    string                `json:"reason,omitempty"`
 	Result    string                `json:"result,omitempty" enum:"undone,undone_delivered,sent_not_undone"`
+	Delivered string                `json:"delivered,omitempty" enum:"sent,queued,waiting,refused"`
 	Observation
 }
 

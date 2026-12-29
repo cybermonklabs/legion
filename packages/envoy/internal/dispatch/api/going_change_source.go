@@ -259,9 +259,10 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 	return found, err
 }
 
-// Agents reads the agents on an issue from every page of its collaborators, or, for no issue,
-// the agents the person may list. A person who may not list agents (403), or a listener that
-// does not answer (503), leaves the list empty, so the agents on the person's issues still count.
+// Agents reads the agents on an issue from every page of its collaborators, a role holder another
+// session replaced marked so, or, for no issue, the agents the person may list. A person who may
+// not list agents (403), or a listener that does not answer (503), leaves the list empty, so the
+// agents on the person's issues still count.
 func (w *changeWork) Agents(ctx context.Context, issue string) ([]changeplan.Agent, error) {
 	if issue == "" {
 		return w.listedAgents(ctx)
@@ -287,12 +288,12 @@ func (w *changeWork) Agents(ctx context.Context, issue string) ([]changeplan.Age
 			return agents, err
 		}
 		for _, one := range worked.Items {
-			if one.Kind != "session" || one.Legion != nil && one.Legion.ReplacedBy != nil {
+			if one.Kind != "session" {
 				continue
 			}
 			agent := changeplan.Agent{ID: one.SessionID, Title: one.Title, Issues: []string{issue}}
 			if one.Legion != nil {
-				agent.Role = one.Legion.Role
+				agent.Role, agent.Replaced = one.Legion.Role, one.Legion.ReplacedBy != nil
 			}
 			agents = append(agents, agent)
 		}

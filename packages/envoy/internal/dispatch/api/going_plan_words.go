@@ -1,14 +1,17 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -88,6 +91,68 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 			plan.Rows[landing.Row].Created = landing.Effect.Item
 		}
 	}
+	return b.tellSent(ctx, plan, landings)
+}
+
+// tellSent says on each done message row what became of its message, from the message's delivery
+// attempts: sent once an attempt reached the running session, queued once the listener keeps it
+// for a session that is not running, refused with the listener's words when the latest attempt
+// failed, and waiting before any of these. Only a sent or queued message stays sent after Undo.
+func (b *planBackend) tellSent(ctx context.Context, plan *goingplan.Plan, landings []goingplan.Landing) error {
+	rowOf := map[string]int{}
+	for _, landing := range landings {
+		if landing.Plan != plan.Number || landing.Row >= len(plan.Rows) {
+			continue
+		}
+		if row := plan.Rows[landing.Row]; row.State != "done" || row.Class != goingtools.Send {
+			continue
+		}
+		var kept struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(landing.Answer.Body, &kept) == nil && kept.ID != "" {
+			rowOf[kept.ID] = landing.Row
+		}
+	}
+	if len(rowOf) == 0 {
+		return nil
+	}
+	rows, err := b.q.Query(ctx, `select message_id::text, state, coalesce(error, '') from message_deliveries
+		where message_id = any($1::uuid[]) order by message_id, attempt`, slices.Collect(maps.Keys(rowOf)))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type attempt struct{ state, error string }
+	of := map[string][]attempt{}
+	for rows.Next() {
+		var id string
+		var one attempt
+		if err := rows.Scan(&id, &one.state, &one.error); err != nil {
+			return err
+		}
+		of[id] = append(of[id], one)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, index := range rowOf {
+		row := &plan.Rows[index]
+		row.Delivered = "waiting"
+		tried := of[id]
+		switch {
+		case slices.ContainsFunc(tried, func(one attempt) bool { return one.state == model.DeliveryStateSent }):
+			row.Delivered = "sent"
+		case slices.ContainsFunc(tried, func(one attempt) bool { return one.state == model.DeliveryStateQueued }):
+			row.Delivered = "queued"
+		case len(tried) != 0 && tried[len(tried)-1].state == model.DeliveryStateFailed:
+			row.Delivered = "refused"
+			row.Reason = cmp.Or(tried[len(tried)-1].error, "the listener refused the message")
+		}
+		if row.Delivered != "sent" && row.Delivered != "queued" {
+			row.Result = ""
+		}
+	}
 	return nil
 }
 
@@ -120,7 +185,7 @@ func goingRowResult(row goingplan.Row, effect *goingplan.Effect, reversal *going
 		return "sent_not_undone"
 	case reversal == nil || !slices.ContainsFunc(reversal.Fields, func(field goingplan.UndoField) bool { return field.OK }):
 		return ""
-	case effect != nil && len(effect.Delivered) != 0:
+	case slices.ContainsFunc(reversal.Fields, func(field goingplan.UndoField) bool { return len(field.Reached) != 0 }):
 		return "undone_delivered"
 	default:
 		return "undone"

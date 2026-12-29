@@ -1,0 +1,5 @@
+kind: Fixed
+body: "Undo of a command-bar comment now says, for each agent or role its links named, whether that agent had already been sent it, never got it, or was stopped by the delete, as the delete read the deliveries; it no longer says an agent had it when the delivery was still waiting."
+time: 2026-12-29T05:25:04Z
+custom:
+  Issue: INFRA-1588

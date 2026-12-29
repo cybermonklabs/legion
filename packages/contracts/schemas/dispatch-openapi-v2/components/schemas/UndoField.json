@@ -12,6 +12,12 @@
     },
     "ok": {
       "type": "boolean"
+    },
+    "reached": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A sent-message row of a command-bar plan says whether the message was sent, is queued for an agent that is not running, is still waiting, or was refused, with the listener's reason; only a sent or queued message says that Undo leaves it."
+time: 2026-12-29T05:25:12Z
+custom:
+  Issue: INFRA-1588
