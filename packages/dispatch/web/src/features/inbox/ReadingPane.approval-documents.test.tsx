@@ -580,3 +580,51 @@ test("the change count and Next change follow the document and version the reade
     view.unmount();
   }
 });
+
+const CLOSED_APPROVALS: readonly (readonly [string, Partial<InboxRow>])[] = [
+  [
+    "answered",
+    {
+      answer: { at: "2026-10-08T01:00:00Z", selected: ["Approve"], text: null, user: "alice" },
+      state: "answered",
+    },
+  ],
+  [
+    "withdrawn",
+    {
+      answer: null,
+      resolution: {
+        actor: { id: "session-1", kind: "session" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "withdrawn",
+        reason: "Settled elsewhere.",
+      },
+      state: "resolved",
+    },
+  ],
+];
+
+for (const [closing, closed] of CLOSED_APPROVALS) {
+  test(`an approval whose ask is ${closing} keeps its document tabs, version picker, change line and document`, async () => {
+    const user = userEvent.setup();
+    const { view } = renderApproval({ ...twoDocumentApproval(), ...closed });
+
+    try {
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
+      expect(screen.getByRole("combobox", { name: "Version 4" })).toBeInTheDocument();
+      await waitFor(() =>
+        expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+      );
+
+      await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
+
+      expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+      await waitFor(() =>
+        expect(markingLine().textContent).toContain("verification.md v2: 1 change since v1")
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+}

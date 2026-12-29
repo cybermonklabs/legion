@@ -217,3 +217,47 @@ for (const piece of [true, false]) {
     }
   });
 }
+
+for (const { closed, name, read, status } of [
+  { closed: false, name: "an open issue", read: "open", status: "in_progress" },
+  {
+    closed: true,
+    name: "an issue its row names done, before the issue reads",
+    read: "pending",
+    status: "done",
+  },
+  {
+    closed: true,
+    name: "an issue its own read holds closed",
+    read: "closed",
+    status: undefined,
+  },
+] as const) {
+  test(`the thread head's priority of ${name} ${closed ? "is a value to read" : "takes a pick"}`, async () => {
+    if (read === "pending") getIssue.mockReturnValue(new Promise<IssueDetails>(() => {}));
+    else {
+      getIssue.mockResolvedValue({
+        closed_at: read === "closed" ? "2026-10-12T02:00:00Z" : null,
+        key: "CORE-7",
+        priority: 2,
+        priority_from: null,
+        resolved_priority: null,
+        status: read === "closed" ? "done" : "in_progress",
+      } as unknown as IssueDetails);
+    }
+    const thread: MyReplyThreadRow =
+      status === undefined ? subjectThread(false) : { ...subjectThread(false), issue_status: status };
+    const { view } = renderThread(<ThreadPane thread={thread} />);
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const priority = await within(pane).findByRole("button", { name: /^Priority of CORE-7/u });
+      if (closed) {
+        await waitFor(() => expect(priority).toHaveAttribute("aria-disabled", "true"));
+      } else {
+        expect(priority).not.toHaveAttribute("aria-disabled", "true");
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+}
