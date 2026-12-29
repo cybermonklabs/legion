@@ -1,3 +1,4 @@
+import { open } from "node:fs/promises"
 import type { TranscriptSources } from "@legion/contracts"
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream"
 import { type CodexHistoryEntry, CodexRollout } from "./codex-history"
@@ -12,6 +13,7 @@ interface SubagentRecord {
   readonly rollout: CodexRollout
   readonly follower: TranscriptFollower
   readonly opened: Promise<void>
+  reads: number
 }
 
 interface RolloutRecord {
@@ -48,9 +50,17 @@ function ownLines(): (line: string) => boolean {
 function followSubagent(path: string, warn: (text: string) => void): SubagentRecord {
   const read = transcriptReader()
   const own = ownLines()
-  const rollout: CodexRollout = new CodexRollout(path, NO_DELIVERIES, warn, (use) =>
-    follower.withFile(use),
-  )
+  const rollout: CodexRollout = new CodexRollout(path, NO_DELIVERIES, warn, async (use) => {
+    const held = await follower.withFile(async (file) => ({ value: await use(file) }))
+    if (held !== undefined) return held.value
+    const file = await open(path, "r").catch(() => undefined)
+    if (file === undefined) return undefined
+    try {
+      return await use(file)
+    } finally {
+      await file.close()
+    }
+  })
   const drawing = codexRowDrawing((row, source) => rollout.drawn(row, source))
   const opened = Promise.withResolvers<void>()
   const follower = followTranscript(
@@ -62,15 +72,15 @@ function followSubagent(path: string, warn: (text: string) => void): SubagentRec
     },
     { caughtUp: opened.resolve, name: "Codex subagent", warn },
   )
-  return { follower, opened: opened.promise, rollout }
+  return { follower, opened: opened.promise, reads: 0, rollout }
 }
 
 export class CodexSubagentRollouts {
   readonly #records = new Map<string, { record: SubagentRecord; idle: Timer | undefined }>()
   readonly #warn: (text: string) => void
-  readonly #sources: () => TranscriptSources
+  readonly #sources: (path: string) => TranscriptSources
 
-  constructor(warn: (text: string) => void, sources: () => TranscriptSources) {
+  constructor(warn: (text: string) => void, sources: (path: string) => TranscriptSources) {
     this.#warn = warn
     this.#sources = sources
   }
@@ -79,17 +89,22 @@ export class CodexSubagentRollouts {
     return {
       read: async () => {
         const record = this.#record(path)
-        await record.opened
-        if ((await record.follower.withFile(async () => true)) === undefined) {
-          this.#drop(path, record)
-          return undefined
+        try {
+          await record.opened
+          if ((await record.follower.withFile(async () => true)) === undefined) {
+            this.#drop(path, record)
+            return undefined
+          }
+          await record.follower.read()
+        } finally {
+          record.reads -= 1
+          this.#trim()
         }
-        await record.follower.read()
         const read = record.rollout.read()
         if (read === undefined) return undefined
         return {
           messages: read.messages,
-          transcriptSources: this.#sources,
+          transcriptSources: () => this.#sources(path),
           withMessageBodies: (use) =>
             read.withMessageBodies((materialize) =>
               use((message) => materialize(message as CodexHistoryEntry)),
@@ -119,11 +134,16 @@ export class CodexSubagentRollouts {
     const idle = setTimeout(() => this.#drop(path, record), IDLE_MS)
     idle.unref?.()
     this.#records.set(path, { idle, record })
-    for (const [kept, { record: oldest }] of this.#records) {
-      if (this.#records.size <= KEPT_RECORDS) break
-      this.#drop(kept, oldest)
-    }
+    record.reads += 1
+    this.#trim()
     return record
+  }
+
+  #trim(): void {
+    for (const [kept, { record }] of this.#records) {
+      if (this.#records.size <= KEPT_RECORDS) break
+      if (record.reads === 0) this.#drop(kept, record)
+    }
   }
 
   #drop(path: string, record: SubagentRecord): void {

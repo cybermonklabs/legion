@@ -8,8 +8,9 @@ body: |-
   `subagent_history_start_ordinal` of the rollout's first line. A rollout without that field, as in
   Codex's legacy history mode, gives the copied records too. A page is empty when the rollout is
   gone and the host does not hold it open. After a host restart an old cursor gives no page, and the
-  host lists a new one. The host holds at most four subagent rollouts open for pages, each for a
-  minute after its last page.
+  host lists a new one. A page's `transcriptSources` are the ones the host keeps for the subagent's
+  rollout. The host holds at most four subagent rollouts open for pages, more only while more pages
+  are read at once, each for a minute after its last page.
 time: 2026-12-29T20:50:05Z
 custom:
   Issue: LINUX-2501

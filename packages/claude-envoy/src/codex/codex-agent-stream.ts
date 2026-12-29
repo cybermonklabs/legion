@@ -67,14 +67,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     transcriptSources: () => options.transcriptSources(session, rollout?.path),
   })
   const childPages = new AgentStreamChildren()
-  const childRollouts = new CodexSubagentRollouts(warn, () =>
-    options.transcriptSources(session, rollout?.path),
+  const childRollouts = new CodexSubagentRollouts(warn, (path) =>
+    options.transcriptSources(session, path),
   )
   const childRecords = new Map<
     string,
     { readonly path: string; readonly source: AgentStreamHistorySource<unknown> }
   >()
   const hold = new WorkHold((plan, subagents) => {
+    const listed = new Set(subagents.map(({ id }) => id))
+    for (const id of childRecords.keys()) if (!listed.has(id)) childRecords.delete(id)
     publisher.setPlan(framesSubject(), plan)
     publisher.setSubagents(
       framesSubject(),
@@ -233,6 +235,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       }
       children?.follow([])
       childRollouts.clear()
+      childPages.clear()
+      childRecords.clear()
       control.stop()
     },
   }

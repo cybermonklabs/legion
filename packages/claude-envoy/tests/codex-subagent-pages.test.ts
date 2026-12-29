@@ -6,10 +6,12 @@ import {
   AGENT_STREAM_LIMITS,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
+  type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
   type TranscriptSources,
 } from "@legion/contracts"
+import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream"
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -18,12 +20,13 @@ import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
 import { CodexSubagentRollouts } from "../src/codex/codex-subagent-rollouts"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
-import { historyRequest, settle, watchRequest } from "./agent-stream-harness"
+import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 
 const SESSION = "codex-subagent-pages"
 const NOW = Date.parse("2026-12-29T20:00:00.000Z")
 const SOURCES: TranscriptSources = { kind: "sessions", sessions: ["parent-of-the-session"] }
+const CHILD_SOURCES: TranscriptSources = { kind: "sessions", sessions: ["parent-of-the-subagent"] }
 const FIXTURES = join(import.meta.dir, "fixtures", "codex")
 const NESTED = "work-0.174.0-nested"
 const CHILD = "01a2c361-77c1-7000-8000-000000000008"
@@ -138,7 +141,7 @@ function host(where: Where) {
       }),
     now: () => NOW,
     sessionId: SESSION,
-    transcriptSources: () => SOURCES,
+    transcriptSources: (_session, rollout) => (rollout === where.path ? SOURCES : CHILD_SOURCES),
     warn,
   })
   let follower: TranscriptFollower | undefined
@@ -201,6 +204,12 @@ function host(where: Where) {
       })
     },
     pages,
+    async replay(): Promise<AgentStreamReplay> {
+      asked += 1
+      const reply = `_INBOX.${asked}`
+      nats.emit(agentStreamControlSubject(session), JSON.stringify(replayRequest), reply)
+      return JSON.parse(await until(`the replay on ${reply}`, () => nats.repliesOn(reply)[0]))
+    },
     rebind(next: string): void {
       follower?.stop()
       stream.rebind(next)
@@ -276,7 +285,7 @@ describe("a Codex subagent's own pages", () => {
           AGENT_STREAM_LIMITS.historyBytes,
         )
         expect(page.session_id).toBe(SESSION)
-        expect(page.transcriptSources).toEqual(SOURCES)
+        expect(page.transcriptSources).toEqual(CHILD_SOURCES)
       }
       expect(older(afterEnd).map(keyOf)).toEqual([...ended.keys()])
       expect(older(afterEnd).map(shown)).toEqual([...ended.values()])
@@ -397,6 +406,38 @@ describe("a Codex subagent's own pages", () => {
     }
   })
 
+  test("pages of five subagents read at once each hold their whole rollout", async () => {
+    const directory = directories()
+    const paths = ["a", "b", "c", "d", "e"].map((name) => join(directory, `${name}.jsonl`))
+    for (const path of paths) await writeFile(path, body(lines(`${NESTED}/${CHILD}.jsonl`)))
+    const bodies = async (source: AgentStreamHistorySource<unknown>) => {
+      const read = await source.read()
+      if (read === undefined) return undefined
+      return (
+        await read.withMessageBodies((materialize) => Promise.all(read.messages.map(materialize)))
+      )?.length
+    }
+    const alone = new CodexSubagentRollouts(
+      () => undefined,
+      () => SOURCES,
+    )
+    const rollouts = new CodexSubagentRollouts(
+      () => undefined,
+      () => SOURCES,
+    )
+    try {
+      const whole = await bodies(alone.source(paths[0] ?? ""))
+      expect(whole).toBeGreaterThan(0)
+      expect(await Promise.all(paths.map((path) => bodies(rollouts.source(path))))).toEqual(
+        paths.map(() => whole),
+      )
+      expect(rollouts.kept()).toBe(4)
+    } finally {
+      alone.clear()
+      rollouts.clear()
+    }
+  })
+
   test("at most four child records stay held, none past a minute of no reads, a dropped one reads again whole, and a missing one is not held", async () => {
     const directory = directories()
     const paths = ["a", "b", "c", "d", "e"].map((name) => join(directory, `${name}.jsonl`))
@@ -447,7 +488,30 @@ function failedCall(frames: readonly RowFrame[]): boolean | undefined {
   return result?.kind === "tool-result" ? result.result.isError : undefined
 }
 
+async function ownPage(text: string): Promise<RowFrame[]> {
+  const where = await recorded(new Map())
+  await writeFile(where.path, text)
+  const session = host(where)
+  try {
+    await session.watch()
+    const replay = await session.replay()
+    const earlier = typeof replay.earlier === "string" ? await session.pages(replay.earlier) : []
+    return [...older(earlier), ...rows(replay.frames)]
+  } finally {
+    await session.stop()
+  }
+}
+
 describe("what a Codex subagent's page draws from its rollout", () => {
+  test("a page draws the rows that the session's own page draws from the same rollout, and leaves out the same ones", async () => {
+    const kinds = lines("rollout-kinds.jsonl")
+    const own = await ownPage(body(kinds))
+    expect(own.length).toBeGreaterThan(10)
+    const page = await childPage(kinds)
+    expect(page.map(keyOf)).toEqual(own.map(keyOf))
+    expect(page.map(shown)).toEqual(own.map(shown))
+  })
+
   test("a page holds the subagent's own rows and none of the parent's history its rollout copies first", async () => {
     const child = lines(`${NESTED}/${CHILD}.jsonl`)
     const copied = await drawnAsSession(body(child))
