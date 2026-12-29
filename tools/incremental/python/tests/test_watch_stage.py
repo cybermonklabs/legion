@@ -432,6 +432,47 @@ def test_what_it_saw_in_a_directory_before_it_made_it_anew_counts(
     assert used(stage(work)) == expected
 
 
+def test_the_names_of_a_directory_that_it_moved_away_are_not_its_own(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+    (root / "notes/own.txt").write_text("old")
+
+    def work() -> None:
+        os.listdir("notes")
+        os.rename("notes", "before")
+        os.mkdir("notes")
+        (root / "notes/own.txt").write_text("new")
+
+    assert used(stage(work)) == {"dirs": ["notes"]}
+
+
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        ("os.path.exists('new/other.txt')", {"links": ["new/other.txt"]}),
+        ("glob.glob('new/*.txt')", {"dirs": ["new"], "made_in": {"new": ["own.txt", "sub"]}}),
+        ("os.path.exists('new')", {}),
+        ("os.path.exists('new/sub')", {}),
+        ("glob.glob('new/sub/*.txt')", {"dirs": ["new/sub"]}),
+    ],
+)
+def test_what_it_looked_for_in_a_directory_that_it_then_made_counts(
+    before: str, expected: dict[str, object], root: pathlib.Path, stage: Finish
+) -> None:
+    """And it is as of a moment at which only the stage itself had put something there."""
+
+    def work() -> None:
+        eval(before, {"os": os, "glob": glob})
+        os.makedirs("new/sub")
+        (root / "new/own.txt").write_text("own")
+
+    record = stage(work)
+    assert used(record) == expected
+    asked = {*record["dirs"], *record["links"]}
+    assert {path for path, at in record["as_of"].items() if at > record["began"]} == asked
+
+
 def test_what_was_in_a_directory_that_it_removes_gives_it_nothing(
     root: pathlib.Path, stage: Finish
 ) -> None:
@@ -439,10 +480,14 @@ def test_what_was_in_a_directory_that_it_removes_gives_it_nothing(
     (root / "notes/own.txt").write_text("old")
 
     def _rmtree_of_the_project() -> None:
-        os.scandir("notes").close()
+        for entry in os.scandir("notes"):
+            entry.stat()
 
-    assert used(stage(_rmtree_of_the_project)) == {"dirs": ["notes"]}
     assert used(stage(lambda: shutil.rmtree("notes"))) == {"links": ["notes"]}
+    os.mkdir("notes")
+    (root / "notes/own.txt").write_text("old")
+    found = used(stage(_rmtree_of_the_project))
+    assert found == {"dirs": ["notes"], "files": ["notes/own.txt"]}
 
 
 def test_a_file_that_it_read_before_it_removed_and_made_it_is_left(

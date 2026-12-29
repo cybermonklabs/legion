@@ -148,7 +148,7 @@ class Seen:
         self.listed: set[str] = set()  # what it saw in a list before it wrote or removed it
         self.absent: set[str] = set()  # what it saw that is not there before it made the file
         self.again: set[str] = set()  # what it wrote and then read
-        self.before: set[str] = set()  # what it saw in a directory that it then made anew
+        self.before: set[str] = set()  # what it saw in a directory that it then made
         self.programs: collections.Counter[str] = collections.Counter()
         self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
@@ -200,7 +200,7 @@ class Seen:
         if not is_there and (not anew or self.got.get(path) == _hooks.NOTHING):
             self.absent.add(path)
         if (is_first and (anew or not is_there)) or not (is_there or path in self.removed):
-            if is_there or _folder(path) in self.before:
+            if is_there or _folder(path) in self.removed:
                 self._can_be_listed(path)
             self.made.add(path)
         elif is_first:
@@ -249,12 +249,15 @@ class Seen:
 
     def make(self, path: str) -> None:
         self._changes(path)
-        if path in self.removed:
-            inside = path + "/"
-            seen = (*self.reads, *self.links, *self.lists)
-            self.before.update(one for one in seen if one.startswith(inside))
-            if path in self.lists:
-                self.before.add(path)
+        if path not in self.removed:
+            self.names.setdefault(path, {})
+        inside = path + "/"
+        seen = (*self.reads, *self.links, *self.lists)
+        self.before.update(one for one in seen if one.startswith(inside))
+        if path in self.lists:
+            self.before.add(path)
+        else:  # only whether it is there
+            self.before.discard(path)
         self.folders.add(path)
 
     def remove(self, path: str) -> None:
@@ -840,6 +843,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         path
         for path in {**seen.links, **before.links}
         if path not in whole_files and path not in _dirs and counts(path)
+        if path not in seen.folders  # of which only the list can count
         if not _places.root.startswith(path + "/")  # which is there, since the project is
         if not (listed & {path, _folder(path)} and _is_named(path))
         or _hooks.NOTHING in (seen.got.get(path), before.got.get(path))

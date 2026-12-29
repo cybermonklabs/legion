@@ -37,8 +37,9 @@ Nothing names these:
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
 - what only one of its own changes needs, without which the stage would fail: the directory of what
   it makes or removes, `os.remove("logs/old.txt")`, and that no other thing is in the same place;
-- whether a file or directory is there that it then makes, or writes from nothing, itself:
-  `if os.path.exists("out"): shutil.rmtree("out")`, and then `os.mkdir("out")`;
+- whether a file or directory is there that it then makes, or writes from nothing, itself, and what
+  others put into such a directory later: `if os.path.exists("out"): shutil.rmtree("out")`, and then
+  `os.mkdir("out")`;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
 - the size of a file that a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
