@@ -1,0 +1,180 @@
+name: Listener focused trial
+run-name: 'Listener focused run · 5bc185f6499ae469118094ab3793bc19da57b81d'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-listener-focused'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  listener:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [focused, walk, quiet]
+    env:
+      PART: ${{ matrix.part }}
+      TESTED_SHA: '5bc185f6499ae469118094ab3793bc19da57b81d'
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '5bc185f6499ae469118094ab3793bc19da57b81d'
+          persist-credentials: false
+
+      - name: Verify the tested commit
+        run: '[ "$(git rev-parse HEAD)" = "$TESTED_SHA" ]'
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Run this part
+        run: |
+          set +eo pipefail
+          export CGO_ENABLED=0 GOWORK=off
+          s=0; W=$(mktemp -d); cd packages/envoy || exit 2
+          gib=$(awk '/^MemTotal/{print int($2/1048576)}' /proc/meminfo); echo "RESULT $(nproc) processors, $gib GiB"
+          STAMP=-ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=e2e7cb1
+          if [ "$PART" = focused ]; then
+          echo "FMT [$(gofmt -l internal/session cmd/listener internal/testnats | tr '\n' ' ')]"
+          go vet -tags testhooks ./internal/session ./cmd/listener && echo "VET clean" || s=1
+          L='^(TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen|TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener|TestAQuietSessionWhoseLastMessageWasOldIsToldOnceAndAgainAtEachReturn)$'
+          S='^(TestThatASessionHasCaughtUpIsWrittenOnlyBesideTheServersTime|TestEachPartOfTheRuleIsNeeded)$'
+          say() { grep -E '^ *--- |_test\.go:[0-9]+: |^panic' $1 | grep -vE 'listener log|route log|after [0-9]+ states' | sort | uniq -c | cut -c1-330 | sed "s/^ */RESULT $2 /"; }
+          go test -tags testhooks -c -o $W/s.test ./internal/session && go test $STAMP -tags testhooks -c -o $W/l.test ./cmd/listener || s=1
+          $W/s.test -test.v -test.run "$S" >$W/s.log 2>&1 || s=1; say $W/s.log green
+          awk '/^=== (NAME|RUN|CONT)/{on=($3 ~ /note_from_before_a_sleep|ahead_of_time/)} on' $W/s.log | grep -v '^===' | cut -c1-200 | head -30 | sed 's/^ */RESULT order /'
+          (cd cmd/listener && $W/l.test -test.v -test.count=4 -test.timeout 6m -test.run "$L") >$W/l.log 2>&1 || s=1; say $W/l.log green
+          control() { # name, file, old, new, package, tests
+            cp $2 $W/kept; python3 - "$2" "$3" "$4" <<'P' || { echo "RESULT control $1: not applied"; s=1; return; }
+          import sys
+          p,a,b=sys.argv[1:]; t=open(p).read(); assert t.count(a)==1,(a,t.count(a)); open(p,'w').write(t.replace(a,b))
+          P
+            if go test $STAMP -tags testhooks -count=1 -v -timeout 6m -run "$6" $5 >$W/c.log 2>&1; then echo "RESULT control $1: GREEN, so nothing sees it"; s=1; elif ! grep -qE '^ *--- FAIL' $W/c.log; then echo "RESULT control $1: no test ran, so it proves nothing"; grep -E '\.go:[0-9]+:[0-9]+:|build failed' $W/c.log | head -4 | cut -c1-260; s=1; else echo "RESULT control $1: red"; say $W/c.log "  $1" | grep -vE -- '--- PASS'; fi
+            cp $W/kept $2
+          }
+          R=internal/session/known_expiry_rule.go
+          control "neither check" cmd/listener/expiry_memory.go '	written := read.WrittenAt(m.clk().Now())
+          ' '	written := read
+          	if read.StreamID != "" {
+          		return written
+          	}
+          ' ./cmd/listener '^TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen$'
+          control "times that carry the monotonic clock" $R 'now.UnixMilli()-r.Proof.At.UnixMilli()' 'now.Sub(r.Proof.At).Milliseconds()' ./internal/session '^TestThatASessionHasCaughtUpIsWrittenOnlyBesideTheServersTime$'
+          control "a clock behind the server's counts as fresh" $R '-most <= apart && ' '' ./internal/session '^TestThatASessionHasCaughtUpIsWrittenOnlyBesideTheServersTime$'
+          J='^TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen$'
+          control "the clocks are compared once, before the tries" cmd/listener/expiry_owed.go '	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+          		if record.Expiry == nil {
+          			record.Expiry = &session.KnownExpiry{StreamID: read.StreamID}
+          		}
+          		record.Expiry.Reconcile(m.writtenExpiry(read))' '	read = m.writtenExpiry(read)
+          	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+          		if record.Expiry == nil {
+          			record.Expiry = &session.KnownExpiry{StreamID: read.StreamID}
+          		}
+          		record.Expiry.Reconcile(read)' ./cmd/listener "$J/^between"
+          control "a registration does not compare them" cmd/listener/expiry_notice.go 'expiry.Reconcile(m.writtenExpiry(*read))' 'expiry.Reconcile(*read)' ./cmd/listener "$J/^in_a_registration"
+          control "a stop does not compare them" cmd/listener/expiry_notice.go 'record.Expiry.Reconcile(relays.writtenExpiry(read))' 'record.Expiry.Reconcile(read)' ./cmd/listener "$J/^at_a_stop"
+          control "the walk's place is not looked at" cmd/listener/expiry_memory.go 'placed && read.Proof.Through < walk.Through' 'placed && walk.Through == 0' ./cmd/listener '^TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener$'
+          echo "RESULT focused part ends with $s"
+          fi
+          if [ "$PART" = walk ]; then
+          go test -tags testhooks -c -o $W/s.test ./internal/session || exit 1
+          ENVOY_EXPIRY_ORDER_STATES=$((gib * 700000)) GOMEMLIMIT=$((gib - 2))GiB $W/s.test -test.v -test.timeout 25m -test.parallel 1 -test.run "TestNoOrderOfEvents.*/^(the_machine_sleeps.*|the_walk's_clock_runs_ahead.*|answers_beside_the_judgement's_write,_behind_an_open_set.*)\$" 2>&1 | grep -E 'states|FAIL' | cut -c1-260 | sed 's/^ */RESULT row /'
+          [ "${PIPESTATUS[0]}" = 0 ] || s=1
+          fi
+          if [ "$PART" = quiet ]; then
+          go vet -tags testhooks ./cmd/listener && echo "VET clean" || s=1
+          say() { grep -E '^ *--- |_test\.go:[0-9]+: |^panic' $1 | grep -vE 'listener log|route log' | sort | uniq -c | cut -c1-330 | sed "s/^ */RESULT $2 /"; }
+          go test $STAMP -tags testhooks -c -o $W/q.test ./cmd/listener || s=1
+          (cd cmd/listener && $W/q.test -test.v -test.count=5 -test.timeout 10m -test.run '^(TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing|TestAQuietSessionWhoseLastMessageWasOldIsToldOnceAndAgainAtEachReturn)$') >$W/q.log 2>&1 || s=1
+          say $W/q.log green
+          cp cmd/listener/expiry_memory.go $W/kept; python3 - cmd/listener/expiry_memory.go <<'P' || s=1
+          import sys
+          p=sys.argv[1]; t=open(p).read(); a='placed && read.Proof.Through < walk.Through && '; assert t.count(a)==1; open(p,'w').write(t.replace(a,'placed && '))
+          P
+          go test $STAMP -tags testhooks -count=1 -v -timeout 6m -run '^TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing$' ./cmd/listener >$W/c.log 2>&1 && { echo "RESULT control without the second term: GREEN, so nothing sees it"; s=1; } || { grep -qE '^ *--- FAIL' $W/c.log && echo "RESULT control without the second term: red" || { echo "RESULT control without the second term: no test ran, so it proves nothing"; s=1; }; }
+          say $W/c.log "  without the second term"
+          cp $W/kept cmd/listener/expiry_memory.go
+          fi
+          mkdir -p "$RUNNER_TEMP/logs"; cp $W/*.log "$RUNNER_TEMP/logs/" 2>/dev/null
+          echo "END $s $(date -u +%T)"; exit $s
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: listener-${{ matrix.part }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+  join:
+    name: join cmd/listener
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 75
+    env:
+      TESTED_SHA: '3eed4737a0e1a1baf5850f6a39a6f1f2fce12490'
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '3eed4737a0e1a1baf5850f6a39a6f1f2fce12490'
+          persist-credentials: false
+
+      - name: Verify the tested commit
+        run: '[ "$(git rev-parse HEAD)" = "$TESTED_SHA" ]'
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # Without the tests that need the event store or a database, which this machine has not.
+      - name: Build and run the listener package
+        run: |
+          set +eo pipefail
+          export CGO_ENABLED=0 GOWORK=off
+          cd packages/envoy || exit 2; mkdir -p "$RUNNER_TEMP/logs"; L=$RUNNER_TEMP/logs/listener.log; s=0
+          for p in internal/kvwatch internal/session internal/bus internal/testnats cmd/listener; do
+            go test -gcflags=-e -c -o /dev/null ./$p >"$L" 2>&1 && echo "RESULT build join $p ok" || { echo "RESULT build join $p FAILED"; grep -E '\.go:[0-9]+' "$L" | cut -c1-260 | sed -n 1,12p; s=1; }
+          done
+          [ $s = 0 ] || exit 1
+          go vet ./cmd/listener && echo "VET clean" || s=1
+          go test -ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=e2e7cb1 -count=1 -v -timeout 60m -parallel 4 \
+            -skip '^(TestOneRecordThroughTheListenerPart[1-8]|TestAParentSubscriptionRespectsTheChildsProject|TestAnIssueSubscriptionConcealsPrivateRelationships|TestDispatchMentionResolvesASessionTheCacheHasNotRefilled|TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled|TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer|TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills|TestDispatchQueuesATargetedMessageForASessionNoStoreHolds|TestSharedListenerProjectsAnUnprovenLegacyReply)$' ./cmd/listener >"$L" 2>&1; r=$?; [ $r = 0 ] || s=1
+          echo "PACKAGE cmd/listener exit=$r pass=$(grep -cE '^--- PASS' "$L") fail=$(grep -cE '^--- FAIL' "$L") skip=$(grep -cE '^--- SKIP' "$L")"
+          grep -E '^ *--- FAIL|^panic' "$L" | cut -c1-200 | sed -n 1,40p
+          grep -E '^ *[a-z_]+_test\.go:[0-9]+: ' "$L" | grep -iE 'want|gave up|unexpected|fatal|lost' | cut -c1-260 | sed -n 1,30p
+          echo "END $s $(date -u +%T)"; exit $s
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: join-listener-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
+          retention-days: 14
