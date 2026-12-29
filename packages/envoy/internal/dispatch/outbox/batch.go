@@ -180,7 +180,8 @@ const (
 	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
-	// waiting: the batch made no send to this destination because a mention of this comment is
+	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
+	// made no send to this destination because a mention of this comment is
 	// still being sent to that session, and the copy behind it cannot be decided until that
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
 	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
@@ -278,6 +279,11 @@ func (s *chainSend) heldByHolder() *roleForward {
 		return forward
 	}
 	return nil
+}
+
+func (s *chainSend) awaitsRoleService() bool {
+	var wait roleServiceWait
+	return errors.As(s.err, &wait)
 }
 
 // chain is the sends of one owner's events to one destination key, in id order. Its next send is
@@ -504,6 +510,9 @@ func planChains(events []*batchEvent) []*chain {
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
+	if hold != nil {
+		deps.holdDeadline = hold.Deadline
+	}
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain
@@ -686,6 +695,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				break
 			}
 			deps.countPublishFailure("refused")
+			if _, final := endedForGood(err); final {
+				send.state = refused
+				break
+			}
 			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
 			// An event whose payload NATS will not take still has readers waiting on it, so the
 			// same event goes out once more with that payload left out (standInEnvelope): the
@@ -712,6 +725,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			stopped = true
 		case lostToContextEnd(ctx, err):
 			send.state = lost
+		case errors.Is(err, errNoRunningController):
+			send.state = waiting
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server
 			// refused under this connection's own publish permissions is a denial; a forward NATS
@@ -728,6 +743,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("denied")
 			case hold != nil:
 				deps.countRoleForwardHeld(hold.heldState)
+			case send.awaitsRoleService():
+				deps.countPublishFailure("role_service")
 			case forwardUnanswered(send.dest.forward != nil, err):
 				deps.countPublishFailure("unanswered")
 			default:
