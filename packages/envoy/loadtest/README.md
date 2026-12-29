@@ -383,6 +383,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    - Uploads to an issue, document edits, comments and issue changes take their content from the copy's writes of the mix's day (a seed's: its write-target window).
      An upload sends a file, a new document or a document's neighbouring version; comments preserve copied references and safe session replies, and redirect session mentions to registered sessions of the run.
      These uploads, edits and comments send a fresh `Idempotency-Key` for each request, as the client does.
+     Each edit carries at most 40 operations; larger transitions pass through valid document texts in the document's next scheduled edits, without adding requests.
      Issue changes set the fields a copied change set, then restore their initial values. No change closes an issue.
      Plans and *summary.json.mix.write_content* count each route's sampled rows and exclusions, explain safety omissions in `not_replayed`, and name missing-content fallbacks in `fallback`.
 
