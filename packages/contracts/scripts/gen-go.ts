@@ -277,7 +277,10 @@ import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
+<<<<<<< 890bb95b664d477e6ce1246e2e2ccb749387ea95
 import { renderEnvoyNativeRoleQuestionGo } from "./gen-go-envoy-native-role-question";
+=======
+>>>>>>> e8e646d4a3dcb55225fbb96f670c338702fd6e24
 import { renderEnvoyNativeRoleServiceGo } from "./gen-go-envoy-native-role-service";
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
