@@ -72,8 +72,10 @@ A rollback of the image alone keeps the default.
 
 ## Caller share of database time
 
-Dispatch charges the database time of each request that writes an access-log line to one caller.
-Requests that write no line, such as checks on `/healthz`, scrapes of `/metrics` and the dashboard's pages and files, are charged to no one.
+Dispatch charges the database time of a request to one caller as the request ends.
+It builds the request's access-log line at the same time.
+If the log's queue is full and drops that line, the charge stays.
+Requests for which Dispatch builds no line, such as checks on `/healthz`, scrapes of `/metrics` and the dashboard's pages and files, are charged to no one.
 It only measures: it refuses no request for the time its caller spent.
 The caller is the first of these that applies:
 
@@ -96,6 +98,8 @@ Dispatch can answer a repeated keyed request without running it, for example wit
 When a run of the request commits a write or stores its result, Dispatch stores with the key the session that the request names and that this run accepted, or none, in place of what the key held.
 If the key holds a session, a repeat that Dispatch answers without running it is charged to that session, provided that it is sent with a token that proves no session, and that Dispatch has read the repeat and found it the same.
 Every other repeat that Dispatch does not run is charged as its own sender's request.
+A release from before migration `20261227232916` does not write the session.
+So during a roll, a key that such a process runs again keeps the session of an earlier run, and a repeat is charged to that session.
 
 The time shows in two places:
 

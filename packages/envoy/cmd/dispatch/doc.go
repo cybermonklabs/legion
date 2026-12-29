@@ -757,8 +757,9 @@
 //
 // # Caller share of database time
 //
-// The database time of each request that writes an access-log line is charged to its caller
-// (accesslog.Shares) as that line is written; the line's db_ms is that time cut to the millisecond.
+// The database time of each request that builds an access-log line is charged to its caller
+// (accesslog.Shares) as the request ends, before the line goes to its writer, so a line that the
+// writer drops keeps its charge; the line's db_ms is that time cut to the millisecond.
 // The time is counted by caller kind in envoy_dispatch_caller_database_seconds_total (Prometheus
 // metrics, above). Once a minute, each caller that held more than a tenth of it is logged. The
 // caller is the first of these that applies:
