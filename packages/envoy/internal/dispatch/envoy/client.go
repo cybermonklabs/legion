@@ -318,6 +318,31 @@ func (e callWindowError) Error() string {
 
 func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow} }
 
+// EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
+// where err holds the call's window error, or is a request's transport failure whose wording
+// dropped it, which windowNamed carries, as a read's and an unsubscribe's do. A window that ends
+// while a response body is read, which its caller formats with %v, is not read back. It is
+// Dispatch's own bound, so a refusal may name it, where the call's error may carry the listener's
+// text.
+func EndedWindow(err error) (string, bool) {
+	var named windowNamed
+	if errors.As(err, &named) {
+		return named.window, true
+	}
+	var ended callWindowError
+	if errors.As(err, &ended) {
+		return ended.window, true
+	}
+	return "", false
+}
+
+type windowNamed struct {
+	error
+	window string
+}
+
+func (e windowNamed) Unwrap() error { return e.error }
+
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
 
@@ -325,7 +350,7 @@ func (e callWindowError) Timeout() bool { return true }
 func (e callWindowError) Temporary() bool { return true }
 
 func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
-	if err == nil || err == io.EOF || ctx.Err() == nil || parent.Err() != nil {
+	if err == nil || err == io.EOF || !c.windowPassed(ctx, parent) || parent.Err() != nil {
 		return err
 	}
 	window := c.window.String()
@@ -333,6 +358,20 @@ func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
 		window = "the end " + c.callDeadline.String()
 	}
 	return callWindowError{err: err, window: window}
+}
+
+func (c *Client) windowPassed(ctx, parent context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	end, bounded := ctx.Deadline()
+	if !bounded {
+		return false
+	}
+	if callerEnd, ok := parent.Deadline(); ok && !callerEnd.After(end) {
+		return false
+	}
+	return !c.clock.Now().Before(end)
 }
 
 // Option configures a Client.
@@ -490,7 +529,11 @@ func (c *Client) do(ctx context.Context, route string, identityAlone bool, build
 		}
 		response, err := c.roundTrip(request)
 		if err != nil {
-			return nil, transport(c.transportCause(err))
+			cause := c.transportCause(err)
+			if ended, ok := cause.(callWindowError); ok {
+				return nil, windowNamed{error: transport(cause), window: ended.window}
+			}
+			return nil, transport(cause)
 		}
 		return response, nil
 	}

@@ -5,6 +5,7 @@ load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
 # gazelle:build_tags serverchange
+# gazelle:build_tags testhooks
 
 # keep
 _EVENT_STORE_PARTS = 8
@@ -158,6 +159,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/config",
@@ -246,7 +248,7 @@ go_binary(
 )
 
 _PROMPT_DEFS = [
-    ("main.promptReconnectBuild", "1"),
+    ("main.publishBusCallLinesBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
     ("main.discoveryRetrySpacingBuild", "10ms"),
     ("main.discoveryRetryFirstBuild", "20ms"),
@@ -689,6 +691,7 @@ go_test(
         "edge_proof_retry_test.go",
         "edge_receipt_grant_test.go",
         "edge_record_binding_test.go",
+        "edge_record_renewal_hooks_test.go",
         "edge_record_renewal_test.go",
         "edge_replica_claim_test.go",
         "edge_repositories_test.go",
@@ -748,6 +751,7 @@ go_test(
         "heartbeat_wiring_test.go",
         "heartbeat_writes_test.go",
         "held_answer_test.go",
+        "hidden_target_test.go",
         "host_stream_test.go",
         "hub_entrance_test.go",
         "interest_key_refused_list_test.go",
@@ -801,6 +805,7 @@ go_test(
         "merge_state_start_test.go",
         "merge_state_test.go",
         "message_ttl_test.go",
+        "metrics_scrape_test.go",
         "missing_bucket_writes_test.go",
         "missing_buckets_healthz_test.go",
         "missing_buckets_known_grant_test.go",
@@ -838,6 +843,7 @@ go_test(
         "private_copy_test.go",
         "private_faults_test.go",
         "private_frames_test.go",
+        "private_list_outage_test.go",
         "private_projects_test.go",
         "private_scope_test.go",
         "production_check_counters_probe_test.go",
@@ -850,6 +856,7 @@ go_test(
         "production_terms_rows_test.go",
         "production_terms_test.go",
         "profile_server_test.go",
+        "prompt_reconnect_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
@@ -883,6 +890,7 @@ go_test(
         "registration_causes_rig_test.go",
         "registration_causes_test.go",
         "registration_causes_wire_test.go",
+        "registration_key_hooks_test.go",
         "registration_key_test.go",
         "registration_known_record_test.go",
         "registration_leaderless_test.go",
@@ -950,6 +958,7 @@ go_test(
         "role_epoch_helpers_test.go",
         "role_epoch_outage_test.go",
         "role_epoch_raise_test.go",
+        "role_epoch_routes_rig_test.go",
         "role_epoch_routes_test.go",
         "role_frame_test.go",
         "role_grant_guard_test.go",
@@ -958,6 +967,7 @@ go_test(
         "role_handoff_failure_test.go",
         "role_handoff_leader_only_test.go",
         "role_handoff_session_copy_behind_test.go",
+        "role_handover_hidden_test.go",
         "role_handover_pending_counter_test.go",
         "role_handover_pending_test.go",
         "role_holder_stale_episode_test.go",
@@ -1110,6 +1120,7 @@ go_test(
         "takeover_host_fixture_test.go",
         "takeover_start_test.go",
         "task_subagent_send_test.go",
+        "term_counter_test.go",
         "test_build_test.go",
         "testmain_test.go",
         "thermo_ops_test.go",
@@ -1226,6 +1237,7 @@ go_test(
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
         "//packages/envoy/roleholder",
+        "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
         "@com_authelia_provider_oauth2//handler/rfc9449",
@@ -1295,6 +1307,18 @@ go_tagged_test(
     deadline = 150,
     services = [],
     tag = "serverchange",
+    tags = [],
+)
+
+# keep
+go_tagged_test(
+    name = "listener_observation_control_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    deadline = 60,
+    services = [],
+    tag = "envoy_observation_test",
     tags = [],
 )
 
