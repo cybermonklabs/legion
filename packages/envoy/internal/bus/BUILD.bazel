@@ -205,6 +205,7 @@ go_test(
         "kept_cursor_test.go",
         "kept_expiry_test.go",
         "kept_next_test.go",
+        "kept_notice_lanes_test.go",
         "kept_role_lanes_loss_test.go",
         "kept_test.go",
         "kv_catchup_test.go",
