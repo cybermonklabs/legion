@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
@@ -561,5 +562,63 @@ func TestAClientThatHasNotConnectedRefusesNoMessageForItsSize(t *testing.T) {
 	defer cancel()
 	if _, err := client.PublishAckWithin(spent, big); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTooLarge) {
 		t.Errorf("a stored publish of a 2 MiB message under a deadline already past = %v, want the wait's own context.DeadlineExceeded", err)
+	}
+}
+
+func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
+	t.Parallel()
+	rig := newSizeRig(t)
+	const sid, role = "ses_room", "room"
+	agent, kept := contracts.LegacyAgentSubject(sid), KeptRoleSubject(role)
+	form, err := native.DispatchAgentSubject("CORE", sid)
+	if err != nil {
+		t.Fatalf("name Dispatch's subject for %s: %v", sid, err)
+	}
+	const owner = "notifications.dispatch.CORE.issue"
+	const msgID = "dispatch-size"
+	window := func() Sender {
+		return rig.client.WindowUntil(func() time.Time { return time.Now().Add(time.Minute) })
+	}
+	send := func(subject string) func(contracts.Envelope, string) error {
+		return func(item contracts.Envelope, id string) error {
+			return <-window().PublishStoredAsync(subject, item, id)
+		}
+	}
+	request := func(later bool) func(contracts.Envelope, string) error {
+		return func(item contracts.Envelope, id string) error {
+			return <-window().Request(agent, item, RequestOptions{MsgID: id, LaterCopy: later})
+		}
+	}
+	for _, path := range []struct {
+		name   string
+		room   int
+		header func(string) nats.Header
+		send   func(item contracts.Envelope, id string) error
+	}{
+		{"a window's send on the agent subject", native.OriginHeaderRoomBytes, windowHeader, send(agent)},
+		{"a window's send on Dispatch's own form", native.OriginHeaderRoomBytes, windowHeader, send(form)},
+		{"a window's keep for a role", native.OriginHeaderRoomBytes, windowHeader, send(kept)},
+		{"a window's request to a session", native.OriginHeaderRoomBytes, windowHeader, request(false)},
+		{"control: a window's request with a copy that the stream holds already", 0, windowHeader, request(true)},
+		{"control: a window's send on an owner's topic", 0, windowHeader, send(owner)},
+		{"one publish of a session's copy", native.OriginHeaderRoomBytes, msgIDHeader, func(item contracts.Envelope, id string) error {
+			_, err := rig.client.PublishSessionCopy(testnats.Context(t), form, item, id)
+			return err
+		}},
+		{"the check of a session's copy", native.OriginHeaderRoomBytes, msgIDHeader, rig.client.SessionCopyTooLarge},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			id := msgID + ":" + path.name
+			bound := rig.maxPayload - path.room - MessageBytes(&nats.Msg{Header: path.header(id)})
+			if err := path.send(sizeEnvelope(agent, sizedPayload(t, agent, bound)), id); err != nil {
+				t.Fatalf("a copy that leaves exactly %d bytes free: %v, want it taken", path.room, err)
+			}
+			err := path.send(sizeEnvelope(agent, sizedPayload(t, agent, bound+1)), strings.ToUpper(id))
+			var large *MessageTooLargeError
+			if !errors.Is(err, ErrTooLarge) || !errors.As(err, &large) || int(large.Room) != path.room {
+				t.Fatalf("a copy that leaves one byte less than %d free: %v, want ErrTooLarge that names that room", path.room, err)
+			}
+		})
 	}
 }

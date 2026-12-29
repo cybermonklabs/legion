@@ -71,6 +71,9 @@ type Sender interface {
 type RequestOptions struct {
 	MsgID   string
 	Timeout time.Duration
+	// LaterCopy says that the message is a copy of one the stream holds already, which left the room
+	// that this copy may use (native.OriginHeaderRoomBytes).
+	LaterCopy bool
 }
 
 // WindowUntil returns a Sender whose sends all go out on one connection, or not at all. Its first
@@ -116,7 +119,9 @@ type RequestOptions struct {
 // (internal/dispatch/outbox's sendChains). Then come a send's own refusals, each before the wait
 // for a connection: a Request with no message id, a subject NATS does not take, a topic the stream
 // does not capture (PublishAsync, PublishStoredAsync), and last a message past the server's max
-// payload, headers included (Client.checkSend). Its first send waits for a connection no later
+// payload, headers included (Client.checkSend). A send to a subject of one session's own or to a
+// role's kept lane must also leave native.OriginHeaderRoomBytes free, unless it is a later copy
+// (RequestOptions.LaterCopy). A window's first send waits for a connection no later
 // than the deadline, and every send checks it again once pinned, the last act before the write; a
 // send that finds it passed at any of these answers ErrWindowDeadline, in the channel when the send
 // returns, and sends nothing. A nil deadline is none. A Probe sends no envelope and does not check
@@ -176,13 +181,20 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
-	if err := w.client.checkSend(msg); err != nil {
+	if err := w.checkSize(msg, false); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
 		return nil, err
 	}
 	return w.sendJetStream(msg)
+}
+
+func (w *window) checkSize(msg *nats.Msg, laterCopy bool) error {
+	if !laterCopy && leavesOriginRoom(msg.Subject) {
+		return w.client.checkSessionCopy(msg)
+	}
+	return w.client.checkSend(msg)
 }
 
 func (w *window) pin(wait time.Duration) error {
@@ -372,7 +384,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(opts.MsgID)}
-	if err := w.client.checkSend(msg); err != nil {
+	if err := w.checkSize(msg, opts.LaterCopy); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
