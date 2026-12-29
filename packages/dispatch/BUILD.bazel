@@ -266,6 +266,7 @@ bun_test(
         "e2e/process-control.ts",
         "e2e/psql.ts",
         "e2e/run-file.ts",
+        "scripts/dispatch-log-line.ts",
         "//packages/test-fixtures:srcs",
     ],
     script = "test:harness",
