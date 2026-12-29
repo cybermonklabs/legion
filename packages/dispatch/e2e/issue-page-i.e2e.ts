@@ -47,7 +47,6 @@ import {
   getIssueResults,
   listComments,
   listIssueAsks,
-  listIssueMessages,
   listMyReplies,
   patchIssue,
   recordCheckResult,
@@ -531,11 +530,6 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     if (ask.state === "open") frontier.add(askNodeId(ask, slugOf));
   }
   for (const comment of await listComments(seeded.key)) add(comment.id, comment.body);
-  for (const thread of await listIssueMessages(seeded.key)) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
-      add(message.id, message.body);
-    }
-  }
   for (const requirement of (await getIssueCoverage(seeded.key)).requirements ?? []) {
     const id = blockNodeId(slug(seeded.specArtifactId), requirement.block_id);
     add(id, requirement.text);
@@ -617,7 +611,7 @@ function rowsByKind(rows: readonly DrawnRow[]): Record<string, number> {
   return kinds;
 }
 
-// SLOW(>=2s): the whole issue seeded and read back through seven API reads, one load waited out
+// SLOW(>=2s): the whole issue seeded and read back through six API reads, one load waited out
 test("with no filter the page is the conversation, each node edited once, folded to the frontier", async ({
   browser,
 }) => {
