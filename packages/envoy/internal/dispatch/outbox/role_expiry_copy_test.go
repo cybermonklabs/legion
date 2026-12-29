@@ -261,7 +261,7 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 		t.Helper()
 		item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "An event's copy."}, contracts.RoleTopicPrefix+role, "dispatch-4242")
 		item.SourceEventID = "4242"
-		return keepCopy(t, rig.client, role, item)
+		return keepCopy(t, rig, role, item)
 	}
 	publishNotice := func(t *testing.T, notice envoybustest.KeptCopyExpiry) envoybustest.StoredMessage {
 		t.Helper()
