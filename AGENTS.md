@@ -50,6 +50,8 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
+- Use the daemon Go build Job to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
+
 ## Pull requests and merging
 
 - `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
