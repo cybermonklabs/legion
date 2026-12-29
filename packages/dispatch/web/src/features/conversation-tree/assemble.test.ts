@@ -5,6 +5,7 @@ import {
   askedBy,
   assembleTree,
   checksServingOnly,
+  firstLineIn,
   hereOf,
   isRemoved,
   rowIdOf,
@@ -308,6 +309,27 @@ test("the issue as the read's parent is the top of the tree, and a node under a 
   expect(tree.roots).toEqual([POST]);
   expect(tree.rows.get(Q1)).toMatchObject({ depth: 1, parent: POST });
   expect(tree.rows.get(R1)).toMatchObject({ depth: 3, parent: ANSWER });
+});
+
+test("the map and a row's first line read a link to another row of the tree as that row's words, and leave an address of no row as it is", () => {
+  const nodes = sampleNodes().map((node) =>
+    node.id === IDS.post
+      ? {
+          ...node,
+          text: `As [the rule](dispatch://requirement/${IDS.r2}) says, and dispatch://requirement/${IDS.r1} too.`,
+        }
+      : node
+  );
+  const tree = assembleTree(nodes);
+  const words = treeMap(tree, true, READER.id).find((entry) => entry.id === POST)?.words ?? "";
+  expect(words).toStartWith("As the rule says, and Each requirement stands under the answer");
+  expect(words).not.toContain("dispatch://");
+  expect(firstLineIn(tree, tree.rows.get(POST)?.text ?? "", 200)).toBe(
+    "As the rule says, and Each requirement stands under the answer or post that caused it. too."
+  );
+  expect(
+    firstLineIn(tree, "See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.")
+  ).toBe("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.");
 });
 
 test("you are here: what waits on the reader in the branch they wrote in last, else what waits anywhere, newest first, else the newest", () => {
