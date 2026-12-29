@@ -369,7 +369,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			holds = fmt.Sprintf("%s, prompted %d times since the release, %d workflow reads of that attempt when the wait began and %d now",
 				m.taskLaunchRows(t, turnToken), len(r.agents.prompts(m.turn.key, string(m.turn.role)))-turn.prompts,
 				reads, m.rig.tasks.foldsOf(m.turn.key, rd.turnAttempt))
-			return m.holdsTaskAttempt(t, turnToken, rd.turnAttempt) && m.inTurnOnItsTask(t, turnToken)
+			return m.inTurnOnTaskAttempt(t, turnToken, rd.turnAttempt)
 		})
 	}
 	if asks := m.askCounts(); !maps.Equal(asks, rd.asksAfter) {
@@ -525,6 +525,10 @@ func TestATaskLaunchIsTheMovedClaimsOneStart(t *testing.T) {
 	entered := func(id int64) idleRigStart {
 		return idleRigStart{id: id, issue: "T-8", request: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: entry}}
 	}
+	resumed := func(id int64) idleRigStart {
+		return idleRigStart{id: id, issue: "T-8", request: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer,
+			Task: "Resume your implementing phase.", ResumeTask: true}}
+	}
 	heldEntry := func(id int64) *idleRigStart {
 		start := entered(id)
 		return &start
@@ -557,6 +561,8 @@ func TestATaskLaunchIsTheMovedClaimsOneStart(t *testing.T) {
 			starting: true, launches: []idleRigStart{launch(9, 1)}, relaunched: true},
 		{name: "a cut-short claim with two task launches is refused",
 			starting: true, launches: []idleRigStart{launch(9, 1), launch(11, 2)}, wrong: 1, relaunched: true},
+		{name: "a cut-short claim with its step's restart beside a task launch is two starts",
+			starting: true, launches: []idleRigStart{launch(9, 1)}, after: []idleRigStart{resumed(4)}, wrong: 1, relaunched: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -596,6 +602,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.awaitHeldTaskWork(t, rd)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
+			m.checkHeldTaskWork(t, rd)
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
 			}

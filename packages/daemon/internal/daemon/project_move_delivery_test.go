@@ -22,7 +22,6 @@ const moveRoleMessageBody = "CI settled at head while the move test's release he
 func (m *projectMove) awaitHeldTaskWork(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	r := m.rig
-	key := idleRigKey(m.silent.key, string(m.silent.role))
 	token := r.token(m.silent)
 	moveEventually(t, "the task worker behind its raised entry answered no task under the release", func() bool {
 		return r.logged("api: answered a claim's ask for its task", map[string]string{"claim": string(token), "rule": "D6"}) > 0
@@ -30,6 +29,12 @@ func (m *projectMove) awaitHeldTaskWork(t *testing.T, rd *moveRelease) {
 	moveEventually(t, "the release's daemon reading the work Dispatch gave the task worker", func() bool {
 		return r.tasks.foldsOf(m.silent.key, rd.arrived) > 0
 	})
+}
+
+func (m *projectMove) checkHeldTaskWork(t *testing.T, rd *moveRelease) {
+	t.Helper()
+	r := m.rig
+	key := idleRigKey(m.silent.key, string(m.silent.role))
 	starts, err := rd.starts.seen()
 	if err != nil {
 		t.Fatalf("read the outbox's start rows: %v", err)
@@ -39,7 +44,7 @@ func (m *projectMove) awaitHeldTaskWork(t *testing.T, rd *moveRelease) {
 		t.Fatalf("read the task launches: %v", err)
 	}
 	if rows := r.superviseRows(m.silent.key); len(starts[key]) != 0 || len(rows) != 0 || len(launches[key]) != 0 {
-		t.Fatalf("the release wrote the starts %+v and the task launches %+v, and holds the rows %+v, for %s, whose task Dispatch gave the attempt %s while the release was open: want none, since the launch waits for the boot",
+		t.Fatalf("the release wrote the starts %+v and the task launches %+v, and holds the rows %+v, for %s, whose task Dispatch gave the attempt %s while the release was open, as the daemon stopped: want none, since the launch waits for the boot",
 			starts[key], launches[key], rows, key, rd.arrived)
 	}
 }

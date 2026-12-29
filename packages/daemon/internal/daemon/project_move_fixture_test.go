@@ -563,28 +563,20 @@ func (m *projectMove) openTaskAttempt(t *testing.T, token claim.Token) string {
 	return attempt
 }
 
-func (m *projectMove) holdsTaskAttempt(t *testing.T, token claim.Token, attempt string) bool {
+func (m *projectMove) inTurnOnTaskAttempt(t *testing.T, token claim.Token, attempt string) bool {
 	t.Helper()
 	generation := m.claimsNow()[token].generation
 	if generation == 0 {
 		return false
 	}
-	var held int
-	if err := m.rig.pool.QueryRow(t.Context(), `select count(*) from task_agent_launches
-		where claim_token = $1 and attempt::text = $2 and process_generation = $3 and ended_at is null`,
-		string(token), attempt, int64(generation)).Scan(&held); err != nil {
-		t.Fatalf("read the task launch holding the attempt %s of %s: %v", attempt, token, err)
-	}
-	return held > 0
-}
-
-func (m *projectMove) inTurnOnItsTask(t *testing.T, token claim.Token) bool {
-	t.Helper()
 	var held bool
-	if err := m.rig.pool.QueryRow(t.Context(), `select exists (select 1 from pending_task_deliveries
-		where claim_token = $1 and task_launch is not null and confirmed_at is not null)`,
-		string(token)).Scan(&held); err != nil {
-		t.Fatalf("read the task delivery %s holds: %v", token, err)
+	if err := m.rig.pool.QueryRow(t.Context(), `select exists (select 1 from task_agent_launches l
+		join pending_task_deliveries d on d.claim_token = l.claim_token
+		where l.claim_token = $1 and l.attempt::text = $2 and l.process_generation = $3 and l.ended_at is null
+			and d.confirmed_at is not null and d.task_launch->>'issue' = l.issue
+			and d.task_launch->>'attempt' = l.attempt::text and (d.task_launch->>'launch')::bigint = l.launch)`,
+		string(token), attempt, int64(generation)).Scan(&held); err != nil {
+		t.Fatalf("read the task launch of the attempt %s that %s is in a turn on: %v", attempt, token, err)
 	}
 	return held
 }
