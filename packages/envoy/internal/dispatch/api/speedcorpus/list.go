@@ -42,7 +42,10 @@ const ListKey = "the priority issue list corpus of production's counts and width
 // answers its clock's time, and a test elsewhere fills it with now answering time.Now.
 func ListFilled(now func() time.Time) storetest.Filled {
 	return storetest.Filled{Key: ListKey, Snapshot: true, Fill: func(ctx context.Context, database *store.Store) error {
-		_, err := WriteList(ctx, database, now())
+		written, err := WriteList(ctx, database, now())
+		if err == nil {
+			fmt.Printf("speedcorpus: the list corpus settled after %d vacuums\n", written.Vacuums)
+		}
 		return err
 	}}
 }
@@ -125,16 +128,19 @@ type ListCensus struct {
 // List is what WriteList wrote: its priorities, the gone one, its counts, the time its rows are
 // dated from and the census of its issues.
 type List struct {
-	Written    time.Time  `json:"written"`
-	Priorities []string   `json:"priorities"`
-	Gone       string     `json:"gone"`
-	Done       int        `json:"done"`
-	Parented   int        `json:"parented"`
-	Stating    int        `json:"stating"`
-	Trees      int        `json:"trees"`
-	Depth      int        `json:"depth"`
-	Vacuums    int        `json:"vacuums"`
-	Census     ListCensus `json:"census"`
+	Written    time.Time `json:"written"`
+	Priorities []string  `json:"priorities"`
+	Gone       string    `json:"gone"`
+	Done       int       `json:"done"`
+	Parented   int       `json:"parented"`
+	Stating    int       `json:"stating"`
+	Trees      int       `json:"trees"`
+	Depth      int       `json:"depth"`
+	// Vacuums is how many vacuums Settle ran. It is not kept in the census: two builds that settle
+	// after a different count hold the same corpus, and the archive's check
+	// (storetest.CompareSnapshotServers) compares the census row by row. ListFilled prints it.
+	Vacuums int        `json:"-"`
+	Census  ListCensus `json:"census"`
 }
 
 // listAnalyzedAfter is how many issues are written before embeddings is analyzed.
