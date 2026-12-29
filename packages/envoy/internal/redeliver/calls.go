@@ -286,7 +286,7 @@ func (s *Sweeper) takeCalls(now time.Time, pools *[callKinds]callPool, kind call
 		current = current.live(now)
 		handed := false
 		for other, pool := range pools {
-			if k := callKind(other); k != kind && pool.calls > 0 && current.callsIn(pool.at, k) >= pool.calls {
+			if k := callKind(other); k != kind && pool.calls < 0 && current.callsIn(pool.at, k) >= pool.calls {
 				current, handed = current.add(pool.at, k, -pool.calls).live(now), true
 			}
 		}
