@@ -20,7 +20,7 @@ create table spec_query_snapshots (
     definition text not null check (definition <> ''),
     record bytea not null,
     answer jsonb not null check (jsonb_typeof(answer) = 'object'),
-    answer_version integer not null check (answer_version > 0),
+    answer_version bigint not null check (answer_version > 0),
     taken_at timestamptz not null,
     primary key (issue_key, revision)
 );
