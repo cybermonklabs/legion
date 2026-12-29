@@ -497,7 +497,7 @@ jobs:
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
-              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only --test_tag_filters=-manual \
+              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" "--keep_going=$keep_going" --build_tests_only --test_tag_filters=-manual \
                 --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
               # bazel test repeats this build's events, except a failure that does not come back.
@@ -536,6 +536,9 @@ jobs:
             if [[ $phase == build && $status != 0 ]]; then break; fi
             # No command starts after an interruption or the deadline. ci-build-and-test.sh reads the same codes.
             case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac
+            if [[ $phase == test-build && $status != 0 ]]; then
+              echo "::error::The first build of the small tests failed (exit $status). CI will try the selected tests in the remaining time." >&2
+            fi
           done
           exit "$result"
 

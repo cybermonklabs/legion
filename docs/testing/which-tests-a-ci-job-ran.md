@@ -1,6 +1,7 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
+On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets.
+Each build stops at its first error, but the job keeps that failure and uses the remaining time for the later steps.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
 If a pull request's first build did not pass, `test-build.json` holds its records.
@@ -26,7 +27,7 @@ This step fails the job on its own, and does not change the result of `Build and
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
 If a pull request's first build did not pass, `ci-failed-targets-test-build.json` describes it, and `ci-failed-targets.json` also names its failures.
-`bazel test` builds a failed part again.
+`bazel test` takes the same selection, retries failed prerequisites and builds any that the first build did not finish.
 If that second attempt succeeds, the job still fails, and the target's row has the phase `test-build`.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
