@@ -347,7 +347,8 @@ func proxiedConnectionHandler(t *testing.T, deps Deps, proxy *postgresProxy) (ht
 	config.ConnConfig.TLSConfig = nil
 	config.ConnConfig.Fallbacks = nil
 	config.ConnConfig.DialFunc = proxy.dial
-	return oneConnectionHandlerOn(t, deps, config)
+	_, handler, pid := oneConnectionServerOn(t, deps, config)
+	return handler, pid
 }
 
 const (

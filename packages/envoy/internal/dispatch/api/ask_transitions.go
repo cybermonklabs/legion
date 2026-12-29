@@ -100,7 +100,7 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			}
 			change := asks.Answered(answer)
 			change.Who, change.At, change.Held = actor, answer.At, held
-			settled, err := ledger.PlanSettle(ctx, ask.ID, change)
+			settled, err := ledger.Asks.PlanSettle(ctx, ask.ID, change)
 			if err != nil {
 				return model.Ask{}, err
 			}
@@ -172,11 +172,10 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack, people *[]string) (model.Ask, bool) {
-	// own decision, so it is refused here on both routes that answer (refusePersonPodDecision), as
-	if refusePersonPodDecision(w, r, "an answer") {
+	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
 	}
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}
@@ -202,7 +201,11 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	approveOnly := approveOnlyRequest(r)
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
+		return model.Ask{}, false
+	}
+	approveOnly := credential.ApproveOnly
 	var named commentParties
 	if input.Text != nil && !approveOnly {
 		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
@@ -268,6 +271,9 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		}
 		return reviewEvents, nil
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, transition, readBack)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -291,9 +297,6 @@ type resolveAskInput struct {
 }
 
 func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
@@ -304,6 +307,9 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
+		return
+	}
+	if actor.Kind == "session" && actsAsPerson(r) && !s.requireAskReads(w, r) {
 		return
 	}
 	if actor, ok = s.askCloser(w, r, actor, input.Actor, func() (model.Actor, error) {
@@ -320,7 +326,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
-	if actor.Kind != "session" || !actsAsPerson(r, s.callerHoldsScope(r, model.ScopePerson)) {
+	if actor.Kind != "session" || !actsAsPerson(r) {
 		return actor, true
 	}
 	asker, err := author()
@@ -355,7 +361,14 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			"reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
 		return model.Ask{}, false
 	}
-	pod := personPodRequest(r)
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
+		return model.Ask{}, false
+	}
+	pod := credential.PersonPod
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
@@ -421,11 +434,10 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
-	// recordAnswer refuses it an answer (refusePersonPodDecision).
-	if refusePersonPodDecision(w, r, "a decline") {
+	if s.refusePersonPodDecision(w, r, "a decline") {
 		return model.Ask{}, false
 	}
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}
@@ -435,6 +447,9 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
+		return model.Ask{}, false
+	}
+	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
@@ -611,7 +626,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
-	if err := ledger.QueueAskReads(b, canonical); err != nil {
+	if err := ledger.Asks.QueueReads(b, canonical); err != nil {
 		return model.Ask{}, nil, "", false, err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {

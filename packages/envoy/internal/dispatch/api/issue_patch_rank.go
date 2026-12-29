@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,10 +16,55 @@ import (
 
 const rankMoveAttempts = 3
 
+const closeCheckAttempts = 3
+
+const closeLockRetryWindow = 2 * time.Second
+const closeLockRetryDelay = 100 * time.Millisecond
+
+var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
+
+type closeLockRetry struct {
+	ctx  context.Context
+	stop context.CancelFunc
+}
+
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	retry := &closeLockRetry{}
+	if call.close != nil {
+		call.closeRetry = retry
+	}
+	defer func() {
+		if retry.stop != nil {
+			retry.stop()
+		}
+	}()
+	for changed := 0; changed < closeCheckAttempts && ctx.Err() == nil && (retry.ctx == nil || retry.ctx.Err() == nil); {
+		written, err := s.writeIssueWithRank(ctx, call)
+		switch {
+		case errors.Is(err, errCloseLocksContended):
+			delay := s.clock().NewTimer(closeLockRetryDelay)
+			select {
+			case <-delay.C():
+			case <-retry.ctx.Done():
+			}
+			delay.Stop()
+		case errors.Is(err, errStaleCloseChecks):
+			changed++
+		default:
+			return written, err
+		}
+		call.closeRead = nil
+	}
+	if err := ctx.Err(); err != nil {
+		return issueWriteResult{}, err
+	}
+	return issueWriteResult{}, closeCheckInputsChanged(call.key)
+}
+
+func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {
-		return s.writeIssueAttempt(ctx, call)
+		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
 	for _, neighbour := range []*string{move.After, move.Before} {
 		if neighbour != nil {
@@ -38,7 +84,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	changed := 0
 	for {
-		written, err := s.writeIssueAttempt(ctx, call)
+		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 		var contended *boardrank.Contended
 		switch {
 		case errors.As(err, &contended):
@@ -104,6 +150,7 @@ func (s *server) appendRankRunEvents(
 		}
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
+		markParkUnchanged(&payload)
 		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err

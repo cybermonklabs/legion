@@ -19,10 +19,14 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -39,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -47,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
@@ -64,6 +70,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
 		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
+		insert into project_repository_ids (project, repo, repository_id) values ('CALL', 'acme/deploy', 4242);
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}');
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
@@ -145,7 +152,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, dispatchapp.MountAPI, roles.All)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the router's background work to end once the test's lifetime ended", background.Wait)
 	})
@@ -239,9 +246,18 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
-	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil)
+	stopIntakes, err := delivery.StartIntakes(intakeCtx, delivery.IntakeDeps{
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+		},
+		Pool:       database.Pool,
+		Leases:     intakeLeasesOf(t, database.Pool),
+		GitHub:     appCtx.GitHub(),
+		Broker:     broker,
+		Pushes:     appCtx.Architecture(),
+		Attributor: attributor,
+	},
+		delivery.WithMergedHeadClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -250,14 +266,14 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		stopIntakes()
 	})
 	consumer := func(durable string) *natsgo.ConsumerInfo {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, durable)
+		info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
 		if err != nil {
 			return nil
 		}
 		return info
 	}
 	testwait.Eventually(t, "both intakes' durables bound", func() bool {
-		events, jobs := consumer(bus.DispatchDeliveryDurable), consumer(bus.DispatchJobDurable)
+		events, jobs := consumer(consumernames.DispatchDeliveryDurable), consumer(consumernames.DispatchJobDurable)
 		return events != nil && events.PushBound && jobs != nil && jobs.PushBound
 	})
 
@@ -330,10 +346,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
 			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
-			EventCIEvidence:  true,
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
-		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),
+		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40), EventCIEvidence: true,
 			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
 			InputFingerprint: fingerprint, Admissions: []mergewindow.Admission{{Number: 4, Head: botHead, Kind: mergewindow.Free}}})
 		stepped.OnPass(t.Context(), repo)
@@ -395,7 +410,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
 				t.Fatalf("store the record that owes a read: %v", err)
 			}
-			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter)
+			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter, nil)
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
@@ -421,10 +436,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
 			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
 				"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": "77", "author": "octocat",
+				"pull_repository_id": "4242", "pull_request_id": "77",
 				"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
 			})
 			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
-				events := consumer(bus.DispatchDeliveryDurable)
+				events := consumer(consumernames.DispatchDeliveryDurable)
 				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
 			})
 		}},
@@ -438,7 +454,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			})
 			callerFile := "/repos/" + ciResultsRepo + "/contents/" + contracts.CIResultsPushPath
 			testwait.Eventually(t, "the GitHub intake to read the push run as far as its caller's file, and acknowledge it", func() bool {
-				events := consumer(bus.DispatchDeliveryDurable)
+				events := consumer(consumernames.DispatchDeliveryDurable)
 				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
 			})
 		}},
@@ -458,7 +474,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			architectureLeases := leases(t, "architecture import")
 			leasedPass(t, "the architecture import", func(ctx context.Context, record githubreads.Recorder) {
 				importer.GitHubReads = record
-				architecture.Run(ctx, importer, architectureLeases, true)
+				architecture.Run(ctx, importer, architectureLeases, true, 0)
 			})
 		}},
 		{"architecture_push", "the architecture import a push of the source's branch starts (architecture.Importer.Pushed)", "architecture_import", func(t *testing.T) {
@@ -538,7 +554,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			repair.drive(t, natsClient, database, app, server.URL, counter)
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
+			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter, nil)
 			if err != nil || sweeper == nil {
 				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
 			}
@@ -552,7 +568,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			cancelBoot := boot
 			cancelBoot.MergeGroupCancels = []mergecancel.Entry{{Repo: "acme/cancelled", Workflow: "ci.yaml"}}
 			cancelBoot.CancelApp = &auth.AppConfig{ID: 4343, ClientID: "Iv1.cancel", PEM: pemText}
-			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool), counter)
+			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool), counter, nil)
 			if err != nil || client == nil {
 				t.Fatalf("build the merge-group cancel client: %v, %v", client, err)
 			}
@@ -810,6 +826,9 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, contracts.CIResultsPath, "schedule", "main", []any{}),
 	}
 	repo := "/repos/" + ciResultsRepo
+	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}", func(w http.ResponseWriter, r *http.Request) {
+		encode(w, map[string]any{"path": r.PathValue("file"), "state": "active"})
+	})
 	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
 		listed, total := []any{}, 0
 		if r.PathValue("file") == contracts.CIResultsPath {

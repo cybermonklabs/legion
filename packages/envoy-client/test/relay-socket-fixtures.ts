@@ -1,8 +1,10 @@
 import { afterEach } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until as waitUntil } from "@legion/test-fixtures/wait";
 import { brokerCredential, forgetBrokerClients } from "../src/broker-credential";
 import type { EnvoyEnvironment } from "../src/envoy-settings";
 import type { InboundUnavailable } from "../src/inbound-outage";
@@ -59,7 +61,7 @@ export function relaySocketFixtures(prefix: string) {
     heard: Heard = {}
   ): Promise<ListenerRelay> {
     const credential = brokerCredential(podEnvironment(server), session);
-    const relay = await connectListenerRelay(
+    const opening = connectListenerRelay(
       {
         url: server.url,
         session,
@@ -92,6 +94,9 @@ export function relaySocketFixtures(prefix: string) {
         log: (line) => heard.logs?.push(line),
       },
       AbortSignal.timeout(heard.boundMs ?? 20_000)
+    );
+    const relay = await settledInRealTime("the relay socket to open", opening, () =>
+      JSON.stringify(server.upgrades)
     );
     started.push(() => relay.close());
     return relay;
@@ -134,11 +139,13 @@ export async function registerOnce(
   }).catch(() => undefined);
 }
 
-export async function until(check: () => boolean, ms: number, what: () => string): Promise<void> {
-  const ends = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > ends) throw new Error(what());
-    await Bun.sleep(5);
+export async function until(check: () => boolean, what: () => string): Promise<void> {
+  try {
+    await waitUntil("relay condition", check);
+  } catch (error) {
+    throw new Error(`${what()} (${error instanceof Error ? error.message : String(error)})`, {
+      cause: error,
+    });
   }
 }
 

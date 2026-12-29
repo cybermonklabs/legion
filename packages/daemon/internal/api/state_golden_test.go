@@ -33,6 +33,11 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this package pins")
 
+const (
+	settingsFixtureFile = apifixture.SettingsFile
+	minimalSettingsFile = apifixture.MinimalSettingsFile
+)
+
 func settingsFixtureConfig(t *testing.T) config.Config {
 	t.Helper()
 	return apifixture.LoadSettings(t, apifixture.SettingsFile)
@@ -79,7 +84,59 @@ func composedFixture(t *testing.T, path string) State {
 			line.LegacyRootRank = line.OwnRank
 		}
 	}
+	withFixtureStoredStates(t, path, state)
 	return state
+}
+
+var fixtureStoredStates = map[string]supervise.ClaimState{
+	"LEGION-207 implementer":   supervise.StateWorking,
+	"LEGION-208 architect":     supervise.StateReady,
+	"LEGION-208 implementer":   supervise.StateWorking,
+	"LEGION-208 planner":       supervise.StateQueued,
+	"LEGION-210 implementer":   supervise.StateFailed,
+	"LEGION-211 implementer":   supervise.StateQueued,
+	"LEGION-212 tester":        supervise.StateQueued,
+	"LEGION-218 architect":     supervise.StateQueued,
+	"LEGION-218 implementer":   supervise.StateIdle,
+	"LEGION-218 reviewer":      supervise.StateIdle,
+	"LEGION-219 architect":     supervise.StateQueued,
+	"LEGION-219 implementer":   supervise.StateRegistered,
+	"LEGION-219 reviewer":      supervise.StateIdle,
+	"LEGION-220 architect":     supervise.StateFailed,
+	"LEGION-220 implementer":   supervise.StateWorking,
+	"LEGION-241 checker":       supervise.StateFailed,
+	"AC91849371-900 architect": supervise.StateIdle,
+}
+
+func withFixtureStoredStates(t *testing.T, path string, state State) {
+	t.Helper()
+	stored := func(at string, view ClaimView) ClaimView {
+		t.Helper()
+		held, named := fixtureStoredStates[at]
+		switch {
+		case !named:
+			t.Fatalf("%s carries the claim view of %s, and fixtureStoredStates names no state it is stored in", path, at)
+		case view.State != string(ClaimWordOf(held)) && view.State != string(held),
+			view.InTurn != nil && *view.InTurn != InTurn(held):
+			t.Fatalf("%s serves %s as %q, inTurn %v, which a claim fixtureStoredStates says is stored %s is not", path, at, view.State, view.InTurn, held)
+		}
+		view.stored = held
+		return view
+	}
+	for key, issue := range state.Issues {
+		if issue.Architect != nil {
+			issue.Architect = new(stored(key+" architect", *issue.Architect))
+		}
+		for role, worker := range issue.Workers {
+			worker.Claim = stored(key+" "+string(role), worker.Claim)
+			issue.Workers[role] = worker
+		}
+		for token, entry := range issue.Claims {
+			entry.Claim = stored(key+" "+string(entry.Role), entry.Claim)
+			issue.Claims[token] = entry
+		}
+		state.Issues[key] = issue
+	}
 }
 
 func keepNullPriorities(t *testing.T, path string, written []byte, state State) {
@@ -209,16 +266,12 @@ func TestPauseRouteGoldens(t *testing.T) {
 	since := apifixture.Pause(false).Since
 	running := store.ProjectRelease{ID: 3, Project: "legion", StartedAt: since.Add(-10 * time.Minute),
 		BoundAt: since.Add(20 * time.Minute)}
-	held := &store.ProjectPausedError{Project: "legion", Pause: apifixture.Pause(false), Paused: true, Held: []store.HeldPausePod{
-		{Issue: "LEGION-208", Pause: 7, HeldAt: since.Add(4 * time.Second), Claims: []claim.Token{"legion-legion-legion-208-implementer"}},
-		{Issue: "LEGION-209", Pause: 7, HeldAt: since.Add(6 * time.Second)},
-	}}
+	refusing := &store.ProjectPausedError{Project: "legion", Pause: apifixture.Pause(false)}
 	for name, tc := range map[string]struct {
 		opts   Options
 		target string
 		body   any
 	}{
-		"project-pause-unavailable.json": {opts: Options{Pause: stubPauses{pauseErr: &pause.UnavailableError{Setting: pause.SettingTmux}}}, target: pauseRoute, body: reason},
 		"project-pause-no-workflow.json": {target: pauseRoute, body: reason},
 		"project-pause-refused.json": {opts: Options{Pause: stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
 			&store.AlreadyPausedError{Standing: apifixture.Pause(false)})}}, target: pauseRoute, body: reason},
@@ -229,7 +282,7 @@ func TestPauseRouteGoldens(t *testing.T) {
 			body: SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer}},
 		"project-pause-releasing.json": {opts: Options{Pause: stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
 			&store.ProjectReleasingError{Release: running})}}, target: pauseRoute, body: reason},
-		"project-release-paused.json": {opts: Options{ProjectRelease: &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", held)}},
+		"project-release-paused.json": {opts: Options{ProjectRelease: &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", refusing)}},
 			target: ProjectReleaseRoute, body: ProjectReleaseRequest{}},
 	} {
 		var refused PauseFailure
@@ -292,34 +345,6 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 	})
 }
 
-func TestReleaseRecordsResponseGolden(t *testing.T) {
-	t.Parallel()
-	released := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	golden(t, "release-records.json", releaseRecordsBody(store.PodReleaseRecords{
-		Releases: []store.PodRelease{
-			{ID: 101, Issue: "LEGION-208", Generation: 3, Roles: []string{"implementer", "tester"},
-				At: released, BundleBytes: 4096},
-			{ID: 102, Issue: "LEGION-209", Generation: 1, At: released.Add(15 * time.Minute)},
-		},
-		Resumes: []store.PodResume{
-			{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Kind: "delivery",
-				At: released.Add(30 * time.Minute), PodReadyAt: released.Add(31 * time.Minute),
-				FirstTurnAt: released.Add(32 * time.Minute)},
-			{ID: 202, Issue: "LEGION-207", Role: "architect", Kind: "backstop",
-				At: released.Add(45 * time.Minute), PodReadyAt: released.Add(46 * time.Minute), Stuck: true},
-			{ID: 203, Issue: "LEGION-210", Role: "implementer", Kind: "pause",
-				At: released.Add(50 * time.Minute), PodReadyAt: released.Add(80 * time.Minute),
-				FirstTurnAt: released.Add(81 * time.Minute), Pause: 7},
-		},
-		Holds: []store.PodHold{
-			{ID: 301, Issue: "LEGION-210", Reason: "background_work", Detail: "subagent,async-job",
-				FirstAt: released.Add(time.Hour), At: released.Add(70 * time.Minute), Passes: 11},
-			{ID: 302, Issue: "LEGION-211", Reason: "overtaken",
-				FirstAt: released.Add(65 * time.Minute), At: released.Add(65 * time.Minute), Passes: 1},
-		},
-	}))
-}
-
 func TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull(t *testing.T) {
 	t.Parallel()
 	measured := time.Date(2026, 10, 10, 2, 18, 59, 0, time.UTC)
@@ -378,7 +403,6 @@ func TestControllerSecretResponseGolden(t *testing.T) {
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
 		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
-		WatchedWorkflows: []WatchedWorkflow{},
 		RoleProfile:      "rebuilt",
 		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
 		RepositorySkills: goldenRepositorySkills,
@@ -410,6 +434,10 @@ func TestControllerCredentialResponseGolden(t *testing.T) {
 func TestErrorResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "error.json", claim.SameAgentRefusal)
+	golden(t, "stale-plugin-refusals.json", map[string]claim.Refusal{
+		"stale":      claim.StalePluginContract(426, 427),
+		"unrecorded": claim.StalePluginContract(0, 427),
+	})
 }
 
 func operatorClaim() OperatorClaim {
@@ -421,7 +449,8 @@ func operatorClaim() OperatorClaim {
 		Issue:       "LEGION-209",
 		Role:        claim.RoleImplementer,
 		Generation:  2,
-		State:       "working",
+		State:       string(ClaimRunning),
+		InTurn:      true,
 		Session:     "ses_implementer_209",
 		SessionFile: "/srv/legion/state/home/.omp/agent/sessions/ses_implementer_209.jsonl",
 		Locator: &runtime.Locator{
@@ -443,10 +472,9 @@ func operatorClaim() OperatorClaim {
 			LastSendFailureAt: &lastSendFailure,
 			LastSendError:     "prompt the agent: context deadline exceeded",
 		},
-		SuspensionHeld: true,
-		UpdateRound:    "plugin:43",
-		UpdateHead:     "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
-		LaunchProfile:  "rebuilt",
+		UpdateRound:   "plugin:43",
+		UpdateHead:    "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
+		LaunchProfile: "rebuilt",
 		Step: StepViewOf(supervise.StepRecord{
 			At:            time.Date(2026, 9, 22, 9, 31, 22, 0, time.UTC),
 			TurnStartedAt: time.Date(2026, 9, 22, 9, 31, 6, 0, time.UTC),
@@ -464,21 +492,21 @@ func TestOperatorClaimGolden(t *testing.T) {
 	golden(t, "operator-claim.json", operatorClaim())
 }
 
-func TestForgetSessionOperatorClaimGolden(t *testing.T) {
+func TestFailedOperatorClaimGolden(t *testing.T) {
 	t.Parallel()
 	failedAt := time.Date(2026, 9, 22, 9, 28, 41, 0, time.UTC)
-	golden(t, "operator-forget-session.json", OperatorClaim{
-		Token:                "legion-legion-legion-208-architect",
-		Tree:                 "LEGION-208",
-		Issue:                "LEGION-208",
-		Role:                 claim.RoleArchitect,
-		Generation:           4,
-		State:                "failed",
-		ForgottenSession:     "ses_architect",
-		ForgottenSessionFile: "/sessions/ses_architect.jsonl",
-		Budgets:              BudgetsView{LaunchFailures: 3},
-		UncertainStreak:      0,
-		PluginContract:       38,
+	golden(t, "operator-failed-claim.json", OperatorClaim{
+		Token:           "legion-legion-legion-208-architect",
+		Tree:            "LEGION-208",
+		Issue:           "LEGION-208",
+		Role:            claim.RoleArchitect,
+		Generation:      4,
+		State:           string(ClaimFailedToStart),
+		Session:         "ses_architect",
+		SessionFile:     "/sessions/ses_architect.jsonl",
+		Budgets:         BudgetsView{LaunchFailures: 3},
+		UncertainStreak: 0,
+		PluginContract:  38,
 		Failure: &ClaimFailureView{
 			Cause:    supervise.CauseLaunchRefused,
 			Detail:   "launch failures ran out: resume the pane: the session table holds no such session",
@@ -497,7 +525,7 @@ func TestOperatorClaimsGolden(t *testing.T) {
 			Issue:      "LEGION-208",
 			Role:       claim.RoleArchitect,
 			Generation: 0,
-			State:      "queued",
+			State:      string(ClaimQueued),
 		},
 		operatorClaim(),
 		{
@@ -506,7 +534,7 @@ func TestOperatorClaimsGolden(t *testing.T) {
 			Issue:          "LEGION-211",
 			Role:           claim.RoleTester,
 			Generation:     3,
-			State:          "launching",
+			State:          string(ClaimStarting),
 			Budgets:        BudgetsView{LaunchFailures: 2},
 			LeakCheckCause: "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s",
 		},
@@ -522,7 +550,7 @@ func TestOperatorClaimsPageGolden(t *testing.T) {
 			Issue:      "LEGION-208",
 			Role:       claim.RoleArchitect,
 			Generation: 0,
-			State:      "queued",
+			State:      string(ClaimQueued),
 		},
 		operatorClaim(),
 	}, Next: string(operatorClaim().Token)})
@@ -545,7 +573,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 		GrantID: "grant-for-one-command", ExpiresAt: "2026-09-23T12:01:00Z",
 	})
 	golden(t, "handoff-complete.json", HandoffCompleteResponse{})
-	golden(t, "issue-status.json", IssueStatusResponse{})
 	golden(t, "issue-pod-update.json", PodUpdateResponse{
 		Round:   "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
 		Reasons: "the project's controller asked for the replacement of this pod",
@@ -553,22 +580,15 @@ func TestTask310RouteGoldens(t *testing.T) {
 	})
 	golden(t, "fresh-session.json", FreshSessionResponse{})
 	golden(t, "compact.json", CompactResponse{Reason: "Nothing to hand off (already compacted)"})
-	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateRetired), Claim: "legion-legion-legion-209-implementer"})
+	golden(t, "agent-stop.json", AgentActionResponse{State: string(ClaimQueued), Claim: "legion-legion-legion-209-implementer"})
 	golden(t, "agent-retry.json", AgentActionResponse{
-		State:             string(supervise.StateFailed),
+		State:             string(ClaimFailedToStart),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
-	golden(t, "agent-suspend.json", AgentActionResponse{
-		State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByController),
-	})
-	golden(t, "agent-resume.json", AgentActionResponse{State: string(supervise.StateLaunching)})
 	golden(t, "gate-register.json", GateRegisterResponse{})
-	golden(t, "wave-release.json", WaveReleaseResponse{Released: []string{"LEGION-209"}})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})
-	golden(t, "child-rerun.json", EmptyResponse{})
-	golden(t, "review-assign.json", EmptyResponse{})
 }
 
 func TestOwnerPlanRouteGoldens(t *testing.T) {

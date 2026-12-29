@@ -1,128 +1,23 @@
 #!/usr/bin/env bash
-# Runs check-private-names.sh over a pull request's title, body, branch name and commits (each
-# commit's message), and over every issue comment, review and review comment on it that a trusted
-# author posted (see "Who counts" below).
-# A commit's author and committer identify who made it (an account or an App), not text the change
-# adds, so their names and emails are not read.
-# The first four are as public as the tree: with this
-# repository's squash settings (the pull request title, then a blank message), the title becomes
-# main's commit subject; the release workflows' generated notes list merged titles; the branch
-# name keeps showing on the pull request's page after the branch is deleted; and each commit's
-# message stays public on the pull request's page. A comment, review or review comment is public
-# on the pull request's page from the moment it is posted. A hit is reported as
-# `title:<line>`, `body:<line>`, `branch:<line>`, `commits:<line>`, `comment:<id>:<line>`,
-# `review:<id>:<line>` or `review-comment:<id>:<line>` (the id GitHub gives that issue comment,
-# review or review comment), never its text. That run reads the third rule's form for a pull
-# request's own text too (PRIVATE_NAME_BARE_HOSTS=yes): a host that ends in `.internal`, which a
-# run over the tree passes (check-private-names.sh's header says why).
+# Check the title rule and all four rules in check-private-names.sh for edits admitted by the
+# trusted Private names workflow. The deployment's term list is required.
 #
-# It also requires the title to be a conventional commit subject (`type(scope): summary`, the
-# scope and a `!` optional) that holds no CI skip marker: squash merges use the title as main's
-# commit subject, the release workflows version from conventional subjects, and GitHub starts no
-# push run of a commit whose message holds `[skip ci]` or its kin; this repository's squash merges
-# write an empty body, so the title is the only text they read. That failure prints no title text
-# either. A list-only run applies no title rule (THE MODES below).
+# GITHUB_EVENT_PATH supplies the pull request number, its head and the repository's default branch.
+# GitHub supplies the current title, body and branch. The check also reads issue comments, reviews
+# and review comments from trusted authors (see "Who counts" below). The checks report locations,
+# never the matched text. Git reads the event head's commits in a bare clone without checking
+# out the pull request.
 #
-# It reads the event payload GitHub writes to GITHUB_EVENT_PATH, never the step's environment,
-# which the runner prints in the job log. A pull_request payload carries
-# the pull request: its number, and the head sha the run checks, which is the head the event names
-# rather than whatever head the pull request has by the time GitHub is read, since a push can land
-# while the job runs and gets a run of its own. A payload without one is refused.
-# The rest it reads with gh (GH_TOKEN, GITHUB_REPOSITORY) through GitHub's GraphQL API, whose
-# budget is its own, apart from the REST budget the rest of CI spends (THE READ below says what it
-# asks for and how it reads every page), each call through gh-read.sh's gh_wait_reset, which waits
-# out a spent API budget (REST's or GraphQL's) within the JOB_TIMEOUT_MINUTES both jobs that run
-# this script set, and fails by name past it. A commit list GraphQL lists short (past 1000
-# commits) it reads with git, never through GitHub's REST API, from a clone of the base branch's
-# commits and the pull request's head, refs/pull/<number>/head, read anonymously from
-# GITHUB_SERVER_URL; git fetches and reads those commits as data, and nothing it fetches runs. A
-# run over no more than 1000 commits clones nothing. A git read that fails is UNKNOWN, refused
-# with exit 2. The title, body and branch name are the pull request's
-# as it has them now, not the payload's: `.github/workflows/ci.yaml#pr-title` job checks at a push and can finish
-# long after a later edit's pr-title.yaml run, and both carry pr-title on the head, so a check of
-# the push's own text would report a pass over the edit's refusal. The commits are those from the
-# base branch to the event's head, and the issue comments, reviews and review comments every one
-# the pull request holds. GitHub reports a total for each list, and its count and its items can
-# disagree for a moment while an item lands, or when the list changes between two pages of one
-# read: such a list (the commits aside: THE READ below) is read again, whole, up to twice
-# (READ AGAIN below), and one whose last read still disagrees is refused loudly here, naming the
-# list, instead of silently scanning part of it; the next push or edit run and
-# `.github/workflows/ci.yaml#pr-title` job's next run (ci.yaml says when it runs) read it again,
-# and those runs' checks are the ones the merge reads. A NUL byte in any of them, which would make
-# `grep -I` treat the file as binary and skip it, is stripped first.
+# A completed scan emits one PR_TEXT_RECEIPT containing its rules, pull request number, event
+# head and the updatedAt of the text GitHub returned. An incomplete scan or a missing term list
+# fails without a receipt.
 #
-# Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> [GITHUB_SERVER_URL=<url>]
-#   .github/scripts/check-pr-text.sh
-# GITHUB_SERVER_URL (https://github.com by default, as Actions sets it) is where git clones
-# <owner>/<repo> from. It exits 0 when the text passes, 1 on a finding or a refused GraphQL read,
-# and 2 when its mode is refused, a git read is UNKNOWN, check-private-names.sh exits 2, sed loses
-# the check's report, or the report or the receipt cannot be read, built or written. A check that
-# stops otherwise keeps its own code (a signal's, 126 when it cannot start, 1 when it stops
-# partway), and none of those prints a receipt. A write of this script's own that a signal ends
-# (141 for a closed pipe) keeps that signal's code: before the receipt, while it prints the report
-# or the receipt, no receipt is printed; in the footer after it, the receipt already printed stands.
-# CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
-# a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
-# where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
-# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when an
-# edit changes a pull request's title or body, the one event ci.yaml does not run on, so an edit
-# of the text is checked with no run of CI; its tests are in check-private-names.test.sh, and
-# those of the term list in
-# check-private-names-terms.test.sh.
-# check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
-# PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment, and
-# PRIVATE_NAME_RULES from this script's mode. Those two jobs run a pull request's own workflow
-# files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
-# .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
-# pull request's events, under the check name private-names, and list-only on an edit of the
-# title or the body that changes no base, where private-names-text-rules.sh finds that the pull
-# request is into main, changes neither pr-title.yaml nor this check's scripts against its merge
-# base with main, and that GitHub runs pr-title.yaml for the edit; without the list there, a
-# pull_request_target run, the script exits 2, and so does a list-only run on any event.
-#
-# THE MODES. With the list, a run applies the title rule and check-private-names.sh's four rules;
-# public-only (PRIVATE_NAME_PUBLIC_ONLY=yes), the title rule and the first three, which that script
-# spells; list-only (PR_TEXT_LIST_ONLY=yes), the fourth alone, the deployment's list, over the same
-# text, through PRIVATE_NAME_RULES=terms. A list-only run beside PRIVATE_NAME_PUBLIC_ONLY=yes would
-# apply no rule, so it is refused with exit 2, as a PR_TEXT_LIST_ONLY other than yes or no is,
-# before anything is read.
-#
-# THE RECEIPT. Each run whose check reached its verdict prints one line once the check has run,
-# `PR_TEXT_RECEIPT` and a JSON object: `mode` (with-list, no-list, public-only or list-only);
-# `rules`, the rules the run applied, `title` for the title rule and check-private-names.sh's
-# numbers for its rules (["title","1","2","3","4"], ["title","1","2","3"] or ["4"]);
-# `pull_request` (its number); `head_sha` (the event's head); and `updated_at`, the pull request's
-# updatedAt from the answer the run read its text from. The rules are read from what ran, not from
-# the mode asked for: a run with the list that check-private-names.sh says read no term (an unset
-# or empty list on a pull request's event, a review's or a run outside Actions, where it warns and
-# keeps the other rules' exit) reports `no-list` and ["title","1","2","3"]. The check reached its
-# verdict when it exits 0 or 1 and prints its closing line; a run that stops before the check, or
-# whose check is refused with exit 2, is killed, does not start or stops partway, or whose report
-# is lost, applied no rule as a whole and prints no receipt. A report this script cannot read, or a
-# receipt it cannot write, ends the run with exit 2 and no receipt. It holds no text, no hash, no
-# term and no key; a reading of the runs tells which edits a run covered from that line alone.
+# Run with GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GH_TOKEN and PRIVATE_NAME_TERMS.
+# The edit cases are in check-private-names-terms-pr-text.test.sh.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
-list_only=${PR_TEXT_LIST_ONLY:-no}
-case $list_only in
-  yes) mode=list-only name_rules=terms rules='["4"]' ;;
-  no) mode=with-list name_rules=all rules='["title","1","2","3","4"]' ;;
-  *)
-    echo "::error::check-pr-text: PR_TEXT_LIST_ONLY must be yes or no" >&2
-    exit 2
-    ;;
-esac
-if [ "${PRIVATE_NAME_PUBLIC_ONLY:-no}" = yes ]; then
-  if [ "$list_only" = yes ]; then
-    echo "::error::check-pr-text: PR_TEXT_LIST_ONLY=yes and PRIVATE_NAME_PUBLIC_ONLY=yes: a" \
-      "list-only run applies the deployment's list alone and a public-only run holds none, so the" \
-      "two together apply no rule" >&2
-    exit 2
-  fi
-  mode=public-only rules='["title","1","2","3"]'
-fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
@@ -138,9 +33,35 @@ fi
 number=$(jq -er '.number' "$pull")
 head=$(jq -er '.head.sha' "$pull")
 
-# THE READ. One GraphQL query, PrText, asks for the pull request's title, body and branch names;
-# the message of each commit of GitHub's comparison of its base branch with the event's head; and
-# its issue comments, reviews and review threads, each thread with its review comments. Every list
+commits_unknown() {
+  echo "::error::UNKNOWN: $1, so the pull request's commits cannot all be checked" >&2
+  exit 2
+}
+
+git_env=(env)
+for name in "${!GIT_@}"; do
+  case "$name" in
+    GIT_TRACE | GIT_TRACE_PACKET) ;;
+    *) git_env+=(-u "$name") ;;
+  esac
+done
+git_env+=(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0)
+history_git=("${git_env[@]}" git)
+history_git_read=("${git_env[@]}" GIT_NO_LAZY_FETCH=1 git)
+
+read_branch() {
+  local branch
+  branch=$(jq -er "$1"' | strings | select((contains("\u0000") or endswith("\n")) | not)' \
+    "$2" 2> /dev/null) &&
+    "${history_git[@]}" check-ref-format "refs/heads/$branch" &&
+    printf '%s\n' "$branch"
+}
+if ! default_branch=$(read_branch '.repository.default_branch' "$event"); then
+  commits_unknown "the GitHub event has no valid repository default branch"
+fi
+
+# THE READ. One GraphQL query, PrText, asks for the pull request's title, body, branch names,
+# issue comments, reviews and review threads with their review comments. Every list
 # comes as a page of 100 with its total, but a thread's comments come
 # 20 to a thread at first, so that one answer holds at most 2,000 review comments however many
 # threads anyone signed in opens. While a page says more follow, the same query is asked again for
@@ -149,23 +70,11 @@ head=$(jq -er '.head.sha' "$pull")
 # at a time by the thread's id (ThreadComments). An answer that is no page of its list (no list of
 # nodes, no whole-number total, or a next page with no cursor) is refused, naming the list; a list
 # whose pages add up to other than its total is read again, whole, and refused, naming it, when
-# its third read still does (READ AGAIN below); the commits are the one exception, below.
-# GitHub's comparison takes a branch for its base, not a commit, so its commits run from the base
-# branch as it now is to the event's head, not from the payload's base sha: the two give the same
-# commits unless the head holds commits the base branch gained after that sha (the branch leaves
-# out those, which are the base branch's own) or the base branch was rewritten (the branch adds
-# those the pull request's page now lists too). Of 40 open pull requests read both ways on
-# 2026-11-22, 39 listed the same commits in the same order; the 40th held more than 1000 commits,
-# and GitHub's comparison lists no more than 1000 while it reports them all (pull request 4259 on
-# 2026-11-22: 1000 listed of its 1872). So a comparison listed short of its total is read from git
-# instead (THE COMMITS below), which lists every commit from the base branch to the event's head;
-# one whose total is above 1000 is read no further than its first page, since its later pages
-# cannot make it whole. A comparison GitHub cannot make is an error in its answer, which gh fails
-# on, so it is refused as the read is.
+# its third read still does (READ AGAIN below).
 read -r -d '' pr_query << 'GRAPHQL' || true
-query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $full: Boolean!,
-  $commits: Boolean!, $commitsAfter: String, $comments: Boolean!, $commentsAfter: String,
-  $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {
+query PrText($owner: String!, $repo: String!, $number: Int!, $full: Boolean!,
+  $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!, $reviewsAfter: String,
+  $threads: Boolean!, $threadsAfter: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       title @include(if: $full)
@@ -173,15 +82,6 @@ query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $fu
       headRefName @include(if: $full)
       baseRefName @include(if: $full)
       updatedAt @include(if: $full)
-      baseRef {
-        compare(headRef: $head) @include(if: $commits) {
-          commits(first: 100, after: $commitsAfter) {
-            totalCount
-            pageInfo { hasNextPage endCursor }
-            nodes { message }
-          }
-        }
-      }
       comments(first: 100, after: $commentsAfter) @include(if: $comments) {
         totalCount
         pageInfo { hasNextPage endCursor }
@@ -255,7 +155,6 @@ def fold($list; $page):
   else .[$list].broken = (.[$list].pages + 1) | .[$list].more = false
   end;
 ($answer[0].data.repository.pullRequest // {}) as $pr
-| fold("commits"; $pr.baseRef.compare.commits)
 | fold("comments"; $pr.comments)
 | fold("reviews"; $pr.reviews)
 | fold("threads"; $pr.reviewThreads)'
@@ -264,14 +163,14 @@ reads="$work/reads.json"
 echo '{}' > "$reads"
 read_lists() {
   local asked variables
-  asked=$(jq -nc '{full: false, commits: false, comments: false, reviews: false, threads: false}
+  asked=$(jq -nc '{full: false, comments: false, reviews: false, threads: false}
     + ($ARGS.positional | map({key: ., value: true}) | from_entries)' --args "$@")
   jq --argjson asked "$asked" 'with_entries(select($asked[.key] | not))' "$reads" > "$reads.next"
   mv "$reads.next" "$reads"
   while :; do
     variables=$(jq -c --arg owner "${repository%%/*}" --arg repo "${repository#*/}" \
-      --argjson number "$number" --arg head "$head" --argjson asked "$asked" \
-      '$asked + {owner: $owner, repo: $repo, number: $number, head: $head}
+      --argjson number "$number" --argjson asked "$asked" \
+      '$asked + {owner: $owner, repo: $repo, number: $number}
         + (to_entries | map({key: (.key + "After"), value: .value.cursor}) | from_entries)' \
       "$reads")
     graphql "$work/answer" PrText "$variables"
@@ -281,13 +180,11 @@ read_lists() {
     jq --slurpfile answer "$work/answer" --argjson asked "$asked" "$fold_round" "$reads" \
       > "$reads.next"
     mv "$reads.next" "$reads"
-    asked=$(jq -c '. as $read
-      | {full: false} + ({commits, comments, reviews, threads} | map_values(.more == true))
-      | .commits = (.commits and $read.commits.total <= 1000)' "$reads")
+    asked=$(jq -c '{full: false} + ({comments, reviews, threads} | map_values(.more == true))' "$reads")
     [ "$(jq '[.[]] | any' <<< "$asked")" = true ] || break
   done
 }
-read_lists full commits comments reviews threads
+read_lists full comments reviews threads
 # READ AGAIN. GitHub's count of a list and the items it lists can disagree for a moment while an
 # item lands: run 46114422660 refused #5960 at 05:58:10Z with its reviews counted 5 and listed 6,
 # a review was submitted at 05:58:14Z, and a run of the same head passed at 05:59:34Z. So a list
@@ -335,95 +232,121 @@ fi
 jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
-base_ref=$(jq -r '.baseRefName // "main"' "$live")
+if ! base_ref=$(read_branch '.baseRefName' "$live"); then
+  commits_unknown "GitHub returned no valid target branch for #$number"
+fi
 # The receipt names the answer the text was read from; it is printed once the check has run.
 updated_at=$(jq -c '.updatedAt // null' "$live")
 title_status=0
-if [ "$list_only" = no ] && ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
-  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
-  title_status=1
-fi
-# A squash merge into main, by the merge queue or by the merge bot's PUT /pulls/{n}/merge, which
-# sends no commit_title, takes the title as main's commit subject, and GitHub starts no push run of
-# a commit whose message holds a skip marker: a marker in a title would skip every workflow main's
-# push starts.
-if [ "$list_only" = no ] && grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
-  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it."
-  title_status=1
-fi
+bash "$script_dir/check-pr-title.sh" "$text/title" || title_status=1
 
 # git_unknown <what>: a git read the commit list needs did not come back whole.
 git_unknown() {
-  echo "::error::UNKNOWN: git could not read $1 ($(head -n 1 "$work/git-error")), so the pull" \
-    "request's commits cannot all be checked; it is refused, not passed" >&2
-  exit 2
+  commits_unknown "git could not read $1 ($(head -n 1 "$work/git-error"))"
 }
 
-# The commit messages, as one JSON list: THE READ's comparison, or git's list when that comparison
-# is short (THE COMMITS).
 commits_json="$work/commits.json"
-broken=$(jq -r '.commits.broken // empty' "$reads")
-if [ -n "$broken" ]; then
-  echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $base_ref to $head," \
-    "so they cannot all be checked" >&2
-  exit 1
-fi
-compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
-  else "\(.commits.nodes | length) of its \(.commits.total)" end' "$reads")
-if [ "$compare_read" = whole ]; then
-  jq '[.commits.nodes[].message]' "$reads" > "$commits_json"
+# THE COMMITS. Git lists the event head's commits outside the target and default branches,
+# oldest first. It clones the target branch from GITHUB_SERVER_URL and fetches the pull request's
+# head (refs/pull/<number>/head), then the event's head by its id when that ref has moved.
+# For a different target branch, it also fetches the default branch from the same repository.
+# The clone and each fetch ask for no tree and no file (--filter=tree:0).
+# The reads need commits alone: `git log --no-mailmap` reads no .mailmap, which in a bare clone
+# it would take from HEAD's tree. They run with GIT_NO_LAZY_FETCH=1: the clone is partial, so a
+# read that met a missing object would fetch it by itself, the event's head with every tree of
+# its history, and the fetch by id would never run. The clone runs no automatic maintenance
+# (maintenance.auto=false): a fetch can start it in the background, where it writes into the
+# clone (a commit-graph, say) after the fetch returns, and a write that overlaps the EXIT trap's
+# removal can fail and replace the run's exit code. A shallow clone can produce matching
+# counts from an incomplete history. Before reading messages, reject local history overrides and
+# roots of the head or target that the default branch does not contain.
+reject_alternates() {
+  local path
+  for path in objects/info/alternates objects/info/http-alternates; do
+    if [ -e "$clone/$path" ] || [ -L "$clone/$path" ]; then
+      commits_unknown "the Git clone contains $path"
+    fi
+  done
+}
+
+if [ "$base_ref" = "$default_branch" ]; then
+  echo "check-pr-text: git reads commits outside $default_branch"
 else
-  # THE COMMITS. git lists every commit the comparison holds: `git log <base branch>..<head>`, the
-  # range GitHub's comparison lists, oldest first. It clones the base branch's commits, read
-  # anonymously from GITHUB_SERVER_URL, as the repository is public, and fetches into that clone
-  # the pull request's head (refs/pull/<number>/head), then the event's head by its id when that
-  # ref has moved past it. The clone and each fetch ask for no tree and no file (--filter=tree:0).
-  # The reads need commits alone: `git log --no-mailmap` reads no .mailmap, which in a bare clone
-  # it would take from HEAD's tree. They run with GIT_NO_LAZY_FETCH=1: the clone is partial, so a
-  # read that met a missing object would fetch it by itself, the event's head with every tree of
-  # its history, and the fetch by id would never run. The clone runs no automatic maintenance
-  # (maintenance.auto=false): a fetch can start it in the background, where it writes into the
-  # clone (a commit-graph, say) after the fetch returns, and a write that overlaps the EXIT trap's
-  # removal can make the removal fail, which would replace the run's exit code. A read that fails,
-  # or a list whose records do not all parse or do not add up to `git rev-list --count`, is
-  # UNKNOWN: refused with exit 2, never passed.
-  echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
-    "commits, so git reads them instead"
-  clone="$work/clone.git"
-  if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
-    -c maintenance.auto=false \
-    "${GITHUB_SERVER_URL:-https://github.com}/$repository" "$clone" 2> "$work/git-error"; then
-    git_unknown "$base_ref's history"
+  echo "check-pr-text: git reads commits outside the target branch and $default_branch"
+fi
+clone="$work/clone.git"
+if ! "${history_git[@]}" clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" --template= \
+  -c maintenance.auto=false \
+  "${GITHUB_SERVER_URL:-https://github.com}/$repository" "$clone" 2> "$work/git-error"; then
+  git_unknown "$base_ref's history"
+fi
+reject_alternates
+"${history_git[@]}" -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
+  "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
+reject_alternates
+if ! "${history_git_read[@]}" -C "$clone" cat-file -e "$head^{commit}" 2> /dev/null &&
+  ! "${history_git[@]}" -C "$clone" fetch -q --filter=tree:0 --no-tags origin "$head" 2> "$work/git-error"; then
+  git_unknown "#$number's head $head"
+fi
+target_ref="refs/heads/$base_ref"
+default_ref=$target_ref
+range=("$target_ref..$head")
+if [ "$base_ref" != "$default_branch" ]; then
+  default_ref="refs/remotes/origin/$default_branch"
+  if ! "${history_git[@]}" -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
+    "refs/heads/$default_branch:$default_ref" 2> "$work/git-error"; then
+    git_unknown "$default_branch's history"
   fi
-  git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
-    "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
-  if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" cat-file -e "$head^{commit}" 2> /dev/null &&
-    ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin "$head" 2> "$work/git-error"; then
-    git_unknown "#$number's head $head"
-  fi
-  range="refs/heads/$base_ref..$head"
-  if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" log -z --reverse --date-order --no-show-signature \
-    --no-mailmap --format='%H%n%B' "$range" > "$work/git-commits" 2> "$work/git-error" ||
-    ! listed_commits=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --count "$range" 2> "$work/git-error"); then
-    git_unknown "the commits from $base_ref to $head"
-  fi
-  # Each record: the sha, then the message, which git ends with a newline that GitHub's message
-  # does not carry.
-  if ! jq -R -s 'def chomp: if endswith("\n") then .[:-1] | chomp else . end;
-      split("\u0000")[:-1]
-      | map(capture("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\n(?<message>[\\s\\S]*)\\z") | .message | chomp)' \
-    "$work/git-commits" > "$commits_json" 2> "$work/git-error"; then
-    git_unknown "the commits from $base_ref to $head as records"
-  fi
-  parsed_commits=$(jq length "$commits_json")
-  if [ "$parsed_commits" != "$listed_commits" ]; then
-    echo "git lists $listed_commits commits and $parsed_commits of its records parse" > "$work/git-error"
-    git_unknown "the commits from $base_ref to $head whole"
-  fi
-  if [ "$listed_commits" -gt 1000 ]; then
-    echo "check-pr-text: git lists $listed_commits commits from $base_ref to $head, past the 1000 that" \
-      "GitHub's comparison lists; every one is read" >&2
-  fi
+  range+=("^$default_ref")
+fi
+reject_alternates
+if [ -e "$clone/info/grafts" ] || [ -L "$clone/info/grafts" ]; then
+  commits_unknown "the Git clone contains info/grafts"
+fi
+if ! replacement=$("${history_git[@]}" -C "$clone" for-each-ref --count=1 --format='%(refname)' refs/replace/ \
+  2> "$work/git-error"); then
+  git_unknown "the clone's replacement refs"
+fi
+if [ -n "$replacement" ]; then
+  commits_unknown "the Git clone contains refs/replace entries"
+fi
+if ! shallow=$("${history_git[@]}" -C "$clone" rev-parse --is-shallow-repository 2> "$work/git-error") ||
+  [ "$shallow" != false ]; then
+  commits_unknown "the Git history is shallow or its depth could not be verified"
+fi
+if ! "${history_git_read[@]}" -C "$clone" merge-base "$head" "$target_ref" \
+  > /dev/null 2> "$work/git-error"; then
+  commits_unknown "Git could not find a merge base for the event head and the target branch"
+fi
+if [ "$default_ref" != "$target_ref" ] &&
+  ! "${history_git_read[@]}" -C "$clone" merge-base "$default_ref" "$target_ref" \
+    > /dev/null 2> "$work/git-error"; then
+  commits_unknown "Git could not find a merge base for the default branch and the target branch"
+fi
+if ! extra_roots=$("${history_git_read[@]}" -C "$clone" rev-list --max-parents=0 \
+  "$head" "$target_ref" "^$default_ref" -- 2> "$work/git-error"); then
+  git_unknown "the roots of the commit history"
+fi
+if [ -n "$extra_roots" ]; then
+  commits_unknown "the Git history includes roots outside the default branch"
+fi
+if ! "${history_git_read[@]}" -C "$clone" log -z --reverse --date-order --no-show-signature \
+  --no-mailmap --format='%H%n%B' "${range[@]}" -- > "$work/git-commits" 2> "$work/git-error" ||
+  ! listed_commits=$("${history_git_read[@]}" -C "$clone" rev-list --count "${range[@]}" -- 2> "$work/git-error"); then
+  git_unknown "the commits from $base_ref to $head"
+fi
+# Each record: the sha, then the message, which git ends with a newline that GitHub's message
+# does not carry.
+if ! jq -R -s 'def chomp: if endswith("\n") then .[:-1] | chomp else . end;
+    split("\u0000")[:-1]
+    | map(capture("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\n(?<message>[\\s\\S]*)\\z") | .message | chomp)' \
+  "$work/git-commits" > "$commits_json" 2> "$work/git-error"; then
+  git_unknown "the commits from $base_ref to $head as records"
+fi
+parsed_commits=$(jq length "$commits_json")
+if [ "$parsed_commits" != "$listed_commits" ]; then
+  echo "git lists $listed_commits commits and $parsed_commits of its records parse" > "$work/git-error"
+  git_unknown "the commits from $base_ref to $head whole"
 fi
 jq -r '.[]' "$commits_json" | tr -d '\000' > "$text/commits"
 
@@ -530,7 +453,8 @@ kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
 # Each command's exit is kept apart (pipefail alone gives sed's when sed fails too): a sed that
 # failed lost the check's report, so the run has no verdict, which exit 2 says.
 pipe=(0 0)
-PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_RULES=$name_rules "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
+PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_PUBLIC_ONLY=no PRIVATE_NAME_RULES=all \
+  "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
   "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
   > "$work/report" || pipe=("${PIPESTATUS[@]}")
 status=${pipe[0]}
@@ -543,15 +467,8 @@ no_receipt() {
   echo "::error::check-pr-text: $1, so this run has no verdict and prints no receipt" || true
 }
 if ! cat "$work/report"; then no_receipt "the check's report could not be printed"; fi
-# THE RECEIPT, from what ran. Only a check that reached its verdict applied its rules: it exits 0
-# or 1 and prints its closing line, the count of findings or the line that names none. Any other
-# end (a refusal with exit 2, a signal, a script that did not start, a stop partway) applied no
-# rule as a whole and prints no receipt. A run with the list that the check says read no term (it
-# warns and keeps the other rules' exit where the event allows it) applied rules 1 to 3 and the
-# title rule alone. Each read of the report tells "absent" (grep's 1) from a failed read (its 2 or
-# more). What this script guarantees on its own failures is the receipt, not the exact code: a
-# report it cannot read or print, or a receipt it cannot build or write, prints no receipt, and the
-# run exits 2 (or, where a write ends the shell by a signal, that signal's status).
+# A receipt needs both the closing verdict and a positive count of terms read. No requested
+# mode or successful exit by itself proves that the scan applied the entire rule set.
 # report_has <pattern>: 0 when the report holds a line matching it, 1 when not, 2 when the read failed.
 report_has() {
   local found=0
@@ -564,25 +481,25 @@ if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
   report_has '^check-private-names: ([0-9]+ finding\(s\) |no file or path names )' || verdict=$?
   if [ "$verdict" -eq 2 ]; then
     no_receipt "the check's report could not be read"
-  elif [ "$verdict" -eq 0 ]; then
+  elif [ "$verdict" -eq 1 ]; then
+    if [ "$status" -eq 0 ]; then
+      no_receipt "the check's report has no closing verdict"
+    fi
+  else
     read_terms=0
-    report_has '^check-private-names: PRIVATE_NAME_TERMS: [0-9]+ terms? read$' || read_terms=$?
+    report_has '^check-private-names: PRIVATE_NAME_TERMS: [1-9][0-9]* terms? read$' || read_terms=$?
     if [ "$read_terms" -eq 2 ]; then
       no_receipt "the check's report could not be read"
+    elif [ "$read_terms" -eq 1 ]; then
+      no_receipt "the check did not read the private term list"
+    elif receipt=$(jq -cn --argjson number "$number" --arg head "$head" --argjson updated_at "$updated_at" \
+      '{mode: "with-list", rules: ["title","1","2","3","4"],
+        pull_request: $number, head_sha: $head, updated_at: $updated_at}') && [ -n "$receipt" ]; then
+      if ! printf 'PR_TEXT_RECEIPT %s\n' "$receipt"; then
+        no_receipt "the receipt could not be printed"
+      fi
     else
-      if [ "$mode" = with-list ] && [ "$read_terms" -eq 1 ]; then
-        mode=no-list rules='["title","1","2","3"]'
-      fi
-      if receipt=$(jq -cn --arg mode "$mode" --argjson rules "$rules" --argjson number "$number" \
-        --arg head "$head" --argjson updated_at "$updated_at" \
-        '{mode: $mode, rules: $rules, pull_request: $number, head_sha: $head, updated_at: $updated_at}') &&
-        [ -n "$receipt" ]; then
-        if ! printf 'PR_TEXT_RECEIPT %s\n' "$receipt"; then
-          no_receipt "the receipt could not be printed"
-        fi
-      else
-        no_receipt "the receipt could not be written"
-      fi
+      no_receipt "the receipt could not be written"
     fi
   fi
 fi
@@ -594,12 +511,6 @@ if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/repo
     echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
     echo "    edit history, which anyone who can read the repository can open; a submitted review"
     echo "    cannot be deleted, so edit its body and delete the old revision from that history."
-    echo "    Then re-run the newest failed run of each check that reported it on the current head:"
-    echo "    ci.yaml's pr-title job, which posts the push's pr-title; pr-title.yaml's run once for"
-    echo "    each other event that is red; and private-names.yaml's run, which posts private-names"
-    echo "    with the deployment's list, where that check is red (\`gh run rerun <run-id> --failed\`)."
-    echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
-    echo "    its check lands on that head, not the current one."
   } || true
 fi
 

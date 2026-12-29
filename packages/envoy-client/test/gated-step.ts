@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { type Checkout, DISPATCH_CLI, outcomes, type Reported } from "./ci-report-step";
 import type { CIResultsStack, JobRun, StoredResult } from "./ci-results-stack";
 
@@ -77,7 +77,7 @@ export function gatedStepOf({
         existsSync(path) ? resolve() : reject(new Error(`the gate wrote no ${file}: ${why}`))
       );
       try {
-        await promise;
+        await settled(`gate file ${file} to appear`, promise);
       } finally {
         watcher.close();
       }
@@ -87,7 +87,7 @@ export function gatedStepOf({
       const firstExit = await gateFile("1.exit");
       await gateFile("2.waiting");
       const storedFirst = described(await running().results(checkout.sha));
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const grantsEnded = endGrant ? await running().endResultGrants(checkRunId) : 0;
       return { firstExit, storedFirst, mark, grantsEnded };
     })().finally(async () => {
@@ -95,6 +95,7 @@ export function gatedStepOf({
       await stepEnded;
     });
     const reported = await step;
+    await running().accessWritten();
 
     const resultsPath = `/api/v1/projects/${running().project}/results`;
     const since = () => {
@@ -102,7 +103,7 @@ export function gatedStepOf({
       return {
         refusals: lines.brokers.flat().filter((record) => record.message === REFUSAL_LINE),
         posts: lines.access.filter(
-          (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
+          (record) => record.method === "POST" && record.path === resultsPath
         ).length,
       };
     };

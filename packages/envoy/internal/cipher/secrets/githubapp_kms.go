@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
@@ -102,7 +103,7 @@ func (m GitHubApp) signKMSJWT(ctx context.Context, mint *mintRetry, source strin
 			return "", err
 		}
 		attrs := []any{"name", source, "app", secret.AppID, "kms_key_version", secret.KeyVersion}
-		logger := slog.Default()
+		logger := m.logger()
 		logger.Info(KMSAppCheckedMessage, attrs...)
 		go k.logFingerprint(context.WithoutCancel(ctx), logger, secret.KeyVersion, attrs)
 	}
@@ -139,7 +140,7 @@ func (m GitHubApp) checkApp(ctx context.Context, mint *mintRetry, token string, 
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
-	payload, err := mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusOK, mintResponseLimit, true, nil)
+	payload, err := m.gitHubCall(mint, request, what, githubrate.AppKey(secret.AppID), http.StatusOK, mintResponseLimit, true, nil)
 	if err != nil {
 		return err
 	}
@@ -169,7 +170,7 @@ func (m GitHubApp) CheckValue(ctx context.Context, name, secretType, value strin
 	if err := m.boundKeyVersion(name, parsed.GitHubAppKMS); err != nil {
 		return err
 	}
-	_, err = m.kmsJWT(ctx, m.Retry.start(typeGitHubAppKMS), name, parsed.GitHubAppKMS)
+	_, err = m.kmsJWT(ctx, m.Retry.startApp(typeGitHubAppKMS, parsed.GitHubAppKMS.AppID), name, parsed.GitHubAppKMS)
 	return err
 }
 

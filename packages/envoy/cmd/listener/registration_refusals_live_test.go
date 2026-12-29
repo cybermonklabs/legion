@@ -1042,8 +1042,10 @@ func (s *relayedSession) loseConsumer(t *testing.T) consumerSeries {
 // A registered session whose consumer is deleted while its delivery path needs it counts in
 // envoy_sessions_without_consumer from its relay's restart that found no consumer, and
 // envoy_session_consumer_missing_total counts that find, read before the session registers again.
-// Its next registration makes the consumer, and the gauge reads 0 again while the count of finds
-// stands; the session is relayed again.
+// Its next registration makes the consumer, and once the session is relayed again the gauge reads
+// 0 while the count of finds stands. The listener clears the gauge when that create lands, which
+// can come after the registration answers (consumerCreateGrace) but always comes before the relay
+// that the landing starts sends anything (sessionDelivery.land).
 func TestARelayThatFindsNoConsumerCountsTheSessionWithoutOneUntilItsRegistration(t *testing.T) {
 	t.Parallel()
 	s := startRelayedSession(t, "consumer-missing", "ses_consumer_missing", listenertest.Done)
@@ -1051,36 +1053,36 @@ func TestARelayThatFindsNoConsumerCountsTheSessionWithoutOneUntilItsRegistration
 		t.Fatalf("once the relay found the consumer gone the listener counts %g sessions without a consumer and %g finds, want 1 and 1", series.without, series.missing)
 	}
 	s.register(t)
+	s.requireRelayed(t, "after its registration")
 	if series := readConsumerSeries(t, s.listener.port); series.without != 0 || series.missing != 1 {
 		t.Fatalf("after the session's registration the listener counts %g sessions without a consumer and %g finds, want 0 and 1", series.without, series.missing)
 	}
-	s.requireRelayed(t, "after its registration")
 }
 
 // The registration that makes again the consumer a session's relay found missing is a restart of
 // reason lost, and nothing else of the session's is a restart: not its first registration's
 // create, which made the consumer, and not the start of the relay that registration starts, which
-// keeps the consumer it made.
+// keeps the consumer it made. The counts are read once the session is relayed again, since the
+// listener counts the restart when the registration's create lands (sessionDelivery.land), as it
+// clears the gauge of TestARelayThatFindsNoConsumerCountsTheSessionWithoutOneUntilItsRegistration.
 func TestAConsumerMadeAgainAfterItWasLostIsCountedAsALostRestart(t *testing.T) {
 	t.Parallel()
 	s := startRelayedSession(t, "consumer-lost", "ses_consumer_lost", listenertest.Done)
 	requireRestarts(t, "once the consumer is lost", s.loseConsumer(t), nil)
 	s.register(t)
-	requireRestarts(t, "after the registration that made it again", readConsumerSeries(t, s.listener.port), map[string]float64{consumerRestartLost: 1})
 	s.requireRelayed(t, "after its registration")
-	requireRestarts(t, "once the session is relayed again", readConsumerSeries(t, s.listener.port), map[string]float64{consumerRestartLost: 1})
+	requireRestarts(t, "after the registration that made it again", readConsumerSeries(t, s.listener.port), map[string]float64{consumerRestartLost: 1})
 }
 
 // A relay whose session answers no frame pauses and sends that frame again as its probe, under the
 // frame's own reply token and with no restart. The session's received to the probe takes the relay
 // to the full restart at its consumer's ack floor with the frame awaiting its acknowledgement:
-// RestartAtFloor deletes and creates the consumer, a restart of reason redeliver, and the frame is
-// sent again under a new token. Once the session answers that copy done, nothing restarts any more,
-// and the count is the stand-in's own count of the copies it took after the probe.
-func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
+// RestartAtFloor keeps the consumer and has the server put the frame back, which is sent again under
+// a new token and counts as no recreation.
+func TestARelayRestartThatPutsUnacknowledgedFramesBackIsNoRestart(t *testing.T) {
 	t.Parallel()
 	var answerCopies atomic.Bool
-	s := startRelayedSession(t, "consumer-redeliver", "ses_consumer_redeliver", func(frame listenertest.Frame) []string {
+	s := startRelayedSession(t, "consumer-put-back", "ses_consumer_put_back", func(frame listenertest.Frame) []string {
 		if answerCopies.Load() {
 			return listenertest.Done(frame)
 		}
@@ -1094,7 +1096,7 @@ func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 	}
 	answerCopies.Store(true)
 	s.standIn.Reply(probe, bus.RelayReplyReceived)
-	if err := s.standIn.Flush(testwait.Context(t)); err != nil {
+	if err := s.standIn.Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's answer: %v", err)
 	}
 	if again := s.standIn.Next(t); again.Msg.Reply == first.Msg.Reply {
@@ -1105,9 +1107,8 @@ func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 		return fmt.Sprintf("pending=%d ack_pending=%d waiting=%d", info.NumPending, info.NumAckPending, info.NumWaiting),
 			info.NumPending == 0 && info.NumAckPending == 0 && info.NumWaiting > 0
 	})
-	copies := s.standIn.Frames()
 	series := readConsumerSeries(t, s.listener.port)
-	requireRestarts(t, "after the copy sent again", series, map[string]float64{consumerRestartRedeliver: float64(copies - 2)})
+	requireRestarts(t, "after the copy sent again", series, nil)
 	if series.missing != 0 || series.without != 0 {
 		t.Fatalf("the paused session's restarts counted %g finds of no consumer and %g sessions without one, want none", series.missing, series.without)
 	}

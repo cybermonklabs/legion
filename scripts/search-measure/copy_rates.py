@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from quality_output import choice, fields, fingerprint, join, message, phrase, position
+
 CACHE_PORT = 8443
 DEADLINE_SECONDS = 43_200
 MARGIN_SECONDS = 3_600
@@ -120,33 +122,43 @@ def _token_setting(kind):
     return "DISPATCH_VERTEX_EMBED_TOKENS_PER_MINUTE"
 
 
-def _inspect_builds(builds, source, test):
+def _inspect_builds(builds, source, test, *, blind_gate):
     """Collect refusals in priority order, without reading a rate record."""
     next_rows, quotas, dev_builds, unsupported = [], [], [], []
     sets = []
     for build in builds:
         name, rows = build["name"], build["rows"]
         kind = embedder_kind(rows)
+        if blind_gate:
+            label = position("build", build["slot"])
         for row in sorted(rows):
             if row.startswith("DISPATCH_NEXT_"):
-                next_rows.append(f"{name}: {row} is set. A copy run times current embedders only.")
+                next_rows.append(message("{}: a next-embedder setting is set. A copy run times current embedders only.",
+                                         label) if blind_gate else
+                                 f"{name}: {row} is set. A copy run times current embedders only.")
         if kind in _MATCH_FIELDS:
             setting = _token_setting(kind)
             quota = rows.get(setting, "").strip()
             if not quota:
-                quotas.append(f"{name}: {setting} is required for DISPATCH_EMBEDDER={kind}")
+                quotas.append(message("{}: an embedder tokens-per-minute setting is required", label) if blind_gate
+                              else f"{name}: {setting} is required for DISPATCH_EMBEDDER={kind}")
             elif not re.fullmatch(r"\+?[0-9]+", quota) or not int(quota):
-                quotas.append(f"{name}: {setting} must be a positive integer")
+                quotas.append(message("{}: the embedder tokens-per-minute setting must be a positive integer",
+                                      label) if blind_gate else f"{name}: {setting} must be a positive integer")
         if source == "copy" and kind == "dev":
-            dev_builds.append(f"{name}: DISPATCH_DEV_EMBEDDER is not allowed on a copy")
+            dev_builds.append(message("{}: DISPATCH_DEV_EMBEDDER is not allowed on a copy", label) if blind_gate
+                              else f"{name}: DISPATCH_DEV_EMBEDDER is not allowed on a copy")
         try:
             sets.append(vector_set(rows))
         except ValueError as exc:
-            unsupported.append(f"{name}: {exc}")
+            unsupported.append(message("{}: invalid or unsupported embedder settings", label) if blind_gate
+                               else f"{name}: {exc}")
             sets.append(None)
     test_settings = []
     if source == "copy":
-        test_settings = [f"{key}: test settings are not allowed on a copy" for key in _TEST_SETTINGS if key in test]
+        test_settings = [message("{}: test settings are not allowed on a copy", choice(key, _TEST_SETTINGS))
+                         if blind_gate else f"{key}: test settings are not allowed on a copy"
+                         for key in _TEST_SETTINGS if key in test]
     return sets, next_rows + quotas + dev_builds + test_settings + unsupported
 
 
@@ -192,7 +204,7 @@ def _rate(rows, kind, entries, test):
     return None
 
 
-def estimate(builds, source, *, items, restore_seconds, rates, test):
+def estimate(builds, source, *, items, restore_seconds, rates, test, blind_gate=False):
     """Return an Estimate for ordered builds on a 'copy' or 'seeded' database.
 
     Pass the decoded embedder rate record as rates, or None if no record exists.
@@ -204,7 +216,7 @@ def estimate(builds, source, *, items, restore_seconds, rates, test):
     items = _item_count(items, "items")
     _number(restore_seconds, "restore_seconds")
     builds = tuple(builds)
-    sets, reasons = _inspect_builds(builds, source, test)
+    sets, reasons = _inspect_builds(builds, source, test, blind_gate=blind_gate)
     preflight_ok = not reasons
     entries = ()
     if (preflight_ok and not (test.get("unmatched_embedder") or "rate_items_per_minute" in test)
@@ -226,10 +238,14 @@ def estimate(builds, source, *, items, restore_seconds, rates, test):
                 if whole:
                     seconds = 60 * items / rate
             elif whole:
-                setting = _token_setting(kind)
-                match_rows = _match_rows(rows, kind) | {setting: rows[setting]}
-                fields = ", ".join(f"{row}={value!r}" for row, value in match_rows.items())
-                reasons.append(f"{build['name']}: no embedder-rates.json entry matches {fields}")
+                if blind_gate:
+                    reasons.append(message("{}: no embedder-rates.json entry matches the embedder settings",
+                                           position("build", build["slot"])))
+                else:
+                    setting = _token_setting(kind)
+                    match_rows = _match_rows(rows, kind) | {setting: rows[setting]}
+                    settings = ", ".join(f"{row}={value!r}" for row, value in match_rows.items())
+                    reasons.append(f"{build['name']}: no embedder-rates.json entry matches {settings}")
         results.append(BuildEstimate(build["name"], key[0] if key else None, key, whole,
                                      rate, seconds, measured, tokens))
 
@@ -238,10 +254,70 @@ def estimate(builds, source, *, items, restore_seconds, rates, test):
     if preflight_ok and None not in charges:
         total = math.fsum([restore_seconds, *charges])
         if total > BOUND_SECONDS:
-            reasons.append(f"Estimated time {total} s exceeds the {BOUND_SECONDS} s bound")
+            reasons.append(message("Estimated time {} s exceeds the {} s bound", total, BOUND_SECONDS) if blind_gate
+                           else f"Estimated time {total} s exceeds the {BOUND_SECONDS} s bound")
     return Estimate(restore_seconds, items, tuple(results), total, DEADLINE_SECONDS, MARGIN_SECONDS,
                     BOUND_SECONDS, "refused" if reasons else "admitted", tuple(reasons),
                     any(seconds is not None and seconds > 0 for seconds in charges))
+
+
+def public_identity(value):
+    if value == "dev:hashed-words-v1":
+        return phrase("dev:hashed-words-v1")
+    return fingerprint(value, "embedder identity") if value is not None else None
+
+
+def public_vector_set(value):
+    if value is None:
+        return None
+    identity, version = value
+    return [public_identity(identity), int(version) if re.fullmatch(r"[1-9][0-9]{0,8}", version)
+            else fingerprint(version, "embedded text version")]
+
+
+def public_estimate(result, builds):
+    by_slot = sorted(zip(builds, result.builds, strict=True), key=lambda pair: pair[0]["slot"])
+    return fields(restore_seconds=result.restore_seconds, items=result.items, sum_seconds=result.sum_seconds,
+                  deadline_seconds=result.deadline_seconds, margin_seconds=result.margin_seconds,
+                  bound_seconds=result.bound_seconds, answer=choice(result.answer, ("admitted", "refused")),
+                  reasons=result.reasons, whole_embedding_seconds_above_zero=result.whole_embedding_seconds_above_zero,
+                  builds=[fields(name=position("build", plan["slot"]), identity=public_identity(row.identity),
+                                 vector_set=public_vector_set(row.vector_set), whole_embedding=row.whole_embedding,
+                                 rate_items_per_minute=row.rate_items_per_minute,
+                                 whole_embedding_seconds=row.whole_embedding_seconds,
+                                 measured_items_per_minute=row.measured_items_per_minute,
+                                 estimated_tokens_per_item=row.estimated_tokens_per_item)
+                          for plan, row in by_slot])
+
+
+def format_public_estimate(result, builds):
+    record = public_estimate(result, builds)
+    unavailable = phrase("not available")
+
+    def show(value):
+        return unavailable if value is None else value
+
+    lines = [message("Restore seconds: {}", record["restore_seconds"]), message("Items: {}", record["items"])]
+    for build in record["builds"]:
+        vector_set = build["vector_set"]
+        whole = build["whole_embedding"]
+        lines.extend((message("Build: {}", build["name"]),
+                      message("  Identity: {}", show(build["identity"])),
+                      message("  Vector set: {}", unavailable if vector_set is None else join(vector_set)),
+                      message("  Whole embedding: {}", unavailable if whole is None else
+                              phrase("yes") if whole else phrase("no")),
+                      message("  Rate (items/minute): {}", show(build["rate_items_per_minute"])),
+                      message("  Whole embedding seconds: {}", show(build["whole_embedding_seconds"]))))
+        if build["measured_items_per_minute"] is not None:
+            lines.append(message("  Measured items/minute: {}", build["measured_items_per_minute"]))
+            lines.append(message("  Estimated tokens/item: {}", build["estimated_tokens_per_item"]))
+    lines.extend((message("Sum seconds: {}", show(record["sum_seconds"])),
+                  message("Deadline seconds: {}", record["deadline_seconds"]),
+                  message("Margin seconds: {}", record["margin_seconds"]),
+                  message("Bound seconds: {}", record["bound_seconds"]),
+                  message("Answer: {}", record["answer"])))
+    lines.extend(message("Reason: {}", reason) for reason in record["reasons"])
+    return join(lines, sep="\n")
 
 
 def format_estimate(result):

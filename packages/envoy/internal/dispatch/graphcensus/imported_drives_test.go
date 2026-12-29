@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/going/eval"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -218,6 +220,62 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				t.Fatalf("broadcast answered recipients %+v, want one copy for %s", broadcast.Recipients, messageSession)
 			}
 			r.settledAttempts(t, "message", broadcast.Recipients[0].Message.ID, model.DeliveryStateSent)
+		},
+		Counts: map[graphcensus.StoredKind][]string{
+			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
+		},
+	}, {
+		Name:  "api/task_dependent_notices.go#appendTaskNoticeMessages",
+		Sites: []string{"api/task_dependent_notices.go#appendTaskNoticeMessages"}, Database: r.database,
+		Ready: func(t *testing.T) {
+			plan, attempt := uuid.NewString(), uuid.NewString()
+			r.putTaskPlan(t, plan, map[string]any{
+				"source": "default", "generation": 1, "tasks": []map[string]string{
+					{"id": "keep", "role": "implementer"}, {"id": "drop", "role": "implementer"},
+				},
+			})
+			// The plan has a live launch that has yet to report.
+			tx, err := r.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if _, err := tx.Exec(t.Context(), `
+				with attempt as (
+					insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+					select issue_key, $2, task_key, task_id, gen_random_uuid(), 'SIZE', $3, 0,
+					       jsonb_build_object('id', task_id, 'role', 'implementer')
+					from workflow_task_slots where issue_key = $1 and task_id = 'drop'
+					returning issue_key, id, task_key, task_id
+				), held as (
+					update workflow_task_slots s set attempt = a.id from attempt a
+					where s.issue_key = a.issue_key and s.task_key = a.task_key
+				)
+				insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+				select issue_key, id, 1, task_id, 'task', 0, 1, $4, gen_random_uuid() from attempt`,
+				r.issue, attempt, plan, refusedSession); err != nil {
+				t.Fatalf("seed the running task: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the running task: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			const reason = "The selected plan no longer needs this work."
+			r.putTaskPlan(t, uuid.NewString(), map[string]any{
+				"source": "default", "generation": 2,
+				"tasks":         []map[string]string{{"id": "keep", "role": "implementer"}},
+				"cancellations": []map[string]string{{"task": "drop", "reason": reason}},
+			})
+			var message string
+			if err := r.database.Pool.QueryRow(t.Context(), `
+				select id::text from messages where issue_key is null and target = $1 and body = $2`,
+				"session:"+refusedSession, "Task `drop` was cancelled. Reason: "+reason).Scan(&message); err != nil {
+				t.Fatalf("read the cancellation notice: %v", err)
+			}
+			r.settledAttempts(t, "message", message, model.DeliveryStateFailed)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},

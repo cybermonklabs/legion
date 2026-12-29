@@ -114,19 +114,6 @@ func (o jsonObject) MarshalJSON() ([]byte, error) {
 	return encoded.Bytes(), nil
 }
 
-func LoadSettings(t testing.TB, body string) config.Config {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "legion.yaml")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write legion.yaml: %v", err)
-	}
-	cfg, err := config.Load(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	return cfg
-}
-
 const SettingsFile = `project: LEGION
 port: 13370
 bind: 0.0.0.0
@@ -164,7 +151,6 @@ dispatch_url: https://dispatch.internal.example
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
 projects:
   LEGION:
-    slack_channels: [C0123ABCD, C0123ABCE]
     deploys:
       - {repo: sjawhar/legion, workflow: .github/workflows/release.yaml, step: Apply}
   WIDGETS:
@@ -189,8 +175,6 @@ github_apps:
     installations: {sjawhar: "2003"}
 linger_hours: 1.5
 production_check_hours: 240
-worker_silence_minutes: 45
-worker_background_hours: 6
 pod_update_max_open_rounds: 6
 pod_update_rounds_per_minute: 2
 controller: daemon
@@ -273,6 +257,19 @@ const MinimalSettingsFile = `project: LEGION
 postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
 state_dir: /var/lib/legion
 `
+
+func LoadSettings(t testing.TB, body string) config.Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write legion.yaml: %v", err)
+	}
+	cfg, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	return cfg
+}
 
 var (
 	pauseSince = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)

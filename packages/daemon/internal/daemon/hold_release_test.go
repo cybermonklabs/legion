@@ -75,7 +75,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		Project: "CAPTURE", AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the quiet stream's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the quiet stream's consumers"),
 	})
@@ -94,9 +94,13 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
+	tail, err := js.Publish(testwait.Context(t), "notifications.test.unrelated", nil)
+	if err != nil {
+		t.Fatalf("publish a stream position outside the Dispatch filters: %v", err)
+	}
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, int64(tail.Sequence), intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
@@ -111,7 +115,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	done := make(chan struct{})
 	go func() { w.pollHoldRelease(ctx); close(done) }()
 
-	testwait.Eventually(t, "the held root releases on the quiet stream's idle ticker", func() bool { return !admission.Held() })
+	testwait.Eventually(t, "the held root releases after the quiet stream's position is confirmed", func() bool { return !admission.Held() })
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
@@ -129,7 +133,7 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	const giveUpDeliveries = 3
 	var events shelvedEvents
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
-		Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, Logger: log,
+		Project: "LEGION", AckWait: time.Second, Logger: log,
 		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond, GiveUpDeliveries: giveUpDeliveries, GiveUpAfter: 300 * time.Millisecond,
 		ReadDispatchEvent:        events.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the controlled consumers"),
@@ -287,6 +291,94 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
+func TestPollHoldReleaseKeepsAReplacementHoldAtTheSameTarget(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	log := quietLogger()
+	const project, root, target = "CAPTURE", "LEGION-EDGE", 10
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, project, log)
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: project, Title: "edge", Tree: root, Phase: phase.Admitted,
+		Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+	})
+	listing := []dispatch.IssueSummary{
+		{Key: root, ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
+	}
+	reconcileAdmission(t, pool, admission, listing, target, intake.DispatchConsumerPosition{})
+	original, originalTarget := admission.HoldTarget()
+	if !admission.HoldsIssue(root) || original == 0 || originalTarget != target {
+		t.Fatalf("reconcile left hold (%d, %d), want %s held at %d", original, originalTarget, root, target)
+	}
+
+	reader := gatedPositionReader{
+		targets: make(chan int64),
+		replies: make(chan intake.DispatchConsumerPosition, 1),
+	}
+	committed := make(chan struct{})
+	var firstCommit sync.Once
+	observe := applyFunc(func(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.Result, error) {
+		pg.OnCommit(ctx, func() { firstCommit.Do(func() { close(committed) }) })
+		return intake.Result{}, nil
+	})
+	w := &workflowRuntime{
+		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, observe},
+		dispatchProject: project, bootID: t.Name(), log: log, holdPollInterval: 5 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the hold-release poll to return after its cancel", done)
+	})
+
+	if got := testwait.Receive(t, "the poller's first position read", reader.targets); got != target {
+		t.Fatalf("first read asked for %d, want %d", got, target)
+	}
+	listing[0].LastSeq++
+	reconcileAdmission(t, pool, admission, listing, target, intake.DispatchConsumerPosition{})
+	replacement, replacementTarget := admission.HoldTarget()
+	if !admission.HoldsIssue(root) || replacement == original || replacementTarget != target {
+		t.Fatalf("reconcile left hold (%d, %d), want %s held at %d under a new version", replacement, replacementTarget, root, target)
+	}
+
+	position := intake.DispatchConsumerPosition{AckFloorStream: target - 1, CoveredThrough: target}
+	reader.replies <- position
+	testwait.Receive(t, "the first position fact to commit after admission", committed)
+	if !admission.HoldsIssue(root) {
+		t.Fatalf("the stale position read released the replacement hold for %s", root)
+	}
+
+	if got := testwait.Receive(t, "the poller's fresh position read", reader.targets); got != target {
+		t.Fatalf("fresh read asked for %d, want %d", got, target)
+	}
+	reader.replies <- position
+	testwait.Eventually(t, "the fresh position read to release the replacement hold", func() bool {
+		return !admission.HoldsIssue(root)
+	})
+}
+
+type gatedPositionReader struct {
+	targets chan int64
+	replies chan intake.DispatchConsumerPosition
+}
+
+func (r gatedPositionReader) DispatchPosition(ctx context.Context, target int64) (intake.DispatchConsumerPosition, error) {
+	select {
+	case r.targets <- target:
+	case <-ctx.Done():
+		return intake.DispatchConsumerPosition{}, ctx.Err()
+	}
+	select {
+	case position := <-r.replies:
+		return position, nil
+	case <-ctx.Done():
+		return intake.DispatchConsumerPosition{}, ctx.Err()
+	}
+}
+
 func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -365,7 +457,7 @@ type movingPositionReader struct {
 	reach int64
 }
 
-func (r *movingPositionReader) DispatchPosition(context.Context) (intake.DispatchConsumerPosition, error) {
+func (r *movingPositionReader) DispatchPosition(context.Context, int64) (intake.DispatchConsumerPosition, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.floor = min(r.floor+1, r.reach)
@@ -467,12 +559,6 @@ func (d *pilotDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Iss
 func (d *pilotDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
-func (d *pilotDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
-}
-func (d *pilotDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
 func (d *pilotDispatch) PostComment(context.Context, string, string, string) error { return nil }
 func (d *pilotDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
@@ -554,12 +640,6 @@ func (d *filteringDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch
 func (d *filteringDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
-func (d *filteringDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
-}
-func (d *filteringDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
 func (d *filteringDispatch) PostComment(context.Context, string, string, string) error { return nil }
 func (d *filteringDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
@@ -622,7 +702,7 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		Project: "CAPTURE", AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the reconcile's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the reconcile's consumers"),
 	})
@@ -679,7 +759,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		Project: "CAPTURE", AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the pilot's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the pilot's consumers"),
 	})
@@ -732,7 +812,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 		t.Fatal("the backlog root was admitted, want only the todo root")
 	}
 }
-func (f *failingPositionReader) DispatchPosition(ctx context.Context) (intake.DispatchConsumerPosition, error) {
+func (f *failingPositionReader) DispatchPosition(ctx context.Context, _ int64) (intake.DispatchConsumerPosition, error) {
 	f.mu.Lock()
 	gate := f.gate
 	f.mu.Unlock()
@@ -960,14 +1040,14 @@ const (
 	slotTakenMessage = "admission: slot taken"
 )
 
-func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing.T) {
+func TestAHeldRootKeepsItsPlaceOnTheRuntimeWhileTheRootBehindItTakesAFreeSlot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	js := workflowJetStream(t, workflowNATS(t))
 	logged := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logged, nil))
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
+		Project: "CAPTURE", AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the held root's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the held root's consumers"),
 	})
@@ -976,7 +1056,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	}
 
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
+	admission := admit.New(record.NewStore(), engine, 2, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}} {
 			if err := recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
@@ -990,24 +1070,25 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	}); err != nil {
 		t.Fatalf("seed roots: %v", err)
 	}
+	tail, err := js.Publish(testwait.Context(t), "notifications.test.unrelated", nil)
+	if err != nil {
+		t.Fatalf("publish a stream position outside the Dispatch filters: %v", err)
+	}
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
-	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, int64(tail.Sequence), intake.DispatchConsumerPosition{})
 	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
 
 	if !admission.Held() {
 		t.Fatal("Held() = false after the boot read of a record behind Dispatch, want it held")
 	}
-	if slotted := tickSlotted(t, pool); len(slotted) > 0 {
-		t.Fatalf("slots after the boot pass = %v, want none: the held root keeps its place and nothing behind it takes the slot", slotted)
+	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != "LEGION-NEXT" {
+		t.Fatalf("slots after the boot pass = %q, want LEGION-NEXT alone: the held root keeps its place and the root behind it takes a free slot", slotted)
 	}
 	booted := logged.String()
 	if !strings.Contains(booted, holdingMessage) {
 		t.Fatalf("the boot pass logged no hold:\n%s", booted)
-	}
-	if strings.Contains(booted, slotTakenMessage) {
-		t.Fatalf("the boot pass took a slot while a root was held:\n%s", booted)
 	}
 
 	w := &workflowRuntime{
@@ -1020,7 +1101,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	done := make(chan struct{})
 	go func() { w.pollHoldRelease(ctx); close(done) }()
 
-	testwait.Eventually(t, "the held root takes the free slot once the quiet stream's idle ticker releases it", func() bool {
+	testwait.Eventually(t, "the held root takes the free slot after the quiet stream's position is confirmed", func() bool {
 		return slices.Contains(tickSlotted(t, pool), "LEGION-HELD")
 	})
 	cancel()
@@ -1028,33 +1109,30 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 
 	text := logged.String()
 	var releaseLine string
-	var takenLines []string
-	takenBeforeRelease := false
+	var takenBefore, takenAfter []string
 	for _, line := range strings.Split(text, "\n") {
 		switch {
 		case strings.Contains(line, releaseMessage):
 			releaseLine = line
+		case strings.Contains(line, slotTakenMessage) && releaseLine == "":
+			takenBefore = append(takenBefore, line)
 		case strings.Contains(line, slotTakenMessage):
-			takenLines = append(takenLines, line)
-			takenBeforeRelease = takenBeforeRelease || releaseLine == ""
+			takenAfter = append(takenAfter, line)
 		}
 	}
 	if releaseLine == "" {
 		t.Fatalf("the log names no release of the hold:\n%s", text)
 	}
-	if takenBeforeRelease {
-		t.Fatalf("a slot was taken before the release: a root behind the held one took the slot:\n%s", text)
+	if len(takenBefore) != 1 || !strings.Contains(takenBefore[0], "issue=LEGION-NEXT") {
+		t.Fatalf("slot taken lines before the release = %v, want LEGION-NEXT's alone: the held root takes no slot while it is held", takenBefore)
 	}
 	if !strings.Contains(releaseLine, "admitted=1") {
 		t.Fatalf("release line = %q, want admitted=1: the release itself admits the root it held", releaseLine)
 	}
-	if len(takenLines) != 1 {
-		t.Fatalf("slot taken lines = %v, want exactly one: only the held root may take the one slot", takenLines)
+	if len(takenAfter) != 1 || !strings.Contains(takenAfter[0], "issue=LEGION-HELD") {
+		t.Fatalf("slot taken lines after the release = %v, want LEGION-HELD's alone", takenAfter)
 	}
-	if !strings.Contains(takenLines[0], "issue=LEGION-HELD") {
-		t.Fatalf("slot taken line = %q, want issue=LEGION-HELD", takenLines[0])
-	}
-	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != "LEGION-HELD" {
-		t.Fatalf("slots after the release = %q, want LEGION-HELD alone: the lower-ranked root still waits", slotted)
+	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != "LEGION-HELD,LEGION-NEXT" {
+		t.Fatalf("slots after the release = %q, want LEGION-HELD and LEGION-NEXT", slotted)
 	}
 }

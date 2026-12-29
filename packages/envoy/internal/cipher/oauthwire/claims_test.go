@@ -16,6 +16,9 @@ var storedClaims = []string{
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
 	"introspectors", "person_pod", "sandbox_uid",
+	"actor_uid", "owner", "binding_generation", "legion_owner",
+	"envoy_path", "envoy_path_problem", "envoy_paths",
+	"person_signin_id", "session_registration", "binding_id",
 }
 
 type claimRow struct {
@@ -39,6 +42,18 @@ func claimRows() []claimRow {
 		typed: oauthwire.Claims{Session: "implementer-g1", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
 			Projects: []string{"ACME"}, LegacyProject: "ACME"},
 		stored: `{"session":"implementer-g1","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME"}`,
+	}, {
+		name:   "an actor token with a registered owner and generation",
+		claims: []string{"actor_uid", "owner", "binding_generation"},
+		typed: oauthwire.Claims{Session: "pilot-session", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
+			Projects: []string{"ACME"}, LegacyProject: "ACME", ActorUID: "actor-uid", Owner: "example-session", BindingGeneration: 3},
+		stored: `{"session":"pilot-session","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","actor_uid":"actor-uid","owner":"example-session","binding_generation":3}`,
+	}, {
+		name:   "a Legion role's token: its owner stands apart from an actor's",
+		claims: []string{"legion_owner"},
+		typed: oauthwire.Claims{Session: "legion-acme-acme-1-implementer", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
+			Projects: []string{"ACME"}, LegacyProject: "ACME", LegionOwner: "legion-acme"},
+		stored: legionRoleStored,
 	}, {
 		name:   "a read entry's token: an empty person and an empty list are held, not missing",
 		claims: []string{"person", "service", "projects"},
@@ -133,10 +148,49 @@ func claimRows() []claimRow {
 		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1"},
 		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1"}`,
 	}, {
+		name:   "a session's told path with its problem, and what its program can run",
+		claims: []string{"envoy_path", "envoy_path_problem", "envoy_paths"},
+		typed:  oauthwire.Claims{Session: "ada-box-1", Path: "native", PathProblem: "program_too_old", Programs: []string{"legacy"}},
+		stored: `{"session":"ada-box-1","envoy_path":"native","envoy_path_problem":"program_too_old","envoy_paths":"legacy"}`,
+	}, {
+		name:   "a program that can run both paths, told only that its path could not be read",
+		claims: []string{"envoy_path_problem", "envoy_paths"},
+		typed:  oauthwire.Claims{Session: "ada-box-1", PathProblem: "try_again", Programs: []string{"legacy", "native"}},
+		stored: `{"session":"ada-box-1","envoy_path_problem":"try_again","envoy_paths":"legacy native"}`,
+	}, {
+		name:   "a path word of a later broker, which this one keeps as it is",
+		claims: []string{"envoy_path"},
+		typed:  oauthwire.Claims{Session: "ada-box-1", Path: "example-later-path"},
+		stored: `{"session":"ada-box-1","envoy_path":"example-later-path"}`,
+	}, {
+		name:   "the records a token's right rests on beside its credential",
+		claims: []string{"person_signin_id", "session_registration", "binding_id"},
+		typed: oauthwire.Claims{Session: "ada-box-1", PersonSignInID: "33333333-4444-4555-8666-777777777777",
+			Registration: `["pod","pod-uid-1","implementer-g1"]`, BindingID: "44444444-5555-4666-8777-888888888888"},
+		stored: `{"session":"ada-box-1","person_signin_id":"33333333-4444-4555-8666-777777777777",` +
+			`"session_registration":"[\"pod\",\"pod-uid-1\",\"implementer-g1\"]","binding_id":"44444444-5555-4666-8777-888888888888"}`,
+	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
 		stored: `{}`,
 	}}
+}
+
+const legionRoleStored = `{"session":"legion-acme-acme-1-implementer","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","legion_owner":"legion-acme"}`
+
+func TestAReaderWithoutTheLegionOwnerClaimTakesALegionRolesToken(t *testing.T) {
+	t.Parallel()
+	stored := decodeObject(t, []byte(legionRoleStored))
+	read, err := oauthwire.ReadClaims(stored)
+	if err != nil || read.Session != "legion-acme-acme-1-implementer" || !slices.Equal(read.Projects, []string{"ACME"}) || read.Owner != "" {
+		t.Fatalf("ReadClaims = %+v, %v, want the role's token with no actor's owner", read, err)
+	}
+	stored["owner"] = stored["legion_owner"]
+	delete(stored, "legion_owner")
+	var malformed *oauthwire.ClaimsError
+	if _, err := oauthwire.ReadClaims(stored); !errors.As(err, &malformed) || !malformed.Names("binding_generation") {
+		t.Errorf("ReadClaims of the same owner under an actor's key = %v, want it malformed: an actor's owner needs its generation", err)
+	}
 }
 
 func TestEveryClaimFieldHasARoundTripRow(t *testing.T) {
@@ -251,6 +305,16 @@ func malformedClaims() []malformedClaim {
 		{"introspectors", "a list rather than joined names", []any{"kubernetes:system:serviceaccount:example:dispatch"}},
 		{"introspectors", "a JSON null, which no writer stores and a bound row must not read past", nil},
 		{"person_pod", "a string rather than a Boolean", "true"},
+		{"actor_uid", "a number", 1.0},
+		{"owner", "a list", []any{"example-session"}},
+		{"legion_owner", "a number", 1.0},
+		{"binding_generation", "a fraction", 1.5},
+		{"envoy_path", "a number", 1.0},
+		{"envoy_path_problem", "a Boolean", true},
+		{"envoy_paths", "a list rather than joined words", []any{"legacy"}},
+		{"person_signin_id", "a number", 1.0},
+		{"session_registration", "a list", []any{"pod-uid-1"}},
+		{"binding_id", "a number", 1.0},
 	}
 }
 

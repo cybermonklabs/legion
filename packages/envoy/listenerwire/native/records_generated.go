@@ -24,13 +24,12 @@ type DeadLetter struct {
 	SenderRouting   DeadLetterSenderRouting `json:"sender_routing"`
 }
 
-// DeadLetterHolder is the role lease's holder and epoch pair whose refusal a role-form record
-// records, under the names a role frame's request gives them (RoleFrameRequest). A role-form record
-// carries it and no other form does, so DeadLetter embeds it by pointer: nil, it writes no field.
+// DeadLetterHolder is the holder of the role lease at the refusal that a role-form record records,
+// and that holder's epoch. A role-form record carries it and no other form does, so DeadLetter
+// embeds it by pointer: nil, it writes no field.
 type DeadLetterHolder struct {
-	Holder           string `json:"holder"`
-	HolderGeneration uint64 `json:"holder_generation"`
-	HolderEpoch      uint64 `json:"holder_epoch"`
+	Holder      string `json:"holder"`
+	HolderEpoch uint64 `json:"holder_epoch"`
 }
 
 type DeadLetterCopyIdentity struct {
@@ -56,12 +55,13 @@ type DeadLetterSenderRouting struct {
 	Subject   string `json:"subject"`
 }
 
-// The protocol version a presence and a position carry, and the version a transfer state carries
-// in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
-// ENVOY_POSITION_PROTOCOL and ENVOY_TRANSFER_VERSION.
+// The protocol version a presence, a position and a role push carry, and the version a transfer
+// state carries in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
+// ENVOY_POSITION_PROTOCOL, ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = 1
 	PositionProtocol = 1
+	RolePushProtocol = 1
 	TransferVersion  = 1
 )
 
@@ -158,14 +158,14 @@ var (
 	visibleASCII      = regexp.MustCompile(`^[\x21-\x7e]+$`)
 )
 
-// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS, whose comments say where
-// each comes from.
+// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS.
 const (
 	PresenceClientInstanceIDMaxBytes = 64
 	PresencePluginMaxBytes           = 214
 	PresencePluginVersionMaxBytes    = 256
 	PresenceMachineIDMaxBytes        = 246
 	PresenceHostMaxBytes             = 253
+	PresenceMachineLabelMaxBytes     = 253
 	PresenceDirMaxBytes              = 4096
 	PresenceTitleMaxBytes            = 1024
 	PresenceCapabilityMaxBytes       = 32

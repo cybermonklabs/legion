@@ -14,7 +14,6 @@ WEB_WIDE_READS = {
 WEB_READS = WEB_WIDE_READS | {
     "../design/checks/classes-in-build-css.ts": [],
     "../design/checks/design-rules.ts": ["../design/checks/rules/"],
-    "../design/checks/font-hash.ts": [],
     "../design/checks/raw-color-pattern.ts": [],
     "../proof-editor/src/lib.css": ["../proof-editor/src/nesting-room.css", "../proof-editor/src/outliner.css"],
     "../test-fixtures/src/deadline.ts": [],
@@ -22,6 +21,7 @@ WEB_READS = WEB_WIDE_READS | {
     "../test-fixtures/src/remove-trees.ts": [],
     "../test-fixtures/src/row-clock.ts": [],
     "../test-fixtures/src/temporary-directories.ts": [],
+    "../test-fixtures/src/timer-record.ts": [],
     "web/src/__tests__/pmdoc-fixtures.ts": [
         _PMDOC + "fixtures.json",
         _PMDOC + "task-form-live.json",
@@ -29,16 +29,23 @@ WEB_READS = WEB_WIDE_READS | {
         _PMDOC + "task-form-paste.json",
     ],
     "web/src/__tests__/setup.ts": _STYLES,
+    "web/src/api/results-reads.property.test.ts": ["web/src/api/results-reads-masks.txt"],
     "web/src/features/agent-view/AgentConversationPage.test.tsx": ["../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"],
     "web/src/features/credentials/logic/signins.test.ts": ["../contracts/fixtures/short-thumbprint.json"],
     "web/src/features/dashboard/tiles.test.ts": ["web/src/features/dashboard/fixtures/"],
     "web/src/features/doc/decision-blocks.test.ts": ["../contracts/fixtures/decision-blocks/"],
+    "web/src/features/going/card/useGoingAnswer.test.ts": ["../envoy/going/testdata/answer-text.json"],
     "web/src/features/inbox/AskCard.test.tsx": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/inbox-counts.test.ts": [_API + "inbox-counts.json"],
+    "web/src/features/issue-page/plan-filter/gantt-chart.test.ts": [
+        "web/src/features/issue-page/plan-filter/plan-chart-fixture.json",
+        "web/src/features/issue-page/plan-filter/steps-fixtures/",
+    ],
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
     "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
+    "web/src/features/refs/code-highlighting-engines.test.ts": ["web/src/features/refs/__fixtures__/code/"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
     "web/src/fonts/inter/subset-script.ts": ["web/src/fonts/inter/subset.sh"],
     "web/src/fonts/inter/subset.test.ts": _STYLES,
@@ -46,6 +53,10 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/precompressed-assets.ts": [],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/"],
     "web/src/theme/color-tokens.test.ts": _STYLES,
+    "web/src/theme/page-palette.test.ts": _STYLES + [
+        "../design/src/theme.css",
+        "../design/src/ui/",
+    ],
     "web/src/theme/theme-colours.test.ts": _STYLES + [
         "web/src/features/issue-page/IssueActionsMenu.tsx",
         "web/src/features/issue-page/IssueHeader.tsx",
@@ -59,11 +70,11 @@ WEB_READS = WEB_WIDE_READS | {
 # Broad tests supply the scan roots themselves. The design checks' shared path-taking utilities
 # get paths from their callers (the only Dispatch caller that walks the tree is the raw-colour
 # test). The test-fixture modules below read only the host or temporary paths made for the test,
-# and the typography test reads only the stylesheets of the installed tailwindcss package.
+# the palette test lists the design package's controls, and the typography test reads only the
+# stylesheets of the installed tailwindcss package.
 WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../design/checks/classes-in-build-css.ts",
     "../design/checks/design-rules.ts",
-    "../design/checks/font-hash.ts",
     "../design/checks/raw-color-pattern.ts",
     "../test-fixtures/src/host-tools.ts",
     "../test-fixtures/src/remove-trees.ts",
@@ -71,5 +82,6 @@ WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "web/src/features/push/browser-push.ts",
     "web/src/precompressed-assets.test.ts",
     "web/src/precompressed-assets.ts",
+    "web/src/theme/page-palette.test.ts",
     "web/src/theme/typography.test.ts",
 ]

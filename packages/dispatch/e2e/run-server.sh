@@ -190,6 +190,7 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
   )
 fi
 
+fake_model=0
 model_env=()
 if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
   mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
@@ -200,7 +201,8 @@ if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
     fi
     model_env+=("$name=$value")
   done
-elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
+elif [[ -n "${FAKE_MODEL_PORT:-}" && "${DISPATCH_E2E_MODELS:-}" != real ]]; then
+  fake_model=1
   model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
@@ -209,6 +211,35 @@ elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
     DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-150s}"
   )
 fi
+
+case "${DISPATCH_E2E_MODELS:-}" in
+  "") ;;
+  fake)
+    : "${FAKE_MODEL_PORT:?fake command bar needs the stand-in model}"
+    model_env+=(
+      DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
+      DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic
+      DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=stand-in-command-bar
+      DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=1000000
+    )
+    ;;
+  real)
+    : "${DISPATCH_COMMAND_BAR_MODEL_KIND:?real command bar needs a model kind}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_ENDPOINT:?real command bar needs a model endpoint}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT:?real command bar needs a model deployment}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_KEY_FILE:?real command bar needs a model key file}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE:?real command bar needs a token quota}"
+    mapfile -t model_names < <(compgen -e DISPATCH_COMMAND_BAR_MODEL_)
+    for name in "${model_names[@]}"; do
+      value="${!name}"
+      if [ "$name" = DISPATCH_COMMAND_BAR_MODEL_KEY_FILE ] && [[ "$value" != /* ]]; then
+        value="$PWD/$value"
+      fi
+      model_env+=("$name=$value")
+    done
+    ;;
+  *) printf 'DISPATCH_E2E_MODELS must be fake, real, or unset\n' >&2; exit 2 ;;
+esac
 
 server_variable=DISPATCH_E2E_SERVER_BIN
 server_bin="${DISPATCH_E2E_SERVER_BIN:-}"
@@ -245,6 +276,9 @@ if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
 fi
 if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
   delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
+fi
+if [ -n "${DISPATCH_TEST_DELIVERY_SHORT_HOLDS:-}" ]; then
+  delivery_reconcile_env+=(DISPATCH_TEST_DELIVERY_SHORT_HOLDS="$DISPATCH_TEST_DELIVERY_SHORT_HOLDS")
 fi
 
 process_heartbeat_env=()
@@ -285,9 +319,18 @@ else
 fi
 
 stacks="${DISPATCH_E2E_STACK_COUNT:-1}"
+cpu_budget="${DISPATCH_E2E_CPU_BUDGET:-}"
+if [[ -n "$cpu_budget" && ! "$cpu_budget" =~ ^[1-9][0-9]*$ ]]; then
+  echo "run-server.sh: DISPATCH_E2E_CPU_BUDGET must be a positive CPU reservation" >&2
+  exit 2
+fi
 gomaxprocs_env=()
-if [ "$stacks" -gt 1 ]; then
-  gomaxprocs=$(( $(nproc) / stacks ))
+if [[ "$stacks" -gt 1 || -n "$cpu_budget" ]]; then
+  available=$(nproc)
+  if [[ -n "$cpu_budget" ]] && (( cpu_budget < available )); then
+    available=$cpu_budget
+  fi
+  gomaxprocs=$(( available / stacks ))
   [ "$gomaxprocs" -ge 1 ] || gomaxprocs=1
   gomaxprocs_env=(GOMAXPROCS="$gomaxprocs")
 fi
@@ -311,6 +354,7 @@ done
 
 app_pem="$(openssl genrsa 2048 2>/dev/null)"
 
+migrate_database="$(cd "$(dirname "$0")" && pwd)/migrate-database.sh"
 cd "$(dirname "$0")/../../envoy"
 if [ -z "$server_bin" ]; then
   flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
@@ -322,15 +366,49 @@ if [ "$migrate_step" = "1" ]; then
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
     exit 1
   fi
-  (
-    export DATABASE_URL="$database_url" DISPATCH_WEB_DIST="$web_dist"
-    export DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User
-    export DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
-    export HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
-    [ "${#parent_status_rule_env[@]}" -eq 0 ] || export "${parent_status_rule_env[@]}"
-    exec "$server_bin" migrate
-  )
+  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
+fi
+# A server is given only the DISPATCH_TEST_* settings its `settings` lists: dispatchd-test and a
+# build from before the testhooks tag list them, and a release's production build lists none and
+# refuses each one set. A build that cannot list its settings predates the settings table, and so
+# the tag, and is given them all. The IAP pair's server is the cmd/dispatch test binary, whose
+# `settings` would run its tests, and it takes them all. The RUM fixture and the fake model are each
+# one group: without the test setting that points it at its local stand-in, the rest of the group
+# would reach the real intake or fail the model's preflight, so a group goes whole or not at all.
+# only_listed runs between env and the server, so it filters the whole environment the server gets.
+probed=0
+listed_names=''
+if [ "$identity" != iap ] && listed_settings=$(env -i "$server_bin" settings 2>/dev/null); then
+  probed=1
+  # The names alone: the whole listing can pass the kernel's cap on one argument. A production
+  # build lists none, so grep's no-match is an empty list; any other failure stops the launcher.
+  listed_names=$(printf '%s\n' "$listed_settings" | { grep -o '"DISPATCH_TEST_[A-Z0-9_]*"' || [[ $? == 1 ]]; })
+fi
+listed() { [ "$probed" = 0 ] || [[ $listed_names == *"\"$1\""* ]]; }
+without_group() {
+  local what=$1
+  shift
+  [ "$#" -eq 0 ] || printf 'run-server.sh: the server lists no setting for %s, so it is started without: %s\n' "$what" "${*%%=*}" >&2
+}
+if ! listed DISPATCH_TEST_RUM_INTAKE_ORIGIN; then
+  without_group 'the RUM fixture' "${rum_env[@]}"
+  rum_env=()
+  rum_application_id=''
+fi
+if [ "$fake_model" = 1 ] && ! listed DISPATCH_TEST_MODEL_URL; then
+  without_group 'the fake model' "${model_env[@]}"
+  model_env=()
+fi
+only_listed=()
+if [ "$probed" = 1 ]; then
+  only_listed=(bash -c 'left_out=()
+  for name in $(compgen -e); do
+    [[ $name != DISPATCH_TEST_* || $1 == *"\"$name\""* ]] || { left_out+=("$name"); unset "$name"; }
+  done
+  [ "${#left_out[@]}" -eq 0 ] || printf "run-server.sh: the server lists no such setting, so it is started without: %s\n" "${left_out[*]}" >&2
+  shift
+  exec "$@"' only-listed "$listed_names")
 fi
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
@@ -387,4 +465,5 @@ exec "${listen[@]}" env \
   XDG_CACHE_HOME=/nonexistent \
   XDG_CONFIG_HOME=/nonexistent \
   XDG_DATA_HOME=/nonexistent \
+  "${only_listed[@]}" \
   "$server_bin"

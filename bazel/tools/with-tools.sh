@@ -10,6 +10,21 @@ resolve() {
   printf '%s/%s' "$runfiles" "$1"
 }
 
+gocacheprog_field() {
+  case $1 in
+    *[$' \t\n\r']* | \'* | \"*) ;;
+    *)
+      printf '%s' "$1"
+      return 0
+      ;;
+  esac
+  case $1 in
+    *\'*\"* | *\"*\'*) return 1 ;;
+    *\'*) printf '"%s"' "$1" ;;
+    *) printf "'%s'" "$1" ;;
+  esac
+}
+
 if [ -n "${LEGION_TOOL_PATH:-}" ]; then
   read -ra tools <<<"$LEGION_TOOL_PATH"
   first=
@@ -32,23 +47,46 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
   export "$variable=${file%/*}"
 done
 
-if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
+if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}${LEGION_GO_RELEASE_CACHE:-}" ]; then
+  tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
+  modcache=$tmp/modcache
   proxy=off
-  if [ -n "${LEGION_GO_PROXY:-}" ]; then
+  if [ "${LEGION_GO_RELEASE_CACHE:-}" = 1 ]; then
+    cache_root=${LEGION_GO_PROXY:?the release cache tool declares its module directory}
+    if ! marker=$(readlink -e "$cache_root/legion-module-cache"); then
+      echo "with-tools.sh: $cache_root holds no legion-module-cache file (bazel/go/module_cache.bzl)" >&2
+      exit 2
+    fi
+    modcache=${marker%/*}
+    unset LEGION_GO_PROXY
+  elif [ -n "${LEGION_GO_PROXY:-}" ]; then
     proxy="file://$LEGION_GO_PROXY"
-  else
+  fi
+  if [ "$proxy" = off ]; then
     export CGO_ENABLED=0
   fi
-  tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
   export GOPROXY="$proxy" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
     GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
-    GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
+    GOMODCACHE="$modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
   if [ -n "${LEGION_GO_STDLIB:-}" ]; then
-    stdlib_cache=$(cd "$LEGION_GO_STDLIB" && pwd -P)
-    cp -Rs "$stdlib_cache/." "$GOCACHE/"
-    date +%s > "$GOCACHE/trim.txt"
+    if [ ! -f "${LEGION_GO_SEEDCACHE:-}" ] || [ ! -x "$LEGION_GO_SEEDCACHE" ] || [ ! -d "$LEGION_GO_STDLIB" ]; then
+      echo "with-tools.sh: the go_stdlib tools need seedcache (${LEGION_GO_SEEDCACHE:-unset}) and a seed directory ($LEGION_GO_STDLIB)" >&2
+      exit 2
+    fi
+    if ! seedcache=$(gocacheprog_field "$LEGION_GO_SEEDCACHE") || ! seed=$(gocacheprog_field "$LEGION_GO_STDLIB"); then
+      echo "with-tools.sh: GOCACHEPROG cannot name a path holding both quote characters: $LEGION_GO_SEEDCACHE $LEGION_GO_STDLIB" >&2
+      exit 2
+    fi
+    export GOCACHEPROG="$seedcache $seed" SEEDCACHE_GOCACHEPROG="$seedcache $seed"
   fi
+fi
+
+if [ -n "${LEGION_ZIG_CACHE:-}" ]; then
+  zig_cache=${TEST_TMPDIR:?the cc tool runs under bazel test, which sets TEST_TMPDIR}/zig-cache/global
+  mkdir -p "$zig_cache"
+  cp -RL --reflink=auto "$LEGION_ZIG_CACHE/." "$zig_cache/"
+  chmod -R u+w "$zig_cache"
 fi
 
 if [ -n "${LEGION_MOVES_TYPESCRIPT_KEY:-}" ]; then
@@ -100,7 +138,7 @@ if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
       exit 2
     fi
   elif [ "${CI:-}" = true ]; then
-    echo "with-tools.sh: a requires-docker test in CI runs on the test Docker setup-bazel starts, and this job names none (LEGION_TEST_DOCKER_HOST)" >&2
+    echo "with-tools.sh: CI must start isolated test Docker before running a test that names images (LEGION_TEST_DOCKER_HOST is unset)" >&2
     exit 2
   fi
   export RUNFILES_DIR=$runfiles

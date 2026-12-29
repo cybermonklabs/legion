@@ -35,6 +35,7 @@ func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

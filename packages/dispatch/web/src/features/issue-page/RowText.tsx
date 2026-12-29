@@ -1,15 +1,11 @@
 import {
-  type MouseEvent,
   type ReactNode,
   type RefObject,
   useCallback,
-  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
 } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";
@@ -17,7 +13,6 @@ import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
-import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
@@ -25,7 +20,7 @@ import { issueOfRoute, parseNodeReference } from "../refs/routes";
 import { blockTextScope, type TaskCommentScope } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
-import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
+import { useFollowInPlace } from "../refs/useFollowInPlace";
 import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
@@ -87,6 +82,7 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     cited,
     deleted: deletions,
     edited,
+    gone,
     lines,
     names: known,
   } = useKnownReferences();
@@ -115,6 +111,13 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
       ),
     [author, cited, deletions, found, issue, lines, named]
   );
+  const unread = useMemo(
+    () =>
+      new Set(
+        addresses.filter((reference) => named.get(reference) === undefined && !gone.has(reference))
+      ),
+    [addresses, gone, named]
+  );
   const statuses = useMemo(() => {
     const byStatus = new Map<string, string>();
     for (const reference of addresses) {
@@ -131,17 +134,17 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () =>
       found
         .map((one) => {
-          const drawn = rowReferenceWords(one, { edited, names, statuses }, issue);
+          const drawn = rowReferenceWords(one, { edited, names, statuses, unread }, issue);
           return drawn.key === undefined
             ? ` ${drawn.words}`
             : `${drawn.key} ${drawn.status} ${drawn.title}`;
         })
         .join("\n"),
-    [edited, found, issue, names, statuses]
+    [edited, found, issue, names, statuses, unread]
   );
   return useMemo(
-    () => ({ ambiguous, deleted, drawn, edited, issues, names, reads, statuses }),
-    [ambiguous, deleted, drawn, edited, issues, names, reads, statuses]
+    () => ({ ambiguous, deleted, drawn, edited, issues, names, reads, statuses, unread }),
+    [ambiguous, deleted, drawn, edited, issues, names, reads, statuses, unread]
   );
 }
 
@@ -191,31 +194,8 @@ function dropDirectiveLines(root: HTMLElement): void {
   }
 }
 
-function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
-  const navigate = useNavigate();
-  const here = useLocation();
-  const workspace = useContext(AgentWorkspaceNavigation);
-  const current = `${here.pathname}${here.search}${here.hash}`;
-  return useCallback(
-    (event: MouseEvent<HTMLElement>) => {
-      if (event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
-      const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      if (!(anchor instanceof HTMLAnchorElement) || !event.currentTarget.contains(anchor)) return;
-      if (!opensInThisTab(anchor)) return;
-      const url = new URL(anchor.href, window.location.href);
-      if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return;
-      event.preventDefault();
-      if (openStandaloneAgentPath(workspace, anchor, url.pathname, url.search, url.hash)) return;
-      const path = `${url.pathname}${url.search}${url.hash}`;
-      navigate(path, { replace: path === current });
-    },
-    [current, navigate, workspace]
-  );
-}
-
-const SERVER_ROOT = /^\/(?:api|v1|auth|ws|healthz|assets)(?:\/|$)/u;
-
-export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, iframe, [tabindex]";
+export const FOCUSABLE =
+  "a[href], area[href], button, input, select, summary, textarea, iframe, [tabindex]";
 
 export function useOutOfTabOrder(
   box: RefObject<HTMLElement | null>,
@@ -236,7 +216,7 @@ export function useOutOfTabOrder(
           if (
             !kept.has(control) &&
             !control.hasAttribute(KEPT_SCROLLER) &&
-            control.tabIndex !== -1
+            control.getAttribute("tabindex") !== "-1"
           ) {
             control.tabIndex = -1;
           }

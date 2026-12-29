@@ -3,7 +3,8 @@
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
-load("//bazel/sh:defs.bzl", "docker_refusal")
+load("//bazel/sh:defs.bzl", "docker_refusal", "test_tags")
+load("//bazel/tools:defs.bzl", "tools_refusal")
 
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 _LINUX = ["@platforms//os:linux"]
@@ -32,9 +33,42 @@ def _declaration_test_impl(ctx):
         (["deadline:45"], 0, False),
     ]:
         asserts.equals(env, accepted, not shared_deadline_refusal("base", {"tags": tags}, deadline), "shared deadline %r %r" % (tags, deadline))
+    for tools, accepted in [
+        (["cc", "go", "go_stdlib_cgo"], True),
+        (["go_stdlib_cgo", "go", "cc"], True),
+        (["go", "go_stdlib_cgo"], False),
+        (["cc", "go_stdlib_cgo"], False),
+        (["cc", "go_module_graph", "go_stdlib_cgo"], False),
+        (["go_stdlib"], True),
+        (["go", "go_stdlib"], True),
+    ]:
+        asserts.equals(env, accepted, not tools_refusal(tools), "tools %r" % tools)
+    for tags, local_only in [
+        (["requires-docker"], True),
+        (["requires-userns"], True),
+        (["requires-ptrace"], True),
+        (["no-remote-exec"], False),
+    ]:
+        asserts.equals(env, local_only, "no-remote-exec" in test_tags(tags), "test_tags %r" % tags)
     return unittest.end(env)
 
 _declaration_test = unittest.make(_declaration_test_impl)
+
+def _timed_launcher_test_impl(ctx):
+    env = unittest.begin(ctx)
+    launcher = ctx.attr.launcher[DefaultInfo]
+    owner = ctx.attr.owner[DefaultInfo]
+    asserts.true(env, launcher.files_to_run == None or launcher.files_to_run.executable == None, "the private launcher must not build its own runfiles tree")
+    asserts.true(env, owner.files_to_run.executable != None, "the public test is still executable")
+    owner_files = {file: True for file in owner.default_runfiles.files.to_list()}
+    for file in launcher.files.to_list() + launcher.default_runfiles.files.to_list():
+        asserts.true(env, file in owner_files, "the public test lost %s" % file.short_path)
+    return unittest.end(env)
+
+_timed_launcher_test = unittest.make(
+    _timed_launcher_test_impl,
+    attrs = {"launcher": attr.label(mandatory = True), "owner": attr.label(mandatory = True)},
+)
 
 def wrapper_contract_tests():
     _declaration_test(name = "declaration_test", size = "small")
@@ -80,6 +114,13 @@ def wrapper_contract_tests():
         services = ["postgres"],
         target_compatible_with = _LINUX,
         tools = ["go"],
+    )
+    _timed_launcher_test(
+        name = "timed_launcher_contract_test",
+        size = "small",
+        launcher = ":service_pipeline_test_service",
+        owner = ":service_pipeline_test",
+        target_compatible_with = _LINUX,
     )
     go_test_part(name = "service_part_test", of = "service_pipeline_test", args = _run("TestServicesTools"), check = ":check", tools = ["go"])
     go_test_part(name = "no_service_part_test", of = "service_pipeline_test", args = _run("TestNoServices"), tags = ["no-test-services"])

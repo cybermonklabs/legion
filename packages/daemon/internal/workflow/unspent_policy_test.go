@@ -1,13 +1,18 @@
 package workflow
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/build"
+	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -116,6 +121,9 @@ func unspentPolicyFaults(t *testing.T, pkg *packages.Package, owners *engine.Own
 
 func loadWorkflow(t *testing.T, dir string, overlay map[string][]byte) *packages.Package {
 	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		return loadBazelWorkflow(t, srcdir, dir, overlay)
+	}
 	cfg := &packages.Config{Dir: dir, Overlay: overlay,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax |
 			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports}
@@ -129,7 +137,72 @@ func loadWorkflow(t *testing.T, dir string, overlay map[string][]byte) *packages
 	return loaded[0]
 }
 
-func pushControl(t *testing.T, path string, source []byte) []byte {
+func workflowSourceDir(t *testing.T) string {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return testcheckout.Runfile("packages/daemon/internal/workflow")
+	}
+	return testcheckout.Dir(t)
+}
+
+func loadBazelWorkflow(t *testing.T, srcdir, dir string, overlay map[string][]byte) *packages.Package {
+	t.Helper()
+	path := os.Getenv("WORKFLOW_SOURCE_EXPORTS")
+	if path == "" {
+		t.Fatal("UNKNOWN: Bazel declared no workflow export data")
+	}
+	encoded, err := os.ReadFile(filepath.Join(srcdir, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exports struct {
+		Packages map[string]string `json:"packages"`
+		Stdlib   string            `json:"stdlib"`
+	}
+	if err := json.Unmarshal(encoded, &exports); err != nil {
+		t.Fatal(err)
+	}
+	match, err := build.ImportDir(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := &packages.Package{Fset: token.NewFileSet(), TypesInfo: &types.Info{
+		Types: make(map[ast.Expr]types.TypeAndValue),
+	}}
+	for _, name := range match.GoFiles {
+		path := filepath.Join(dir, name)
+		var source any
+		if planted, ok := overlay[path]; ok {
+			source = planted
+		}
+		file, err := parser.ParseFile(pkg.Fset, path, source, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg.Syntax = append(pkg.Syntax, file)
+	}
+	lookup := func(name string) (io.ReadCloser, error) {
+		if path, ok := exports.Packages[name]; ok {
+			return os.Open(filepath.Join(srcdir, path))
+		}
+		pattern := filepath.Join(srcdir, exports.Stdlib, runtime.GOOS+"_"+runtime.GOARCH+"*", name+".a")
+		paths, err := filepath.Glob(pattern)
+		if err != nil {
+			return nil, err
+		}
+		if len(paths) != 1 {
+			return nil, fmt.Errorf("found %d compiled archives for %s, want exactly one", len(paths), name)
+		}
+		return os.Open(paths[0])
+	}
+	config := types.Config{Importer: importer.ForCompiler(pkg.Fset, "gc", lookup)}
+	if _, err := config.Check(workflowPackagePath, pkg.Fset, pkg.Syntax, pkg.TypesInfo); err != nil {
+		t.Fatalf("UNKNOWN: cannot type-check workflow sources: %v", err)
+	}
+	return pkg
+}
+
+func waitDueControl(t *testing.T, path string, source []byte) []byte {
 	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, path, source, 0)
@@ -139,7 +212,7 @@ func pushControl(t *testing.T, path string, source []byte) []byte {
 	pos := -1
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "push" || fn.Recv == nil || fn.Body == nil {
+		if !ok || fn.Name.Name != "waitDue" || fn.Recv == nil || fn.Body == nil {
 			continue
 		}
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
@@ -155,7 +228,7 @@ func pushControl(t *testing.T, path string, source []byte) []byte {
 		})
 	}
 	if pos < 0 {
-		t.Fatal("UNKNOWN: no empty Result literal in the actual push handler")
+		t.Fatal("UNKNOWN: no empty Result literal in the actual waitDue handler")
 	}
 	planted := make([]byte, 0, len(source)+len("Unspent: true"))
 	planted = append(planted, source[:pos]...)
@@ -169,7 +242,7 @@ func TestEveryHandlerThatLeavesAFactUnspentRetriesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := testcheckout.Dir(t)
+	dir := workflowSourceDir(t)
 	faults, producers := unspentPolicyFaults(t, loadWorkflow(t, dir, nil), owners)
 	if producers == 0 {
 		t.Fatal("UNKNOWN: the scan found no function that sets Unspent")
@@ -178,15 +251,15 @@ func TestEveryHandlerThatLeavesAFactUnspentRetriesIt(t *testing.T) {
 		t.Fatalf("%d of %d functions that set Unspent break their facts' policy:\n%s", len(faults), producers, strings.Join(faults, "\n"))
 	}
 	t.Logf("functions that set Unspent, each checked against its facts' policy: %d", producers)
-	path := filepath.Join(dir, "pullrequest.go")
+	path := filepath.Join(dir, "wait.go")
 	source, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	planted := pushControl(t, path, source)
+	planted := waitDueControl(t, path, source)
 	faults, _ = unspentPolicyFaults(t, loadWorkflow(t, dir, map[string][]byte{path: planted}), owners)
-	if len(faults) != 1 || !strings.Contains(faults[0], "push (") || !strings.Contains(faults[0], "intake.Push, whose policy is final") {
-		t.Fatalf("the planted actual push handler gave %v, want one fault naming intake.Push", faults)
+	if len(faults) != 1 || !strings.Contains(faults[0], "waitDue (") || !strings.Contains(faults[0], "intake.WaitDue, whose policy is final") {
+		t.Fatalf("the planted actual waitDue handler gave %v, want one fault naming intake.WaitDue", faults)
 	}
 }
 
@@ -196,18 +269,18 @@ func TestUnspentPolicyWalkResolvesAliasedFactTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := testcheckout.Dir(t)
-	path := filepath.Join(dir, "pullrequest.go")
+	dir := workflowSourceDir(t)
+	path := filepath.Join(dir, "wait.go")
 	source, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	source = append(source, []byte(`
-type unspentTestAlias = intake.Push
+type unspentTestAlias = intake.WaitDue
 func (e *Engine) unspentTestAliasProbe(f unspentTestAlias) intake.Result { return intake.Result{Unspent: true} }
 `)...)
 	faults, _ := unspentPolicyFaults(t, loadWorkflow(t, dir, map[string][]byte{path: source}), owners)
-	if len(faults) != 1 || !strings.Contains(faults[0], "intake.Push, whose policy is final") {
-		t.Fatalf("alias probe faults = %v; want the final intake.Push policy", faults)
+	if len(faults) != 1 || !strings.Contains(faults[0], "unspentTestAliasProbe (") || !strings.Contains(faults[0], "intake.WaitDue, whose policy is final") {
+		t.Fatalf("alias probe faults = %v; want one fault for the probe naming final intake.WaitDue", faults)
 	}
 }

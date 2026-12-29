@@ -17,7 +17,7 @@ import (
 func TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.apply("child-parked", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
 		Title: doorChild, Parent: doorRoot, Rank: "V"})
 	rig.apply("child-in-progress", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "in_progress",
@@ -36,7 +36,7 @@ func TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus(t *testing.
 		Parent: &root, Title: "Child", Phase: moved.Phase, Generation: 1, Status: moved.Status})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	subArchitectOn(t, sup, supervise.StateSuspended, 1, supervise.SuspendedByDaemon)
+	subArchitectOn(t, sup, supervise.StateQueued, 1)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
 	var logged bytes.Buffer
 	publisher := &holderPublisher{}

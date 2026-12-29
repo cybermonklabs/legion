@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy_send` and `envoy_publish` read an `expects_reply` of `"false"` or `"none"` as `false`, and
+  one of `true` or `"true"` as `"required"`, where they refused the call and the agent sent it a
+  second time. Any other value outside `false`, `"optional"` and `"required"` is still refused.
+time: 2026-12-28T19:40:00Z
+custom:
+  Issue: BET-1591

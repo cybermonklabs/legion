@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,29 +12,56 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
+var errGitHubRedirectOrigin = errors.New("refusing GitHub's redirect to another origin")
+
 func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
-	resp, sent, err := c.respond(ctx, c.http, method, path, body)
+	b, headers, _, err := c.requestWithStatus(ctx, method, path, body)
+	return b, headers, err
+}
+
+func (c *apiClient) requestWithStatus(ctx context.Context, method, path string, body any) ([]byte, http.Header, int, error) {
+	client := *c.http
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		first := via[0].URL
+		if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+			return errGitHubRedirectOrigin
+		}
+		if c.http.CheckRedirect != nil {
+			return c.http.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	resp, sent, err := c.respond(ctx, &client, method, path, body)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
 	if err != nil || len(b) > inputLimit {
-		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", sent, inputLimit)
+		return nil, nil, resp.StatusCode, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", sent, inputLimit)
 	}
-	return b, resp.Header, nil
+	return b, resp.Header, resp.StatusCode, nil
 }
 
 func (c *apiClient) respond(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, string, error) {
 	canRenew := true
+	var secondary time.Duration
 	for {
-		held, err := c.budget.pace(ctx, path)
+		if err := c.verdictBudget.wait(ctx); err != nil {
+			return nil, "", fmt.Errorf("GitHub %s %s: rate-limit wait: %w", method, path, err)
+		}
+		held, err := c.budget.pace(ctx, strings.TrimPrefix(path, c.github))
 		if err != nil {
 			return nil, "", err
 		}
-		if c.tokenCommand != "" && (held || !time.Now().Before(c.tokenRenewAt)) {
+		if c.tokenCommand != "" && (held || !cmp.Or(c.clock, clock.Real()).Now().Before(c.tokenRenewAt)) {
 			if err := c.renewToken(ctx); err != nil {
 				return nil, "", err
 			}
@@ -66,10 +94,19 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			var answer struct {
 				Message string `json:"message"`
 			}
-			_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
+			const errorBodyLimit = 1 << 16
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit+1))
+			if readErr != nil || len(raw) > errorBodyLimit {
+				raw = nil
+			}
+			_ = json.Unmarshal(raw, &answer)
 			_ = resp.Body.Close()
-			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
+			if c.verdictBudget.retry(resp.StatusCode, resp.Header, answer.Message, &secondary) {
+				continue
+			}
+			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message, body: raw}
 		}
+		c.verdictBudget.observe(resp.Header)
 		return resp, req.URL.Path, nil
 	}
 }
@@ -82,6 +119,7 @@ type goalBudget struct {
 	remaining, limit int
 	coreReset        time.Time
 	searchReset      time.Time
+	clock            clock.Clock
 }
 
 func (b *goalBudget) note(headers http.Header) {
@@ -94,21 +132,21 @@ func (b *goalBudget) note(headers http.Header) {
 		if err != nil {
 			return
 		}
-		b.remaining, b.coreReset = remaining, goalReset(headers, time.Hour)
+		b.remaining, b.coreReset = remaining, goalReset(headers, time.Hour, cmp.Or(b.clock, clock.Real()))
 		if limit, err := strconv.Atoi(headers.Get("X-RateLimit-Limit")); err == nil {
 			b.limit = limit
 		}
 	case "search":
 		if headers.Get("X-RateLimit-Remaining") == "0" {
-			b.searchReset = goalReset(headers, time.Minute)
+			b.searchReset = goalReset(headers, time.Minute, cmp.Or(b.clock, clock.Real()))
 		}
 	}
 }
 
-func goalReset(headers http.Header, window time.Duration) time.Time {
+func goalReset(headers http.Header, window time.Duration, c clock.Clock) time.Time {
 	reset, err := strconv.ParseInt(headers.Get("X-RateLimit-Reset"), 10, 64)
 	if err != nil {
-		return time.Now().Add(window)
+		return c.Now().Add(window)
 	}
 	return time.Unix(reset, 0)
 }
@@ -122,29 +160,22 @@ func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err erro
 	}
 	if !strings.HasPrefix(path, goalSearchPath) {
 		if b.remaining >= 0 && b.remaining <= goalBudgetFloor {
-			return true, goalWait(ctx, b.coreReset)
+			return true, goalWait(ctx, cmp.Or(b.clock, clock.Real()), b.coreReset)
 		}
 		return false, nil
 	}
 	if b.searchReset.IsZero() {
 		return false, nil
 	}
-	if err := goalWait(ctx, b.searchReset); err != nil {
+	if err := goalWait(ctx, cmp.Or(b.clock, clock.Real()), b.searchReset); err != nil {
 		return true, err
 	}
 	b.searchReset = time.Time{}
 	return true, nil
 }
 
-func goalWait(ctx context.Context, reset time.Time) error {
-	timer := time.NewTimer(max(time.Until(reset), 0) + time.Second)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+func goalWait(ctx context.Context, c clock.Clock, reset time.Time) error {
+	return c.Sleep(ctx, max(reset.Sub(c.Now()), 0)+time.Second)
 }
 
 func (b *goalBudget) refused(resp *http.Response) bool {
@@ -176,6 +207,6 @@ func (c *apiClient) renewToken(ctx context.Context) error {
 	if token == "" || strings.ContainsAny(token, " \t\r\n") {
 		return errors.New("--github-token-command printed no token")
 	}
-	c.githubToken, c.tokenRenewAt = token, time.Now().Add(goalTokenRenewal)
+	c.githubToken, c.tokenRenewAt = token, cmp.Or(c.clock, clock.Real()).Now().Add(goalTokenRenewal)
 	return nil
 }

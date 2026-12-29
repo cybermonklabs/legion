@@ -60,6 +60,9 @@ type wake struct {
 	paid          bool
 	ran           bool
 	park          *podHold
+	// taskStart marks the wake of a task process start the pacing held (paceTaskStart): its turn asks the
+	// roster to start the process (Deps.TaskStartDue), since the roster's pass owns the start.
+	taskStart bool
 }
 
 func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run, again func(context.Context) error) error {
@@ -80,7 +83,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 	now := m.deps.Clock.Now()
 	place := m.placeFor(carried, now)
 	if let, out := m.bindWake(place); out {
-		m.wakeLetOut(let.At)
+		m.endKeptPlace()
 		if !place.Joined().Waited {
 			m.wakeRan(kind, true, let.At.Sub(let.JoinedAt), let, nil)
 			return run(ctx)
@@ -94,6 +97,47 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		pluginMark: m.takePluginRelaunch()}
 	m.wakeQueued(waiting, "the wake gate parked this launch")
 	return m.waitOnMachine(ctx, waiting)
+}
+
+// paceTaskStart takes a task process start through the wake pacing that reserveWake gives every other launch:
+// an exact task claim's process starts on the roster's path (startTaskProcess), which launchGated leaves.
+// When the pacing holds the start, the claim keeps its place as a waiting launch wake, so the state shows it
+// with its due time, and the start returns ErrTaskStartPaced; at its turn wakeNow asks the roster again.
+func (m *Machine) paceTaskStart() error {
+	if m.taskStartLet {
+		m.taskStartLet = false
+		return nil
+	}
+	if w := m.wake; w != nil && w.taskStart {
+		return ErrTaskStartPaced
+	}
+	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
+	if !gatePaces(&m.deps, controller) || m.deps.TaskStartDue == nil {
+		m.wakeRan(WakeLaunch, false, 0, m.spendKeptPlace(), nil)
+		return nil
+	}
+	place := m.placeFor(nil, m.deps.Clock.Now())
+	if let, out := m.bindWake(place); out {
+		m.endKeptPlace()
+		if !place.Joined().Waited {
+			m.wakeRan(WakeLaunch, true, let.At.Sub(let.JoinedAt), let, nil)
+			return nil
+		}
+		ran := &wake{place: place, joined: let.JoinedAt, kind: WakeLaunch}
+		m.wakeQueued(ran, "the wake gate parked this task process start, and its turn came before the gate bound it")
+		m.wakeRan(WakeLaunch, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
+		return nil
+	}
+	due := m.deps.TaskStartDue
+	ask := func(context.Context) error {
+		due(m.current())
+		return nil
+	}
+	waiting := &wake{place: place, joined: place.JoinedAt(), kind: WakeLaunch, state: m.claim.State, paid: true,
+		run: ask, again: ask, taskStart: true}
+	m.wakeQueued(waiting, "the wake gate parked this task process start")
+	m.wake = waiting
+	return ErrTaskStartPaced
 }
 
 func (m *Machine) wakeQueued(w *wake, why string) {
@@ -159,13 +203,16 @@ func (m *Machine) spendStart() bool {
 
 func (m *Machine) persistSpentStart(ctx context.Context) error {
 	token, generation := m.claim.Token, m.claim.Generation
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if !found || stored.Generation != generation || stored.OwedStartSince().IsZero() {
-			return nil
+		if !found {
+			return m.claim.Over, nil
+		}
+		if stored.Generation != generation || stored.OwedStartSince().IsZero() {
+			return stored.Over, nil
 		}
 		stored.StartOwedSince, stored.StartOwedGeneration = time.Time{}, 0
 		return m.deps.Store.PutClaim(ctx, StoredClaim(stored))
@@ -179,7 +226,7 @@ func gatePaces(deps *Deps, controller bool) bool {
 
 func PacedLaunch(deps *Deps, c *Claim) bool {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
-	if _, held := PauseHolding(deps.Paused, controller); held {
+	if _, held := pauseHolding(deps, controller); held {
 		return false
 	}
 	return gatePaces(deps, controller)
@@ -200,27 +247,45 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	m.wake = nil
-	if let, out := waiting.letOut(); out {
-		m.wakeLetOut(let.At)
-	}
-	if m.held != nil {
-		if !StartsProcess(waiting.kind) {
-			m.log.Info("supervise: this claim's wake came due while a suspension waits for its turn to end; the hold keeps that turn and the wake does nothing",
-				"kind", waiting.kind, "reason", m.held.Reason, "by", m.held.By)
-			return nil
-		}
-		return m.endHeld(ctx, true, stopOwed)
+	if _, out := waiting.letOut(); out {
+		m.endKeptPlace()
 	}
 	if pause, holds := m.pauseHolds(); holds {
+		if waiting.taskStart {
+			// The resume asks the task roster for every task issue (daemon/pause.go Resumed), and the start
+			// joins the pacing afresh there.
+			m.dropLoggedWake(waiting, m.decisionCause())
+			return nil
+		}
 		return m.pauseGate(ctx, waiting, pause)
 	}
 	return m.runWake(ctx, waiting, true)
+}
+
+// taskStartTurn runs the turn of a task process start the pacing held (paceTaskStart). Only that wake waits
+// with its claim queued: every other paced wake of a claim with no process is written launching before it
+// waits, so a turn that finds no task start wake has nothing to run.
+func taskStartTurn(m *Machine, ctx context.Context, ev Event) error {
+	if w := m.wake; w == nil || !w.taskStart {
+		return nil
+	}
+	return wakeNow(m, ctx, ev)
 }
 
 func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error {
 	var let wakepace.Let
 	if !paced {
 		let = m.spendKeptPlace()
+	}
+	if waiting.taskStart {
+		// The task roster's pass owns the start (startTaskProcess): the turn asks it to start the process, and
+		// that start spends the turn rather than joining the pacing again.
+		if paced {
+			let, _ = waiting.letOut()
+		}
+		m.taskStartLet = true
+		m.wakeRan(waiting.kind, paced, m.deps.Clock.Now().Sub(waiting.joined), let, waiting)
+		return waiting.run(ctx)
 	}
 	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
 		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
@@ -247,7 +312,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		}
 	}
 	if !waiting.asked && !m.claim.ProcessEndedAt().IsZero() {
-		if retired, err := m.retireWhileChildrenWait(ctx); retired {
+		if ended, err := m.endWhileChildrenWait(ctx); ended {
 			return err
 		}
 	}
@@ -357,7 +422,7 @@ func (w WakeWait) turnLate(let wakepace.Let) time.Duration {
 }
 
 func (m *Machine) dropWakeFor(ev Event) *wake {
-	if m.wake == nil || m.wake.park != nil || m.claim.Locator != nil || !dropsWaitingWake(ev) {
+	if m.wake == nil || m.wake.park != nil || m.wake.taskStart || m.claim.Locator != nil || !dropsWaitingWake(ev) {
 		return nil
 	}
 	dropped := m.wake
@@ -365,6 +430,9 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 	m.log.Info("supervise: a request that does not wait reached a claim the wake pacing holds over no process; dropping the wake",
 		"request", request, "kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	m.claim.State = dropped.state
+	if _, fresh := ev.(RequestFreshSession); fresh {
+		m.keepWakePlace()
+	}
 	m.detachWake()
 	m.wake = nil
 	return dropped
@@ -389,7 +457,7 @@ func (m *Machine) dropOutlivedRelaunch() {
 }
 
 func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
-	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil || m.held != nil {
+	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil {
 		return nil
 	}
 	if r, ok := table[key{m.claim.State, kindOf(ev)}]; !ok || r.act == nil {
@@ -416,12 +484,11 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 	m.disarm(TimerWake)
 	m.log.Info("supervise: an operator's task reached a claim whose paced launch waits over the process it replaces; that launch runs now and the task goes to the process it starts",
 		"kind", waiting.kind, "due", due, "state", m.claim.State)
-	m.tellWaitEnded(m.deps.Clock.Now())
 	return m.runWake(ctx, waiting, false)
 }
 
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
-	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != SuspendedByOperator || dropped == nil || m.held != nil {
+	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil {
 		return false, nil
 	}
 	if _, paused := m.pauseHolds(); paused {
@@ -435,7 +502,6 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
 	m.claim.State, m.claim.Start, dropped.asked = StateLaunching, StartWork{}, true
-	m.tellWaitEnded(m.deps.Clock.Now())
 	return true, m.runWake(ctx, dropped, false)
 }
 
@@ -463,25 +529,22 @@ func (m *Machine) reparkWake(ctx context.Context, dropped *wake) {
 }
 
 func dropsWaitingWake(ev Event) bool {
-	if _, ok := ev.(RequestForgetSession); ok {
-		return true
-	}
 	return operatorDelivery(ev) || exemptWake(ev)
 }
 
 func operatorDelivery(ev Event) bool {
 	deliver, ok := ev.(RequestDeliver)
-	return ok && deliver.ID == "" && !deliver.ResumesNothing
+	return ok && deliver.ID == ""
 }
 
 func exemptWake(ev Event) bool {
 	switch ev := ev.(type) {
 	case RequestSpawn:
 		return ev.Exempt
-	case RequestResume:
-		return ev.By == SuspendedByOperator
+	case RequestFreshSession:
+		return ev.By == AskedByOperator
 	case RequestAskedRetry:
-		return ev.By == SuspendedByOperator
+		return ev.By == AskedByOperator
 	}
 	return false
 }

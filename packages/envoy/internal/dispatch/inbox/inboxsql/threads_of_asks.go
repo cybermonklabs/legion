@@ -29,15 +29,20 @@ const AskReplyChains = `
 			where c.ask_id = any($1::uuid[])
 			union
 			select r.thread_id, ` + CommentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + CommentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + CommentColumns + `, thread_id::text
 		from replies
 		order by thread_id, created_at, id`
 
 // CommentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
-// scan order. CommentSideTables unions it with CommentMentionColumns, which must change with
-// it.
+// scan order. Keep CommentMentionColumns and the scope arm in scopedCommentSideTablesQuery
+// aligned with it.
 const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at`
 
 // CommentMentionColumns is the comment_mentions select list that CommentSideTables unions

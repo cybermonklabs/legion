@@ -6,6 +6,11 @@ it beside the browser. The archives keep Playwright's directory layout. Each bro
 launches with the declared Debian libraries and font configuration; only the platform's glibc and
 ELF loader are needed at runtime, and for WebKit also the machine's bash, with its libtinfo, and
 dirname, readlink and uname, which Playwright's pw_run.sh and the archive's MiniBrowser script run.
+A launcher gives the browser the declared fonts and ignores FONTCONFIG_FILE, FONTCONFIG_PATH and
+FONTCONFIG_SYSROOT from its caller, so the host's fonts draw no page. The one exception is the
+file a test names in LEGION_BROWSER_FONTCONFIG_FILE, for a test that draws without the declared
+fonts; a launcher refuses a name that is not an absolute path to a readable file that is not
+empty, since fontconfig would read the host's configuration instead.
 Fetching a repository never runs a host command or reads the host's libraries or fonts.
 """
 
@@ -17,7 +22,7 @@ filegroup(
     srcs = ["fonts.conf"] + glob({directories} + [
         "runtime/lib/x86_64-linux-gnu/**",
         "runtime/usr/lib/x86_64-linux-gnu/**",
-        "runtime/usr/share/fonts/**/*.ttf",
+        "{fonts}/**/*.ttf",
     ] + {data}),
     target_compatible_with = [
         "@platforms//cpu:x86_64",
@@ -31,7 +36,7 @@ _FONTS_CONF = """\
 <?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
 <fontconfig>
-  <dir prefix="relative">runtime/usr/share/fonts</dir>
+  <dir prefix="relative">{fonts}</dir>
   <cachedir prefix="xdg">fontconfig</cachedir>
   <alias><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias>
   <alias><family>serif</family><prefer><family>Liberation Serif</family></prefer></alias>
@@ -42,13 +47,20 @@ _FONTS_CONF = """\
 _LAUNCHER = """\
 #!/bin/sh
 set -eu
-dir=$(CDPATH= cd -- "${{0%/*}}" && pwd)
+dir=$(CDPATH= cd -P -- "${{0%/*}}" && pwd)
 root=${{dir%/*/*}}
 export LD_LIBRARY_PATH="$dir:$root/runtime/usr/lib/x86_64-linux-gnu:$root/runtime/lib/x86_64-linux-gnu"
-export FONTCONFIG_FILE="$root/fonts.conf"
+named=${{LEGION_BROWSER_FONTCONFIG_FILE:-}}
+if [ -n "$named" ] && {{ [ "${{named#/}}" = "$named" ] || [ ! -f "$named" ] || [ ! -r "$named" ] || [ ! -s "$named" ]; }}; then
+  echo "{binary}: LEGION_BROWSER_FONTCONFIG_FILE must name a readable file that is not empty, by an absolute path: $named" >&2
+  exit 2
+fi
+export FONTCONFIG_FILE="${{named:-$root/fonts.conf}}"
 unset FONTCONFIG_PATH FONTCONFIG_SYSROOT
 {env}exec "$dir/{binary}.real" "$@"
 """
+
+_DEBIAN_FONTS = "runtime/usr/share/fonts"
 
 def _extract_deb(rctx, package, archive):
     digest = archive["sha256"]
@@ -98,10 +110,14 @@ def _playwright_browsers_impl(rctx):
         _keep_library_path(rctx, script + ".real")
     for package, archive in json.decode(rctx.read(rctx.attr.runtime_lock))["packages"].items():
         _extract_deb(rctx, package, archive)
-    rctx.file("fonts.conf", _FONTS_CONF, executable = False)
+    fonts = _DEBIAN_FONTS
+    if rctx.attr.fonts_beside_program:
+        fonts = rctx.attr.programs[0].rsplit("/", 1)[0] + "/runtime-fonts"
+        rctx.rename(_DEBIAN_FONTS, fonts)
+    rctx.file("fonts.conf", _FONTS_CONF.format(fonts = fonts), executable = False)
     directories = ["%s/**" % directory for directory in sorted(rctx.attr.archives.keys())]
     data = ["%s/**" % path for path in sorted(rctx.attr.env.values())]
-    rctx.file("BUILD.bazel", _BUILD.format(directories = json.encode(directories), data = json.encode(data)))
+    rctx.file("BUILD.bazel", _BUILD.format(directories = json.encode(directories), data = json.encode(data), fonts = fonts))
 
 _playwright_browsers = repository_rule(
     implementation = _playwright_browsers_impl,
@@ -112,6 +128,9 @@ _playwright_browsers = repository_rule(
         ),
         "env": attr.string_dict(
             doc = "Variables each launcher sets to a directory of the declared runtime, relative to the repository's root, so the browser reads that data rather than the host's. The browsers filegroup holds each directory.",
+        ),
+        "fonts_beside_program": attr.bool(
+            doc = "Keep the declared fonts in the first program's own directory. Firefox's content sandbox refuses a page the fonts of runtime/usr/share/fonts; Firefox then draws boxes for letters and keeps trying the files.",
         ),
         "library_path_scripts": attr.string_list(
             doc = "Programs that are the archive's own shell launchers and assign LD_LIBRARY_PATH; each assignment keeps the declared library path after the archive's directories.",
@@ -187,6 +206,7 @@ def _firefox_impl(module_ctx):
                 "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/firefox/1555/firefox-debian-12.zip",
             ],
         }),
+        fonts_beside_program = True,
         programs = ["firefox-1555/firefox/firefox"],
         runtime_lock = Label("//bazel:firefox-runtime.lock.json"),
     )

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -27,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -67,7 +70,7 @@ var runtimeOwned = map[string]bool{
 
 var EmptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
 
-var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_CHANNELS": true}
+var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true}
 
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
@@ -93,6 +96,9 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 	}
 
 	for _, key := range providerKeys {
+		if runtime.Of(spec.Backend) == runtime.BackendCodex && codexPaneCredential(key) {
+			return refuse("provider key %s would supply a credential the Codex pane gets from its broker", key)
+		}
 		_, inEnv := spec.Env[key]
 		_, isSecret := spec.Secrets[key]
 		_, pointerInEnv := spec.Env[key+"_FILE"]
@@ -170,6 +176,9 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	dir := runtime.SecretsDir(stateDir)
 	files := []runtime.SecretFile{{Variable: "LEGION_BOOT_TOKEN", Path: filepath.Join(dir, string(spec.Claim)), Value: spec.BootToken}}
 	for _, name := range sortedKeys(spec.Secrets) {
+		if runtime.Of(spec.Backend) == runtime.BackendCodex && codexPaneCredential(name) {
+			continue
+		}
 		files = append(files, runtime.SecretFile{
 			Variable: name,
 			Path:     filepath.Join(dir, runtime.ClaimFile(spec.Claim, strings.ToLower(name))),
@@ -191,6 +200,8 @@ type PaneInputs struct {
 	Variants                                                                 []runtime.Variant
 	LeakCheck, LeakCheckManifestSHA256                                       string
 	DispatchBroker                                                           []string
+
+	stagedWorkerSettings string
 }
 
 func (r *Runtime) paneStateDir() string {
@@ -200,9 +211,50 @@ func (r *Runtime) paneStateDir() string {
 	return paneuser.PaneStateDir(r.stateDir)
 }
 
+var codexPaneSharedCredentials = []string{
+	"DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", "CIPHER_TOKEN", "CIPHER_TOKEN_FILE",
+	"ENVOY_TOKEN", "ENVOY_TOKEN_FILE",
+	"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE",
+}
+
+func codexPaneCredential(name string) bool {
+	switch name {
+	case shimwire.DispatchTokenBrokerVariable, codexPaneReceiptVar:
+		return true
+	default:
+		return strings.HasPrefix(name, "AGENT_SECRETS_") || slices.Contains(codexPaneSharedCredentials, name)
+	}
+}
+
+func (r *Runtime) codexPaneUnsets(broker []string) []string {
+	names := map[string]bool{
+		"AGENT_SECRETS_TOKEN": true, "AGENT_SECRETS_TOKEN_FILE": true,
+		"AGENT_SECRETS_MACHINE_TOKEN": true, "AGENT_SECRETS_MACHINE_TOKEN_FILE": true,
+		"AGENT_SECRETS_SIGNIN_DIR": true, "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE": true,
+		"AGENT_SECRETS_PERSON": true, "AGENT_SECRETS_SESSION": true,
+	}
+	for _, set := range [][]string{paneBrokerNames, machineIdentityNames, codexPaneSharedCredentials} {
+		for _, name := range set {
+			names[name] = true
+		}
+	}
+	for _, entry := range r.ownEnviron {
+		name, _, _ := strings.Cut(entry, "=")
+		if runtime.IsEnvName(name) && codexPaneCredential(name) {
+			names[name] = true
+		}
+	}
+	for _, pair := range broker {
+		name, _, _ := strings.Cut(pair, "=")
+		delete(names, name)
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
 func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile) []string {
 	var pairs []string
 	add := func(name, value string) { pairs = append(pairs, "-e", name+"="+value) }
+	codex := runtime.Of(spec.Backend) == runtime.BackendCodex
 	controller := spec.Role == claim.RoleController
 	if controller {
 		add("LEGION_CONTROLLER", "1")
@@ -218,9 +270,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("LEGION_PROJECT", spec.Project)
 	add("LEGION_DAEMON_URL", in.DaemonURL)
 	add("LEGION_STATE_DIR", cmp.Or(in.PaneStateDir, in.StateDir))
-	if controller {
-		add("LEGION_SLACK_CHANNELS", "")
-	} else {
+	if !controller {
 		add("LEGION_WORKSPACE", in.Workspace)
 	}
 	if len(in.NATSURLs) > 0 {
@@ -229,7 +279,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("ENVOY_URL", in.EnvoyURL)
 	if in.DispatchURL != "" {
 		add("DISPATCH_URL", in.DispatchURL)
-		if in.DispatchBroker == nil {
+		if in.DispatchBroker == nil && !codex {
 			add("DISPATCH_TOKEN_FILE", in.DispatchTokenFile)
 		}
 		for _, pair := range in.DispatchBroker {
@@ -244,12 +294,16 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add("LEGION_GH_OWNERS_DIR", in.GHOwnersDir)
 		add("LEGION_GH_PATH", in.GH)
 	}
-	if in.SessionDSNFile != "" {
+	if in.SessionDSNFile != "" && !codex {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, in.SessionDSNFile)
 	}
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
-	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
+	overlays := slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants))
+	if in.stagedWorkerSettings != "" {
+		overlays = append(overlays, in.stagedWorkerSettings)
+	}
+	add("PI_CONFIG_FILES", strings.Join(overlays, ":"))
 	add("GIT_TERMINAL_PROMPT", "0")
 	add(runtime.PersonTradeVariable, runtime.PersonTradeOff)
 	if in.LeakCheck != "" {
@@ -259,15 +313,21 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add(leakguard.CheckerVar, in.LeakCheckManifestSHA256)
 	}
 	for _, name := range sortedKeys(in.OperatorEnv) {
-		if !composed[name] && name != "PATH" {
+		if !composed[name] && name != "PATH" && !(codex && (runtime.ReplacedByCodex(name) || codexPaneCredential(name))) {
 			add(name, in.OperatorEnv[name])
 		}
 	}
 	add(runtime.SpendAttributesVariable, runtime.SpendResourceAttributes(in.OperatorEnv[runtime.SpendAttributesVariable], spec))
 	for _, name := range sortedKeys(spec.Env) {
+		if codex && (runtime.ReplacedByCodex(name) || codexPaneCredential(name)) {
+			continue
+		}
 		add(name, spec.Env[name])
 	}
 	for _, file := range files {
+		if codex && (codexPaneCredential(file.Variable) || codexPaneCredential(file.Variable+"_FILE")) {
+			continue
+		}
 		add(file.Variable+"_FILE", file.Path)
 	}
 	return pairs
@@ -376,6 +436,12 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	backend := runtime.Of(spec.Backend)
+	if backend == runtime.BackendCodex {
+		spec.Env, spec.Secrets = maps.Clone(spec.Env), maps.Clone(spec.Secrets)
+		maps.DeleteFunc(spec.Env, func(name, _ string) bool { return codexPaneCredential(name) })
+		maps.DeleteFunc(spec.Secrets, func(name, _ string) bool { return codexPaneCredential(name) || codexPaneCredential(name+"_FILE") })
+	}
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
@@ -383,7 +449,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	backend := runtime.Of(spec.Backend)
 	launcher, ok := r.launchers[backend]
 	if !ok {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: its role runs on %s, and the daemon resolved no %s launch (worker_backends)",
@@ -399,7 +464,15 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	resumedByID := spec.ResumeSession
-	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
+	if backend == runtime.BackendCodex {
+		root, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir}, nil, "")
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+		if _, err := runtime.CodexHome(root, spec); err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+	} else if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
 		var found string
 		if r.sessionInDatabase(backend) {
 			found, err = r.resumedRow(ctx, spec)
@@ -428,9 +501,24 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err := r.refuseLiveIncarnation(ctx, spec.Claim); err != nil {
 		return runtime.Locator{}, err
 	}
+	var broker []string
+	if backend == runtime.BackendCodex {
+		broker, err = r.codexPaneBrokerPairs(spec.Claim, spec.Generation)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+	}
 	files := secretFiles(r.stateDir, spec)
 	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
+	var stagedWorkerSettings string
+	if spec.UsesOMPWorkerSettings() {
+		name := runtime.ClaimFile(spec.Claim, runtime.OMPWorkerSettingsFile)
+		stagedWorkerSettings, err = runtime.WriteSecretFile(r.stateDir, name, "Oh My Pi worker settings", runtime.OMPWorkerSettingsYAML, r.pane.Modes())
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
 	}
 	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, r.pane.Modes())
 	if err != nil {
@@ -441,7 +529,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, err
 	}
 	host := Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}
-	var broker []string
 	if identity != nil {
 		r.endPaneSession(spec.Claim, "")
 		keyDir, registrar, err := r.registerPane(ctx, spec.Claim, *identity)
@@ -467,11 +554,19 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
 	}
+	resumedSession := ""
+	if backend == runtime.BackendOmp && spec.ResumeSessionFile != "" {
+		resumedSession = cmp.Or(resumedByID, spec.ResumeSessionID)
+	}
 	command := shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
-		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
-		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
+		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir, resumedSession: resumedSession,
+		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner, taskScope: spec.TaskScope,
 	})
+	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
+	if backend == runtime.BackendCodex {
+		command = "unset " + strings.Join(r.codexPaneUnsets(broker), " ") + " && " + command
+	}
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
 		if broken, ok := leakguard.BrokenAt(err); ok {
@@ -488,7 +583,8 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
-		DispatchBroker: broker,
+		DispatchBroker:       broker,
+		stagedWorkerSettings: stagedWorkerSettings,
 	}, files)
 	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
 	if err != nil {
@@ -554,9 +650,14 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 	}
 	var report paneReport
 	if window != "" {
-		report, err = r.splitWindow(ctx, window, pane)
+		if spec.CheckProcessStart != nil {
+			if err := spec.CheckProcessStart(ctx); err != nil {
+				return runtime.Locator{}, err
+			}
+		}
+		report, err = r.splitWindow(ctx, window, pane, spec)
 	} else {
-		report, err = r.openWindow(ctx, treeName(key), pane)
+		report, err = r.openWindow(ctx, treeName(key), pane, spec)
 	}
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -669,16 +770,19 @@ func (r *Runtime) ensureSession(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (r *Runtime) openWindow(ctx context.Context, name string, pane []string) (paneReport, error) {
+func (r *Runtime) openWindow(ctx context.Context, name string, pane []string, spec runtime.SpawnSpec) (paneReport, error) {
 	created, err := r.ensureSession(ctx)
 	if err != nil {
 		return paneReport{}, err
 	}
-	report, first := r.openWindowIn(ctx, name, pane, created)
+	if err := r.checkWindowStart(ctx, created, spec.CheckProcessStart); err != nil {
+		return paneReport{}, err
+	}
+	report, first := r.openWindowIn(ctx, name, pane, created, spec)
 	if first == nil {
 		return report, nil
 	}
-	if ctx.Err() != nil || created && !noServerStderr.MatchString(first.Error()) {
+	if ctx.Err() != nil || errors.Is(first, runtime.ErrProcessStartStopped) || created && !noServerStderr.MatchString(first.Error()) {
 		return paneReport{}, first
 	}
 	recreated, err := r.ensureSession(ctx)
@@ -688,7 +792,10 @@ func (r *Runtime) openWindow(ctx context.Context, name string, pane []string) (p
 	if !recreated {
 		return paneReport{}, first
 	}
-	report, err = r.openWindowIn(ctx, name, pane, true)
+	if err := r.checkWindowStart(ctx, recreated, spec.CheckProcessStart); err != nil {
+		return paneReport{}, err
+	}
+	report, err = r.openWindowIn(ctx, name, pane, true, spec)
 	if err != nil {
 		return paneReport{}, fmt.Errorf("%w on the second attempt, after the session vanished and was recreated (first attempt: %v)", err, first)
 	}
@@ -697,14 +804,25 @@ func (r *Runtime) openWindow(ctx context.Context, name string, pane []string) (p
 	return report, nil
 }
 
-func (r *Runtime) openWindowIn(ctx context.Context, name string, pane []string, createdSession bool) (paneReport, error) {
-	res, err := r.run(ctx, newWindowArgv(r.socket, r.socket, name, pane))
-	if err != nil {
-		return paneReport{}, err
+func (r *Runtime) checkWindowStart(ctx context.Context, createdSession bool, check func(context.Context) error) error {
+	if check == nil {
+		return nil
 	}
-	report, unopened := readPaneReport("new-window", res, true)
+	err := check(ctx)
+	if err == nil || !createdSession {
+		return err
+	}
+	result, cleanup := r.run(context.WithoutCancel(ctx), killBootstrapWindowArgv(r.socket, r.socket))
+	if cleanup == nil && result.exitCode != 0 {
+		cleanup = fmt.Errorf("tmux could not remove the new bootstrap window%s", failed(result))
+	}
+	return errors.Join(err, cleanup)
+}
+
+func (r *Runtime) openWindowIn(ctx context.Context, name string, pane []string, createdSession bool, spec runtime.SpawnSpec) (paneReport, error) {
+	report, unopened := r.createPane(ctx, spec, newWindowArgv(r.socket, r.socket, name, pane), true)
 	if createdSession {
-		cleanup, err := r.run(ctx, killBootstrapWindowArgv(r.socket, r.socket))
+		cleanup, err := r.run(context.WithoutCancel(ctx), killBootstrapWindowArgv(r.socket, r.socket))
 		if err == nil && cleanup.exitCode != 0 {
 			err = fmt.Errorf("tmux bootstrap window cleanup%s", failed(cleanup))
 		}
@@ -712,7 +830,7 @@ func (r *Runtime) openWindowIn(ctx context.Context, name string, pane []string, 
 			if unopened == nil {
 				return paneReport{}, r.killOpened(ctx, report.window, err)
 			}
-			return paneReport{}, err
+			return paneReport{}, errors.Join(unopened, err)
 		}
 	}
 	if unopened != nil {
@@ -746,12 +864,8 @@ func (r *Runtime) killLaunched(ctx context.Context, argv []string, gone *regexp.
 	return fmt.Errorf("tmux%s", exited(res))
 }
 
-func (r *Runtime) splitWindow(ctx context.Context, window string, pane []string) (paneReport, error) {
-	res, err := r.run(ctx, splitWindowArgv(r.socket, window, pane))
-	if err != nil {
-		return paneReport{}, err
-	}
-	report, err := readPaneReport("split-window", res, false)
+func (r *Runtime) splitWindow(ctx context.Context, window string, pane []string, spec runtime.SpawnSpec) (paneReport, error) {
+	report, err := r.createPane(ctx, spec, splitWindowArgv(r.socket, window, pane), false)
 	if err != nil {
 		return paneReport{}, err
 	}
@@ -762,4 +876,120 @@ func (r *Runtime) splitWindow(ctx context.Context, window string, pane []string)
 		r.log.Warn("tmux runtime: select-layout failed after a split", "window", window, "detail", strings.TrimSpace(failed(res)))
 	}
 	return report, nil
+}
+
+func (r *Runtime) createPane(ctx context.Context, spec runtime.SpawnSpec, argv []string, window bool) (paneReport, error) {
+	if spec.OrderProcessStart == nil {
+		res, err := r.run(ctx, argv)
+		if err != nil {
+			return paneReport{}, err
+		}
+		return readPaneReport(verb(argv), res, window)
+	}
+	permit := "@legion_start_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	armed, err := r.run(ctx, tmuxArgv(r.socket, "set-option", "-t", r.socket, permit, "1"))
+	if err != nil {
+		return paneReport{}, err
+	}
+	if armed.exitCode != 0 {
+		return paneReport{}, fmt.Errorf("tmux could not authorize %s%s", verb(argv), failed(armed))
+	}
+	creating, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	finish, err := spec.OrderProcessStart(ctx, spec.Issue, func(ctx context.Context) (bool, error) {
+		revoked, err := r.revokePane(ctx, permit)
+		if revoked {
+			cancel(runtime.ErrProcessStartStopped)
+		}
+		return revoked, err
+	})
+	if err != nil {
+		_, cleanup := r.revokePane(context.WithoutCancel(ctx), permit)
+		return paneReport{}, errors.Join(err, cleanup)
+	}
+	var unresolved func(context.Context) error
+	defer func() { finish(unresolved) }()
+	res, err := r.run(creating, r.conditionalPane(argv, permit))
+	if errors.Is(context.Cause(creating), runtime.ErrProcessStartStopped) ||
+		err == nil && res.exitCode == 0 && strings.TrimSpace(res.stdout) == "legion-start-refused" {
+		return paneReport{}, runtime.ErrProcessStartStopped
+	}
+	if err == nil {
+		var report paneReport
+		report, err = readPaneReport(verb(argv), res, window)
+		if err == nil {
+			return report, nil
+		}
+		if res.exitCode > 0 && targetAbsent(res) {
+			return paneReport{}, err
+		}
+	}
+	recoverPane := func(ctx context.Context) error { return r.recoverPane(ctx, permit) }
+	if cleanup := recoverPane(context.WithoutCancel(ctx)); cleanup != nil {
+		unresolved = recoverPane
+		return paneReport{}, errors.Join(err, cleanup)
+	}
+	return paneReport{}, err
+}
+
+func (r *Runtime) conditionalPane(argv []string, permit string) []string {
+	words := slices.Clone(argv[3:])
+	for i, word := range words {
+		if strings.HasSuffix(word, `\;`) {
+			word = strings.TrimSuffix(word, `\;`) + ";"
+		}
+		words[i] = strings.ReplaceAll(shellprefix.Literal(word), "\n", `'\n'`)
+	}
+	command := "set-option -u -t " + shellprefix.Literal(r.socket) + " " + permit + " ; " + strings.Join(words, " ") + " " + permit
+	return tmuxArgv(r.socket, "if-shell", "-F", "-t", r.socket, "#{"+permit+"}", command, "display-message -p legion-start-refused")
+}
+
+func (r *Runtime) revokePane(ctx context.Context, permit string) (bool, error) {
+	unset := "set-option -u -t " + shellprefix.Literal(r.socket) + " " + permit + " ; display-message -p revoked"
+	res, err := r.run(ctx, tmuxArgv(r.socket, "if-shell", "-F", "-t", r.socket, "#{"+permit+"}", unset, "display-message -p consumed"))
+	if err != nil {
+		return false, err
+	}
+	if res.exitCode > 0 && targetAbsent(res) {
+		return false, nil
+	}
+	if res.exitCode != 0 {
+		return false, fmt.Errorf("tmux could not revoke the pane start%s", failed(res))
+	}
+	switch strings.TrimSpace(res.stdout) {
+	case "revoked":
+		return true, nil
+	case "consumed":
+		return false, nil
+	}
+	return false, errors.New("tmux did not acknowledge the pane start revocation")
+}
+
+func (r *Runtime) recoverPane(ctx context.Context, permit string) error {
+	if revoked, err := r.revokePane(ctx, permit); err != nil || revoked {
+		return err
+	}
+	matched := "#{m:*" + permit + "*,#{pane_start_command}}"
+	res, err := r.run(ctx, tmuxArgv(r.socket, "list-panes", "-a", "-f", matched, "-F", "#{pane_id}",
+		";", "display-message", "-p", "listed"))
+	if err != nil {
+		return err
+	}
+	if res.exitCode > 0 && targetAbsent(res) {
+		return nil
+	}
+	fields := strings.Fields(res.stdout)
+	if res.exitCode != 0 || len(fields) == 0 || fields[len(fields)-1] != "listed" {
+		return fmt.Errorf("tmux did not account for the unanswered pane start%s", failure(res))
+	}
+	for _, pane := range fields[:len(fields)-1] {
+		if !paneID.MatchString(pane) {
+			return fmt.Errorf("tmux returned an invalid pane id %q", pane)
+		}
+		kill := tmuxArgv(r.socket, "if-shell", "-F", "-t", pane, matched, "kill-pane -t "+pane)
+		if err := r.killLaunched(ctx, kill, paneGoneStderr); err != nil {
+			return err
+		}
+	}
+	return nil
 }

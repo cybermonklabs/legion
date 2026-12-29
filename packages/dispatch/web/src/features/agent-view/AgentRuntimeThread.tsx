@@ -15,7 +15,7 @@ import {
   SHELL_COMMAND_REPORT_SEPARATOR,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactNode, type Ref, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message } from "../../api/types";
 import {
@@ -47,9 +47,11 @@ import {
   type KeyedMessage,
   messageKey,
 } from "./dispatch-marks";
+import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { type SendTake, sendTakes } from "./send-takes";
 import { storedMessages } from "./stored-messages";
+import type { LineHold } from "./use-live-follow";
 import {
   placeSendRows,
   type ReconciledRows,
@@ -513,17 +515,19 @@ function mergeTranscript(
   return { holders, observedTakes, sends, timeline };
 }
 
-function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
+export function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
   return message;
 }
 
 export function AgentRuntimeThread({
+  activityShown,
   commands,
   conversation,
   empty,
   firstScreenReady,
   front,
   history,
+  lineHold,
   modes,
   notice,
   onPickMode,
@@ -543,12 +547,14 @@ export function AgentRuntimeThread({
   streamStatus,
   viewer,
 }: {
+  activityShown: boolean;
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
   empty: string;
   firstScreenReady: boolean;
   front: boolean;
   history: AgentHistoryView;
+  lineHold: Ref<LineHold>;
   modes: readonly MessageDeliveryMode[];
   notice: string | undefined;
   onPickMode: (mode: MessageDeliveryMode) => void;
@@ -614,10 +620,15 @@ export function AgentRuntimeThread({
     takes.remember(merged.observedTakes);
   }, [merged.observedTakes, rows, takes, transcript]);
   const { slots } = rows;
-  const { messages } = transcript;
 
   const views = useLiveViews();
   const submittedAt = useRef<Event | undefined>(undefined);
+  const initialPlace = useMemo(() => views.place(sessionId), [sessionId, views]);
+  const { messages, revealed, showRest } = useFirstScreen(
+    transcript.messages,
+    replayCount > 0 || streamStatus === "unavailable",
+    initialPlace
+  );
 
   const runtime = useExternalStoreRuntime({
     convertMessage: keepMessage,
@@ -654,7 +665,6 @@ export function AgentRuntimeThread({
     };
   }, [runtime, sessionId, views]);
 
-  const initialPlace = useMemo(() => views.place(sessionId), [sessionId, views]);
   const onPlace = useCallback(
     (place: LivePlace | null) => {
       const rowKey = rowKeyFromSendId(place?.id);
@@ -679,14 +689,16 @@ export function AgentRuntimeThread({
   const { holders } = merged;
   const historyMessages = conversation.historyMessages;
   const earlierIds = useMemo(() => {
-    if (historyMessages === undefined || historyMessages.size === 0) return undefined;
-    const ids = new Set<string>();
-    for (const rawId of historyMessages) {
+    if ((historyMessages === undefined || historyMessages.size === 0) && revealed === undefined) {
+      return undefined;
+    }
+    const ids = new Set<string>(revealed);
+    for (const rawId of historyMessages ?? []) {
       const key = holders.get(rawId);
       if (key !== undefined) ids.add(key);
     }
     return ids;
-  }, [historyMessages, holders]);
+  }, [historyMessages, holders, revealed]);
   const gapControls = useMemo(() => {
     if (history.gaps.length === 0) return undefined;
     const byTurn = new Map<string, GapControl>();
@@ -700,6 +712,8 @@ export function AgentRuntimeThread({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
+        activity={conversation}
+        activityShown={activityShown}
         commands={commands}
         composer={runtime.thread.composer}
         contentIds={contentIds}
@@ -710,8 +724,9 @@ export function AgentRuntimeThread({
         front={front}
         gapControls={gapControls}
         held={sendDisabled}
-        historyPages={history.pages}
+        historyPages={history.pages + (revealed === undefined ? 0 : 1)}
         initialPlace={initialPlace}
+        lineHold={lineHold}
         modes={modes}
         notice={notice}
         onPickMode={onPickMode}
@@ -723,6 +738,7 @@ export function AgentRuntimeThread({
         sendAgain={sendAgain}
         sends={sends}
         sessionId={sessionId}
+        showRest={showRest}
         stop={stop}
         storedPending={storedPending}
         submittedAt={submittedAt}

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -21,6 +22,25 @@ type scratchDispatchTemplate struct {
 	once         sync.Once
 	server, name string
 	err          error
+}
+
+func prepareDaemonTemplateAlongside[T any](t *testing.T, start func() T) T {
+	t.Helper()
+	// Dispatch and the daemon use separate databases, so their template work can overlap.
+	var migration sync.WaitGroup
+	var prepared bool
+	migration.Go(func() {
+		prepared = t.Run("prepare-daemon-database", func(t *testing.T) {
+			testpg.PreparedName(t)
+		})
+	})
+	defer migration.Wait()
+	rig := start()
+	migration.Wait()
+	if !prepared {
+		t.FailNow()
+	}
+	return rig
 }
 
 func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
@@ -69,6 +89,10 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string {
 	t.Helper()
 	scratchTemplate.once.Do(func() {
+		if os.Getenv("DISPATCH_TEST_BAZEL_TEMPLATE") == "1" {
+			scratchTemplate.name, scratchTemplate.err = bazelDispatchTemplate(server)
+			return
+		}
 		scratchTemplate.err = fmt.Errorf("the scratch Dispatch template of %s was not made: %s failed while it made it, and that test's output says why", binary, t.Name())
 		scratchTemplate.err = scratchTemplate.build(t, server, binary, root)
 	})
@@ -76,6 +100,28 @@ func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string
 		t.Fatal(scratchTemplate.err)
 	}
 	return scratchTemplate.name
+}
+
+func bazelDispatchTemplate(server string) (string, error) {
+	admin, err := testdb.DatabaseURL(server, "postgres")
+	if err != nil {
+		return "", err
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return "", fmt.Errorf("connect to the admin database: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	rows, err := conn.Query(ctx, "select datname from pg_database where starts_with(datname, 'dispatch_shared_v1_')")
+	if err != nil {
+		return "", fmt.Errorf("list the postgres_dispatch service's templates: %w", err)
+	}
+	name, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", fmt.Errorf("find the one template of the postgres_dispatch service: %w", err)
+	}
+	return name, nil
 }
 
 func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root string) error {
@@ -115,10 +161,10 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 	if err != nil {
 		return fmt.Errorf("connect to the scratch Dispatch template %s: %w", name, err)
 	}
-	_, err = booted.Exec(ctx, "delete from duty_passes")
+	_, err = booted.Exec(ctx, "delete from duty_passes; delete from duty_holds")
 	_ = booted.Close(ctx)
 	if err != nil {
-		return fmt.Errorf("delete the boot's duty_passes rows from the scratch Dispatch template %s: %w", name, err)
+		return fmt.Errorf("delete the boot's duty_passes and duty_holds rows from the scratch Dispatch template %s: %w", name, err)
 	}
 	if _, err := conn.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the scratch Dispatch template %s to connections: %w", name, err)
@@ -129,7 +175,7 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 
 func scratchDispatchTemplateMain(run func() int) int {
 	code := run()
-	if scratchTemplate.name == "" {
+	if scratchTemplate.server == "" {
 		return code
 	}
 	if err := scratchTemplate.drop(); err != nil {

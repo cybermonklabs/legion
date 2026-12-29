@@ -36,24 +36,24 @@ func seedReviveTree(t *testing.T, pool *pgxpool.Pool, rootAt phase.Phase) {
 	seedSlot(t, pool, record.Slot{Issue: reviveRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
 
-func seedRoleClaim(t *testing.T, pool *pgxpool.Pool, token claim.Token, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
+func seedRoleClaim(t *testing.T, pool *pgxpool.Pool, token claim.Token, issue string, role claim.Role, state supervise.ClaimState) {
 	t.Helper()
 	session := "ses-" + string(role)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $3, $4, 1, $5, $6, $7, 0, 0, 0, 0, $8)`,
-		string(token), reviveRoot, issue, string(role), session, "/sessions/"+session+".jsonl", string(state), string(by)); err != nil {
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $3, $4, 1, $5, $6, $7, 0, 0, 0, 0)`,
+		string(token), reviveRoot, issue, string(role), session, "/sessions/"+session+".jsonl", string(state)); err != nil {
 		t.Fatalf("seed the %s claim of %s: %v", role, issue, err)
 	}
 }
 
-func seedIssuesArchitect(t *testing.T, pool *pgxpool.Pool, issue string, state supervise.ClaimState, by supervise.SuspendSource) {
+func seedIssuesArchitect(t *testing.T, pool *pgxpool.Pool, issue string, state supervise.ClaimState) {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatalf("the architect token of %s: %v", issue, err)
 	}
-	seedRoleClaim(t, pool, token, issue, claim.RoleArchitect, state, by)
+	seedRoleClaim(t, pool, token, issue, claim.RoleArchitect, state)
 }
 
 func architectStartsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.SuperviseRequest {
@@ -93,6 +93,14 @@ var plannerCompletes = reviveMove{
 	},
 }
 
+func (move reviveMove) moved(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	move.apply(t, pool, engine, key)
+	if got := phaseOf(t, pool, key); got != move.to {
+		t.Fatalf("%s left %s in %s, want %s", move.name, key, got, move.to)
+	}
+}
+
 var reviewerApproves = reviveMove{
 	name: "the reviewer's approval", from: phase.Reviewing, to: phase.Accepting,
 	seed: func(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -105,25 +113,14 @@ var reviewerApproves = reviveMove{
 			Branch: "legion/" + key, HeadSHA: headOne, CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}})
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer})
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
-		seedRoleClaim(t, pool, reviewer, key, claim.RoleReviewer, supervise.StateWorking, "")
+		seedRoleClaim(t, pool, reviewer, key, claim.RoleReviewer, supervise.StateWorking)
 	},
 	apply: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
-		reviewer, err := claim.NewToken("legion", key, claim.RoleReviewer)
-		if err != nil {
-			t.Fatalf("the reviewer token of %s: %v", key, err)
-		}
-		applyFacts(t, pool, engine)("approved-"+key, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, headOne, 0)})
+		row := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
+		row.Decision = &record.ReviewDecision{State: "approved", Head: headOne, Person: true}
+		move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, row)
 	},
-}
-
-func (move reviveMove) moved(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-	t.Helper()
-	move.apply(t, pool, engine, key)
-	if got := phaseOf(t, pool, key); got != move.to {
-		t.Fatalf("%s left %s in %s, want %s", move.name, key, got, move.to)
-	}
 }
 
 func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
@@ -132,14 +129,12 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			state  supervise.ClaimState
-			by     supervise.SuspendSource
 			starts int
 		}{
 			{name: "its architect failed", state: supervise.StateFailed, starts: 1},
 			{name: "its architect ready", state: supervise.StateReady},
-			{name: "its architect suspended with it", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
-			{name: "its architect released by the idle rule", state: supervise.StateSuspended, by: supervise.SuspendedByReleased},
-			{name: "its architect retired", state: supervise.StateRetired},
+			{name: "its architect queued with its session kept", state: supervise.StateQueued},
+			{name: "its architect retired", state: supervise.StateQueued},
 			{name: "its architect never started"},
 		} {
 			t.Run(move.name+", "+tc.name, func(t *testing.T) {
@@ -148,7 +143,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 				seedAt(t, pool, reviveIssue(reviveChild, move.from, PhaseStatus(move.from)), move.from)
 				move.seed(t, pool, reviveChild)
 				if tc.state != "" {
-					seedIssuesArchitect(t, pool, reviveChild, tc.state, tc.by)
+					seedIssuesArchitect(t, pool, reviveChild, tc.state)
 				}
 
 				move.moved(t, pool, testEngine(config.DesignGateRootIssues, nil), reviveChild)
@@ -172,7 +167,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviveTree(t, pool, phase.Planning)
 		plannerCompletes.seed(t, pool, reviveRoot)
-		seedIssuesArchitect(t, pool, reviveRoot, supervise.StateFailed, "")
+		seedIssuesArchitect(t, pool, reviveRoot, supervise.StateFailed)
 
 		plannerCompletes.moved(t, pool, testEngine(config.DesignGateRootIssues, nil), reviveRoot)
 		if got := architectStartsOf(t, pool, reviveRoot); len(got) != 0 {
@@ -185,7 +180,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		seedReviveTree(t, pool, phase.Implementing)
 		seedAt(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)), phase.Planning)
 		plannerCompletes.seed(t, pool, reviveChild)
-		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
+		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 
 		plannerCompletes.moved(t, pool, engine, reviveChild)
@@ -208,7 +203,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		pool := migratedPool(t)
 		seedHeldTree(t, pool, record.DesignGate{Issue: reviveRoot, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
 		seedAdmittedChild(t, pool, reviveChild)
-		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
+		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed)
 
 		admissionPass(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		if got := phaseOf(t, pool, reviveChild); got != phase.Planning {

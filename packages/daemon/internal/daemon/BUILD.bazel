@@ -1,9 +1,14 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 
+# gazelle:build_tags composed_review_hold_writer
+# gazelle:build_tags composed_v87_plan_writer
+# gazelle:build_tags composed_v87_preplan_writer
+# gazelle:build_tags composed_v87_seal_writer
 # gazelle:build_tags e2e,legion_stagefault
+# gazelle:build_tags notice_delivery_daemon_replay
 
 go_library(
     name = "daemon",
@@ -34,15 +39,20 @@ go_library(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/taskgraph",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
+        "//packages/daemon/internal/daemon/foreground",
+        "//packages/daemon/internal/daemon/intakelimit",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/fleetalert",
         "//packages/daemon/internal/ghbranch",
+        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
@@ -69,6 +79,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -88,17 +99,20 @@ go_library(
         "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
-        "//packages/envoy/checknames",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/pgdsn",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
@@ -117,11 +131,8 @@ go_library(
         "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_sys//unix",
-        "@org_golang_x_term//:term",
     ],
 )
-
-_BARRIER_CENSUS = ["TestEveryTreeWriterTakesTheBarrier"]
 
 _DAEMON_TEST_BINARIES = [
     "//packages/daemon/cmd/legion:legion_test_nonetwork",
@@ -153,16 +164,17 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
-    "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
-    "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
+    "//packages/daemon/internal/notify:testdata/publish/200-holder.json",  # keep
+    "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
+    "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
 ] + _DAEMON_TEST_BINARIES
 
 go_test(
@@ -171,14 +183,13 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(PART_TESTS + _BARRIER_CENSUS),
+        anchored(PART_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep
     deadline = 120,  # keep
     embed = [":daemon"],
     env = _DAEMON_TEST_ENV,  # keep
-    package_test_files = False,  # keep
     race = "on",  # keep
     services = [
         "nats_jetstream_pool",
@@ -238,12 +249,13 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
-        "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/taskgraph",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/experiment",
@@ -265,6 +277,7 @@ go_test(
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
@@ -283,6 +296,7 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/reviewround",
+        "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/runtime/sandbox",
@@ -296,6 +310,7 @@ go_test(
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
@@ -303,6 +318,7 @@ go_test(
         "//packages/daemon/internal/testenvoy",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testkernel",
+        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
@@ -324,24 +340,31 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/contractshape",
+        "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchlog",
+        "//packages/envoy/dispatchwire/github",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/modelreplay",
         "//packages/envoy/natsgrant",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
-        "//packages/envoy/subjectforms",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
@@ -353,7 +376,6 @@ go_test(
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
-        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -386,15 +408,12 @@ go_test(
         "@org_golang_google_api//option",
         "@org_golang_x_net//websocket",
         "@org_golang_x_sync//errgroup",
-        "@org_golang_x_tools//go/packages",
         "@org_uber_go_goleak//:goleak",
     ] + select({
         "@rules_go//go/platform:android": [
-            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
@@ -402,25 +421,25 @@ go_test(
 )
 
 # keep
-go_test_part(
-    name = "daemon_barrier_census_test",
+go_tagged_test(
+    name = "notice_delivery_replay_test",
+    size = "small",
+    timeout = "short",
     of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(_BARRIER_CENSUS),
-    ],
+    check = "//tests/models:notice_delivery_replay_cases",
     data = [
-        "//packages/daemon:tree",
-        "//packages/envoy:go_tree",
+        "//:bazel_pins",
+        "//tests/models:notice_delivery_inputs",
     ],
-    env = _DAEMON_TEST_ENV,
-    services = [],
-    shared = True,
-    tags = ["x86_64"],
+    deadline = 59,
+    env = {},
+    images = [],
+    services = ["postgres"],
+    tag = "notice_delivery_daemon_replay",
+    tags = ["block-network"],
     tools = [
-        "go",
         "jj",
-        "source_tree_git",
+        "quint",
     ],
 )
 
@@ -434,16 +453,15 @@ go_tagged_inner(
         "//packages/daemon:__pkg__",
         "//scripts:__pkg__",
     ],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 
 # keep
-go_tagged_inner(
-    name = "owner_client_binary",
-    of = "daemon_test",
-    data = [],
-    tag = "e2e",
-    visibility = ["//scripts:__pkg__"],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
+alias(
+    name = "rig_executable",
+    testonly = True,
+    actual = ":rig_binary",
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 daemon_test_parts(_DAEMON_TEST_ENV)
@@ -460,6 +478,13 @@ filegroup(
 )
 
 # keep
+filegroup(
+    name = "launch_adapter_frames",
+    srcs = glob(["testdata/launch-adapter/*.json"]),
+    visibility = ["//packages/daemon/internal/runtime/sandbox:__pkg__"],
+)
+
+# keep
 go_srcs(
     name = "test_go_srcs",
     testonly = True,
@@ -471,7 +496,24 @@ go_srcs(
 exports_files(
     [
         "issue_reconcile.go",
+        "notice_exceptions.go",
         "outbox.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["notice_delivery_replay_test.go"],
+    visibility = ["//tests/models:__pkg__"],
+)
+
+filegroup(
+    name = "reads_pi_legion",
+    srcs = [
+        "rig_daemon_live_test.go",
+        "rig_daemon_test.go",
+        "rig_launch_test.go",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )

@@ -61,14 +61,14 @@ func TestMain(m *testing.M) {
 		}
 	}
 	fixtureenv.MustGuard()
-	recorder, err := installRecordingGit()
+	tools, err := installFixtureTools()
 	if err != nil {
-		_ = os.RemoveAll(recorder)
+		_ = os.RemoveAll(tools)
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
 	}
 	code := testwait.Run(m)
-	_ = os.RemoveAll(recorder)
+	_ = os.RemoveAll(tools)
 	os.Exit(code)
 }
 
@@ -133,11 +133,16 @@ func fakeOMP() int {
 	}()
 
 	if hold := os.Getenv("FAKE_OMP_HOLD_READY"); hold != "" {
-		for {
-			if _, err := os.Stat(hold); err == nil {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
+		conn, err := net.Dial("unix", hold)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fake omp: dial the ready gate: %v\n", err)
+			return 3
+		}
+		_, err = io.Copy(io.Discard, conn)
+		_ = conn.Close()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fake omp: wait for the ready gate: %v\n", err)
+			return 3
 		}
 	}
 	script, err := readScript(os.Getenv("FAKE_OMP_SCRIPT"))
@@ -208,6 +213,16 @@ func fakeOMP() int {
 				return 3
 			}
 			emit(fmt.Sprintf(`{"type":"fake_orphan","pid":%s}`, strings.TrimSpace(string(out))))
+		case "fake_detached_writer":
+			cmd := exec.Command("/bin/sh", "-c", `while printf 'writing\n' >> "$1"; do /bin/sleep 0.05; done`, "writer", frame.Message)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := cmd.Start(); err != nil {
+				fmt.Fprintf(os.Stderr, "fake omp: start detached writer: %v\n", err)
+				return 3
+			}
+			pid := cmd.Process.Pid
+			_ = cmd.Process.Release()
+			emit(fmt.Sprintf(`{"type":"fake_detached_writer","pid":%d}`, pid))
 		case "fake_exit":
 			code := 0
 			_, _ = fmt.Sscan(frame.Message, &code)
@@ -1100,7 +1115,8 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	const workspace = "/legion/workspaces/acme/widgets/widgets-7"
 	path := socketPath(t)
 	daemon := listen(t, path)
-	hold := filepath.Join(t.TempDir(), "ready")
+	hold := socketPath(t)
+	ready := listen(t, hold)
 	child := newOMP(t, "LEGION_WORKSPACE="+workspace, "FAKE_OMP_HOLD_READY="+hold)
 	var mu sync.Mutex
 	var warmed []string
@@ -1121,11 +1137,14 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	p.expectHello(t)
 	p.send(t, shimwire.HelloAck{})
 	sh.log.await(t, "[worker-shim] spawned ", 1)
-	testwait.Eventually(t, "the fake OMP to start, held before its first line", child.started)
+	gate := ready.accept(t)
+	if !child.started() {
+		t.Fatal("the fake OMP reached the ready gate before recording that it started")
+	}
 	if got := calls(); len(got) != 0 {
 		t.Fatalf("the warm-up started at the spawn, before the child wrote anything: %v", got)
 	}
-	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+	if err := gate.conn.Close(); err != nil {
 		t.Fatal(err)
 	}
 	p.expectRaw(t, "fake_ready")
@@ -1139,7 +1158,7 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	p.send(t, shimwire.Prompt{ID: "p1", DeliveryID: "d1", Message: "go"})
 	p.expect(t, shimwire.Response{ID: "p1", Command: "prompt", Success: true})
 	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
 	_ = p.conn.Close()
 	sh.log.await(t, "reconnecting", 1)
 	p = daemon.accept(t)
@@ -1354,12 +1373,107 @@ func TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck(t *testing.T) 
 				t.Fatalf("round %d replayed frame %d where frame %d was due", round, frame.N, want)
 			}
 		}
-		p.expect(t, shimwire.AgentEnd{})
+		p.expect(t, shimwire.AgentEnd{TurnEnd: uint64(round)})
 	}
 	if got := sh.log.count("the oldest frames beyond the newest 1000 lines that wait for the daemon are dropped"); got != 1 {
 		t.Fatalf("the backlog overflow was logged %d times, want once for the shim's life; log:\n%s", got, sh.log)
 	}
 	clock.idle(t)
+}
+
+func TestATurnEndTheDaemonHasNotAcknowledgedIsSentAgainAfterTheNextHelloAck(t *testing.T) {
+	t.Parallel()
+	acks := shimwire.HelloAck{TurnEndAcks: true}
+	older := shimwire.HelloAck{}
+	type link struct {
+		t      *testing.T
+		daemon *stub
+		sh     *running
+		p      *peer
+		round  int
+	}
+	start := func(t *testing.T, ack shimwire.HelloAck) (*link, *omp) {
+		path := socketPath(t)
+		daemon := listen(t, path)
+		child := newOMP(t)
+		sh := run(t, config(t, path, child), newClock())
+		p := daemon.accept(t)
+		p.expectHello(t)
+		p.send(t, ack)
+		p.expectRaw(t, "fake_ready")
+		return &link{t: t, daemon: daemon, sh: sh, p: p}, child
+	}
+	redial := func(l *link, ack shimwire.HelloAck) {
+		l.t.Helper()
+		_ = l.p.conn.Close()
+		l.round++
+		l.sh.log.await(l.t, "reconnecting", l.round)
+		l.p = l.daemon.accept(l.t)
+		l.p.expectHello(l.t)
+		l.p.send(l.t, ack)
+	}
+	sendsNoTurnEnd := func(l *link, what string) {
+		l.t.Helper()
+		l.p.send(l.t, shimwire.GetState{ID: "probe"})
+		frame := l.p.next(l.t)
+		if got, ok := frame.(shimwire.Response); !ok || got.ID != "probe" {
+			l.t.Fatalf("the shim sent %#v first, want the answer to the probe: %s", frame, what)
+		}
+	}
+	turn := func(l *link, id, delivery string) {
+		l.t.Helper()
+		l.p.send(l.t, shimwire.Prompt{ID: id, DeliveryID: delivery, Message: "hold"})
+		l.p.expect(l.t, shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true})
+		l.p.expect(l.t, shimwire.AgentStart{})
+	}
+
+	t.Run("until the daemon acknowledges it", func(t *testing.T) {
+		t.Parallel()
+		l, child := start(t, acks)
+		turn(l, "r1", "d1")
+		l.p.sendLine(t, `{"type":"fake_end_turn"}`)
+		l.p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
+
+		redial(l, acks)
+		l.p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
+		redial(l, acks)
+		l.p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
+		l.p.send(t, shimwire.TurnEndAck{TurnEnd: 1})
+		sendsNoTurnEnd(l, "the acknowledged turn end is not sent again on the same connection")
+
+		redial(l, acks)
+		sendsNoTurnEnd(l, "the acknowledged turn end is not sent again on the next connection")
+		for _, frame := range child.received(t) {
+			if frame.FrameType() == shimwire.TypeTurnEndAck {
+				t.Fatalf("OMP read %v; the daemon's acknowledgement is the shim's alone", frameTypes(child.received(t)))
+			}
+		}
+	})
+
+	t.Run("only to a daemon whose hello_ack says it acknowledges turn ends", func(t *testing.T) {
+		t.Parallel()
+		l, _ := start(t, older)
+		turn(l, "r1", "d1")
+		l.p.sendLine(t, `{"type":"fake_end_turn"}`)
+		l.p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
+
+		redial(l, older)
+		sendsNoTurnEnd(l, "an older daemon acknowledges no turn end, so it is sent none again")
+		redial(l, acks)
+		l.p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
+	})
+
+	t.Run("until the next turn starts", func(t *testing.T) {
+		t.Parallel()
+		l, _ := start(t, acks)
+		turn(l, "r1", "d1")
+		l.p.sendLine(t, `{"type":"fake_end_turn"}`)
+		l.p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
+		turn(l, "r2", "d2")
+
+		redial(l, acks)
+		sendsNoTurnEnd(l, "a turn started after the end, so the daemon that read that start read the end before it")
+	})
 }
 
 func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
@@ -1465,17 +1579,17 @@ func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
 	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
 
 	p.sendLine(t, `{"type":"fake_end_turn"}`)
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
 
 	p.send(t, shimwire.Prompt{ID: "r3", DeliveryID: "d1", Message: "hold"})
 	p.expect(t, ack("r3"))
 	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 2})
 
 	p.send(t, shimwire.Prompt{ID: "r4", DeliveryID: "d2", Message: "the next task"})
 	p.expect(t, ack("r4"))
 	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 3})
 
 	var prompts []string
 	for _, frame := range child.received(t) {
@@ -1517,19 +1631,19 @@ func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {
 
 	p.expect(t, ack("r3"))
 	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
 	p.expect(t, erred("r3"))
 	p.send(t, shimwire.Prompt{ID: "r4", DeliveryID: "d2", Message: fakePromptTurnRuns})
 	p.expect(t, ack("r4"))
 	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 2})
 	p.expect(t, shimwire.PromptResult{ID: "r4", AgentInvoked: true, Status: "completed"})
 
 	p.send(t, shimwire.Prompt{ID: "r5", DeliveryID: "d2", Message: fakePromptTurnRuns})
 	p.send(t, shimwire.Prompt{ID: "r6", DeliveryID: "d3", Message: fakePromptNoTurn})
 	p.expect(t, ack("r5"))
 	p.expect(t, shimwire.AgentStart{DeliveryID: "d2"})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 3})
 	p.expect(t, shimwire.PromptResult{ID: "r5", AgentInvoked: true, Status: "completed"})
 	p.expect(t, ack("r6"))
 	p.expect(t, noTurn("r6"))

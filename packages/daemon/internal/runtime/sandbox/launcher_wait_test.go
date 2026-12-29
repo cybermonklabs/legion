@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -330,6 +331,92 @@ func TestALaunchCountsItsProvisioningBoundFromTheFirstInitContainer(t *testing.T
 	g.autoStart.Store(false)
 	g.r.provisionBound = 3 * time.Second
 	g.launchProvisioningUntil(clocktest.New(rigNow), workerSpec(t), g.r.bootTimeout, time.Second, 5500*time.Millisecond)
+}
+
+func TestIssueBlockWorkPreservesTheSeedAllowanceAfterCheckout(t *testing.T) {
+	t.Parallel()
+	spec := workerSpec(t)
+	vm := testMicroVM()
+	vm.BlockWork = &BlockWork{Image: testWorkDiskImage, Issues: []string{spec.Issue}}
+	g := newRig(t, nil, withTestBootTimeout(), withOptions(func(o *Options) {
+		o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+	}))
+	g.autoStart.Store(false)
+	g.r.provisionBound = 3 * time.Second
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	launch := &fakeClockLaunch{name: SandboxName(spec.Claim), result: make(chan error, 1)}
+	go func() { _, err := g.r.Spawn(g.ctx, spec); launch.result <- err }()
+	g.pendingPod(launch.name, pulling)
+	launch.began = fc.Now()
+	base := launch.began.Add(launcherBackstop(g.r.bootTimeout+workDiskSeedDeadline, g.r.bootTimeout, g.r.ProvisionBound()))
+	fc.AwaitArmedWhere(t, "the role-launcher wait", func(armed []time.Time) bool {
+		// Either bound reaches the runtime assertion below. Merely moving the backstop is insufficient.
+		return slices.ContainsFunc(armed, func(at time.Time) bool {
+			return at.Equal(base) || at.Equal(base.Add(workDiskSeedDeadline))
+		})
+	})
+	g.provisions(launch.name, initializing)
+	g.stepTo(fc, launch.began.Add(g.r.ProvisionBound()), launch.ended)
+	g.provisions(launch.name, func(p *corev1.Pod) {
+		p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{{
+			Name: workDiskSeed, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}}}
+	})
+	almostAtSeedLimit := g.r.ProvisionBound() + g.r.bootTimeout + workDiskSeedDeadline - recheckInterval
+	g.stepTo(fc, launch.began.Add(almostAtSeedLimit), launch.ended)
+	if launch.ended() {
+		t.Fatalf("the launcher stopped waiting while Lean was still seeding: %v", <-launch.result)
+	}
+	g.launcherConnects(spec.Claim, launch.name)
+	if err := testwait.Receive(t, "the launch after Lean seeding", launch.result); err != nil {
+		t.Fatalf("Spawn = %v after the launcher connected", err)
+	}
+}
+
+func TestIssueBlockWorkKeptPodWaitsOnItsCheckoutRestartsSinceItsGuestVMStarted(t *testing.T) {
+	t.Parallel()
+	spec := workerSpec(t)
+	g := blockWorkRig(t, withTestBootTimeout())
+	g.autoStart.Store(false)
+	g.r.provisionBound = 3 * time.Second
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	l := &fakeClockLaunch{name: SandboxName(spec.Claim), result: make(chan error, 1)}
+	go func() { _, err := g.r.Spawn(g.ctx, spec); l.result <- err }()
+	g.pendingPod(l.name, pulling)
+	s := g.sandbox(l.name)
+	start, bound := g.r.startBound(s), g.r.ProvisionBound()+workDiskSeedAllowance(&s.Spec.PodTemplate.Spec)
+	l.began = fc.Now()
+	awaitArmedAt(t, fc, "the launch's wait for its role launcher", l.began.Add(launcherBackstop(start, g.r.bootTimeout, bound)), nil)
+	const lifetime = initRestartGrace + 4
+	g.update(g.pod(l.name), func(p *corev1.Pod) {
+		p.Status = corev1.PodStatus{Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(l.began.Add(-time.Minute))}},
+			InitContainerStatuses: []corev1.ContainerStatus{
+				{Name: workDiskMounter, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}}},
+				{Name: workDiskFill, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+				{Name: initContainer, RestartCount: lifetime,
+					State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}},
+			},
+			ContainerStatuses: rolesRanBeforeTheVMRestart,
+		}
+	})
+	g.eventually("the store to hold the kept pod's checkout restarting", func() bool {
+		status := initContainerStatus(g.r.storedPod(l.name), initContainer)
+		return status != nil && status.RestartCount == lifetime
+	})
+	g.stepTo(fc, l.began.Add(start+recheckInterval), l.ended)
+	if l.ended() {
+		t.Fatalf("the launch into a kept pod whose checkout restarted %d times in its life and none since its guest VM started ended at its start bound %s: %v", lifetime, start, <-l.result)
+	}
+	g.stepTo(fc, l.began.Add(launcherBackstop(start, g.r.bootTimeout, bound)), l.ended)
+	err := testwait.Receive(t, "the launch", l.result)
+	const fetching = "; its workspace-init is starting again, restarted 0 times"
+	if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") || !strings.Contains(err.Error(), fetching) {
+		t.Fatalf("Spawn = %v, want the launcher wait's timeout naming the checkout's restarts since its guest VM started, %q", err, fetching)
+	}
 }
 
 type fakeClockLaunch struct {

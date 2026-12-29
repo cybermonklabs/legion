@@ -16,6 +16,51 @@ import (
 
 var epoch = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 
+func TestAdvanceWhenNeverMovesAHeldClockBack(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		delay   time.Duration
+		overdue bool
+	}{
+		{name: "a deadline ahead", delay: time.Hour},
+		{name: "a deadline passed", delay: 20 * time.Millisecond, overdue: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				c := clocktest.Held()
+				seen := make(chan time.Time, 1)
+				c.AfterFunc(row.delay, func() {
+					testwait.Pause(50 * time.Millisecond)
+					seen <- c.Now()
+				})
+				deadline := c.Armed()[0]
+				if row.overdue {
+					testwait.Until(t, "the held clock to pass the armed deadline by another timer delay", func() (time.Time, bool) {
+						now := c.Now()
+						return now, now.After(deadline.Add(row.delay))
+					})
+				}
+				before := c.Now()
+				if _, moved := c.AdvanceWhen(func(time.Time, []time.Time) (time.Time, bool) { return deadline, true }); !moved {
+					t.Fatal("AdvanceWhen did not move on an answer of yes")
+				}
+				select {
+				case inside := <-seen:
+					after := c.Now()
+					if after.Before(inside) {
+						t.Errorf("after AdvanceWhen the held clock reads %s, %v behind the %s its timer's function saw", after, inside.Sub(after), inside)
+					}
+					if after.Before(before) {
+						t.Errorf("AdvanceWhen moved the held clock back from %s to %s (%v)", before, after, before.Sub(after))
+					}
+				default:
+					t.Fatal("the timer's function did not report its reading before AdvanceWhen returned")
+				}
+			})
+		})
+	}
+}
+
 type contextEnding struct{ err, cause error }
 
 func (e contextEnding) String() string { return fmt.Sprintf("Err %v, Cause %v", e.err, e.cause) }
@@ -241,6 +286,40 @@ func TestAChildWithoutCancelDetachedKeepsItsOwnDeadline(t *testing.T) {
 						}
 					})
 				}
+			}
+		})
+	}
+}
+
+// A child of a live fake parent arms its own deadline at its own moment: at the parent's deadline,
+// after it (where context.WithDeadline would start no timer), and, the control, before it. A test
+// that counts the bounds its code sets on the fake then sees each nested bound, and a bound set on
+// another clock is missing from the count. The parent's earlier end still gives the child the
+// parent's error and cause (TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove).
+func TestAChildOfALiveParentArmsItsOwnDeadline(t *testing.T) {
+	for _, fakes := range fakeClockVariants {
+		t.Run(fakes.name, func(t *testing.T) {
+			f, c := fakes.make()
+			for _, row := range []struct {
+				name    string
+				childAt time.Duration
+			}{
+				{"at the parent's deadline", time.Minute},
+				{"after the parent's deadline", 2 * time.Minute},
+				{"control: before the parent's deadline", 30 * time.Second},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					start := c.Now()
+					parent, cancelParent := c.WithDeadline(t.Context(), start.Add(time.Minute))
+					defer cancelParent()
+					_, cancelChild := c.WithDeadline(parent, start.Add(row.childAt))
+					defer cancelChild()
+					want := []time.Time{start.Add(time.Minute), start.Add(row.childAt)}
+					slices.SortFunc(want, time.Time.Compare)
+					if armed := f.Armed(); !slices.Equal(armed, want) {
+						t.Fatalf("the fake holds %v armed, want the parent's and the child's own deadlines %v", armed, want)
+					}
+				})
 			}
 		})
 	}

@@ -104,7 +104,7 @@ func (p *Pool) TakeEpoch(ctx context.Context) (Epoch, error) {
 		return Epoch{}, errors.New("platform/pg: a pool with no gate takes no leader epoch")
 	}
 	ctx = InClass(ctx, ClassBoot)
-	conn, release, err := p.Acquire(ctx)
+	conn, release, err := p.AcquireUngated(ctx)
 	if err != nil {
 		return Epoch{}, fmt.Errorf("take the leader epoch of %s: %w", project, err)
 	}

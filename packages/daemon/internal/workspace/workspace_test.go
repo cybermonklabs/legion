@@ -111,6 +111,7 @@ type recordingRunner struct {
 	remote      string
 	timeout     time.Duration
 	tools       map[string]string
+	env         []string
 	othersBound time.Duration
 
 	mu             sync.Mutex
@@ -155,13 +156,13 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 		actual.Argv[3] = r.remote
 	}
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
-		for i, arg := range actual.Argv {
-			if arg == "https://github.com/acme/widgets" {
-				actual.Argv[i] = "file://" + r.remote
-			}
-		}
+		actual = withLocalRemote(actual, r.remote, []string{"https://github.com/acme/widgets"})
 	}
-	return NewRunnerIn(procgroup.NoReaper, merge(os.Environ(), testIdentity), r.timeout, r.tools).Run(ctx, actual)
+	environ := os.Environ()
+	if len(r.env) != 0 {
+		environ = merge(environ, r.env)
+	}
+	return NewRunnerIn(procgroup.NoReaper, merge(environ, testIdentity), r.timeout, r.tools).Run(ctx, actual)
 }
 
 var testIdentity = []string{"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid"}
@@ -669,28 +670,6 @@ func TestProvisionKilledCloneLeavesNoFinalDirectory(t *testing.T) {
 		if strings.HasPrefix(entry.Name(), "widgets.clone-") {
 			t.Errorf("interrupted clone left temporary sibling %q", entry.Name())
 		}
-	}
-}
-
-func TestProvisionForgetsRegisteredMissingWorkspace(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	req := provisionRequest(t)
-	workspace, err := Provision(context.Background(), run, req)
-	if err != nil {
-		t.Fatalf("initial provision: %v", err)
-	}
-	if err := os.RemoveAll(workspace.Dir); err != nil {
-		t.Fatalf("remove workspace directory: %v", err)
-	}
-
-	before := len(run.Calls())
-	if _, err := Provision(context.Background(), run, req); err != nil {
-		t.Fatalf("re-provision registered missing workspace: %v", err)
-	}
-	findCall(t, run.Calls()[before:], "jj", "workspace", "forget")
-	if _, err := os.Stat(workspace.Dir); err != nil {
-		t.Fatalf("missing workspace was not re-added: %v", err)
 	}
 }
 

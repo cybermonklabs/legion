@@ -43,6 +43,8 @@ const (
 
 	minDispatchReplicas = 1
 
+	dispatchDefaultMaxSurge = 1
+
 	dispatchStrategyRecreate      = "Recreate"
 	dispatchStrategyRollingUpdate = "RollingUpdate"
 
@@ -70,8 +72,6 @@ const (
 
 	dispatchStopGraceSeconds = 30
 )
-
-const dispatchConnectionsPerPod = 136
 
 var (
 	autopilotPodMinCPU              = big.NewRat(1, 2)
@@ -132,6 +132,7 @@ type DispatchArgs struct {
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
+	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
@@ -144,7 +145,6 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
-	NativeRemovalStep         bool               `pulumi:"nativeRemovalStep,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -154,12 +154,15 @@ type DispatchArgs struct {
 	LoadBalancerSourceRanges  []string           `pulumi:"loadBalancerSourceRanges,optional"`
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
+	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
+
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
-	BrokerUrl         string `pulumi:"brokerUrl,optional"`
-	BrokerProxyUrl    string `pulumi:"brokerProxyUrl,optional"`
-	BrokerCaConfigMap string `pulumi:"brokerCaConfigMap,optional"`
+	BrokerUrl            string  `pulumi:"brokerUrl,optional"`
+	BrokerProxyUrl       string  `pulumi:"brokerProxyUrl,optional"`
+	BrokerCaConfigMap    string  `pulumi:"brokerCaConfigMap,optional"`
+	BrokerServiceAccount *string `pulumi:"brokerServiceAccount,optional"`
 
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
@@ -201,12 +204,13 @@ type DispatchArgs struct {
 
 	ClusterOnly *bool `pulumi:"clusterOnly,optional"`
 
-	Replicas                      *int `pulumi:"replicas,optional"`
-	FrontDoorReplicas             *int `pulumi:"frontDoorReplicas,optional"`
-	ListenerReplicas              *int `pulumi:"listenerReplicas,optional"`
-	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
-	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
-	MigrateDeadlineSeconds        *int `pulumi:"migrateDeadlineSeconds,optional"`
+	Replicas                      *int               `pulumi:"replicas,optional"`
+	Roles                         []DispatchRoleArgs `pulumi:"roles,optional"`
+	FrontDoorReplicas             *int               `pulumi:"frontDoorReplicas,optional"`
+	ListenerReplicas              *int               `pulumi:"listenerReplicas,optional"`
+	PreStopSeconds                *int               `pulumi:"preStopSeconds,optional"`
+	TerminationGracePeriodSeconds *int               `pulumi:"terminationGracePeriodSeconds,optional"`
+	MigrateDeadlineSeconds        *int               `pulumi:"migrateDeadlineSeconds,optional"`
 
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
@@ -267,6 +271,10 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.BrokerServiceAccount,
+		"Google service account already served by the broker as dispatch-writer. "+
+			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
+			"Sets DISPATCH_BROKER_SERVICE_ACCOUNT in the app container without granting permissions.")
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
 			"When true (the default when unset), the component generates the RandomPassword "+
@@ -298,12 +306,14 @@ type DispatchClusterArgs struct {
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
 
 // DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
-// role's budget, and the other processes that hold some of the instance's connections.
+// role's budget, the other processes that hold some of the instance's connections, and, under each
+// role's key, the replicas that an apply lowering that workload's replicas lowers from.
 type DispatchConnectionBudgetArgs struct {
-	MaxConnections int                   `pulumi:"maxConnections"`
-	OtherDatabases int                   `pulumi:"otherDatabases"`
-	Roles          map[string]int        `pulumi:"roles"`
-	OtherProcesses []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+	MaxConnections   int                   `pulumi:"maxConnections"`
+	OtherDatabases   int                   `pulumi:"otherDatabases"`
+	Roles            map[string]int        `pulumi:"roles"`
+	OtherProcesses   []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+	PreviousReplicas map[string]int        `pulumi:"previousReplicas,optional"`
 }
 
 // Annotate names the type gcp:DispatchConnectionBudget in the schema, for the reason
@@ -513,6 +523,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	if args.PriorityClassName != nil && bus.HoldsSeed(*args.PriorityClassName) {
 		return "priorityClassName", true
 	}
+	if args.BrokerServiceAccount != nil && bus.HoldsSeed(*args.BrokerServiceAccount) {
+		return "brokerServiceAccount", true
+	}
 	if args.Namespace != nil && bus.HoldsSeed(*args.Namespace) {
 		return "namespace", true
 	}
@@ -571,10 +584,31 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "existingCluster.location", true
 		}
 	}
+	for i, entry := range args.Roles {
+		if bus.HoldsSeed(entry.Name) {
+			return fmt.Sprintf("roles[%d].name", i), true
+		}
+		for j, word := range entry.Roles {
+			if bus.HoldsSeed(word) {
+				return fmt.Sprintf("roles[%d].roles[%d]", i, j), true
+			}
+		}
+		if entry.Cpu != nil && bus.HoldsSeed(*entry.Cpu) {
+			return fmt.Sprintf("roles[%d].cpu", i), true
+		}
+		if entry.Memory != nil && bus.HoldsSeed(*entry.Memory) {
+			return fmt.Sprintf("roles[%d].memory", i), true
+		}
+	}
 	if b := args.ConnectionBudget; b != nil {
 		for role := range b.Roles {
 			if bus.HoldsSeed(role) {
 				return "connectionBudget.roles", true
+			}
+		}
+		for key := range b.PreviousReplicas {
+			if bus.HoldsSeed(key) {
+				return "connectionBudget.previousReplicas", true
 			}
 		}
 		for i, process := range b.OtherProcesses {
@@ -631,11 +665,10 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	migrateStep                                 bool
 	migrateDeadlineSeconds                      int
-	migrateJobConnections                       int
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
+	requireOutsideTaskArchitectSession          bool
 	issueCreateOutageProjects                   []string
-	nativeRemovalStep                           bool
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
@@ -643,6 +676,7 @@ type dispatchSettings struct {
 	agentSecretsURL, agentSecretsAudience       string
 	broker                                      dispatchBroker
 	natsAudience                                string
+	ownReplyInbox                               bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -653,6 +687,7 @@ type dispatchSettings struct {
 	mergeGroupCancel                            dispatchMergeGroupCancel
 	deletionProtection, existingNamespace       bool
 	replicas                                    int
+	roles                                       []dispatchRole
 	frontDoorReplicas, listenerReplicas         int
 	natsInCluster                               bool
 	natsReplicas, streamMaxBytes                int
@@ -665,7 +700,7 @@ type dispatchSettings struct {
 	pprofPort                                   int
 	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
-	connectionBudget                            dispatchConnectionBudget
+	connectionBudgets                           map[string]dispatchConnectionBudget
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
 	eventStore                                  bool
@@ -862,13 +897,13 @@ type dispatchStrategy struct {
 	rollingUpdate *dispatchRollingUpdate
 }
 
-func dispatchStrategyFor(replicas int) dispatchStrategy {
+func dispatchStrategyFor(replicas, maxSurge int) dispatchStrategy {
 	if replicas <= minDispatchReplicas {
 		return dispatchStrategy{strategyType: dispatchStrategyRecreate}
 	}
 	return dispatchStrategy{
 		strategyType:  dispatchStrategyRollingUpdate,
-		rollingUpdate: &dispatchRollingUpdate{maxUnavailable: 0, maxSurge: 1},
+		rollingUpdate: &dispatchRollingUpdate{maxUnavailable: 0, maxSurge: maxSurge},
 	}
 }
 
@@ -921,8 +956,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
-		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -945,11 +980,13 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
+		{"ownReplyInbox", args.OwnReplyInbox},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"brokerUrl", args.BrokerUrl != ""},
 		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
+		{"brokerServiceAccount", args.BrokerServiceAccount != nil},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},
@@ -977,6 +1014,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"existingDatabaseInstance", args.ExistingDatabaseInstance != nil},
 		{"existingNetwork", args.ExistingNetwork != nil},
 		{"replicas", args.Replicas != nil},
+		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
@@ -1881,18 +1919,15 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signIn.clientID = args.SignInClientId
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
 	s.migrateStep = args.MigrateStep
-	if s.migrateStep {
-		s.migrateJobConnections = dispatchConnectionsPerPod
-	}
 	if s.migrateDeadlineSeconds, err = newDispatchMigrateDeadline(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
+	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
-	s.nativeRemovalStep = args.NativeRemovalStep
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -1912,6 +1947,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.broker = broker
 	s.natsAudience = args.NatsAudience
+	s.ownReplyInbox = args.OwnReplyInbox
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
@@ -1940,7 +1976,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		major, err := strconv.ParseUint(majorText, 10, 64)
 		if !postgres || err != nil || major < 17 || majorText[0] == '0' {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q cannot take cloudsql.enable_pg_textsearch, which the component sets on its instance. "+
-				"Dispatch's migrations need this flag, which Cloud SQL offers on POSTGRES_17 and later. "+
+				"Dispatch ranks keyword search with the extension that this flag loads, which Cloud SQL offers on POSTGRES_17 and later. "+
 				"Set POSTGRES_17 or later (a major-version upgrade of an existing instance), or leave it unset for %s",
 				*args.DatabaseVersion, defaultDispatchDatabaseVersion)
 		}
@@ -1963,6 +1999,16 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	s.deletionProtection = dispatchDeletionProtection(args.DeletionProtection)
+	if args.Roles != nil {
+		switch {
+		case len(args.Roles) == 0:
+			return dispatchSettings{}, core.InputErrorf("roles", "roles must contain at least one entry. Omit roles for a single Deployment with the server's default roles")
+		case args.Replicas != nil:
+			return dispatchSettings{}, core.InputErrorf("roles", "roles cannot be set with top-level replicas. Set replicas or autoscaler on each entry instead")
+		case args.AppPdbMinAvailable != nil:
+			return dispatchSettings{}, core.InputErrorf("roles", "roles cannot be set with top-level appPdbMinAvailable. Set pdbMinAvailable on each entry that needs a budget")
+		}
+	}
 	if s.replicas, err = dispatchReplicas("replicas", args.Replicas, defaultDispatchReplicas); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2003,6 +2049,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
+		return dispatchSettings{}, err
+	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2012,7 +2061,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
 		return dispatchSettings{}, err
 	}
-	if s.connectionBudget, err = newDispatchConnectionBudget(args, s.replicas, s.replaceUnderHold, s.migrateJobConnections); err != nil {
+	if s.connectionBudgets, err = newDispatchConnectionBudget(args.ConnectionBudget, s); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.disruption, err = newDispatchDisruption(args, s.replicas, s.frontDoorReplicas, s.listenerReplicas); err != nil {
@@ -2265,41 +2314,53 @@ type dispatchAppResources struct {
 }
 
 func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
-	cpu, appCPU, err := appQuantity("appCpu", args.AppCpu, defaultDispatchAppCPU, "1, 1500m or 2")
+	resources, err := newDispatchCPUAndMemory("appCpu", "appMemory", args.AppCpu, args.AppMemory, args.ProxyCpu, args.ProxyMemory)
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
-	memory, appMemory, err := appQuantity("appMemory", args.AppMemory, defaultDispatchAppMemory, "4Gi or 6144Mi")
+	resources.appEphemeralStorage, resources.proxyEphemeralStorage, err = newDispatchEphemeralStorage(args)
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
-	proxyCPU, proxyCPUValue, err := appQuantity("proxyCpu", args.ProxyCpu, defaultDispatchProxyCPU, "1, 1500m or 2")
+	return resources, nil
+}
+
+func newDispatchCPUAndMemory(appCPUName, appMemoryName string, appCPUInput, appMemoryInput, proxyCPUInput, proxyMemoryInput *string) (dispatchAppResources, error) {
+	cpu, appCPU, err := appQuantity(appCPUName, appCPUInput, defaultDispatchAppCPU, "1, 1500m or 2")
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
-	proxyMemory, proxyMemoryValue, err := appQuantity("proxyMemory", args.ProxyMemory, defaultDispatchProxyMemory, "2Gi or 1536Mi")
+	memory, appMemory, err := appQuantity(appMemoryName, appMemoryInput, defaultDispatchAppMemory, "4Gi or 6144Mi")
+	if err != nil {
+		return dispatchAppResources{}, err
+	}
+	proxyCPU, proxyCPUValue, err := appQuantity("proxyCpu", proxyCPUInput, defaultDispatchProxyCPU, "1, 1500m or 2")
+	if err != nil {
+		return dispatchAppResources{}, err
+	}
+	proxyMemory, proxyMemoryValue, err := appQuantity("proxyMemory", proxyMemoryInput, defaultDispatchProxyMemory, "2Gi or 1536Mi")
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
 	podCPU := new(big.Rat).Add(appCPU, proxyCPUValue)
 	podMemory := new(big.Rat).Add(appMemory, proxyMemoryValue)
-	cpuInput := podSizeInput("appCpu", "proxyCpu", args.AppCpu != nil, args.ProxyCpu != nil)
-	memoryInput := podSizeInput("appMemory", "proxyMemory", args.AppMemory != nil, args.ProxyMemory != nil)
+	cpuInput := podSizeInput(appCPUName, "proxyCpu", appCPUInput != nil, proxyCPUInput != nil)
+	memoryInput := podSizeInput(appMemoryName, "proxyMemory", appMemoryInput != nil, proxyMemoryInput != nil)
 	if podCPU.Cmp(autopilotPodMinCPU) < 0 {
-		return dispatchAppResources{}, core.InputErrorf(cpuInput, "appCpu %q and proxyCpu %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
-			cpu, proxyCPU, milliCPU(autopilotPodMinCPU))
+		return dispatchAppResources{}, core.InputErrorf(cpuInput, "%s %q and proxyCpu %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
+			appCPUName, cpu, proxyCPU, milliCPU(autopilotPodMinCPU))
 	}
 	if podCPU.Cmp(autopilotPodMaxCPU) > 0 {
-		return dispatchAppResources{}, core.InputErrorf(cpuInput, "appCpu %q and proxyCpu %q must make at most %s CPU together: Autopilot rejects an app pod that requests more",
-			cpu, proxyCPU, autopilotPodMaxCPU.RatString())
+		return dispatchAppResources{}, core.InputErrorf(cpuInput, "%s %q and proxyCpu %q must make at most %s CPU together: Autopilot rejects an app pod that requests more",
+			appCPUName, cpu, proxyCPU, autopilotPodMaxCPU.RatString())
 	}
 	if podMemory.Cmp(autopilotPodMinMemory) < 0 {
-		return dispatchAppResources{}, core.InputErrorf(memoryInput, "appMemory %q and proxyMemory %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
-			memory, proxyMemory, mebibytes(autopilotPodMinMemory))
+		return dispatchAppResources{}, core.InputErrorf(memoryInput, "%s %q and proxyMemory %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
+			appMemoryName, memory, proxyMemory, mebibytes(autopilotPodMinMemory))
 	}
 	if podMemory.Cmp(autopilotPodMaxMemory) > 0 {
-		return dispatchAppResources{}, core.InputErrorf(memoryInput, "appMemory %q and proxyMemory %q must make at most 110Gi together: Autopilot rejects an app pod that requests more",
-			memory, proxyMemory)
+		return dispatchAppResources{}, core.InputErrorf(memoryInput, "%s %q and proxyMemory %q must make at most 110Gi together: Autopilot rejects an app pod that requests more",
+			appMemoryName, memory, proxyMemory)
 	}
 	gibPerCPU := new(big.Rat).Quo(podMemory, podCPU)
 	gibPerCPU.Quo(gibPerCPU, new(big.Rat).SetInt64(1<<30))
@@ -2308,15 +2369,10 @@ func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
 		if gibPerCPU.Cmp(autopilotMinGiBPerCPU) < 0 {
 			smaller = memoryInput
 		}
-		return dispatchAppResources{}, core.InputErrorf(smaller, "appCpu %q, appMemory %q, proxyCpu %q and proxyMemory %q: the app pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two",
-			cpu, memory, proxyCPU, proxyMemory)
+		return dispatchAppResources{}, core.InputErrorf(smaller, "%s %q, %s %q, proxyCpu %q and proxyMemory %q: the app pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two",
+			appCPUName, cpu, appMemoryName, memory, proxyCPU, proxyMemory)
 	}
-	appEphemeral, proxyEphemeral, err := newDispatchEphemeralStorage(args)
-	if err != nil {
-		return dispatchAppResources{}, err
-	}
-	return dispatchAppResources{appCPU: cpu, appMemory: memory, proxyCPU: proxyCPU, proxyMemory: proxyMemory,
-		appEphemeralStorage: appEphemeral, proxyEphemeralStorage: proxyEphemeral}, nil
+	return dispatchAppResources{appCPU: cpu, appMemory: memory, proxyCPU: proxyCPU, proxyMemory: proxyMemory}, nil
 }
 
 func podSizeInput(app, proxy string, appSet, proxySet bool) string {
@@ -2441,22 +2497,27 @@ func mebibytes(bytes *big.Rat) string {
 // component registers its network, unless existingNetwork names the network both run on, for which
 // it registers nothing (newDispatchNetwork).
 //
-// An apply that creates or updates the app's Deployment waits for its rollout up to that
-// Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of
-// cloud-sql-proxy startup, envoy-dispatch's startup bound (1,800 seconds, or 60 with migrateStep)
-// and a 600-second margin, 2,735 seconds with the default grace period, 995 with migrateStep, and
-// longer with a longer grace period. With migrateStep the app's Deployment depends on the migrate
-// Job, so the apply first waits for the Job, up to its own Create and Update timeouts, which equal
-// its activeDeadlineSeconds (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits
-// add up: 2,795 seconds with the default grace period and deadline. With replaceUnderHold true,
-// heldReplacement gives the app's Deployment pulumi.com/skipAwait: the timeouts stay registered,
+// An apply that creates or updates the app's Deployment, or with roles each entry's Deployment,
+// waits for its rollout up to that Deployment's Create and Update timeouts:
+// terminationGracePeriodSeconds, 300 seconds of cloud-sql-proxy startup, envoy-dispatch's startup
+// bound (1,800 seconds, or 60 with migrateStep) and a 600-second margin, 2,735 seconds with the
+// default grace period, 995 with migrateStep, and longer with a longer grace period. With
+// migrateStep every app Deployment depends on the migrate Job, so the apply first waits for the
+// Job, up to its own Create and Update timeouts, which equal its activeDeadlineSeconds
+// (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits add up: 2,795 seconds with
+// the default grace period and deadline. With migrateStep and roles, the merge-window, front-door
+// and listener Deployments depend on the Job too, so a Job that fails changes no Deployment of the
+// component; without roles, those three do not wait for it. With replaceUnderHold true,
+// heldReplacement gives each app Deployment pulumi.com/skipAwait: the timeouts stay registered,
 // but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
 // readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
-// which run no migration; it does not grow with the replica count. A consumer's job deadline must
-// budget for these waits plus its Preview, its other work and the reserves it keeps after the
-// apply. Nothing bounds the rest of an apply, so a job with a finite deadline can still stop
-// Pulumi in the middle of another operation and leave the stack's lock held. A delete of the app's
-// Deployment, and every other Deployment, keeps the provider's default timeout.
+// which run no migration; it does not grow with the replica count. With roles, the Deployment of
+// the entry that runs api waits for each other entry's (newDispatchKubernetes), so its wait starts
+// once theirs end, and an apply can wait two of these waits in turn, after the Job's. A consumer's
+// job deadline must budget for those waits plus its Preview, its other work and the reserves it
+// keeps after the apply. Nothing bounds the rest of an apply, so a job with a finite deadline can
+// still stop Pulumi in the middle of another operation and leave the stack's lock held. A delete
+// of the app's Deployment, and every other Deployment, keeps the provider's default timeout.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", dispatchType, core.SeedRefusal("the component's name"))

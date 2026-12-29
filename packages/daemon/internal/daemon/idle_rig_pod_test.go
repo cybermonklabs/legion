@@ -78,12 +78,11 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	}
 	jj := fixturegit.Isolated(t, t.TempDir())
 	jj.Ctx = testwait.Context(t)
-	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
+	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, true)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
 		running: map[string]*idleRigPodProcesses{}, stopping: map[string]bool{}, logs: &syncBuffer{}, started: map[string]int{},
-		ghDirs:  map[string]map[string]string{},
-		dirRoot: root, workspace: located.Dir}
+		ghDirs: map[string]map[string]string{}, dirRoot: root, workspace: located.Dir}
 	p.stopped = map[string]int{}
 	t.Cleanup(p.stopAll)
 	return p
@@ -133,7 +132,7 @@ func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]str
 			cfg := launcher.Config{
 				Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
 				Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
-				SessionDatabase: p.session, SessionDialer: p.dial, Workspace: p.workspace, GHDir: gh,
+				SessionDatabase: p.session, SessionDialer: p.dial, GHDir: gh,
 			}
 			processes.run(func(ctx context.Context) {
 				if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {
@@ -292,11 +291,16 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 		t.Fatalf("make the rig's scratch directory: %v", err)
 	}
 	script += "export TMPDIR=" + shellQuote(scratch) + "\n"
+	script += "unset TEST_TIMEOUT\n"
+	left := "left=" + strconv.Itoa(int((testwait.DefaultSpan+testwait.Margin())/time.Second)) + "\n"
 	if deadline, bounded := t.Deadline(); bounded {
-		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-replySpare).UTC().Format(time.RFC3339Nano)) +
+		end := deadline.Add(-replySpare())
+		script += idleRigDeadlineVariable + "=" + shellQuote(end.UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"
+		left = "left=$((" + strconv.FormatInt(end.Unix(), 10) + " - $(date +%s)))\n"
 	}
-	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=0 -test.count=1 \"$@\"\n"
+	script += left + "[ \"$left\" -ge 1 ] || left=1\n"
+	script += "exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=${left}s -test.count=1 \"$@\"\n"
 	if err := execfile.Write(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write the rig's legion stand-in: %v", err)
 	}

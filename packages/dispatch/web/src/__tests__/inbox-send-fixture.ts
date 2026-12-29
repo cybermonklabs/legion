@@ -17,9 +17,11 @@ import {
   address,
   inboxIssue,
   mockIssueReads,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
+  setInboxViewport,
   shortRow,
   widenToReadingPane,
 } from "../features/inbox/inbox-page-fixture";
@@ -38,7 +40,8 @@ export function heldOwnSend(
   size: OwnSendSize = "two rows"
 ) {
   const user = userEvent.setup();
-  const narrow = layout === "column" ? widenToReadingPane() : () => {};
+  const narrow =
+    layout === "column" ? widenToReadingPane() : setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const asked = inboxIssue("ask-a", "CORE-1", "Which approach?", {
     options: [{ label: "Ship" }],
   });

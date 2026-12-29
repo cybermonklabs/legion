@@ -52,6 +52,7 @@ func reportWakes(t *testing.T, d *listenerDeps) *natsgo.Subscription {
 	lifetime, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	d.wakes = newWakeReporter(lifetime, d.client)
+	d.wakes.clock = heldBoundsToTheGiveUp(t)
 	return subscribeWakes(t, d.client.Conn)
 }
 
@@ -190,7 +191,7 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
 	putReleasedEntry(t, harness.client, agents, legionAgentEntry(released, "INFRA-211", "architect"))
-	stateAnswering(t, agents, true)
+	stateAnswering(t, agents, "infra", true)
 
 	cfg := harness.config
 	cfg.handoff = &legionHandoff{

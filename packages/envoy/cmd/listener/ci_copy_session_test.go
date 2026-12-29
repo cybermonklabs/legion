@@ -180,10 +180,10 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				"ALIAS":     {repositories: []string{"acme/old-widgets"}, readAt: now},
 				"CANONICAL": {repositories: []string{"acme/widgets"}, readAt: now},
 			}}
-			if verdict := edgeFrameVerdict(repositories, "ses_test", []string{"ALIAS"}, alias, got.Data); verdict.action != frameDrop {
+			if verdict := edgeFrameVerdict(repositories, []string{"ALIAS"}, storedScope("ses_test", alias, got.Data)); verdict.action != frameDrop {
 				t.Fatalf("a session with only alias project access received the private copy: %+v", verdict)
 			}
-			if verdict := edgeFrameVerdict(repositories, "ses_test", []string{"CANONICAL"}, alias, got.Data); verdict.action != framePass {
+			if verdict := edgeFrameVerdict(repositories, []string{"CANONICAL"}, storedScope("ses_test", alias, got.Data)); verdict.action != framePass {
 				t.Fatalf("canonical project could not read the mapped alias: %+v", verdict)
 			}
 		})
@@ -219,7 +219,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			handler := webhook.GitHubHandler(ciLaneSecret, "@legion", "", rig.harness.client, nil,
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) {}),
+				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) (int64, error) { return testCopyEpoch(t, js), nil }),
 				webhook.WithCISessionFollowers(registered))
 			self := contracts.LegacyAgentSubject(session)
 			registerFollowedSession(t, rig.sessionConsumerRig, session, "before-webhook", self, filter)

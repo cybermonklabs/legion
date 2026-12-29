@@ -116,7 +116,8 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_208",
-        "state": "ready",
+        "state": "running",
+        "inTurn": false,
         "locator": {
           "runtime": "sandbox",
           "claim": "legion-legion-legion-208-architect",
@@ -146,7 +147,7 @@
             }
           ]
         },
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateState": "none",
         "step": {
           "at": "2126-10-06T18:03:01Z",
@@ -166,7 +167,8 @@
           "role": "architect",
           "claim": {
             "session": "ses_architect_208",
-            "state": "ready",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-208-architect",
@@ -196,7 +198,7 @@
                 }
               ]
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none",
             "step": {
               "at": "2126-10-06T18:03:01Z",
@@ -348,7 +350,6 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 2,
   "controllerLocator": {
@@ -356,7 +357,7 @@
     "external": true,
     "sessionId": "ses_controller",
     "registeredAt": "2126-10-06T18:01:41Z",
-    "pluginContract": 46
+    "pluginContract": 193
   },
   "agentSecretsLogin": {
     "state": "issued"
@@ -569,10 +570,6 @@
             "ephemeral_storage_request": "1Gi"
           }
         },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
-        },
         "memory_guard": {
           "issue_pods": {
             "enabled": true,
@@ -635,10 +632,6 @@
     "dispatch_url": "https://dispatch.internal.example",
     "projects": {
       "LEGION": {
-        "slack_channels": [
-          "C0123ABCD",
-          "C0123ABCE"
-        ],
         "memory": {
           "config_files": []
         },
@@ -654,7 +647,6 @@
         "deploys": []
       },
       "WIDGETS": {
-        "slack_channels": [],
         "memory": {
           "config_files": []
         },
@@ -690,13 +682,10 @@
     "linger_hours": 1.5,
     "production_check_hours": 240,
     "pod_update_grace_minutes": 30,
-    "stalled_tree_notice_hours": 6,
-    "worker_silence_minutes": 45,
-    "worker_background_hours": 6,
+    "goal_check_interval_minutes": 60,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
-    "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
     "consumer_names": "fresh",
     "capabilities": {
@@ -760,7 +749,7 @@
       "stalled": false
     }
   ],
-  "lowestPluginContract": 46,
+  "lowestPluginContract": 193,
   "intakeGiveUps": {
     "consumers": [],
     "newest": []

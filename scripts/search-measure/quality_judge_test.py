@@ -9,21 +9,30 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import unittest
 from collections import deque
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 from uuid import uuid4
 
 from dispatch_read import SEARCH_USER_AGENT
 from quality_gate import compare, print_comparison
 import quality_judge
+import quality_score
+import score_set
 from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import read_saved_run, write_saved_run
 from quality_score_test import STAMP, answer, request
 from quality_set import REFERENCE_SET_ISSUE, read_set
-from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person
+from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
+
+# Each bootstrap interval takes quality_score.BOOTSTRAP_RESAMPLES (2,000) resamples, most of an
+# in-process call's time. No case reads an interval, the count or the "N resamples" line, so the
+# in-process calls take this many; the case that starts the program keeps 2,000.
+IN_PROCESS_RESAMPLES = 40
 
 SET_MODEL = "claude-opus-5-5"
 OTHER_MODEL = "openai/gpt-6.2-sol"
@@ -56,13 +65,11 @@ The item is a parcel record.
 '''
 EXTRA_A = "issue:ACME-2"
 EXTRA_B = "issue:ACME-3"
-KEY_ENV = "PARCEL_TEST_GATEWAY_KEY"
 
 STAND_IN = '''import json, os, pathlib, sys
 root = pathlib.Path(os.environ["ARTIFACTS"])
 args = sys.argv[1:]
 assert args[0] == "artifact" and "--force" in args
-assert "PARCEL_TEST_GATEWAY_KEY" not in os.environ
 with (root / "writes.jsonl").open("a") as log:
     log.write(json.dumps({"argv": args, "stdin": sys.stdin.read()}) + "\\n")
 name = args[args.index("--name") + 1]
@@ -78,6 +85,8 @@ class JudgeTest(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.issue = ISSUE
         self.key = "sentinel-" + uuid4().hex
+        self.token_file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "token"
+        self.token_file.write_text(self.key, encoding="utf-8")
         self.calls = []
         self.reads = []
         self.held_id = next(qid for n in range(4, 20) if held_out(qid := f"A{n:03d}"))
@@ -163,7 +172,7 @@ class JudgeTest(unittest.TestCase):
         self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
                     "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
                     "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
-                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url, KEY_ENV: self.key}
+                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url}
 
     def set_bytes(self):
         rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])
@@ -182,17 +191,59 @@ class JudgeTest(unittest.TestCase):
             file["versions"].append({"number": int(number), "token": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
         return [*self.documents, *files.values()]
 
-    def command(self, *args, expected=0):
-        completed = subprocess.run([sys.executable, "score_set.py", *args], env=self.env,
-                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
-        for text in (completed.stdout, completed.stderr, *completed.args):
+    def command(self, *args, expected=0, program=False):
+        argv = ["score_set.py", *args]
+        if program:
+            completed = subprocess.run([sys.executable, *argv], env=self.env,
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+            out, err, status = completed.stdout, completed.stderr, completed.returncode
+        else:
+            out, err, status = self.call(argv)
+        for text in (out, err, *argv):
             self.assertNotIn(self.key, text)
-        self.assertEqual(completed.returncode, expected, completed.stderr)
+        self.assertEqual(status, expected, err)
         self.assertEqual(self.invalid_requests, [])
         for path in self.directory.rglob("*"):
             if path.is_file():
                 self.assertNotIn(self.key.encode(), path.read_bytes(), str(path))
-        return completed.stdout, completed.stderr
+        return out, err
+
+    def call(self, argv):
+        """Run score_set in this process as `python3 score_set.py` would run.
+
+        A new interpreter and its imports for each of this target's calls would be much of its time. So
+        the call gives score_set what a new program gets: the case's environment, its own argv,
+        empty standard input for it and for the programs it starts, and a temporary directory read
+        from the case's TMPDIR, since tempfile keeps the first one it finds. It turns the outcome
+        into an exit status as the interpreter does, and puts back what it changed.
+        """
+        out, err = io.StringIO(), io.StringIO()
+        argv_before, cwd, tempdir = sys.argv, os.getcwd(), tempfile.tempdir
+        stdin = os.dup(0)
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
+        sys.argv, tempfile.tempdir = argv, None
+        try:
+            with (mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(sys, "stdin", io.StringIO()),
+                  mock.patch.object(quality_score, "BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES),
+                  redirect_stdout(out), redirect_stderr(err)):
+                try:
+                    status = score_set.main()
+                except SystemExit as stop:
+                    status = stop.code
+                except Exception:
+                    traceback.print_exc()
+                    status = 1
+                if status is not None and not isinstance(status, int):
+                    print(status, file=sys.stderr)
+                    status = 1
+        finally:
+            os.dup2(stdin, 0)
+            os.close(stdin)
+            sys.argv, tempfile.tempdir = argv_before, tempdir
+            os.chdir(cwd)
+        return out.getvalue(), err.getvalue(), status or 0
 
     def write_run(self, path, line):
         set_path = self.directory / f"{self.issue}.1.set-v1.jsonl.gz"
@@ -200,7 +251,7 @@ class JudgeTest(unittest.TestCase):
         lines = [line, *(answer(query.id) for query in queries if query.id != line["id"])]
         write_saved_run(path, {"mode": "full", "set_version": 1}, lines)
 
-    def score(self, *args, expected=0, line=None, models=("gemini-2",), save=False):
+    def score(self, *args, expected=0, line=None, models=("gemini-2",), save=False, program=False):
         path = self.directory / "run.gz"
         if line is None:
             line = answer("A001", EXTRA_A, EXTRA_B)
@@ -208,8 +259,8 @@ class JudgeTest(unittest.TestCase):
         tested = [word for model in models for word in ("--model-under-test", model)]
         saving = [] if save else ["--no-save"]
         return self.command("score", "--set-issue", ISSUE, "--run", f"trial={path}", "--cache",
-                            str(self.directory / "cache"), "--gateway-key-env", KEY_ENV, *saving, *tested, *args,
-                            expected=expected)
+                            str(self.directory / "cache"), "--gateway-token-file", str(self.token_file), *saving,
+                            *tested, *args, expected=expected, program=program)
 
     def written(self):
         path = self.directory / "writes.jsonl"
@@ -436,7 +487,7 @@ class JudgeTest(unittest.TestCase):
 
     def test_run_judge_in_stored_second_judges_family_refuses_before_item_reads(self):
         run_model = "openai/gpt-4"
-        out, err = self.score("--judge-model", run_model, expected=1)
+        out, err = self.score("--judge-model", run_model, expected=1, program=True)
         self.assertEqual(out, "")
         self.assertIn(f"stored second judge {OTHER_MODEL} shares the openai family with judge {run_model}", err)
         self.assertIn("--second-judge", err)
@@ -479,7 +530,7 @@ class JudgeTest(unittest.TestCase):
 
     def test_scoring_commands_require_explicit_models_or_none(self):
         commands = [("score",), ("outcome", "--later-full", "full.gz", "--later-keywords", "keywords.gz"),
-                    ("production",), ("gate", "--issue", ISSUE, "--commit", "deadbeef")]
+                    ("production",), ("gate", "--issue", ISSUE, "--commit", "a" * 40)]
         for args in commands:
             for options in ((), ("--model-under-test", "none", "--model-under-test", "gemini-2")):
                 with self.subTest(command=args[0], options=options):
@@ -513,15 +564,23 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("Failed queries, held-out: 1", out)
         self.assertNotIn(self.held_id, out)
 
+    def test_score_counts_a_timed_out_rerank_as_a_fallback(self):
+        timed_out = answer("A001", ITEM, requests=[request() | {"rerank_fallback": "timed_out"}])
+        out, _ = self.score("--no-judge", line=timed_out)
+        self.assertIn("trial: degraded 0, rerank_fallback 1, failed 0\n", out)
+
     def test_family_refusal_precedes_gateway_calls_or_writes(self):
         for model, message in (("anthropic/claude-sonnet", "shares the anthropic family"),
                                ("openai/gpt-4", "second judge .* shares the openai family"),
-                               ("unknown-parcel-model", "unknown model name: unknown-parcel-model")):
+                               ("unknown-parcel-model", "--model-under-test row 2: unknown model or route")):
             with self.subTest(model=model):
                 _, err = self.score(models=("gemini-2", model), expected=1)
                 self.assertRegex(err, message)
+                if model == "unknown-parcel-model":
+                    self.assertNotIn(model, err)
         _, err = self.score("--judge-model", "unknown-parcel-model", expected=1)
-        self.assertIn("unknown model name: unknown-parcel-model", err)
+        self.assertIn("--judge-model: expected a known judge model", err)
+        self.assertNotIn("unknown-parcel-model", err)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
         for model, family in (("gpt-4", "openai"), ("o3", "openai"), ("text-embedding-3", "openai"),
@@ -529,6 +588,20 @@ class JudgeTest(unittest.TestCase):
                               ("titan-2", "amazon"), ("nova", "amazon"), ("embed-english-v3", "cohere"),
                               ("cohere-rerank", "cohere"), ("voyage-v3", "voyage"), ("qwen3", "alibaba")):
             self.assertEqual(model_family(model), family)
+
+    def test_moonshot_family_allows_all_candidates_and_refuses_moonshot_under_test(self):
+        second = "kimi-k3.1-pro"
+        for candidate, primary in (
+            ("cohere/rerank-v4.0-pro", SET_MODEL),
+            ("cohere/rerank-v4.0-fast", SET_MODEL),
+            (SET_MODEL, OTHER_MODEL),
+        ):
+            with self.subTest(candidate=candidate):
+                self.assertEqual(quality_judge._checked_second_judge(primary, (candidate,), second), second)
+        with self.assertRaisesRegex(quality_judge.ScoreRefused, "moonshot family with a model under test"):
+            quality_judge._checked_second_judge(SET_MODEL, ("moonshot/kimi-k2",), second)
+        with self.assertRaisesRegex(quality_judge.ScoreRefused, "moonshot family with judge"):
+            quality_judge._checked_second_judge("moonshot/kimi-k2", ("cohere/rerank-v4.0-pro",), second)
 
     def test_routed_model_family_checks_refuse_matches_and_unknown_routes(self):
         for model, family in (
@@ -544,7 +617,8 @@ class JudgeTest(unittest.TestCase):
                 _, err = self.score("--judge-model", judge, models=(model,), expected=1)
                 self.assertIn(f"judge {judge} shares the {family} family", err)
         _, err = self.score(models=("unknownroute/x",), expected=1)
-        self.assertIn("unknownroute", err)
+        self.assertIn("--model-under-test row 1: unknown model or route", err)
+        self.assertNotIn("unknownroute/x", err)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
 
@@ -564,7 +638,7 @@ class JudgeTest(unittest.TestCase):
         options = ("score", "--set-issue", ISSUE, "--run", f"main={main}", "--run", f"change={change}",
                    "--compare", "main", "change", "--model-under-test", "gemini-2", "--judge-model", OTHER_MODEL,
                    "--second-judge", SET_MODEL,
-                   "--gateway-key-env", KEY_ENV, "--cache", str(self.directory / "cache"), "--no-save")
+                   "--gateway-token-file", str(self.token_file), "--cache", str(self.directory / "cache"), "--no-save")
         out, _ = self.command(*options)
         _, change_report = out.split("change: degraded")
         tuning = next(line for line in change_report.splitlines() if line.startswith("Part (a) tuning:"))
@@ -773,10 +847,34 @@ class JudgeTest(unittest.TestCase):
 
     def test_retries_transient_http_without_printing_response_body(self):
         self.script.extend([(429, self.key), (200, '{"score": 3}')])
-        out, _ = self.score("--gateway-url", self.url, line=answer("A001", EXTRA_A))
+        with mock.patch.object(quality_judge.time, "sleep") as sleep:
+            out, _ = self.score("--gateway-url", self.url, line=answer("A001", EXTRA_A))
+        self.assertEqual(sleep.call_args_list, [mock.call(quality_judge._GATEWAY_WAITS[0])])
         self.assertIn("2 judge calls; 0 unjudged pairs", out)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[0], self.calls[1])
+
+
+class JudgmentReportTest(unittest.TestCase):
+    def test_v3_report_attributes_each_tuning_failure_to_its_judge(self):
+        query_set = read_set(data(sourced(agent("A003")), sourced(person("P003")), meta=header(3)), ISSUE)
+        models = (SET_MODEL, "kimi-k3.1-pro")
+        refused = {(model, "A003", ITEM): "synthetic private refusal" for model in models}
+        refused[SET_MODEL, "P003", ITEM] = "synthetic held-out reason"
+        unjudged = {(model, "A003", EXTRA_A): "synthetic private unjudged reason" for model in models}
+        result = quality_judge.JudgingResult(f"{SET_MODEL}@6288ad93f06f", {}, 0, unjudged, refused,
+                                             models[-1], quality_judge.kappa_text({}, {}))
+        with redirect_stdout(output := io.StringIO()):
+            result.report(query_set)
+        report = output.getvalue()
+        self.assertIn("refused pairs, tuning: 2", report)
+        self.assertIn("refused pairs, held-out: 1", report)
+        self.assertIn("unjudged pairs, tuning: 2", report)
+        self.assertCountEqual([line.strip() for line in report.splitlines() if "tuning pair " in line], [
+            f"refused tuning pair A003|{ITEM} ({model})" for model in models
+        ] + [f"unjudged tuning pair A003|{EXTRA_A} ({model})" for model in models])
+        self.assertNotIn("P003", report)
+        self.assertNotIn("synthetic", report)
 
 
 class KeptJudgmentsTest(unittest.TestCase):
@@ -802,7 +900,7 @@ class KeptJudgmentsTest(unittest.TestCase):
             def read_judgments(self, name):
                 return published, "sha256:published"
 
-        store = quality_judge.KeptJudgments(quality_judge.IssueJudgments(Artifacts(), KEY_ENV), self.directory)
+        store = quality_judge.KeptJudgments(quality_judge.IssueJudgments(Artifacts()), self.directory)
         saved, token = store.read(self.judge)
         self.assertEqual({item: saved["A001", item] for item in (EXTRA_A, EXTRA_B, ITEM)},
                          {EXTRA_A: self.row(EXTRA_A, 3), EXTRA_B: self.row(EXTRA_B, 2), ITEM: self.row(ITEM, 0)})
@@ -818,6 +916,147 @@ class KeptJudgmentsTest(unittest.TestCase):
                                                   EXTRA_B: {**self.row(EXTRA_B, 0), "at": object()}})
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(list(self.directory.iterdir()), [path])
+
+
+class JudgmentBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock, patch
+
+        from quality_dispatch import ItemReads, SetArtifacts
+        from quality_score_test import FixtureReads
+
+        prompt = JudgePrompt.parse(PROMPT)
+        self.primary = Judge(SET_MODEL, prompt)
+        self.second = Judge("kimi-k3.1-pro", prompt)
+        self.files = {}
+        self.artifacts = Mock(spec=SetArtifacts, issue=ISSUE)
+        self.artifacts.read_document.return_value = PROMPT
+        self.artifacts.read_sample.return_value = None
+        self.artifacts.read_judgments.side_effect = lambda name: self.files.get(name, (b"", None))
+        self.items = ItemReads(FixtureReads({
+            "/api/v1/issues/ACME-1": {"status": "todo", "title": "First parcel"},
+            "/api/v1/issues/acme-3": {"status": "todo", "title": "Third parcel"},
+        }), self.enterContext(tempfile.TemporaryDirectory()))
+
+        def upload(issue, name, path, *, token, quiet):
+            self.assertEqual((issue, name, quiet), (ISSUE, self.second.filename, True))
+            self.assertEqual(token, self.files.get(name, (b"", None))[1])
+            self.files[name] = path.read_bytes(), "sha256:uploaded"
+
+        self.enterContext(patch("quality_judge._gateway_settings"))
+        self.grade = self.enterContext(patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)))
+        self.upload = self.enterContext(patch("quality_judge.write_artifact", side_effect=upload))
+
+    def _set(self, *rows):
+        meta = header(3) | {"judge_prompt_hash": self.primary.prompt.hash}
+        return read_set(data(*(sourced(row) for row in rows), meta=meta), ISSUE)
+
+    def _saved_second(self, key, grade, **reason):
+        row = {"query": "A003", "item": key, "grade": grade, **reason, "model": self.second.model,
+               "prompt": self.second.prompt.hash, "at": STAMP}
+        self.files[self.second.filename] = json_lines(row), "sha256:published"
+        return row
+
+    def _judge(self, query_set, *, offline=False):
+        setup = quality_judge.check_judging(query_set, self.artifacts, models_under_test=(), blind_gate=True,
+                                            second_judge=self.second.model, no_judge=offline, workers=1)
+        setup = quality_judge.prepare_judgments(setup, b"")
+        if offline:
+            return quality_judge.read_known_grades(query_set, setup)
+        candidates = {(query.id, key): None for query in query_set.queries for key in query.pool}
+        return quality_judge.grade_runs(query_set, self.items, candidates, setup)
+
+    def _selected_set(self):
+        from quality_gate import gate_scoring_set
+
+        original = self._set(agent("A001", pool={ITEM: 1}), agent("A003", pool={ITEM: 3}), person("P003"))
+        self._saved_second(ITEM, 3)
+        return gate_scoring_set(original, frozenset({"A001"}))
+
+    def test_v3_excluded_numeric_sample_is_not_redrawn_offline_or_active(self):
+        selected = self._selected_set()
+        self.artifacts.read_sample.return_value = json_lines(
+            {"pair": f"A001|{ITEM}", "model": self.second.model, "score": 1})
+        for offline in (True, False):
+            with self.subTest(offline=offline):
+                self.artifacts.read_judgments.reset_mock()
+                result = self._judge(selected, offline=offline)
+                self.assertEqual(result.grades, {("A003", ITEM): 3, ("P003", ITEM): 2})
+                reads = [call.args[0] for call in self.artifacts.read_judgments.call_args_list]
+                self.assertEqual((result.agreement, result.agreement_pairs, reads, result.calls, self.grade.call_count),
+                                 ("linear weighted kappa n/a over 0 pairs", frozenset(), [self.primary.filename], 0, 0))
+                self.upload.assert_not_called()
+
+    def test_v3_numeric_sample_keeps_only_surviving_pairs_offline_and_active(self):
+        selected = self._selected_set()
+        self.artifacts.read_sample.return_value = json_lines(
+            {"pair": f"A001|{ITEM}", "model": self.second.model, "score": 1},
+            {"pair": f"P003|{ITEM}", "model": self.second.model, "score": 0})
+        for offline in (True, False):
+            with self.subTest(offline=offline):
+                self.artifacts.read_judgments.reset_mock()
+                result = self._judge(selected, offline=offline)
+                self.assertIn("over 1 pairs", result.agreement)
+                if offline:
+                    self.assertEqual(result.agreement_pairs, {("P003", ITEM)})
+                self.artifacts.read_judgments.assert_called_once_with(self.primary.filename)
+                self.grade.assert_not_called()
+                self.upload.assert_not_called()
+
+    def test_v3_absent_sample_uses_saved_second_grades_and_fills_only_missing_pairs(self):
+        selected = self._selected_set()
+        known = self._judge(selected, offline=True)
+        self.assertEqual(known.agreement_pairs, {("A003", ITEM), ("P003", ITEM)})
+        self.assertIn("over 1 pairs", known.agreement)
+        self.grade.assert_not_called()
+        self.upload.assert_not_called()
+        active = self._judge(selected)
+        self.assertEqual(active.agreement, "linear weighted kappa 1.000 over 2 pairs")
+        self.grade.assert_called_once()
+        self.assertEqual(self.grade.call_args.args[0], self.second)
+        self.upload.assert_called_once()
+
+    def test_v3_append_preserves_lowercase_second_refusal_and_reports_canonical_key(self):
+        key, reason = "issue:acme-3", "synthetic private refusal"
+        query_set = self._set(agent("A003", pool={key: 1, ITEM: 3}))
+        saved = self._saved_second(key, None, refused=reason)
+        result = self._judge(query_set)
+        self.upload.assert_called_once()
+        rows = list(map(json.loads, self.files[self.second.filename][0].splitlines()))
+        self.assertIn(saved, rows)
+        self.assertCountEqual([(row["item"], row["grade"]) for row in rows], [(key, None), (ITEM, 2)])
+        self.assertEqual(result.refused, {(self.second.model, "A003", key): reason})
+        with redirect_stdout(output := io.StringIO()):
+            result.report(query_set, structured_tuning=True)
+        report = output.getvalue()
+        self.assertIn(f"refused tuning pair A003|issue:ACME-3 ({self.second.model})", report)
+        prefix = "Tuning judgment: "
+        self.assertEqual([json.loads(line.removeprefix(prefix)) for line in report.splitlines()
+                          if line.startswith(prefix)], [
+            {"result": "refused", "judge": self.second.model, "query_id": "A003", "item_key": "issue:ACME-3"},
+        ])
+        self.assertNotIn(reason, report)
+        self.assertNotIn(key, report)
+
+    def test_v3_new_lowercase_second_grade_reuses_the_original_lookup_key(self):
+        key = "issue:acme-3"
+        query_set = self._set(agent("A003", pool={key: 1}))
+        first = self._judge(query_set)
+        self.assertEqual(first.calls, 1)
+        self.assertIn("Issue acme-3 ", self.grade.call_args.args[1])
+        [row] = map(json.loads, self.files[self.second.filename][0].splitlines())
+        self.assertEqual((row["query"], row["item"], row["grade"]), ("A003", key, 2))
+        replay = self._judge(query_set)
+        self.assertEqual(replay.calls, 0)
+        self.assertIn("over 1 pairs", replay.agreement)
+        self.grade.assert_called_once()
+        self.upload.assert_called_once()
+
+    def test_v3_append_still_rejects_non_item_text_in_saved_judgments(self):
+        self._saved_second("issue:acme-3 private text", 1)
+        with self.assertRaises(quality_judge.OutputRefused):
+            self._judge(self._set(agent("A003", pool={ITEM: 3})))
+        self.upload.assert_not_called()
 
 
 if __name__ == "__main__":

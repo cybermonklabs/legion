@@ -36,15 +36,8 @@ Where the merge base is the checkout itself, as in a run on `main`, only `base-a
 The script stops qualification if either matched arm misses its target, after waiting for that arm's Docker cleanup report; it starts no later arm.
 It prints each condition line under its run's name, one line for each run saying whether that run ended as K9 expects, and one verdict line.
 
-The hosted proof runs only by dispatch, since a nightly run at `main` has no distinct merge base:
-
-The hosted job's 300-minute limit encloses five timeline arms at their unchanged 45-minute driver bounds, plus stall and cancel at 15 minutes each.
-Those bounds total 255 minutes when the actual base is distinct; the remaining 45 minutes covers setup, compilation and evidence handling, not longer observations.
-Each timeline still observes 1,920 seconds, and a job timeout or incomplete cleanup is not a pass.
-
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=broker-boot-recovery
-```
+Run from a checkout with a distinct merge base.
+Each timeline arm still observes 1,920 seconds; a timeout or incomplete cleanup is not a pass.
 
 One run by hand takes `--case restart|replace|all|upgrade|stall|cancel`, with `--legion-under-test <dir>`, `--nginx-cpu <cores>` and `--nginx-workers <n|auto>` beside it.
 `--legion-under-test` names the checkout whose daemon code the run drives, by default the script's own.
@@ -52,7 +45,7 @@ Another checkout, such as a worktree of the base commit, is copied from its `HEA
 `--nginx-cpu` and `--nginx-workers` default to the candidate's `0.2` and `1`.
 `--unpaced` beside `--case all` selects the current-source causal fault; it cannot select another daemon checkout.
 To run either matched arm by hand, pass `--nginx-cpu 0.1 --nginx-workers 1` explicitly, adding `--unpaced` for the fault arm.
-`--nginx-image` names the sidecars' image by digest, by default the copy of `nginx:1.27-alpine` in this repository's CI package (`.github/ci-images.yaml`), at the digest production's sidecars run.
+`--nginx-image` names the sidecars' image by digest and defaults to the pinned `nginx:1.27-alpine` image.
 The script takes no production value: every identity, key and address is a fixture of the run's own.
 
 ## The two sides
@@ -76,14 +69,18 @@ The evidence records both daemon source inventories, both adapter hashes, the ex
 An empty adapter diff is valid for two fixed arms; identical daemon production code is also a valid positive regression comparison.
 `LEGION_E2E_REPO_ROOT` names the checkout to every arm.
 
-The broker-client binding starts at the driver's direct imports, `github.com/sjawhar/envoy/cipheraddr` and `github.com/sjawhar/envoy/cipherclient`.
-For each arm, `go list -deps -json -tags e2e` resolves those roots from that arm's daemon module in its own workspace, including `go.work` and the daemon module's `replace github.com/sjawhar/envoy => ../envoy`.
-The census names and SHA-256-hashes every selected Go, native and embedded source in their transitive Envoy dependency closure, including the public facade, `internal/cipherclient` and its dependencies.
-It also records each package's import edges and the selected external dependency module paths, versions and sums.
-The arm's Envoy packages must resolve inside that arm's `packages/envoy`; an outside source, unversioned external replacement or unrecorded `GOFLAGS` source overlay fails binding.
-The normalized censuses must match exactly before any driver is built.
-An unrelated Envoy server, test or documentation edit does not block the proof, but any different selected broker-client source, dependency edge or dependency module does.
-The environment, toolchain versions, module/workspace metadata hashes and census files retain the resolution provenance.
+The broker-client binding starts at `cipheraddr` and `cipherclient` under the Envoy import prefix that each arm's own Go metadata resolves.
+For each arm, `go list -deps -json -tags e2e` resolves those roots from that arm's unchanged `packages/daemon` directory and its own workspace or root module.
+The raw census names and SHA-256-hashes every selected Go, native and embedded source in the transitive in-repository client closure, including packages outside `packages/envoy`.
+It retains exact import edges, external dependency identities, and module/workspace metadata hashes.
+Selected package directories and module provenance must belong to that arm's tree; an outside source, unversioned external replacement or unrecorded `GOFLAGS` source overlay fails binding.
+
+A separate comparison manifest uses repository-relative package identities.
+For Go sources, only parsed import-spec literal spans that resolve to verified in-repository packages are normalized.
+Every other byte, including comments, directives, aliases, expressions and non-import strings, remains exact; native and embedded source bytes receive no normalization.
+The logical package set, filenames, import edges and external module paths, versions, sums and replacement identities must match exactly before any driver is built.
+Layout-only import-prefix differences can match; a changed client expression, selected dependency or other source byte cannot.
+The raw hashes and resolved imports remain available beside the comparison manifest.
 
 The current-source causal control uses the candidate's unchanged adapter and modern accounting.
 Its Go build overlay replaces only `at := k.client.registrationLimiter().Reserve(now)` with `at := now` in `packages/daemon/internal/cipher/registration.go`.
@@ -154,7 +151,7 @@ These are preflight results, not live K9 verdicts.
 
 - The live rows a reconnecting boot finds, written before timeline zero through the broker's own registration route with known keys and generations; no row is written into the database by hand.
 
-- The real Dispatch, introspecting each broker token at the broker, read at 29 a second through 180 live role tokens, so each token comes round past Dispatch's 5 s cache of a live answer, and token exchanges at 15 a second through the real broker client.
+- The real Dispatch, introspecting each broker token at the broker, read at 29 a second through 261 live role tokens, so each token comes round every 9 s, past the 8 s for which Dispatch keeps a live answer (the introspection's send plus the broker's `valid_for`), and token exchanges at 15 a second through the real broker client.
 
 ### Caller paths
 
@@ -255,7 +252,7 @@ The 40 held writes are retries: each first write meets the hop's 503, and the ho
 ## Evidence
 
 `BROKER_BOOT_RECOVERY_EVIDENCE_DIR` or `--evidence-dir` names the evidence directory, by default a fresh one under `TMPDIR`, which the script prints and keeps.
-At the evidence root, `sources.log`, `<arm>-sources.json`, `<arm>-client-sources.json`, `<arm>-go-env.json`, `<driver>.test-buildinfo.txt`, `base-adapter.patch`, `base-daemon.patch`, `unpaced-registration.patch` and `unpaced-registration.go.txt` retain the source, module, adapter and single-fault provenance where applicable.
+At the evidence root, `sources.log`, `<arm>-sources.json`, `<arm>-client-sources.json`, `<arm>-client-comparison.json`, `<arm>-go-env.json`, `<driver>.test-buildinfo.txt`, `base-adapter.patch`, `base-daemon.patch`, `unpaced-registration.patch` and `unpaced-registration.go.txt` retain the source, module, comparison, adapter and single-fault provenance where applicable.
 The unpaced source manifest differs from the candidate's only in the registration source hash and shares its broker-client census and adapter.
 The driver binary hashes and preflight logs are kept there as well.
 Each run has a directory of its own, including `candidate-all/`, `candidate-paced-all/` and `unpaced-all/`, holding:

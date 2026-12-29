@@ -29,6 +29,7 @@ type Target struct {
 	FileArguments       []FileArgument
 	RewrittenArgs       []string
 	PrintsOnly          bool
+	Watches             bool
 }
 
 type TargetOptions struct {
@@ -115,10 +116,13 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		arg := argv[i]
 		switch {
 		case len(walk.path) == 0 && arg == "help":
-			if err := ghHelpTarget(argv[i+1:], help); err != nil {
+			path, err := ghHelpTarget(argv[i+1:], help)
+			if err != nil {
 				return Target{}, err
 			}
-			return printsOnly(nil), nil
+			target := printsOnly(nil)
+			target.RewrittenArgs = append(slices.Clone(path), "--help")
+			return target, nil
 		case arg == "-R" || arg == "--repo":
 			if i+1 == len(argv) {
 				return Target{}, cannotPlace("-R/--repo", "has no value", false)
@@ -177,12 +181,19 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err := refusedCommand(cmd.path); err != nil {
 		return Target{}, err
 	}
-	sel := selectors{api: cmd.isAPI()}
-	if err := sel.fromCommand(cmd, parsed); err != nil {
+	watches := slices.Equal(cmd.path, []string{"run", "watch"}) || parsed.booleans["watch"] && !parsed.booleans["web"]
+	unrouted := func(err error) (Target, error) {
+		if watches {
+			return Target{Command: cmd.path, Sent: &leakguard.GhSent{}, Watches: true}, nil
+		}
 		return Target{}, err
 	}
+	sel := selectors{api: cmd.isAPI()}
+	if err := sel.fromCommand(cmd, parsed); err != nil {
+		return unrouted(err)
+	}
 	if err := sel.fromOwnRepository(cmd, parsed, env, remotes); err != nil {
-		return Target{}, err
+		return unrouted(err)
 	}
 	reads := writesNothing(argv, cmd.path)
 	graphQLRead := !reads && graphQLQueryRead(argv)
@@ -192,7 +203,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	}
 	dir, err := sel.dir(dirFor, fallback)
 	if err != nil {
-		return Target{}, err
+		return unrouted(err)
 	}
 	var privateNames, graphQL bool
 	var content leakguard.GhAPIContent
@@ -240,7 +251,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	return Target{
 		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
 		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
-		RewrittenArgs: rewritten,
+		RewrittenArgs: rewritten, Watches: watches,
 	}, nil
 }
 
@@ -485,7 +496,10 @@ func init() {
 }
 
 func ReadHelp(ctx context.Context, gh string, env, path []string) (string, error) {
-	bound := programbound.Of(&helpTimeout)
+	return readHelp(ctx, gh, env, path, programbound.Of(&helpTimeout))
+}
+
+func readHelp(ctx context.Context, gh string, env, path []string, bound time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, gh, append(slices.Clone(path), "--help")...)
@@ -522,8 +536,25 @@ func ReentryRefusal(real string) error {
 	return fmt.Errorf("the real gh %s ran `legion gh` again, so it is no real gh but a wrapper or shim that leads back to this one; set LEGION_GH_PATH to the real gh's install path", real)
 }
 
+// WatchRefusal refuses a call that reads GitHub again and again until a run or a head's checks
+// finish: Envoy's GitHub topics announce that end, so a session waits on one of them and reads once.
+func WatchRefusal(command []string) error {
+	if slices.Equal(command, []string{"pr", "checks"}) {
+		return errors.New("`gh pr checks --watch` reads the checks from GitHub again and again until they finish, so it sends nothing. " +
+			"Wait on Envoy instead: subscribe to notifications.github.<owner>.<repo>.pr.<n>.checks, which fires once a head's checks have all finished, and match the event's head SHA " +
+			"(write each dot in the owner and the repository as _), then read the checks once with `gh pr checks <n> -R <owner>/<repo>`")
+	}
+	return errors.New("`gh run watch` reads the run and its jobs from GitHub again and again until the run ends, so it sends nothing. " +
+		"Wait on Envoy instead: subscribe to notifications.github.<owner>.<repo>.workflow.<file>.completed for a run with no pull request, " +
+		"or, where the listener publishes CI copies, to notifications.github.<owner>.<repo>.ci.workflow_run.completed for any run, and match the event's run id and attempt; " +
+		"for a pull request's run with neither, notifications.github.<owner>.<repo>.pr.<n>.checks fires once the head's checks have all finished " +
+		"(write each dot in the owner, the repository and the file name as _), then read the run once with `gh run view <run_id> --attempt <attempt> -R <owner>/<repo>`")
+}
+
 var refusedCommands = map[string]string{
 	"agent-task":     "sends the token to the Copilot API host GitHub names, not to GitHub's own API",
+	"alias import":   ghAliasSet,
+	"alias set":      ghAliasSet,
 	"auth login":     "writes a token into the gh directory, which the daemon alone writes",
 	"auth logout":    "removes the token from the gh directory, which the daemon alone writes",
 	"auth refresh":   "writes a new token into the gh directory, which the daemon alone writes",
@@ -532,6 +563,8 @@ var refusedCommands = map[string]string{
 	"config set":     "writes the gh directory's configuration, where api_host or http_unix_socket would send the token's requests somewhere other than github.com and any other key is written all the same; the daemon writes that directory, and no Legion role runs this command",
 	"gist edit":      "opens an editor program and posts the text it wrote, which the leak guard never read",
 }
+
+const ghAliasSet = "sets a gh alias, and `legion gh` runs none and refuses a gh directory that sets one; run the gh command the alias would stand for"
 
 func refusedCommand(path []string) error {
 	for n := len(path); n > 0; n-- {

@@ -1,20 +1,12 @@
+import { Button } from "@legion/design/ui";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { apiErrorMessage } from "../../api/client";
 import type { StateResponse } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import type { SubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled } from "../../theme/classes";
-import {
-  dangerText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { dangerText } from "../../theme/shell-classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
 export interface ApprovalButton {
@@ -38,21 +30,26 @@ export function CredentialDecisionButtons({
     <div className="space-y-2">
       <div className="flex gap-2">
         {approve === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-            {...heldPress(deciding, () => submitGuard.guard(() => approve.mutate()))}
-            type="button"
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              submitGuard.guard(() => approve.mutate());
+            }}
+            pending={deciding}
+            variant="primary"
           >
             {approve.isPending ? "Approving…" : "Approve"}
-          </button>
+          </Button>
         )}
-        <button
-          className={`min-h-11 rounded-lg border px-4 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-          {...heldPress(deciding, () => submitGuard.guard(() => deny.mutate()))}
-          type="button"
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            submitGuard.guard(() => deny.mutate());
+          }}
+          pending={deciding}
         >
           {deny.isPending ? "Denying…" : "Deny"}
-        </button>
+        </Button>
       </div>
       {}
       {approve?.isError ? (

@@ -149,6 +149,14 @@ var listenerSignals = []struct {
 		alarm: "bucket-missing", metric: "BucketsMissing",
 		filters: []string{"bucket-missing-filter"},
 	},
+	{
+		alarm: "interest-row-held", metric: "InterestRowsHeld",
+		filters: []string{"interest-row-held-filter"},
+	},
+	{
+		alarm: "handover-pending", metric: "HandoversPending",
+		filters: []string{"handover-pending-filter"},
+	},
 }
 
 func readPolicy(arn string) string {
@@ -294,11 +302,9 @@ func TestWebhookListenerRegistersTheReferenceChildren(t *testing.T) {
 				require.Contains(t, c.RPC.GetProvider(), providerURN+"::", "%s uses the aws provider the component was given", name)
 				require.Empty(t, c.RPC.GetAliases(), "%s is adopted from nothing", name)
 			}
-			requireWaitsFor(t, children, "example-listener-task", "example-listener-execution-api-token-read")
 			if row.seed {
 				requireWaitsFor(t, children, "example-listener-task", "example-listener-execution-nats-nkey-seed-read")
 			}
-			require.Empty(t, explicitDependencies(children["example-listener-service"]))
 			timeouts := children["example-listener-service"].RPC.GetCustomTimeouts()
 			require.Equal(t, "15m", timeouts.GetCreate())
 			require.Equal(t, "15m", timeouts.GetUpdate())
@@ -364,7 +370,7 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 			require.Equal(t, "/ecs/example-hooks", c.Inputs["logGroupName"].StringValue(), "%s's log group", name)
 		}
 	}
-	require.Equal(t, 7, alarms)
+	require.Equal(t, 9, alarms)
 }
 
 var regexTerm = regexp.MustCompile(`%[^%]+%`)
@@ -419,6 +425,11 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"P6 ci suite record refused, no reason", "2026/12/09 18:00:00 github ci suite record refused", true},
 		{"P7 ci record refused*, longer word", "2026/12/09 18:00:00 github ci record refusedX: y", true},
 		{"P8 ci suite record refused, no space after colon", "2026/12/09 18:00:00 github ci suite record refused:x", true},
+		{"P9 ci record refused past its bound, the delivery answered 200", `2026/12/28 20:00:00 github ci record refused: too large to publish whole: head example-org.example-repo.pr223.5e1d4c3b2a1908f7e6d5c4b3a2918f7e6d5c4b3a's record would be 393217 bytes, past its 393216-byte bound delivery="d-1" event="check_run"`, true},
+		{"P10 ci suite event record refused", "2026/12/28 20:00:00 github ci suite event record refused: too large to publish whole", true},
+		{"P11 ci status record refused", "2026/12/28 20:00:00 github ci status record refused: too large to publish whole", true},
+		{"P12 CI job attempt refused", "2026/12/28 20:00:00 github CI job attempt refused: record already overflowed", true},
+		{"P13 dropped CI run note refused", "2026/12/28 20:00:00 github dropped CI run note refused: record already overflowed", true},
 		{"N1 INFO slog JSON quoting ci record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"github ci record refused: quoted"}`, false},
 		{"N2 INFO slog JSON quoting ci suite record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"forwarded","text":"2026/12/09 18:00:00 github ci suite record refused: x"}`, false},
 		{"N3 plain INFO quoting ci record refused", "2026/12/09 18:00:00 INFO github ci record refused: quoted", false},
@@ -446,6 +457,14 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"N25 shorter result: refuse", "2026/12/09 18:00:00 github ci record refuse: x", false},
 		{"N26 case: GitHub", "2026/12/09 18:00:00 GitHub ci record refused: x", false},
 		{"N27 case: Refused", "2026/12/09 18:00:00 github ci suite record Refused: x", false},
+		{"N28 crossed shape: ci suite event refused", "2026/12/09 18:00:00 github ci suite event refused: x", false},
+		{"N29 crossed shape: ci event record refused", "2026/12/09 18:00:00 github ci event record refused: x", false},
+		{"N30 crossed shape: ci status refused", "2026/12/09 18:00:00 github ci status refused: x", false},
+		{"N31 failed, not refused: ci suite event record failed", "2026/12/09 18:00:00 github ci suite event record failed: x", false},
+		{"N32 failed, not refused: CI job attempt failed", "2026/12/09 18:00:00 github CI job attempt failed: x", false},
+		{"N33 failed, not refused: dropped CI run note failed", "2026/12/09 18:00:00 github dropped CI run note failed: x", false},
+		{"N34 redelivery prefix: CI job attempt refused", "2026/12/09 18:00:00 redelivery 1234: github CI job attempt refused: x", false},
+		{"N35 crossed shape: dropped CI run refused", "2026/12/09 18:00:00 github dropped CI run refused: x", false},
 		{"E1 leading space", " 2026/12/09 18:00:00 github ci record refused: x", true},
 		{"E2 double space after the date", "2026/12/09  18:00:00 github ci record refused: x", true},
 		{"E3 tabs between the fields", "2026/12/09\t18:00:00\tgithub\tci\trecord\trefused: x", true},

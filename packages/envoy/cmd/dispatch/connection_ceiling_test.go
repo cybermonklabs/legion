@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -119,7 +118,7 @@ func requireProductionPools(t *testing.T, budget int, why string) {
 	t.Fatalf("%s, so it needs production's pool sizes. The Postgres this test binary meets allows fewer than "+
 		"testlimits.FullSizeServerConnections=%d beyond its superuser reserve, where testlimits.PoolBudget "+
 		"answers a budget of %d connections. Run it against a server that allows "+
-		"%d beyond its reserve, as every CI lane's does (.github/scripts/pg-connection-ceiling.sh).",
+		"%d beyond its reserve, as the Bazel PostgreSQL fixture does.",
 		why, testlimits.FullSizeServerConnections, budget, testlimits.FullSizeServerConnections)
 }
 
@@ -142,10 +141,8 @@ func readsPoolBudget(t *testing.T, binary string) bool {
 
 var budgetReaders sync.Map
 
-func connectionRefusalCause(refused, databaseURL string, budget int) string {
+func connectionRefusalCause(ctx context.Context, refused, databaseURL string, budget int) string {
 	reason := "Postgres refused it a connection for too many clients (SQLSTATE " + pgerrcode.TooManyConnections + "):\n" + refused + "\n"
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	var allowed, open int
 	config, err := store.ConnConfig(databaseURL)
 	var conn *pgx.Conn

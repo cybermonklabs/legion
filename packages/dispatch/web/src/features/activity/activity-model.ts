@@ -8,6 +8,8 @@ import {
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
+import { unsubscribeEventLine } from "../issue/unsubscribe-words";
+import { sessionPart } from "../refs/AgentName";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
 
@@ -97,6 +99,8 @@ function describe(
       return `${event.payload.change} access group ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "cleared the controller" : "registered a controller";
+    case "controller.feed":
+      return "";
     case "issue.created":
       return "created the issue";
     case "issue.updated":
@@ -120,10 +124,24 @@ function describe(
     }
     case "issue.deployed":
       return `deployed ${event.payload.repo}#${event.payload.number} to production (run ${event.payload.run_id})`;
+    case "issue.stopped": {
+      const { by = "an issue", cause } = event.payload;
+      const write =
+        cause === "backlog"
+          ? `moved ${by} to backlog, icebox or triage`
+          : cause === "label_removed"
+            ? `removed the legion label from ${by}`
+            : `closed ${by} as cancelled`;
+      return `${write}; its stop notice reached this issue`;
+    }
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    case "issue.eligibility_changed":
+      return event.payload.eligible
+        ? "marked the issue ready to start"
+        : `marked the issue as waiting on ${event.payload.unmet_blockers.join(", ") || "its blockers"}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "deploy.written":
@@ -158,7 +176,12 @@ function describe(
                 event,
                 "payload.ask_question",
                 event.payload.ask_question,
-                textSourceOf("ask", event.payload.ask_id, event.issue_key)
+                textSourceOf(
+                  "ask",
+                  event.payload.ask_id,
+                  event.issue_key,
+                  event.ask_question_document
+                )
               ),
               "”",
             ];
@@ -229,7 +252,7 @@ function describe(
           event,
           "payload.rewrite.original.body",
           event.payload.rewrite.original.body,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
         "”",
       ];
@@ -282,48 +305,24 @@ function describe(
     case "child.removed":
       return `removed child ${event.payload.child_key}`;
     case "subscription.remove_requested":
-      return [
-        "requested unsubscribe for ",
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-      ];
     case "subscription.removed":
-      return [
-        "unsubscribed ",
-        { sessionId: event.payload.session_id, storedTitle: undefined },
-        " from notifications",
-      ];
+      return unsubscribeEventLine(event);
     case "ask.follower_added":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "followed an ask"
-        : [
-            "added ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
-            " to an ask's followers",
-          ];
+        : ["added ", sessionPart(event.payload.session_id), " to an ask's followers"];
     case "ask.follower_removed":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "unfollowed an ask"
-        : [
-            "removed ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
-            " from an ask's followers",
-          ];
+        : ["removed ", sessionPart(event.payload.session_id), " from an ask's followers"];
     case "thread.follower_added":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "followed a thread"
-        : [
-            "added ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
-            " to a thread's followers",
-          ];
+        : ["added ", sessionPart(event.payload.session_id), " to a thread's followers"];
     case "thread.follower_removed":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "left a thread"
-        : [
-            "removed ",
-            { sessionId: event.payload.session_id, storedTitle: undefined },
-            " from a thread's followers",
-          ];
+        : ["removed ", sessionPart(event.payload.session_id), " from a thread's followers"];
     case "block.repaired":
       return `repaired server-owned state on block ${event.payload.block_id}`;
     case "block.invalid":
@@ -335,6 +334,8 @@ function describe(
     }
     case "result.retracted":
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
+    case "result.superseded":
+      return `replaced the result for check ${event.payload.check_block_id} at ${event.payload.commit_sha}`;
     case "check.state_changed":
       return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed": {
@@ -343,6 +344,10 @@ function describe(
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "closed");
+    case "pull_request.finalized": {
+      const { repository, number, state, base } = event.payload;
+      return `recorded that pull request ${repository}#${number} ${state === "merged" ? `merged into ${base}` : "closed without merging"}`;
+    }
     case "role.undelivered": {
       const head = `did not deliver event ${event.payload.event_id} (${event.payload.event_type}) to role ${event.payload.role}`;
       const keeps = event.payload.keeps;
@@ -350,6 +355,16 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    case "workflow.report.accepted":
+      return "submitted a run report";
+    case "workflow.task.changed":
+      return `updated task ${event.payload.task}`;
+    case "workflow.task.github_readiness.changed":
+      return `recorded a GitHub readiness change for ${event.payload.repository}#${event.payload.number}`;
+    case "workflow.wait.acknowledged":
+      return "acknowledged a workflow wait";
+    case "workflow.wait.declared":
+      return "declared a workflow wait";
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;

@@ -118,7 +118,7 @@ func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir)
+	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir, reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestReviewMergeBaseRefusesWhenItCannotVerifyWhichAncestorIsBest(t *testing.
 	f := newReviewFixture(t)
 	h := newReviewShadowedBase(f)
 	f.checkout(h.head)
-	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestReviewMergeBaseKeepsGitsChoiceBetweenVerifiedBases(t *testing.T) {
 				t.Fatalf("control: Git found bases %v, want %s and %s", candidates, x, y)
 			}
 			want := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", left, right)
-			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -310,7 +310,7 @@ func TestReviewMergeBaseKeepsGitsChoiceOverSeededHistories(t *testing.T) {
 		t.Fatalf("control: Git hashed the seeded commits to %v, want %v", hashed, made)
 	}
 	f.checkout(root)
-	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestReviewDoesNotReconsiderACommonAncestorAlreadyProvedOlder(t *testing.T) 
 	left := reviewFixtureCommitTree(f, tree, "left", old, newer, other)
 	right := reviewFixtureCommitTree(f, tree, "right", old, other, newer)
 	f.checkout(right)
-	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", tc.base)
-			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -438,13 +438,13 @@ func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 		if _, err := receiver.fixture.Try(receiver.ws.Clone, receiver.git, "cat-file", "-e", missing); err == nil {
 			t.Fatal("the receiver already holds the side path")
 		}
-		store, err := openReviewRead(t.Context(), procgroup.NoReaper, receiver.git, receiver.ws.Dir)
+		store, err := openReviewRead(t.Context(), procgroup.NoReaper, receiver.git, receiver.ws.Dir, reviewSHA1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(store.close)
 		origin := ReviewOrigin{URL: f.ws.Clone, credential: func() (remote, error) { return remote{}, nil }}
-		if err := store.prepare(t.Context(), head, missing, origin); err != nil {
+		if _, err := store.prepare(t.Context(), head, missing, origin, true); err != nil {
 			t.Fatalf("prepare with a missing side path: %v after %d verified objects", err, store.readObjects)
 		}
 		if store.readObjects > 4*sideLength {
@@ -472,9 +472,8 @@ func reviewImportDenseHistory(stream *strings.Builder, bits, layers int, date fu
 	return 2 + (layers-1)*lanes
 }
 
-//nolint:paralleltest // sets the package's object limit.
 func TestReviewBoundsStaleReadsWithDistinctDates(t *testing.T) {
-	setReviewLimits(t, func(l *reviewBounds) { l.readObjects = 24_000 })
+	t.Parallel()
 	f := newReviewFixture(t)
 	const bits, layers, sideLength = 9, 32, 34
 	const lanes = 1 << bits
@@ -520,10 +519,11 @@ func TestReviewBoundsStaleReadsWithDistinctDates(t *testing.T) {
 			if gitBase := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", "--all", base, head); gitBase != want {
 				t.Fatalf("control: Git merge base = %s; want %s", gitBase, want)
 			}
-			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 			if err != nil {
 				t.Fatal(err)
 			}
+			store.limits.readObjects = 24_000
 			t.Cleanup(store.close)
 			got, err := store.mergeBase(t.Context(), base, head)
 			if err != nil || got != want {
@@ -600,12 +600,12 @@ func TestReviewPreparationBatchesCommitReadsAcrossDates(t *testing.T) {
 				origin = ReviewOrigin{URL: f.ws.Clone, credential: func() (remote, error) { return remote{}, nil }}
 			}
 			run := &reviewCommandLog{Runner: NewRunnerIn(procgroup.NoReaper, receiver.fixture.Env, CommandTimeout, map[string]string{"git": receiver.git})}
-			store, err := openReviewObjectStore(t.Context(), run, receiver.ws.Dir)
+			store, err := openReviewObjectStore(t.Context(), run, receiver.ws.Dir, reviewSHA1)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(store.close)
-			if err := store.prepare(t.Context(), side, held, origin); err != nil {
+			if _, err := store.prepare(t.Context(), side, held, origin, true); err != nil {
 				t.Fatal(err)
 			}
 			var reads, fetches int
@@ -642,7 +642,7 @@ func TestReviewMergeBasePrunesHistoryWithEqualCommitDates(t *testing.T) {
 	base := reviewFixtureCommitTree(f, tree, "base", fork, side)
 	head := reviewFixtureCommitTree(f, tree, "head", fork)
 	f.checkout(head)
-	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,6 +662,121 @@ func reviewFixtureCommitTree(f *reviewFixture, tree, message string, parents ...
 		args = append(args, "-p", parent)
 	}
 	return f.fixture.Run(f.ws.Clone, args...)
+}
+
+func TestReviewDiffRejectsCorruptionOnAMergedSideBranch(t *testing.T) {
+	t.Parallel()
+	for _, format := range []reviewFormat{reviewSHA1, reviewSHA256} {
+		t.Run(format.name, func(t *testing.T) {
+			checkReviewDiffRejectsCorruptionOnAMergedSideBranch(t, format)
+		})
+	}
+}
+
+func checkReviewDiffRejectsCorruptionOnAMergedSideBranch(t *testing.T, format reviewFormat) {
+	t.Helper()
+	f := newFormatReviewFixture(t, format.name)
+	root := f.at(1).commit("root", map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
+	olderSide := reviewFixtureCommitTree(f.at(2), tree, "older side commit", root)
+	side := olderSide
+	for date := 3; date < 12; date++ {
+		side = reviewFixtureCommitTree(f.at(date), tree, "side commit", side)
+	}
+	base := reviewFixtureCommitTree(f.at(20), tree, "recorded base", root)
+	train := reviewFixtureCommitTree(f.at(21), tree, "train commit", base)
+	head := reviewFixtureCommitTree(f.at(22), tree, "review merge", side, train)
+	f.checkout(head)
+	if got := f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", base, head); got != base {
+		t.Fatalf("Git merge base = %s, want the recorded base %s", got, base)
+	}
+	diff := func() (ReviewDiff, error) {
+		return ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, "")
+	}
+	if got, err := diff(); err != nil || got.From != base {
+		t.Fatalf("verified diff on intact history: %+v, %v", got, err)
+	}
+
+	originDir := filepath.Join(f.root, "range-origin.git")
+	f.fixture.Run(f.ws.Clone, f.git, "branch", "review", head)
+	f.fixture.Run(f.root, f.git, "clone", "--bare", "--no-local", f.ws.Clone, originDir)
+	original := f.fixture.Run(originDir, f.git, "cat-file", "commit", olderSide)
+
+	other := reviewFixtureCommitTree(f.at(2), tree, "different side commit", root)
+	body, err := os.ReadFile(f.loose(other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.overwrite(olderSide, body)
+	if _, err := diff(); err == nil || !strings.Contains(err.Error(), olderSide) {
+		t.Errorf("diff with corrupt merged commit returned %v, want refusal naming %s", err, olderSide)
+	}
+	if err := os.Remove(f.loose(olderSide)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := diff(); !errors.Is(err, errIncompleteReviewWalk) || !strings.Contains(err.Error(), olderSide) {
+		t.Errorf("diff with missing merged commit returned %v, want incomplete ancestry naming %s", err, olderSide)
+	}
+	if _, err := f.fixture.Try(f.ws.Clone, f.git, "cat-file", "-e", olderSide); err == nil {
+		t.Fatalf("review checkout still has the merged commit %s before recovery", olderSide)
+	}
+
+	ctx := t.Context()
+	run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})
+	store, err := openReviewObjectStore(ctx, run, f.ws.Dir, format)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	origin := ReviewOrigin{URL: originDir, credential: func() (remote, error) { return remote{}, nil }}
+	if got, err := store.pullDiff(ctx, base, head, "", origin); err != nil || got.From != base {
+		t.Fatalf("diff after fetching missing merged commit %s: %+v, %v; want base %s", olderSide, got, err, base)
+	}
+	if repaired := f.fixture.Run(f.ws.Clone, f.git, "cat-file", "commit", olderSide); repaired != original {
+		t.Fatalf("repaired merged commit %s differs from the exact origin object", olderSide)
+	}
+	if reversed, err := ReadReviewPullDiff(ctx, procgroup.NoReaper, f.git, f.ws.Dir, head, base, ""); err != nil || reversed.From != base {
+		t.Fatalf("reversed diff after repair: %+v, %v; want the same verified base %s", reversed, err, base)
+	}
+}
+
+func TestReviewDiffExcludesHistoryFromEveryVerifiedMergeBase(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	root := f.at(1).commit("root", map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
+	left := reviewFixtureCommitTree(f.at(2), tree, "left", root)
+	right := reviewFixtureCommitTree(f.at(3), tree, "right", root)
+	base := reviewFixtureCommitTree(f.at(4), tree, "base merge", left, right)
+	head := reviewFixtureCommitTree(f.at(5), tree, "review merge", right, left)
+	f.checkout(head)
+	bases := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", base, head))
+	if len(bases) != 2 {
+		t.Fatalf("Git found %d merge bases, want 2: %v", len(bases), bases)
+	}
+	trace := &reviewCommandLog{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
+	store, err := openReviewObjectStore(t.Context(), trace, f.ws.Dir, reviewSHA1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	if _, err := store.pullDiff(t.Context(), base, head, "", ReviewOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	var exclusions []string
+	for _, args := range trace.argv {
+		if !slices.Contains(args, "--boundary") || slices.Contains(args, "--ancestry-path") {
+			continue
+		}
+		for _, arg := range args {
+			if id, excluded := strings.CutPrefix(arg, "^"); excluded {
+				exclusions = append(exclusions, id)
+			}
+		}
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(exclusions)), slices.Sorted(slices.Values(bases))) {
+		t.Errorf("review range excludes %v, want Git's merge bases %v", exclusions, bases)
+	}
 }
 
 func TestReviewPreparationDoesNotNeedAMissingParentBelowTheMergeBase(t *testing.T) {
@@ -712,7 +827,7 @@ func TestReviewMergeBaseDoesNotNeedOlderMissingCommitWithBackdatedPaths(t *testi
 		{"old_parent_is_stale_while_side_is_live", merge, head},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -866,7 +981,7 @@ func TestReviewMergeBaseDoesNotScanHistoryBehindABackdatedBase(t *testing.T) {
 					fork := reviewFixtureCommitTree(f.at(tc.date), tree, "fork", history[size-1])
 					base := reviewFixtureCommitTree(f.at(30_000), tree, "base", fork, side)
 					head := reviewFixtureCommitTree(f.at(30_001), tree, "head", fork)
-					store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+					store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -1089,7 +1204,7 @@ func TestReviewMergeBaseTieCannotSelectAnOlderAncestorOnABypass(t *testing.T) {
 	if cut != old || (want != x && want != y) {
 		t.Fatalf("control: Git chose %s with ancestry and %s with cut bases, want %s or %s, then %s", want, cut, x, y, old)
 	}
-	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1156,7 +1271,7 @@ func TestReviewCommitParentsAreTheLinesGitReads(t *testing.T) {
 		{"a parent header after the committer", "tree " + tree + "\nparent " + one + "\n" + identity + "parent " + two + "\n\nhead\n", []string{one}},
 		{"a parent in capitals", "tree " + tree + "\nparent " + strings.ToUpper(two) + "\n" + identity, []string{two}},
 	} {
-		if got, err := reviewCommitParents(tc.name, []byte(tc.body)); err != nil || !slices.Equal(got, tc.want) {
+		if got, err := reviewCommitParents(reviewSHA1, tc.name, []byte(tc.body)); err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("parents of %s = %v, %v; want %v", tc.name, got, err, tc.want)
 		}
 	}
@@ -1166,8 +1281,61 @@ func TestReviewCommitParentsAreTheLinesGitReads(t *testing.T) {
 		{"a parent of no full ID", "tree " + tree + "\nparent " + one[:39] + "\n" + identity},
 		{"a parent line that ends the commit", "tree " + tree + "\nparent " + one + "\n"},
 	} {
-		if got, err := reviewCommitParents(tc.name, []byte(tc.body)); err == nil {
+		if got, err := reviewCommitParents(reviewSHA1, tc.name, []byte(tc.body)); err == nil {
 			t.Errorf("parents of %s = %v, want a refusal", tc.name, got)
 		}
+	}
+}
+
+func TestReviewMergeBaseStartsGitAFewTimesOverDistinctDates(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	const sideLength = 200
+	var stream strings.Builder
+	commit := func(ref string, mark int, from string, when int) {
+		date := 1_700_000_000 + when
+		fmt.Fprintf(&stream, "commit %s\nmark :%d\n", ref, mark)
+		fmt.Fprintf(&stream, "author Fixture <fixture@example.com> %d +0000\ncommitter Fixture <fixture@example.com> %d +0000\ndata 7\ncommit\n", date, date)
+		if from != "" {
+			fmt.Fprintf(&stream, "from %s\n", from)
+		}
+	}
+	commit("refs/heads/old", 1, "", 0)
+	for side, ref := range []string{"refs/heads/base", "refs/heads/review"} {
+		parent := ":1"
+		for i := range sideLength {
+			mark := 2 + side*sideLength + i
+			commit(ref, mark, parent, 1+2*i+side)
+			parent = ":" + strconv.Itoa(mark)
+		}
+	}
+	argv := []string{"git", "fast-import", "--quiet"}
+	setUp := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CloneTimeout, map[string]string{"git": f.git})
+	result, err := setUp.Run(t.Context(), Command{Argv: argv, Dir: f.ws.Clone, Stdin: stream.String(), Timeout: CloneTimeout})
+	if _, err := checkedResult(argv, result, err); err != nil {
+		t.Fatal(err)
+	}
+	base := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "base")
+	head := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "review")
+	want := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "old")
+	f.checkout(head)
+
+	run := &reviewCommandLog{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
+	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir, reviewSHA1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.close)
+	opened := len(run.argv)
+	got, err := store.mergeBase(t.Context(), base, head)
+	if err != nil || got != want {
+		t.Fatalf("merge base = %q, %v; want %s", got, err, want)
+	}
+	if store.readObjects < 2*sideLength {
+		t.Fatalf("fixture did not exercise the walk: verified %d commits of %d", store.readObjects, 2*sideLength+1)
+	}
+	const most = 4
+	if started := len(run.argv) - opened; started > most {
+		t.Fatalf("merge base over %d verified commits started Git %d times, want at most %d", store.readObjects, started, most)
 	}
 }

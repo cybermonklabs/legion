@@ -153,7 +153,7 @@ restore`. It needs an inventory of every place a writer runs, and refuses with e
   buckets. It replaces none of the inventory: an empty server is no proof that no writer runs.
 
 Each kubectl and ssh call has a one-minute bound (kubectl's own `--request-timeout=45s` within
-it), and a call that does not finish blocks. Each blocker is printed with what it found and the
+it where the call names a context), and a call that does not finish blocks. Each blocker is printed with what it found and the
 command exits 1. A refusal changes nothing. A check that holds prints what it read: the nodes and
 machines it checked and how many processes it read.
 
@@ -194,6 +194,7 @@ it is there with another, and nothing is updated or deleted. Besides:
 The shared listener creates the `ENVOY_NOTIFICATIONS` stream when it starts.
 It creates it at the deployment's replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1).
 It raises the stream and each bucket it finds with fewer copies, at start and every 30 seconds after.
+A listener with `ENVOY_STREAMS_OPERATOR_MADE=1` creates and raises none of them: the hub's session listener, which runs without it, makes the stream.
 Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.

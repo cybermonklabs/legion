@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -237,20 +239,17 @@ func (l *aloneListener) awaitInterest(t *testing.T, sessionID, machineID string)
 	t.Helper()
 	what := fmt.Sprintf("listener %s's interest cache to hold a row of %s naming %q", l.name, sessionID, machineID)
 	if machineID == "" {
-		what = fmt.Sprintf("listener %s's interest cache to hold no row of %s", l.name, sessionID)
+		what = fmt.Sprintf("listener %s's interest cache to hold no row of %s that names a listener", l.name, sessionID)
 	}
 	testwait.Until(t, what, func() (string, bool) {
 		status, body := callListener(t, l.port, http.MethodGet, "/v1/interests/", "")
-		var rows []struct {
-			SessionID string `json:"session_id"`
-			MachineID string `json:"machine_id"`
-		}
+		var rows []store.Interest
 		if status != http.StatusOK || json.Unmarshal([]byte(body), &rows) != nil {
 			return fmt.Sprintf("%d %s", status, body), false
 		}
 		for _, row := range rows {
 			if row.SessionID == sessionID {
-				return "a row naming " + row.MachineID, row.MachineID == machineID
+				return fmt.Sprintf("a row naming %q with topics %q", row.MachineID, row.Topics), row.Owner() == machineID
 			}
 		}
 		return "no row", machineID == ""
@@ -264,7 +263,7 @@ type aloneException struct {
 
 func exceptionEventID(data []byte) string {
 	var exception contracts.Envelope
-	var payload deliveryExceptionPayload
+	var payload listenerwire.RoleLaneException
 	if json.Unmarshal(data, &exception) != nil || json.Unmarshal([]byte(exception.Payload), &payload) != nil {
 		return ""
 	}
@@ -628,7 +627,7 @@ func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID
 	t.Helper()
 	cfg := harness.config
 	cfg.unplaceableRetryWindow = aloneWindow
-	if cfg.clock == nil {
+	if cfg.clock == harness.clock {
 		cfg.clock = heldToTheGiveUp(t)
 	}
 	handler := jetStreamDeliveryHandler(cfg)

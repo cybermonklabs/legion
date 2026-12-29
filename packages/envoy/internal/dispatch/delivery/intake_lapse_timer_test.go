@@ -20,10 +20,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const heldElsewhereFor = time.Hour
@@ -51,7 +53,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	if !holderTries.first(t, "the holder's try as it started") {
 		t.Fatalf("the row is not arranged: the holder did not take the durable over at its try as it started: %s", consumerState(publisher))
 	}
-	held, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	held, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable the holder bound: %v", err)
 	}
@@ -204,7 +206,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	}
 	publishMergedPullRequest(t, publisher, 41)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.Config.DeliverSubject == held.Config.DeliverSubject && info.AckFloor.Stream > held.AckFloor.Stream && info.NumAckPending == 0
 	}, func() string {
 		return "the holder did not handle a message published once the standby's timer had fired: " + consumerState(publisher)
@@ -511,6 +513,10 @@ func (r *holdRenewals) next(t *testing.T, at, following time.Time, what string) 
 type renewalTicks struct {
 	*clocktest.Fake
 	ticks testwait.Stream[renewalTick]
+
+	mu     sync.Mutex
+	loops  int
+	active map[*renewalTimer]time.Time
 }
 
 type renewalTick struct {
@@ -526,19 +532,50 @@ func (r renewalTick) String() string {
 }
 
 func watchRenewalTicks(tries *holdTries, intake *Intake) *renewalTicks {
-	ticks := &renewalTicks{Fake: tries.clock}
-	intake.holdClock = ticks
-	return ticks
+	intake.holdClock = tries.renewals
+	return tries.renewals
 }
 
 func (c *renewalTicks) NewTimer(d time.Duration) clock.Timer {
-	at := c.Now().Add(d)
-	timer := c.Fake.NewTimer(d)
 	if !madeForHoldRenewals() {
-		return timer
+		return c.Fake.NewTimer(d)
 	}
-	c.ticks.Add(renewalTick{at: at})
-	return renewalTimer{Timer: timer, ticks: c}
+	tick := renewalTick{at: c.Now().Add(d)}
+	timer := &renewalTimer{Timer: c.Fake.NewTimerAt(tick.at), ticks: c}
+	c.mu.Lock()
+	c.loops++
+	if c.active == nil {
+		c.active = map[*renewalTimer]time.Time{}
+	}
+	c.active[timer] = tick.at
+	c.mu.Unlock()
+	c.ticks.Add(tick)
+	return timer
+}
+
+func (c *renewalTicks) ticked(timer *renewalTimer, tick renewalTick) {
+	c.mu.Lock()
+	if _, ok := c.active[timer]; ok {
+		if tick.stopped {
+			delete(c.active, timer)
+		} else {
+			c.active[timer] = tick.at
+		}
+	}
+	c.mu.Unlock()
+	c.ticks.Add(tick)
+}
+
+func (c *renewalTicks) activeState() (loops, live int, earliest time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, at := range c.active {
+		if live == 0 || at.Before(earliest) {
+			earliest = at
+		}
+		live++
+	}
+	return c.loops, live, earliest
 }
 
 func madeForHoldRenewals() bool {
@@ -562,15 +599,15 @@ type renewalTimer struct {
 	ticks *renewalTicks
 }
 
-func (r renewalTimer) ResetAt(at time.Time) bool {
+func (r *renewalTimer) ResetAt(at time.Time) bool {
 	armed := r.Timer.ResetAt(at)
-	r.ticks.ticks.Add(renewalTick{at: at})
+	r.ticks.ticked(r, renewalTick{at: at})
 	return armed
 }
 
-func (r renewalTimer) Stop() bool {
+func (r *renewalTimer) Stop() bool {
 	stopped := r.Timer.Stop()
-	r.ticks.ticks.Add(renewalTick{stopped: true})
+	r.ticks.ticked(r, renewalTick{stopped: true})
 	return stopped
 }
 
@@ -601,13 +638,13 @@ func holdElsewhere(t *testing.T, ctx context.Context, pool *store.Pool, left tim
 	}
 }
 
-func bindAsPreviousBuild(t *testing.T, client *bus.Client) {
+func bindAsPreviousBuild(t *testing.T, client *envoybustest.Client) {
 	t.Helper()
 	config := deliveryConsumerConfig(tuningFor(t))
-	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
+	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
 		t.Fatalf("create the durable a process of the build before holds binds: %v", err)
 	}
-	bound, err := client.Subscribe(config.FilterSubject, func(*natsgo.Msg) {}, natsgo.Bind(bus.Stream, config.Durable), natsgo.ManualAck())
+	bound, err := client.Subscribe(config.FilterSubject, testnatsstream.NotificationsStream, config.Durable, func(*natsgo.Msg) {}, natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable as a process of the build before holds: %v", err)
 	}
