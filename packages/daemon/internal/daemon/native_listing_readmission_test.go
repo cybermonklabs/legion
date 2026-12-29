@@ -53,7 +53,7 @@ func nativeReadmitLog(moved bool) []json.RawMessage {
 		nativeReadmitStop(nativeReadmitAfterSeq, 15)}
 }
 
-// nativeReadmitRig is the native route: taskSynchronize's engine and admission behind the listing,
+// nativeReadmitRig runs the workflow engine and admission behind the listing,
 // and the issue worker that applies an issue.stopped notification (applyStopReached).
 type nativeReadmitRig struct {
 	t      *testing.T

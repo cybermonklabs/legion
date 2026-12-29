@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// listedTodoRig is the native route (taskSynchronize): writeRoot runs in its slot, and its child
+// listedTodoRig drives the native route: writeRoot runs in its slot, and its child
 // writeChild, which the root's stop left done at generation 1, has a todo at sequence 2 in its
 // Dispatch event log, written by mover. The issue worker's lifecycle handlers are admission's.
 type listedTodoRig struct {

@@ -76,10 +76,6 @@ type Engine struct {
 
 var _ intake.Handler = (*Engine)(nil)
 
-// taskSynchronize is true on every engine: S6 runs the task workflow everywhere, and the task import
-// rollback that kept the old flow is gone (CoreDeletions f9cb6f34 and 7d3844d1 are now S6's own behaviour).
-const taskSynchronize = true
-
 func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour

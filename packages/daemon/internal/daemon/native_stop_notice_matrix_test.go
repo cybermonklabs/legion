@@ -32,7 +32,7 @@ import (
 // ReadmittedSeq and nmX's newer run must be left alone. Sequences compare only on nmX's own log.
 //
 // Every delivery goes through the native issue worker as production feeds it (taskIssueQueue.offer
-// and its own wakes), with gcRig's tree and the workflow engine under taskSynchronize. Each arm
+// and its own wakes), with gcRig's tree and the workflow engine. Each arm
 // counts on nmX the changes of its stop mark (nm_marks, a trigger on issues.stopped_by), its
 // supervise end_session rows by role (a stop ends each role once: left_tree_stops_test.go), the
 // requests that end the session its todo started, its receipts (issue_stops_seen) and its
