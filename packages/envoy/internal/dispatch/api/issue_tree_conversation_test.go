@@ -36,8 +36,9 @@ const (
 )
 
 var (
-	cvAgentActor = model.Actor{Kind: "session", ID: "conversation-agent"}
-	cvStart      = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	cvAgentActor  = model.Actor{Kind: "session", ID: "conversation-agent"}
+	cvProvenAgent = model.Actor{Kind: "session", ID: "conversation-agent", Proven: true}
+	cvStart       = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 )
 
 func cvAt(minute int) time.Time { return cvStart.Add(time.Duration(minute) * time.Minute) }
@@ -122,6 +123,17 @@ func (c cvSeed) deletePost(table, id string) {
 	c.t.Helper()
 	seedExec(c.t, c.database, "delete a post", `update `+table+` set deleted_at = statement_timestamp(), deleted_by = $2::jsonb, body = ''
 		where id = $1::uuid`, id, cvPerson)
+}
+
+func cvPlace(t *testing.T, database *store.Store, kind, id, toKind, toID string) {
+	t.Helper()
+	seedExec(t, database, "place a node under another", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ($1, $2, 'part_of', $3, $4, statement_timestamp(), $5::jsonb, 0, true)`, kind, id, toKind, toID, cvAgent)
+}
+
+func (c cvSeed) place(kind, id, toKind, toID string) {
+	c.t.Helper()
+	cvPlace(c.t, c.database, kind, id, toKind, toID)
 }
 
 func (c cvSeed) constraint(standard string, at time.Time) string {
@@ -300,6 +312,7 @@ func seedCVFixture(t *testing.T, project string) cvFixture {
 	ids["ask1-reply"] = c.askReply(cvPerson, "Object storage is what the reporting job reads already.", cvAt(4), storage.ID)
 	answerPartAsk(t, c.handler, storage, "alice", []string{"Object storage"}, "Object storage, with each file kept for seven days.")
 	ids["ask2"] = c.ask("Should the export include archived orders?", cvAt(2), "Yes", "No").ID
+	c.place(graphstore.KindAsk, ids["ask2"], graphstore.KindIssue, c.issue)
 	ids["c1"] = c.comment(cvPerson, cvLongText, cvAt(3), "")
 	ids["c1-r1"] = c.comment(cvAgent, "I can write one file per day under the orders prefix.", cvAt(5), ids["c1"])
 	ids["c1-r2"] = c.comment(cvPerson, "Yes, and name each file by its date.", cvAt(6), ids["c1-r1"])
@@ -339,11 +352,11 @@ func seedCVFixture(t *testing.T, project string) cvFixture {
 	ids["r5"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindConstraint, parentID: ids["k1"], at: cvAt(26),
 		text: "Dates in file names follow ISO 8601."})
 	withdrawn := c.node(cvNode{kind: "requirement", parentKind: "comment", parentID: ids["c1"], at: cvAt(27),
-		text: "A requirement the agent withdrew."})
+		by: cvProvenAgent, text: "A requirement the agent withdrew."})
 	ids["ch3"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: withdrawn, at: cvAt(28),
 		text: "The check of a withdrawn requirement stays.", serves: []string{withdrawn, ids["r3"]}})
 	ids["c1-r4"] = c.comment(cvAgent, "I added the date rule to the requirements below.", cvAt(31), ids["c1"])
-	c.restate("requirement", withdrawn, graphstore.StateGone, model.BrowserActor("alice"), cvAt(29))
+	c.restate("requirement", withdrawn, graphstore.StateGone, cvProvenAgent, cvAt(29))
 	ids["withdrawn"] = withdrawn
 	return cvFixture{cvSeed: c, ids: ids}
 }
@@ -363,12 +376,6 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 	}
 	if page.View != conversationView || page.Cursor != nil || page.Remaining != nil {
 		t.Fatalf("view=%q cursor=%v remaining=%v, want conversation on one page", page.View, page.Cursor, page.Remaining)
-	}
-	if page.AgentThreads == nil {
-		t.Fatal("the page has no agent_threads")
-	}
-	if *page.AgentThreads != 2 {
-		t.Fatalf("agent_threads = %d, want 2: the agents' comment thread and message thread", *page.AgentThreads)
 	}
 	byName := map[string]displaymodel.IssueTreeNode{}
 	for index, name := range cvFixtureOrder {
@@ -394,6 +401,16 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		}
 		if len(node.TextTree) == 0 {
 			t.Errorf("%s has no text_tree under Dispatch-Trees: 1", name)
+		}
+		wantUnder := ""
+		if name == "ask2" {
+			wantUnder = "dispatch://" + f.issue
+		}
+		if node.Under != wantUnder {
+			t.Errorf("%s under = %q, want %q: only ask2 stands where its part_of names", name, node.Under, wantUnder)
+		}
+		if node.State == "rejected" || node.RejectedBy != nil || node.RejectedAt != nil {
+			t.Errorf("%s reads as rejected (%s by %+v at %v): no person rejected a node of this tree", name, node.State, node.RejectedBy, node.RejectedAt)
 		}
 	}
 	for name, want := range map[string]string{
@@ -476,7 +493,7 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		}
 	}
 
-	f.restate("requirement", f.ids["withdrawn"], graphstore.StateProposed, model.BrowserActor("alice"), cvAt(32))
+	f.restate("requirement", f.ids["withdrawn"], graphstore.StateProposed, cvProvenAgent, cvAt(32))
 	restored := f.read("alice", "", false)
 	wantRestored := slices.Concat(cvFixtureOrder[:13], []string{"withdrawn"}, cvFixtureOrder[13:])
 	if got := cvIDs(restored.Nodes); !slices.Equal(got, cvNamed(f.ids, wantRestored...)) {
@@ -498,6 +515,9 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 			select gen_random_uuid(), $1, $3::jsonb, 'Root ' || n, $2::timestamptz + n * interval '1 minute'
 			from generate_series(0, 149) n
 			returning id, created_at
+		), placed as (
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select 'comment', roots.id::text, 'part_of', 'issue', $1, roots.created_at, $4::jsonb, 0, true from roots
 		)
 		insert into comments (issue_key, author, body, created_at, reply_to)
 		select $1, $4::jsonb, 'Reply ' || r, roots.created_at + r * interval '1 second', roots.id
@@ -531,6 +551,7 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 	c.comment(cvPerson, "A late reply to the first root.", cvStart.Add(3*time.Second), roots[0])
 	lateReply := c.comment(cvPerson, "A late reply to the last root.", cvStart.Add(149*time.Minute+3*time.Second), roots[149])
 	lateRoot := c.comment(cvPerson, "A new root after the others.", cvStart.Add(200*time.Minute), "")
+	c.place(graphstore.KindComment, lateRoot, graphstore.KindIssue, c.issue)
 	c.deletePost("comments", first.Nodes[199].ID)
 	second := c.read("alice", *first.Cursor, false)
 	if len(second.Nodes) != 200 || second.Cursor == nil || second.Remaining == nil || *second.Remaining != 52 {
@@ -565,42 +586,56 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 	}
 }
 
-func TestConversationThreadsStandWhereAPersonWroteOrANodeStands(t *testing.T) {
+func TestConversationHoldsWhatStandsUnderTheIssueAndEachThreadARequirementStandsIn(t *testing.T) {
 	t.Parallel()
 	c := newCVSeed(t, "CVTHR", "Which threads stand")
 	ids := map[string]string{}
 	agentOnly := c.comment(cvAgent, "An agent's note.", cvAt(1), "")
 	c.comment(cvAgent, "The agent's follow-up.", cvAt(2), agentOnly)
-	ids["deep"] = c.comment(cvAgent, "An agent's question to the room.", cvAt(3), "")
-	ids["deep-1"] = c.comment(cvAgent, "A second agent's view.", cvAt(4), ids["deep"])
-	ids["deep-2"] = c.comment(cvAgent, "The first agent agrees.", cvAt(5), ids["deep-1"])
-	ids["deep-3"] = c.comment(cvPerson, "A person settles it deep in the thread.", cvAt(6), ids["deep-2"])
-	ids["lone"] = c.comment(cvPerson, "A person's root with no reply.", cvAt(7), "")
-	withdrawnRoot := c.comment(cvAgent, "An agent's root whose person reply was deleted.", cvAt(8), "")
-	c.deletePost("comments", c.comment(cvPerson, "A reply the person deleted.", cvAt(9), withdrawnRoot))
-	ids["held"] = c.comment(cvAgent, "An agent's root that a requirement stands under.", cvAt(10), "")
-	heldReply := c.comment(cvPerson, "A person's reply, deleted after the requirement.", cvAt(11), ids["held"])
-	ids["held-r"] = c.node(cvNode{kind: "requirement", parentKind: "comment", parentID: ids["held"], at: cvAt(12),
-		text: "A requirement keeps its thread in the read."})
-	c.deletePost("comments", heldReply)
-	agentMessage := c.message(cvAgent, "An agent's message.", cvAt(13), "")
-	c.message(cvAgent, "Another agent's answer.", cvAt(14), agentMessage)
-	ids["m"] = c.message(cvAgent, "An agent's message a person answered.", cvAt(15), "")
-	ids["m-1"] = c.message(cvPerson, "The person's answer.", cvAt(16), ids["m"])
-	ids["ask"] = c.ask("An agent's open question?", cvAt(17), "Yes", "No").ID
-	actedFor := c.comment(cvAgent, "An agent's root that a session answered in a person's name.", cvAt(18), "")
-	c.comment(cvPersonBySession, "The session's reply for the person.", cvAt(19), actedFor)
+	personOnly := c.comment(cvPerson, "A person's post that nothing stands under.", cvAt(3), "")
+	c.comment(cvAgent, "An agent's answer to the person.", cvAt(4), personOnly)
+	c.ask("An open question that stands nowhere?", cvAt(5), "Yes", "No")
+	c.message(cvPerson, "A person's message that nothing stands under.", cvAt(6), "")
+	ids["placed"] = c.comment(cvAgent, "An agent's post under the issue.", cvAt(7), "")
+	c.place(graphstore.KindComment, ids["placed"], graphstore.KindIssue, c.issue)
+	ids["placed-1"] = c.comment(cvAgent, "An agent's reply to it.", cvAt(8), ids["placed"])
+	ids["deep"] = c.comment(cvAgent, "An agent's question to the room.", cvAt(9), "")
+	ids["deep-1"] = c.comment(cvAgent, "A second agent's view.", cvAt(10), ids["deep"])
+	ids["deep-2"] = c.comment(cvPerson, "A person settles it deep in the thread.", cvAt(11), ids["deep-1"])
+	ids["deep-side"] = c.comment(cvAgent, "A side remark in the same thread.", cvAt(12), ids["deep"])
+	ids["deep-r"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["deep-2"], at: cvAt(13),
+		text: "A requirement deep in a thread holds the whole thread."})
+	ids["m"] = c.message(cvAgent, "An agent's message.", cvAt(14), "")
+	ids["m-1"] = c.message(cvPerson, "The person's answer.", cvAt(15), ids["m"])
+	ids["m-ch"] = c.node(cvNode{kind: "check", parentKind: graphstore.KindMessage, parentID: ids["m-1"], at: cvAt(16),
+		text: "A check under a message's reply holds the message."})
+	format := c.ask("Which format should the export use?", cvAt(17), "CSV", "JSON")
+	ids["ask"] = format.ID
+	ids["ask-1"] = c.askReply(cvPerson, "CSV, please.", cvAt(18), format.ID)
+	ids["ask-r"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["ask-1"], at: cvAt(19),
+		text: "The export writes CSV."})
+	ids["direct"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindIssue, parentID: c.issue, at: cvAt(20),
+		text: "A requirement that stands under the issue itself."})
+	ids["direct-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["direct"], at: cvAt(21),
+		text: "Its check."})
 
 	page := c.read("alice", "", false)
-	order := []string{"deep", "deep-1", "deep-2", "deep-3", "lone", "held", "held-r", "m", "m-1", "ask"}
+	order := []string{"placed", "placed-1", "deep", "deep-1", "deep-2", "deep-r", "deep-side", "m", "m-1", "m-ch",
+		"ask", "ask-1", "ask-r", "direct", "direct-ch"}
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
 		t.Fatalf("nodes = %v, want %v", cvNames(ids, got), order)
 	}
-	if page.AgentThreads == nil {
-		t.Fatal("the page has no agent_threads")
+	for index, name := range order {
+		wantUnder := ""
+		if name == "placed" {
+			wantUnder = "dispatch://" + c.issue
+		}
+		if got := page.Nodes[index].Under; got != wantUnder {
+			t.Errorf("%s under = %q, want %q", name, got, wantUnder)
+		}
 	}
-	if *page.AgentThreads != 4 {
-		t.Fatalf("agent_threads = %d, want 4: the agent-only comment, the thread whose person reply is deleted, the agents' message and the thread a session wrote in in a person's name", *page.AgentThreads)
+	if parent := page.Nodes[slices.Index(order, "direct")].Parent; parent == nil || parent.Kind != graphstore.KindIssue || parent.ID != c.issue {
+		t.Errorf("the requirement under the issue stands under %+v, want the issue", parent)
 	}
 }
 
@@ -609,26 +644,29 @@ func TestConversationShowsEachReaderOnlyWhatTheyMaySee(t *testing.T) {
 	c := newCVSeed(t, "CVPRV", "Private notes in the conversation")
 	ids := map[string]string{}
 	ids["private"] = c.privateComment("A note only its author sees.", cvAt(1), "")
+	c.place(graphstore.KindComment, ids["private"], graphstore.KindIssue, c.issue)
 	ids["private-r"] = c.comment(cvPerson, "A reply the project sees.", cvAt(2), ids["private"])
 	ids["agent"] = c.comment(cvAgent, "An agent's root.", cvAt(3), "")
+	c.place(graphstore.KindComment, ids["agent"], graphstore.KindIssue, c.issue)
 	ids["agent-r"] = c.privateComment("A private answer to the agent.", cvAt(4), ids["agent"])
 
 	author := c.read("alice", "", false)
 	if want := []string{"private", "private-r", "agent", "agent-r"}; !slices.Equal(cvIDs(author.Nodes), cvNamed(ids, want...)) {
 		t.Fatalf("alice reads %v, want %v", cvNames(ids, cvIDs(author.Nodes)), want)
 	}
-	if author.Nodes[0].Visibility != graphstore.VisibilityAuthor || author.Nodes[1].Parent.ID != ids["private"] || *author.AgentThreads != 0 {
-		t.Fatalf("alice reads the private note as %s, its reply under %+v and agent_threads %d", author.Nodes[0].Visibility, author.Nodes[1].Parent, *author.AgentThreads)
+	if author.Nodes[0].Visibility != graphstore.VisibilityAuthor || author.Nodes[1].Parent.ID != ids["private"] {
+		t.Fatalf("alice reads the private note as %s and its reply under %+v", author.Nodes[0].Visibility, author.Nodes[1].Parent)
 	}
 	other := c.read("bob", "", false)
-	if want := []string{"private-r"}; !slices.Equal(cvIDs(other.Nodes), cvNamed(ids, want...)) {
+	if want := []string{"private-r", "agent"}; !slices.Equal(cvIDs(other.Nodes), cvNamed(ids, want...)) {
 		t.Fatalf("bob reads %v, want %v", cvNames(ids, cvIDs(other.Nodes)), want)
 	}
 	if parent := other.Nodes[0].Parent; parent.Kind != graphstore.KindIssue || parent.ID != c.issue || parent.FirstLine != "Private notes in the conversation" {
 		t.Fatalf("bob reads the reply under %+v, want the issue", parent)
 	}
-	if *other.AgentThreads != 1 {
-		t.Fatalf("bob's agent_threads = %d, want 1: he sees no person's post under the agent's root", *other.AgentThreads)
+	if other.Nodes[0].Under != "" || other.Nodes[1].Under != "dispatch://"+c.issue || other.Nodes[1].ChildCount != 0 {
+		t.Fatalf("bob reads the reply under %q and the agent's root under %q with %d children, want no under, the issue and none",
+			other.Nodes[0].Under, other.Nodes[1].Under, other.Nodes[1].ChildCount)
 	}
 }
 
@@ -699,7 +737,9 @@ func TestConversationPagesKeepUnderTheByteLimit(t *testing.T) {
 		if n == 10 {
 			size = 2_100_000
 		}
-		want = append(want, c.comment(cvPerson, words(size), cvStart.Add(time.Duration(n)*time.Minute), ""))
+		post := c.comment(cvPerson, words(size), cvStart.Add(time.Duration(n)*time.Minute), "")
+		c.place(graphstore.KindComment, post, graphstore.KindIssue, c.issue)
+		want = append(want, post)
 	}
 	var got []string
 	var pages []int
@@ -734,6 +774,7 @@ func TestConversationTakesOutWhatAStatusCommentSaysOfAPrivateIssue(t *testing.T)
 	parent := rig.issue(t, brokerTestProject, "A visible parent", nil)
 	hidden := rig.issue(t, privateTestProject, "A private child", nil)
 	root := storeLegacyStatusComment(t, rig, parent, "Dispatch changed these issues.\n\n- "+hidden+" moved from `triage` to `done` (`include_children`)")
+	cvPlace(t, rig.database, graphstore.KindComment, root, graphstore.KindIssue, parent)
 	seedExec(t, rig.database, "a person's reply to the status comment", `insert into comments (issue_key, author, body, reply_to)
 		values ($1, $2::jsonb, 'I saw the change.', $3::uuid)`, parent, cvPerson, root)
 	path := "/api/v2/issues/" + parent + "/tree?view=conversation"
@@ -765,7 +806,10 @@ func TestConversationReadsWithATokenThatNamesItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	issue := rig.issue(t, brokerTestProject, "Read with a token of one project", nil)
-	seedExec(t, rig.database, "a person's post", `insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'A post to read.')`, issue, cvPerson)
+	post := uuid.NewString()
+	seedExec(t, rig.database, "a person's post", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, 'A post to read.')`,
+		post, issue, cvPerson)
+	cvPlace(t, rig.database, graphstore.KindComment, post, graphstore.KindIssue, issue)
 	response := rig.send(t, scopedToken, http.MethodGet, "/api/v2/issues/"+issue+"/tree?view=conversation", nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("a token that names %s: status=%d body=%s", brokerTestProject, response.Code, response.Body.String())
@@ -800,6 +844,7 @@ func TestConversationRefusesACursorOnceARequirementMoved(t *testing.T) {
 			c := newCVSeed(t, "CVMOV", "Requirements that move")
 			root := c.comment(cvPerson, "The first post.", cvAt(1), "")
 			later := c.comment(cvPerson, "A later post.", cvAt(1000), "")
+			c.place(graphstore.KindComment, later, graphstore.KindIssue, c.issue)
 			ids := make([]string, 205)
 			for index := range ids {
 				ids[index] = c.node(cvNode{kind: "requirement", parentKind: "comment", parentID: root, at: cvAt(2 + index),
@@ -824,17 +869,22 @@ func TestConversationRefusesACursorOnceARequirementMoved(t *testing.T) {
 	}
 }
 
-func TestAnAgentsReplyGoesWithTheDeletedPostOfAPerson(t *testing.T) {
+func TestAReplyStandsUnderTheIssueOnceThePostItAnswersIsDeleted(t *testing.T) {
 	t.Parallel()
 	c := newCVSeed(t, "CVDEL", "A person deletes their post")
 	root := c.comment(cvPerson, "A person's post.", cvAt(1), "")
-	c.comment(cvAgent, "An agent's reply.", cvAt(2), root)
-	if page := c.read("alice", "", false); len(page.Nodes) != 2 {
-		t.Fatalf("before the delete alice reads %d nodes, want the post and its reply", len(page.Nodes))
+	c.place(graphstore.KindComment, root, graphstore.KindIssue, c.issue)
+	reply := c.comment(cvAgent, "An agent's reply.", cvAt(2), root)
+	if page := c.read("alice", "", false); !slices.Equal(cvIDs(page.Nodes), []string{root, reply}) {
+		t.Fatalf("before the delete alice reads %v, want the post and its reply", cvIDs(page.Nodes))
 	}
 	c.deletePost("comments", root)
-	if page := c.read("alice", "", false); len(page.Nodes) != 0 || *page.AgentThreads != 1 {
-		t.Fatalf("after the delete alice reads %v with agent_threads %d, want no node and 1: only an agent wrote what is left", cvIDs(page.Nodes), *page.AgentThreads)
+	page := c.read("alice", "", false)
+	if !slices.Equal(cvIDs(page.Nodes), []string{reply}) {
+		t.Fatalf("after the delete alice reads %v, want the reply alone", cvIDs(page.Nodes))
+	}
+	if parent := page.Nodes[0].Parent; parent == nil || parent.Kind != graphstore.KindIssue || parent.ID != c.issue || page.Nodes[0].Under != "" {
+		t.Fatalf("after the delete the reply stands under %+v with under %q, want the issue and no under", parent, page.Nodes[0].Under)
 	}
 }
 
@@ -843,6 +893,7 @@ func TestAThreadOnADocumentsTextStandsInTheReadOnlyWhileARequirementStandsInIt(t
 	c := newCVSeed(t, "CVTXT", "Threads on a document's text")
 	notes := createIssueDocument(t, c.handler, c.issue, "notes.md", "The export runs at night.\n")
 	root := c.comment(cvPerson, "A person's post.", cvAt(1), "")
+	c.place(graphstore.KindComment, root, graphstore.KindIssue, c.issue)
 	c.comment(cvAgent, "An agent's note.", cvAt(2), "")
 	onSpec := c.anchoredComment(cvPerson, "This line reads two ways.", cvAt(3), c.spec(), strings.Repeat("quoted words ", 20))
 	reply := c.comment(cvAgent, "I will reword it.", cvAt(4), onSpec)
@@ -850,17 +901,16 @@ func TestAThreadOnADocumentsTextStandsInTheReadOnlyWhileARequirementStandsInIt(t
 	onNotes := c.anchoredComment(cvPerson, "Night is vague.", cvAt(6), notes.ID, "runs at night")
 	want := func(when string, page displaymodel.IssueTreeRead, ids ...string) {
 		t.Helper()
-		if page.AgentThreads == nil {
-			t.Fatalf("%s: the page has no agent_threads", when)
-		}
-		if !slices.Equal(cvIDs(page.Nodes), ids) || *page.AgentThreads != 1 {
-			t.Fatalf("%s: nodes %v with agent_threads %d, want %v and 1: the agent's thread alone", when, cvIDs(page.Nodes), *page.AgentThreads, ids)
+		if !slices.Equal(cvIDs(page.Nodes), ids) {
+			t.Fatalf("%s: nodes %v, want %v", when, cvIDs(page.Nodes), ids)
 		}
 	}
 	want("with no requirement on the text", c.read("alice", "", false), root)
 
-	underAnswer := c.node(cvNode{kind: "requirement", parentKind: "comment", parentID: answer, at: cvAt(7), text: "The line reads one way.", rank: "a"})
-	underNotes := c.node(cvNode{kind: "requirement", parentKind: "comment", parentID: onNotes, at: cvAt(8), text: "The export starts at 01:00.", rank: "a"})
+	underAnswer := c.node(cvNode{kind: "requirement", parentKind: "comment", parentID: answer, at: cvAt(7), by: cvProvenAgent,
+		text: "The line reads one way.", rank: "a"})
+	underNotes := c.node(cvNode{kind: "requirement", parentKind: "comment", parentID: onNotes, at: cvAt(8), by: cvProvenAgent,
+		text: "The export starts at 01:00.", rank: "a"})
 	page := c.read("alice", "", false)
 	want("with a requirement in each thread on the text", page, root, onSpec, reply, answer, underAnswer, onNotes, underNotes)
 	byID := map[string]displaymodel.IssueTreeNode{}
@@ -882,9 +932,181 @@ func TestAThreadOnADocumentsTextStandsInTheReadOnlyWhileARequirementStandsInIt(t
 		t.Errorf("the requirement stands under %+v, want the person's answer %s", parent, answer)
 	}
 
-	c.restate("requirement", underAnswer, graphstore.StateGone, model.BrowserActor("alice"), cvAt(9))
+	c.restate("requirement", underAnswer, graphstore.StateGone, cvProvenAgent, cvAt(9))
 	c.restate("requirement", underNotes, graphstore.StateGone, model.BrowserActor("alice"), cvAt(9))
-	want("once the requirements are rejected", c.read("alice", "", false), root)
+	page = c.read("alice", "", false)
+	want("once its writer withdrew one requirement and a person rejected the other", page, root, onNotes, underNotes)
+	if page.Nodes[2].State != "rejected" {
+		t.Fatalf("the requirement a person rejected reads as %s, want rejected", page.Nodes[2].State)
+	}
+}
+
+func TestConversationMarksWhatAPersonRejectedAndLeavesOutWhatItsWriterWithdrew(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVREJ", "Rejected and withdrawn proposals")
+	ids := map[string]string{}
+	ids["post"] = c.comment(cvPerson, "The export must be resumable.", cvAt(1), "")
+	c.place(graphstore.KindComment, ids["post"], graphstore.KindIssue, c.issue)
+	ids["rejected"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(2),
+		by: cvProvenAgent, text: "A stopped run starts again from its first file.", rank: "a0"})
+	ids["rejected-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["rejected"], at: cvAt(3),
+		by: cvProvenAgent, text: "A killed run writes its first file again.", rank: "a0"})
+	ids["withdrawn"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(4),
+		by: cvProvenAgent, text: "A run keeps a marker of its last file.", rank: "a1"})
+	ids["withdrawn-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["withdrawn"], at: cvAt(5),
+		by: cvProvenAgent, text: "A killed run starts after its marker.", rank: "a0"})
+	ids["unproven"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(6),
+		text: "A run writes each file once.", rank: "a2"})
+	person := model.BrowserActor("alice")
+	c.restate("requirement", ids["rejected"], graphstore.StateGone, person, cvAt(10))
+	c.restate("check", ids["rejected-ch"], graphstore.StateGone, person, cvAt(11))
+	c.restate("requirement", ids["withdrawn"], graphstore.StateGone, cvProvenAgent, cvAt(12))
+	c.restate("requirement", ids["unproven"], graphstore.StateGone, cvAgentActor, cvAt(13))
+
+	page := c.read("alice", "", false)
+	order := []string{"post", "rejected", "rejected-ch", "withdrawn-ch", "unproven"}
+	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
+		t.Fatalf("nodes = %v, want %v", cvNames(ids, got), order)
+	}
+	byName := map[string]displaymodel.IssueTreeNode{}
+	for index, name := range order {
+		byName[name] = page.Nodes[index]
+	}
+	for _, row := range []struct {
+		name, parent string
+		by           model.Actor
+		at           time.Time
+	}{
+		{"rejected", "post", person, cvAt(10)},
+		{"rejected-ch", "rejected", person, cvAt(11)},
+		{"unproven", "post", cvAgentActor, cvAt(13)},
+	} {
+		node := byName[row.name]
+		if node.State != "rejected" || node.RejectedBy == nil || node.RejectedBy.Kind != row.by.Kind || node.RejectedBy.ID != row.by.ID ||
+			node.RejectedAt == nil || !node.RejectedAt.Equal(row.at) {
+			t.Errorf("%s reads as %s, rejected by %+v at %v; want rejected by %s/%s at %v", row.name, node.State, node.RejectedBy, node.RejectedAt,
+				row.by.Kind, row.by.ID, row.at)
+		}
+		if node.Parent == nil || node.Parent.ID != ids[row.parent] {
+			t.Errorf("%s stands under %+v, want %s", row.name, node.Parent, row.parent)
+		}
+	}
+	if node := byName["withdrawn-ch"]; node.State != graphstore.StateProposed || node.RejectedBy != nil || node.RejectedAt != nil ||
+		node.Parent == nil || node.Parent.ID != ids["post"] {
+		t.Errorf("the check of the withdrawn requirement reads as %s (rejected by %+v at %v) under %+v, want proposed under the post",
+			node.State, node.RejectedBy, node.RejectedAt, node.Parent)
+	}
+	if got := byName["post"].ChildCount; got != 3 {
+		t.Errorf("the post has %d children, want 3: the rejected requirement, the withdrawn one's check and the unproven one", got)
+	}
+}
+
+func TestConversationWalksOnBelowARejectedRequirement(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVRSN", "A rejected requirement and its reason")
+	ids := map[string]string{}
+	ids["post"] = c.comment(cvPerson, "The export must not lose orders.", cvAt(1), "")
+	c.place(graphstore.KindComment, ids["post"], graphstore.KindIssue, c.issue)
+	ids["rejected"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(2),
+		by: cvProvenAgent, text: "An export skips an order it cannot read.", rank: "a0"})
+	c.restate("requirement", ids["rejected"], graphstore.StateGone, model.BrowserActor("alice"), cvAt(3))
+	ids["reason"] = c.comment(cvPerson, "A skipped order is a lost order: stop the run instead.", cvAt(4), "")
+	c.place(graphstore.KindComment, ids["reason"], "requirement", ids["rejected"])
+	ids["corrected"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["reason"], at: cvAt(5),
+		by: cvProvenAgent, text: "An export stops at an order it cannot read.", rank: "a0"})
+	ids["question"] = c.ask("Should a stopped run send an alert?", cvAt(6), "Yes", "No").ID
+	c.place(graphstore.KindAsk, ids["question"], "requirement", ids["rejected"])
+
+	page := c.read("alice", "", false)
+	order := []string{"post", "rejected", "reason", "corrected", "question"}
+	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
+		t.Fatalf("nodes = %v, want %v", cvNames(ids, got), order)
+	}
+	rejected, reason, corrected, question := page.Nodes[1], page.Nodes[2], page.Nodes[3], page.Nodes[4]
+	if rejected.State != "rejected" || rejected.ChildCount != 2 {
+		t.Errorf("the rejected requirement reads as %s with %d children, want rejected with the reason and the question", rejected.State, rejected.ChildCount)
+	}
+	if want := "dispatch://requirement/" + ids["rejected"]; reason.Under != want || question.Under != want ||
+		reason.Parent == nil || reason.Parent.ID != ids["rejected"] || question.Parent == nil || question.Parent.ID != ids["rejected"] {
+		t.Errorf("the reason stands under %+v (under %q) and the question under %+v (under %q), want the rejected requirement and %s",
+			reason.Parent, reason.Under, question.Parent, question.Under, want)
+	}
+	if corrected.State != graphstore.StateProposed || corrected.Parent == nil || corrected.Parent.ID != ids["reason"] {
+		t.Errorf("the corrected requirement reads as %s under %+v, want proposed under the reason", corrected.State, corrected.Parent)
+	}
+}
+
+func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVUND", "Where each post stands")
+	ids := map[string]string{}
+	ask := func(name, question string, minute int, toKind, toID string) {
+		ids[name] = c.ask(question, cvAt(minute), "Yes", "No").ID
+		c.place(graphstore.KindAsk, ids[name], toKind, toID)
+	}
+	ids["c"] = c.comment(cvPerson, "A post under the issue.", cvAt(1), "")
+	c.place(graphstore.KindComment, ids["c"], graphstore.KindIssue, c.issue)
+	ids["c-reply"] = c.comment(cvAgent, "A reply to it.", cvAt(2), ids["c"])
+	ask("a", "An ask under the issue?", 3, graphstore.KindIssue, c.issue)
+	ask("a-c", "An ask under the post?", 4, graphstore.KindComment, ids["c"])
+	ask("a-a", "An ask under the ask?", 5, graphstore.KindAsk, ids["a"])
+	ids["m"] = c.message(cvPerson, "A message a requirement stands under.", cvAt(6), "")
+	ids["m-r"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindMessage, parentID: ids["m"], at: cvAt(7),
+		text: "The export names its files by date.", rank: "a0"})
+	ask("a-m", "An ask under the message?", 8, graphstore.KindMessage, ids["m"])
+	ids["c-r"] = c.comment(cvPerson, "A post under the requirement.", cvAt(9), "")
+	c.place(graphstore.KindComment, ids["c-r"], "requirement", ids["m-r"])
+	ids["m-r-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["m-r"], at: cvAt(10),
+		text: "Each file's name parses as a date.", rank: "a0"})
+	ask("a-ch", "An ask under the check?", 11, "check", ids["m-r-ch"])
+	ids["private"] = c.privateComment("A note only its author sees.", cvAt(12), "")
+	c.place(graphstore.KindComment, ids["private"], graphstore.KindIssue, c.issue)
+	ask("a-p", "An ask under the private note?", 13, graphstore.KindComment, ids["private"])
+	ids["d"] = c.comment(cvPerson, "A post its author deleted.", cvAt(14), "")
+	c.place(graphstore.KindComment, ids["d"], graphstore.KindIssue, c.issue)
+	ask("a-d", "An ask under the deleted post?", 15, graphstore.KindComment, ids["d"])
+	c.deletePost("comments", ids["d"])
+	ask("moved", "An ask moved from the issue to the post?", 16, graphstore.KindIssue, c.issue)
+	seedExec(t, c.database, "take the ask from the issue", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('ask', $1, 'part_of', 'issue', $2, statement_timestamp(), $3::jsonb, 0, false)`, ids["moved"], c.issue, cvAgent)
+	c.place(graphstore.KindAsk, ids["moved"], graphstore.KindComment, ids["c"])
+
+	address := func(kind, name string) string { return "dispatch://" + c.issue + "/" + kind + "/" + ids[name] }
+	type place struct{ parent, under string }
+	issue := place{under: "dispatch://" + c.issue}
+	want := map[string]place{
+		"c": issue, "c-reply": {parent: "c"}, "a-c": {"c", address("comment", "c")}, "moved": {"c", address("comment", "c")},
+		"a": issue, "a-a": {"a", address("ask", "a")},
+		"m": {}, "a-m": {"m", address("message", "m")}, "m-r": {parent: "m"},
+		"c-r": {"m-r", "dispatch://requirement/" + ids["m-r"]}, "m-r-ch": {parent: "m-r"}, "a-ch": {"m-r-ch", "dispatch://check/" + ids["m-r-ch"]},
+		"private": issue, "a-p": {"private", address("comment", "private")}, "a-d": {},
+	}
+	for _, reader := range []struct {
+		login string
+		order []string
+	}{
+		{"alice", []string{"c", "c-reply", "a-c", "moved", "a", "a-a", "m", "a-m", "m-r", "c-r", "m-r-ch", "a-ch", "private", "a-p", "a-d"}},
+		{"bob", []string{"c", "c-reply", "a-c", "moved", "a", "a-a", "m", "a-m", "m-r", "c-r", "m-r-ch", "a-ch", "a-p", "a-d"}},
+	} {
+		page := c.read(reader.login, "", false)
+		if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, reader.order...)) {
+			t.Fatalf("%s reads %v, want %v", reader.login, cvNames(ids, got), reader.order)
+		}
+		for index, name := range reader.order {
+			node, wanted := page.Nodes[index], want[name]
+			if reader.login == "bob" && name == "a-p" {
+				wanted = place{}
+			}
+			wantKind, wantID := graphstore.KindIssue, c.issue
+			if wanted.parent != "" {
+				wantID = ids[wanted.parent]
+				wantKind = page.Nodes[slices.Index(reader.order, wanted.parent)].Kind
+			}
+			if node.Parent == nil || node.Parent.Kind != wantKind || node.Parent.ID != wantID || node.Under != wanted.under {
+				t.Errorf("%s reads %s under %+v with under %q, want %s/%s and %q", reader.login, name, node.Parent, node.Under, wantKind, wantID, wanted.under)
+			}
+		}
+	}
 }
 
 func TestTheConversationNamesOnlyADocumentTheReaderSees(t *testing.T) {

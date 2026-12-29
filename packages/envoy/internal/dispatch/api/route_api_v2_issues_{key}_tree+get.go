@@ -27,8 +27,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"and cannot go with branch, kind or comments_before. " +
 			"view=conversation lists the exchange that writes the issue's spec in pre-order, at most 200 nodes and 2,000,000 bytes a page, " +
 			"where a node larger than that comes alone on its page. " +
-			"Its roots are the asks, comments and constraints that stand under the issue (under), and each ask, " +
-			"root comment or root message with no under that a requirement or check stands under; " +
+			"Its roots are what stands under the issue: its constraints, the asks and comments written under it (under), " +
+			"and the requirements and checks placed there; and each ask, root comment or root message with no under that a requirement or check stands under; " +
 			"below each node stand its replies and the asks and comments written under it, then its requirement and check nodes. " +
 			"A thread nothing places in the tree, such as an agent's status post or a person's thread with no requirement, is not in it. " +
 			"An ask or comment written under a node carries under, that node's dispatch:// address. " +

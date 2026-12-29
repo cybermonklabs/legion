@@ -153,7 +153,7 @@ var conversationWalk = `with recursive owned as materialized (
 	select placed.from_kind as kind, placed.from_id as id, true as placed
 	from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TuplePartOf+`'
-		and t.from_kind in (`+conversationPostKinds+`, '`+graphstore.KindConstraint+`')`) + `) placed
+		and t.from_kind in (`+conversationPlacedKinds+`, '`+graphstore.KindConstraint+`')`) + `) placed
 	where placed.asserted and exists (select from (` + conversationParent("placed.from_kind", "placed.from_id") + `) above
 		where above.kind = '` + graphstore.KindIssue + `' and above.id = $1)
 	union all
@@ -167,7 +167,7 @@ var conversationWalk = `with recursive owned as materialized (
 		when 'ask' then exists (select from asks a where a.id = r.id::uuid and a.issue_key = $1)
 		else true
 	end
-	union all
+	union
 	select below.kind, below.id, w.kind, w.id, below.placed from walk w
 	cross join lateral (` + conversationChildren("w.kind", "w.id") + `) below
 ), facts as (
@@ -391,7 +391,8 @@ func (s *StoreSource) conversationOrder(walked []conversationWalked) []conversat
 		if node.shown {
 			row.aboveKind, row.aboveID = top.above.kind, top.above.id
 			counts[top.above]++
-			if node.placed && top.above == (end{node.parentKind, node.parentID}) {
+			if node.placed && (node.kind == graphstore.KindAsk || node.kind == graphstore.KindComment) &&
+				top.above == (end{node.parentKind, node.parentID}) {
 				row.under = conversationAddress(s.issue, node.parentKind, node.parentID)
 			}
 			above = here
