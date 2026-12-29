@@ -732,7 +732,7 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	hold, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"btw", "aside", "steer"},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
-	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+	rig.served.deps.ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
 	id := rig.ask(rewriteQuestion)
