@@ -2844,8 +2844,8 @@ without a record: the claim sends it, after the record where it writes one (`tel
 the same dedupe key, so the stream drops the pass's own as a repeat for as long as the record lives, but
 where the replaced session runs on and moves the record's end. A message that did not store answers
 the claim the `503` of a record that did not, in one text for both, and the log holds the cause.
-A pending pass sends the claimant one Envoy message for each pair of replaced session and successor, whichever role or listener sends it.
-The shared sibling record `notifications.envoy.takeover.notice.<previous>.<successor>` is created by compare-and-swap before the first publish and holds its nonce, event id and minted dedupe key (`bus.Client.HandoverNoticeIdentity`).
+A pending pass sends the claimant one Envoy message for each role and pair of replaced session and successor, whichever listener or pass sends it.
+The shared sibling record `notifications.envoy.takeover.notice.<role>.<previous>.<successor>` is created by compare-and-swap before the first publish and holds its nonce, event id and minted dedupe key (`bus.Client.HandoverNoticeIdentity`).
 Every sender reuses that identity, so the stream keeps one copy within its duplicate window.
 The notice uses the no-project notice lane where the stream stores it, or the claimant's agent subject otherwise (`handoverPendingNotice`, `publishSessionNotice`).
 It says the handover is pending, that the messages wait until both records name one principal, and when the handover record ends as that pass reads it.

@@ -83,7 +83,7 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		return nil
 	}
 	notice, msgID := handoverPendingNotice(role, previous, successor, at, endsAt)
-	identity, err := cfg.client.HandoverNoticeIdentity(ctx, previous, successor, newNoticeIdentity())
+	identity, err := cfg.client.HandoverNoticeIdentity(ctx, role, previous, successor, newNoticeIdentity())
 	if err != nil {
 		return err
 	}

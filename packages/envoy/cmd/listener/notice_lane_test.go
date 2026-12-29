@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -239,31 +240,31 @@ func TestTwoRecordsOfTheSameMessageMintDifferentNoticeIDs(t *testing.T) {
 	}
 }
 
-func TestPendingHandoverNoticeIsSharedByTwoRolesAndTwoListeners(t *testing.T) {
+func TestTwoListenersShareThePendingNoticeOfEachRole(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
 	addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
 	const previous, successor = "ses_notice_previous", "ses_notice_successor"
+	roles := []string{"notice-role-a", "notice-role-b"}
 	for _, listener := range rig.listeners {
 		listener.cfg.known = openKnownSessionsOn(t, listener.harness.client.Conn, time.Now)
 		publish := listener.cfg.publishDeadLetter
 		listener.cfg.publishDeadLetter = func(ctx context.Context, subject string, notice contracts.Envelope, msgID string) error {
-			record, err := listener.harness.client.LastStoredMessage(ctx, "notifications.envoy.takeover.notice."+previous+"."+successor)
-			var identity bus.NoticeIdentity
-			if err != nil {
-				t.Errorf("pending notice has no pair record before publish: %v", err)
-			} else if err := json.Unmarshal(record.Data, &identity); err != nil {
-				return err
-			}
-			if identity.EventID != notice.EventID || identity.DedupeKey != notice.DedupeKey || msgID != "notice.kept."+identity.Nonce {
-				t.Errorf("pending notice ids were not recorded before publish: %+v %+v %s", identity, notice, msgID)
+			recorded := slices.ContainsFunc(roles, func(role string) bool {
+				record, err := listener.harness.client.LastStoredMessage(ctx, "notifications.envoy.takeover.notice."+role+"."+previous+"."+successor)
+				var identity bus.NoticeIdentity
+				return err == nil && json.Unmarshal(record.Data, &identity) == nil &&
+					identity.EventID == notice.EventID && identity.DedupeKey == notice.DedupeKey && msgID == "notice.kept."+identity.Nonce
+			})
+			if !recorded {
+				t.Errorf("no role's record holds the ids of a pending notice before its publish: %+v %s", notice, msgID)
 			}
 			return publish(ctx, subject, notice, msgID)
 		}
 	}
 	start := make(chan struct{})
 	results := make(chan error, 4)
-	for _, role := range []string{"notice-role-a", "notice-role-b"} {
+	for _, role := range roles {
 		if err := publishHandover(t.Context(), rig.listeners[0].cfg, role, previous, successor); err != nil {
 			t.Fatal(err)
 		}
@@ -286,21 +287,24 @@ func TestPendingHandoverNoticeIsSharedByTwoRolesAndTwoListeners(t *testing.T) {
 		}
 	}
 	lane := "notifications.envoy.notice._." + successor
-	stored, err := rig.client().NextStoredMessage(testwait.Context(t), lane, 0)
-	if err != nil {
-		t.Fatal(err)
+	var last bus.StoredMessage
+	for range roles {
+		stored, err := rig.client().NextStoredMessage(testwait.Context(t), lane, last.Sequence+1)
+		if err != nil {
+			t.Fatalf("read the pending notice of each role: %v", err)
+		}
+		letter := requireNoticeIdentity(t, stored)
+		if !strings.Contains(letter.Payload, previous) || strings.Contains(letter.Payload, "notice-role-") {
+			t.Fatalf("pending notice names the wrong facts: %s", letter.Payload)
+		}
+		last = stored
 	}
-	letter := requireNoticeIdentity(t, stored)
-	if !strings.Contains(letter.Payload, previous) || strings.Contains(letter.Payload, "notice-role-") {
-		t.Fatalf("pending notice names the wrong facts: %s", letter.Payload)
-	}
-	if _, err := rig.client().NextStoredMessage(t.Context(), lane, stored.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
-		t.Fatalf("two roles and listeners stored another pending notice: %v", err)
+	if _, err := rig.client().NextStoredMessage(t.Context(), lane, last.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("two listeners stored another pending notice of a role: %v", err)
 	}
 	if copies := storedEnvelopes(t, rig.client(), contracts.LegacyAgentSubject(successor)); len(copies) != 0 {
 		t.Fatalf("pending notice also stored on the agent subject: %+v", copies)
 	}
-	requireSessionNotice(t, rig.client(), successor, stored)
 }
 
 func TestTwoPendingHandoverRecordsMintDifferentNoticeIDs(t *testing.T) {
@@ -322,7 +326,7 @@ func TestTwoPendingHandoverRecordsMintDifferentNoticeIDs(t *testing.T) {
 		notice := requireNoticeIdentity(t, stored)
 		if i == 0 {
 			first, before = stored, notice
-			record, err := rig.client().LastStoredMessage(t.Context(), "notifications.envoy.takeover.notice."+previous+"."+successor)
+			record, err := rig.client().LastStoredMessage(t.Context(), "notifications.envoy.takeover.notice.notice-pair-role."+previous+"."+successor)
 			if err != nil {
 				t.Fatal(err)
 			}
