@@ -3,15 +3,14 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -32,9 +31,9 @@ const (
 // how many nodes and tuples one such write appends, and how many such writes the window holds.
 // Rows a day is the sum over the terms of writes a day times tuples a write (R4).
 //
-// Every term a table can count reads tables that exist before this branch's first migration, so
-// the sizing reads the same history on a database the store does not exist in yet, which is the
-// database R4 takes its readings from. Where a writer's tuples vary from one write to the next,
+// Every term a table can count reads tables older than the store, and the view
+// document_block_history, so the sizing reads the same history on a database that has the view and
+// whose store this build cannot census yet. Where a writer's tuples vary from one write to the next,
 // each fact is a term of its own, counted over the writes that state it: a comment states its
 // node and three base attributes always - its visibility, its state, and its project or the
 // parties it is between - and an authored_by, an anchored_to, an owned_by and its
@@ -81,8 +80,7 @@ const movedParents = "block_parent_moved"
 //     it is anchored to and owned by (api's commentStored);
 //   - a delivery to a comment's mention, one delivered_to (outbox.deliveredGraph), and the same
 //     one tuple for each session or role the bus reached with a comment event
-//     (outbox.deliveredGraph) and for each fallback copy the outbox published
-//     (outbox.fallbackDelivered);
+//     (outbox.deliveredGraph) and for each fallback copy an older build's outbox published;
 //   - a version's blocks as refs.IndexBlocks states them: a block it inserts afresh, its node, its
 //     three base attributes (its project being its document's), its in_document and its part_of;
 //     a block it restores, its state and its in_document, with at most the retraction and the
@@ -162,23 +160,23 @@ func storeKinds() []StoreKind {
 			  and ` + reachesANode("reached.topic") + `)`,
 	}, {
 		Name: "fallback_delivery", MovedBy: movedHere, Tuples: 1,
-		Driver: "comment_fallback_copies.settled_at of the copies the outbox published in the window, each to a session's" +
+		Driver: "comment_fallback_copies.settled_at of the copies an older build's outbox published in the window, each to a session's" +
 			" or a role's topic: a delivered_to for each",
 		count: `(select count(*) from comment_fallback_copies f
 			where f.published and f.settled_at > ` + sizingWindow + ` and ` + reachesANode("f.destination") + `)`,
 	}, {
 		Name: "block", MovedBy: movedHere, Nodes: 1, Tuples: 5,
-		Driver: "document_block_texts of the versions written in the window, a block's first row: its node, its visibility," +
+		Driver: "document_block_history of the versions written in the window, a block's first row: its node, its visibility," +
 			" state and project, its in_document and its part_of",
 		count: `(select count(*) from sized_texts where written and earlier is null)`,
 	}, {
 		Name: "block_restored", MovedBy: movedHere, Tuples: 4,
-		Driver: "document_block_texts of the versions written in the window, a text after a row that deleted the block:" +
+		Driver: "document_block_history of the versions written in the window, a text after a row that deleted the block:" +
 			" its state and its in_document, and at most the retraction and the assertion of a parent the restore moved",
 		count: `(select count(*) from sized_texts where written and not earlier)`,
 	}, {
 		Name: "block_gone", MovedBy: movedHere, Tuples: 1,
-		Driver: "document_block_texts of the versions written in the window, a row that deleted the block: its state gone",
+		Driver: "document_block_history of the versions written in the window, a row that deleted the block: its state gone",
 		count:  `(select count(*) from sized_texts where not written)`,
 	}, {
 		Name: movedParents, MovedBy: movedHere, Tuples: 2,
@@ -191,7 +189,7 @@ func storeKinds() []StoreKind {
 		count:  `(select count(*) from block_refs where created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "block_text", MovedBy: movedWithBlocks, Tuples: 2,
-		Driver: "document_block_texts of the versions written in the window, each row with a text: a text value and a rank value",
+		Driver: "document_block_history of the versions written in the window, each row with a text: a text value and a rank value",
 		count:  `(select count(*) from sized_texts where written)`,
 	}, {
 		Name: "message_delivery", MovedBy: movedWithInbox, Tuples: 1,
@@ -438,13 +436,12 @@ func storeKinds() []StoreKind {
 		count: `(select count(*) from events where type = 'block.invalid' and created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "ask_removal", MovedBy: movedWithAsks, Tuples: 2,
-		Driver: "document_block_texts of the versions written in the window, a row that deleted the block of an" +
+		Driver: "document_block_history of the versions written in the window, a row that deleted the block of an" +
 			" answered ask, which only a person's own write takes out: the ask node's removed_by to that person, and" +
 			" at most the retraction that ends it once an ask block of that ask stands in the document again, which" +
 			" no table projects",
-		count: `(select count(*) from artifact_versions v
-			join document_block_texts t on t.artifact_id = v.artifact_id and t.version = v.number
-			where v.created_at > ` + sizingWindow + ` and t.text is null
+		count: `(select count(*) from sized_texts t
+			where not t.written
 			  and exists (select 1 from asks k where k.block_artifact_id = t.artifact_id and k.block_id = t.block_id
 			              and k.state = 'answered'))`,
 	}, {
@@ -558,28 +555,27 @@ func storeKinds() []StoreKind {
 // sizingAuthors is the relation recordedSessions reads storedAuthors as when the sizing reads it:
 // a FROM item named stored, of (kind, id, at), that holds no row. Every writer storedAuthors adds
 // is read off the store itself - a decision's or a reading's decided_by or authored_by, an ask
-// node's authored_by - and the sizing reads no table of the store, so it runs on a database the
-// store does not exist in yet. A session that asked is counted all the same, by the asks rows and
+// node's authored_by - and the sizing reads no table of the store, so it runs where the
+// census reads no kind (storeAbsence). A session that asked is counted all the same, by the asks rows and
 // the ask.opened events recordedSessions reads beside it, and a decision or a reading is a kind
 // production writes none of yet, whose rate the sizing assumes.
 const sizingAuthors = `(select null::text, null::text, null::timestamptz where false) stored (kind, id, at)`
 
 // reachesANode is true of a topic the outbox reads as a node of the store (outbox's
-// nodeOfSubject): a session's own topic or a role's, with a name after the prefix, and that name
+// nodeOfSubject): a role's topic that names a claim (subjectnames.RoleClaimSQL), or a session's
+// topic on any form of its copy that names a session (subjectnames.AgentSessionSQL), and that name
 // inside the store's address bound, since the outbox leaves out a delivered_to whose far end is
-// past it (outbox.deliveredGraph, outbox.fallbackDelivered). topic is the SQL expression that
-// holds the topic. The prefixes are ASCII, so the bytes past the prefix are the name's.
+// past it (outbox.deliveredGraph). topic is the SQL expression that holds the topic.
 func reachesANode(topic string) string {
-	names := func(prefix string) string {
-		return `(` + topic + ` like '` + prefix + `_%' and octet_length(` + topic + `) - ` +
-			strconv.Itoa(len(prefix)) + ` <= ` + addressBound + `)`
+	reaches := func(name string) string {
+		return `coalesce(octet_length(` + name + `) between 1 and ` + addressBound + `, false)`
 	}
-	return `(` + names(contracts.AgentTopicPrefix) + ` or ` + names(contracts.RoleTopicPrefix) + `)`
+	return `(` + reaches(subjectnames.RoleClaimSQL(topic)) + ` or ` + reaches(subjectnames.AgentSessionSQL(topic)) + `)`
 }
 
 // sizingWritesWith is the sets of rows several terms count over, each read once for every term
 // that counts it: the comments written inside the window with the facts each one's write states
-// beside its node; the document_block_texts rows of the versions written inside it, each with
+// beside its node; the document_block_history rows of the versions written inside it, each with
 // whether the block's row before it held a text (null for the block's first row); the messages
 // written inside it, and each issue message's thread root, found up in_reply_to as
 // user_threads_message finds it; the thread of each comment, issue message and answer written
@@ -621,11 +617,11 @@ var sizingWritesWith = `
 		where c.created_at > ` + sizingWindow + `
 	),
 	sized_texts as (
-		select t.text is not null as written, earlier.held as earlier
+		select t.artifact_id, t.block_id, t.present as written, earlier.held as earlier
 		from artifact_versions v
-		join document_block_texts t on t.artifact_id = v.artifact_id and t.version = v.number
+		join document_block_history t on t.artifact_id = v.artifact_id and t.version = v.number
 		left join lateral (
-			select p.text is not null as held from document_block_texts p
+			select p.present as held from document_block_history p
 			where p.artifact_id = t.artifact_id and p.block_id = t.block_id and p.version < t.version
 			order by p.version desc limit 1
 		) earlier on true

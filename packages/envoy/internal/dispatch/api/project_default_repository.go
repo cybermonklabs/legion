@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -64,7 +66,20 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.publish(r.Context(), *event)
+	s.recordProjectRepository(r.Context(), project.DefaultRepo)
 	WriteJSON(w, http.StatusOK, stored)
+}
+
+// recordProjectRepository reads a project's new default repository from GitHub, as the branch pass
+// does, so the project's GitHub repository id is recorded at its setup (attributionHeld). A failed
+// read is logged, and the branch pass reads the repository again.
+func (s *server) recordProjectRepository(ctx context.Context, repo *string) {
+	if repo == nil || s.deps.GitHub == nil {
+		return
+	}
+	if err := delivery.RecordProjectRepository(ctx, s.deps.Store.Pool, s.deps.Events, s.deps.GitHub, *repo); err != nil {
+		slog.Warn("dispatch: read a project's default repository from GitHub", "repo", *repo, "error", err)
+	}
 }
 
 func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {

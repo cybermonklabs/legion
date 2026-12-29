@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The test of a session bucket that was made again fails for a watcher that still says it follows
+  while it reads the new bucket. It asked the server for a record's time between that wait and its
+  first read, which gave the watcher time to finish. The test of the reaper's unreadable stored
+  messages holds the clock of the reaper's 5 s limit, so a slow machine cannot end the count early.
+  No product code changes.
+time: 2026-12-28T00:20:00Z
+custom:
+    Issue: INFRA-8445

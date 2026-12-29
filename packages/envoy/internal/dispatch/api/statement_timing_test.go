@@ -1,13 +1,5 @@
 package api
 
-import (
-	"context"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
 const keyedMemberTerms = `members_seed as (
 		select ($1::text[])[i] as key, ($2::text[])[i] as priority
 		from generate_subscripts($1::text[], 1) as seed(i)
@@ -42,18 +34,5 @@ const priorityNewestEventKeyedWalkQuery = `with recursive ` + keyedMemberTerms +
 	from members m
 	join member_event on member_event.key = m.key
 	group by m.priority`
-
-func livePriorityIDs(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	nodes, err := prioritystore.List(context.Background(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the live priorities: %v", err)
-	}
-	ids := make([]string, 0, len(nodes))
-	for _, node := range nodes {
-		ids = append(ids, node.ID)
-	}
-	return ids
-}
 
 const newestEventWalkCTE = "CTE members_spread"

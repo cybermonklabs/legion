@@ -3,7 +3,11 @@
   "profile": "cutover-rollback",
   "dispatch_app_id": 5341305,
   "ruleset": {
+    "name": "main",
+    "target": "branch",
     "id": 12331919,
+    "source_type": "Repository",
+    "source": "acme/widgets",
     "bypass_actors": [
       {
         "actor_id": 5,
@@ -65,7 +69,11 @@
     "updated_at": "2026-12-24T19:13:50.926Z"
   },
   "before": {
+    "name": "main",
+    "target": "branch",
     "id": 12331919,
+    "source_type": "Repository",
+    "source": "acme/widgets",
     "bypass_actors": [
       {
         "actor_id": 5,
@@ -126,23 +134,25 @@
     },
     "updated_at": "2026-12-24T19:13:50.926Z"
   },
+  "main_rules_scope": {"repo": "acme/widgets", "branch": "main"},
+  "main_protection_scope": {"repo": "acme/widgets", "branch": "main"},
   "main_rules": [
     {
       "type": "deletion",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919
     },
     {
       "type": "non_fast_forward",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919
     },
     {
       "type": "required_status_checks",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919,
       "parameters": {
         "required_status_checks": [
@@ -161,13 +171,13 @@
     {
       "type": "required_linear_history",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919
     },
     {
       "type": "pull_request",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919,
       "parameters": {
         "required_approving_review_count": 0,
@@ -190,6 +200,7 @@
     "message": "Branch not protected"
   },
   "ci_workflow": {
+    "repo": "acme/widgets",
     "path": ".github/workflows/ci.yaml",
     "ref": "main",
     "sha": "6cf76a90494465bc909eefd83adb9aa64044bcdc",

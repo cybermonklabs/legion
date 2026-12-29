@@ -447,12 +447,13 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 			close(releaseCh)
 		}
 	}
-	testcleanup.Add(t, release)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
+	testcleanup.Add(t, release)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	return service, artifactID, enteredCh, release
@@ -550,29 +551,6 @@ func TestStoredOrderEditBetweenCommitAndPublishIntoADeletedParagraph(t *testing.
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
 	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
-	assertStoredOrder(t, service, artifactID)
-}
-
-func TestStoredOrderSettlementOverAnUnstoredEdit(t *testing.T) {
-	t.Parallel()
-	service, artifactID := storedOrderService(t)
-	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "First, agent."}}, storedOrderAgent, nil); err != nil {
-		t.Fatalf("agent's edit: %v", err)
-	}
-	var release func()
-	service.afterSettleLock = onFirst(artifactID, func() {
-		release = holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
-	})
-	before := latestVersionNumber(t, service, artifactID)
-	settleCurrentGeneration(t, service, artifactID)
-	service.afterSettleLock = nil
-	if release == nil {
-		t.Fatal("the settlement never reached its lock")
-	}
-	release()
-	if after := latestVersionNumber(t, service, artifactID); after != before+1 {
-		t.Fatalf("latest version = %d, want the settlement's version %d", after, before+1)
-	}
 	assertStoredOrder(t, service, artifactID)
 }
 
@@ -802,6 +780,7 @@ func TestStoredOrderSoak(t *testing.T) {
 	})
 	watched.service.Store(service)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

@@ -9,36 +9,23 @@ import {
   messageFields,
   versionFields,
 } from "@legion/contracts";
+import { WriteRecipientsSchema } from "@legion/contracts/dispatch-api-v2";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 
-export const writeRecipientsRow = /* @__PURE__ */ lazySchema("writeRecipientsRow", () =>
-  z.looseObject({
-    known: z.boolean(),
+export const writeRecipientsRow = /* @__PURE__ */ lazySchema("writeRecipientsRow", () => {
+  const writeRecipient = WriteRecipientsSchema.shape.items.unwrap().element;
+  return WriteRecipientsSchema.loose().extend({
     items: z.array(
-      z.looseObject({
-        kind: z.string(),
-        id: z.string(),
-        state: z.string(),
-        session_id: z.string().optional(),
+      writeRecipient.loose().extend({
         attempts: z
-          .array(
-            z.looseObject({
-              item_id: z.string().optional(),
-              target: z.string(),
-              session_id: z.string().optional(),
-              state: z.string(),
-              kept: z.boolean(),
-              attempt: z.number().int(),
-              delivery: z.string(),
-            })
-          )
+          .array(writeRecipient.shape.attempts.unwrap().element.partial({ item_id: true }).loose())
           .optional(),
       })
     ),
-    event_ids: z.array(z.number().int()),
-  })
-);
+    event_ids: WriteRecipientsSchema.shape.event_ids.unwrap(),
+  });
+});
 
 export type WriteRecipientRow = z.output<typeof writeRecipientsRow>["items"][number];
 
@@ -436,6 +423,15 @@ export const WRITE_ROWS = {
         .nullish(),
     })
   ),
+  directReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.directReply", () =>
+    writeObject({
+      id: commentFields.id,
+      body: commentFields.body,
+      reply_to: commentFields.reply_to,
+      answers: commentFields.answers,
+      duplicate: z.boolean().optional(),
+    })
+  ),
   messageReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.messageReply", () =>
     writeObject({
       id: messageFields.id,
@@ -448,6 +444,13 @@ export const WRITE_ROWS = {
   acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
     writeObject({
       message_id: z.string(),
+      body: z.string(),
+      delivery: z.string(),
+    })
+  ),
+  acceptCommentDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptCommentDelivery", () =>
+    writeObject({
+      comment_id: z.string(),
       body: z.string(),
       delivery: z.string(),
     })

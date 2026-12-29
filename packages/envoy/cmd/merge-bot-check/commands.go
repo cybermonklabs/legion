@@ -1,5 +1,11 @@
 package main
 
+const (
+	cutoverRulesetID int64 = 12331919
+	legionAppID      int64 = 5341240
+	ciWorkflowPath         = ".github/workflows/ci.yaml"
+)
+
 type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head, fault string
 	run, self                                                            int64
@@ -16,6 +22,7 @@ type options struct {
 	before                                                               string
 	beforeTaken                                                          string
 	rollbackStarted                                                      string
+	requiredSet                                                          requiredSetTarget
 }
 
 var subcommands = []subcommand{

@@ -28,7 +28,7 @@ def rendered_user:
 def auth_conf:
   "U[A-Z0-9]{55}" as $user_key
   | ["^    issuer: \"[A-Z0-9]{56}\"$", "^    auth_users: \\[(\"\($user_key)\"(, \"\($user_key)\")*)?\\]$", "^    xkey: \"[A-Z0-9]{56}\"$"] as $callout_lines
-  | "^no_auth_user: \"\($user_key)\"$|^ping_interval: \"[0-9]+[a-z]+\"$|^ping_max: [0-9]+$" as $tail_line
+  | "^no_auth_user: \"\($user_key)\"$|^ping_interval: \"[0-9]+[a-z]+\"$|^ping_max: [0-9]+$|^server_tags: \\[\"envoy-private-projects\"\\]$" as $tail_line
   | split("\n") as $lines
   | reduce range(0; $lines | length) as $i ({state: "header", users: [], name: null, callout: false, error: null};
       if .error != null then .
@@ -60,7 +60,11 @@ def auth_conf:
               elif $n == ($callout_lines | length) and $l == "  }" then .state = "callout_end"
               else .error = $at + {why: "is no line of its auth_callout block"} end
           elif .state == "callout_end" then
-            if $l == "}" then .state = "tail" else .error = $at + {why: "follows its auth_callout block"} end
+            if $l == "  timeout: 2" then .state = "timeout"
+            elif $l == "}" then .state = "tail"
+            else .error = $at + {why: "follows its auth_callout block"} end
+          elif .state == "timeout" then
+            if $l == "}" then .state = "tail" else .error = $at + {why: "follows its authorization timeout"} end
           else
             if $l == "" or ($l | startswith("#")) or ($l | test($tail_line)) then .
             else .error = $at + {why: "follows its authorization block"} end

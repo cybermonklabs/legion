@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `envoy-dispatch census --issue-lists` compares `issue_resolved` and `priority_members`, the two tables
+  that issue lists read, with what the issues themselves say. It prints how many rows are missing, how
+  many differ, and how many of `priority_members` name an issue that does not exist, and it exits `1`
+  when there is one. Run it after a restore, or after an upgrade of a database that an earlier release
+  created: a list answers a row that is out of date with its old value and no error.
+time: 2026-12-28T18:30:00Z
+custom:
+  Issue: INFRA-7548

@@ -101,20 +101,20 @@ func (f *GoingFrozenSearch) next(project, words string) (displaymodel.SearchResp
 	return read, number, time.Duration(read.TookMS) * time.Millisecond, true
 }
 
-func (s *server) goingFrozenSeed(requestID, project, words string, local func(context.Context, string) ([]going.Hit, error)) func(context.Context, string) ([]going.Hit, error) {
+func (s *server) goingFrozenSeed(requestID, project, words string, local func(context.Context, string) (going.Found, error)) func(context.Context, string) (going.Found, error) {
 	var seeded atomic.Bool
-	return func(ctx context.Context, q string) ([]going.Hit, error) {
+	return func(ctx context.Context, q string) (going.Found, error) {
 		if q != words || !seeded.CompareAndSwap(false, true) {
 			return local(ctx, q)
 		}
 		found, number, took, held := s.deps.GoingFrozenSearch.next(project, words)
 		if !held {
-			return nil, errGoingQuestionNotFrozen
+			return going.Found{}, errGoingQuestionNotFrozen
 		}
 		if err := s.clock().Sleep(ctx, took); err != nil {
-			return nil, err
+			return going.Found{}, err
 		}
 		s.log().Info("dispatch going: the frozen seed", "run", requestID, "read", number, "took_ms", took.Milliseconds())
-		return goingHits(found), nil
+		return going.Found{Hits: goingHits(found)}, nil
 	}
 }

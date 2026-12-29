@@ -89,6 +89,7 @@ type harness struct {
 	verify         bool
 	mergeWindowApp string
 	loopLogs       *syncBuffer
+	stopLoop       func()
 	defaults       int
 	bound          *clocktest.Fake
 	ciClock        *clocktest.Fake
@@ -246,8 +247,12 @@ func (h *harness) startListener(options ...cistore.Option) {
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
 	h.loopLogs = &syncBuffer{}
-	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
+	ended := cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
+	h.stopLoop = func() {
+		endLoop()
+		<-ended
+	}
 	h.listener = listener
 	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
@@ -310,6 +315,13 @@ func (h *harness) replica() *Reconciler {
 		Pace:         0,
 		now:          h.ciClock.Now,
 	}
+}
+
+func (h *harness) restart() {
+	h.t.Helper()
+	fresh := h.replica()
+	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
+	h.reconciler = fresh
 }
 
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -398,6 +410,13 @@ func (h *harness) firstRunReads(from int, pulls ...fakePull) []int64 {
 func (h *harness) pass() {
 	h.t.Helper()
 	h.reconciler.Pass(h.ctx)
+}
+
+func (h *harness) clearLimits() {
+	h.t.Helper()
+	if _, err := h.pool.Exec(h.ctx, `delete from github_rate_limits`); err != nil {
+		h.t.Fatalf("clear the rate limits: %v", err)
+	}
 }
 
 func (h *harness) subscribe() *nats.Subscription {

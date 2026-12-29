@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    An agent that a launch resumes by its session id is told that id as `LEGION_SESSION_ID`, whatever
+    its session file is named. The worker shim took the id from the file's name, so a resume of a file
+    such as `current.jsonl` told the agent `current`. The role launcher and the tmux runtime now pass
+    the id to the shim (`legion worker-shim --resumed-session <id>`), also at a later launch that
+    names the session's recorded file. The daemon names the id beside that file in the launcher's
+    start command (`resumeSessionId`), which an older launcher ignores.
+    The role launcher quotes the session and the file in the two warnings it writes about a resume,
+    so a line break in a file's name starts no second line.
+time: 2026-12-28T20:30:00Z
+custom:
+    Issue: INFRA-7923

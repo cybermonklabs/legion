@@ -100,9 +100,9 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 		"BROKER_VM_SERVICES":          "example-fleet=" + exampleVMAccount + " example-fleet=" + otherAccount,
 		"BROKER_VM_EXCHANGE_ACCOUNTS": exampleVMAccount + "=ACME=ada@example.com",
 	})
-	off, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil)
-	if err != nil || off != nil {
-		t.Fatalf("judgeDispatch = %#v, %v with no BROKER_JUDGE_DISPATCH_URL; want none", off, err)
+	off, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil, nil)
+	if err != nil || off == nil || off.reader != nil {
+		t.Fatalf("judgeDispatch = %#v, %v with no BROKER_JUDGE_DISPATCH_URL; want a holder with no reader", off, err)
 	}
 	policy := openIdentities(t, cfg).Policy()
 	for account, want := range map[string]string{exampleVMAccount: "ada@example.com", otherAccount: ""} {
@@ -110,23 +110,23 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 			t.Fatalf("the policy's person of %s = %q, want %q", account, person, want)
 		}
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, off, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, off.reader, nil)
 	if m.Assignees != nil {
 		t.Fatalf("request Machine's Assignees = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", m.Assignees)
 	}
 
 	cfg.JudgeDispatchURL = "https://dispatch.internal.example"
 	cfg.JudgeDispatchExchangeTokenFile = filepath.Join(t.TempDir(), "exchange-token")
-	if failed, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil); err == nil || failed != nil {
+	if failed, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil, nil); err == nil || failed != nil {
 		t.Fatalf("judgeDispatch with no local exchange = %#v, %v; want refusal", failed, err)
 	}
-	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: http.NewServeMux()})
-	if err != nil || dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.HTTP == nil {
+	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: http.NewServeMux()}, nil)
+	if err != nil || dispatch == nil || dispatch.reader == nil || dispatch.reader.BaseURL != cfg.JudgeDispatchURL || dispatch.reader.HTTP == nil {
 		t.Fatalf("judgeDispatch = %#v, %v; want a read of Dispatch at %s", dispatch, err, cfg.JudgeDispatchURL)
 	}
-	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, dispatch, nil)
-	if got, ok := m.Assignees.(*judge.Dispatch); !ok || got != dispatch {
-		t.Fatalf("request Machine's Assignees = %#v; want the one read of Dispatch judgeDispatch built, %p", m.Assignees, dispatch)
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, dispatch.reader, nil)
+	if got, ok := m.Assignees.(*judge.Dispatch); !ok || got != dispatch.reader {
+		t.Fatalf("request Machine's Assignees = %#v; want the one read of Dispatch judgeDispatch built, %p", m.Assignees, dispatch.reader)
 	}
 }
 
@@ -161,7 +161,7 @@ func TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot(t *testing.T) {
 		"BROKER_PUBLIC_URL=https://secrets.internal.example",
 		"BROKER_GOOGLE_OIDC_AUDIENCE=example-vm-audience",
 	)
-	if !strings.Contains(out, "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES") {
+	if !strings.Contains(out, "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS or BROKER_NATS_HOLD_READERS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES") {
 		t.Fatalf("broker refused, but not naming the audience's missing Google caller: %s", out)
 	}
 }

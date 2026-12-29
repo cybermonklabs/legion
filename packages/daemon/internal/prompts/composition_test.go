@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 var partSections = []string{"Principles", "Workflow", "Working with Legion"}
@@ -88,21 +89,26 @@ func checkJoins(t *testing.T, source map[string][]byte, paths []string, err erro
 	}
 }
 
-func TestAPlanRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) {
+func TestStepsWithoutTypedPartsKeepThePodRoleFileAndCommonParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
-	want := []string{
-		filepath.Join(composer.dir, "pod.md"),
-		promptFile,
-		filepath.Join(composer.dir, "common.md"),
+	ownPrompt := []byte("The scratch repository's checking instructions.\n")
+	if err := os.WriteFile(promptFile, ownPrompt, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if got := composer.ComposeStep(promptFile).RolePromptPaths; !slices.Equal(got, want) {
-		t.Fatalf("ComposeStep = %q, want %q", got, want)
-	}
-	for _, part := range []string{"pod.md", "common.md"} {
-		if got, err := os.ReadFile(filepath.Join(composer.dir, part)); err != nil || string(got) != string(source[part]) {
-			t.Errorf("the snapshot's %s is not the synthetic part: %v", part, err)
+	want := []string{string(source["pod.md"]), string(ownPrompt), string(source["common.md"])}
+	for _, typ := range []plan.Type{plan.TypeDesign, "curation"} {
+		var got []string
+		for _, path := range composer.ComposeStep(typ, promptFile).RolePromptPaths {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read the %q step prompt part: %v", typ, err)
+			}
+			got = append(got, string(body))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the %q step prompt parts are %q, want %q", typ, got, want)
 		}
 	}
 }
@@ -170,6 +176,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 		}
 		return string(body)
 	}
+	reviewType := plan.BuiltinRoles()[string(claim.RoleReviewer)].Type
 	for _, review := range reviews {
 		t.Run(string(review), func(t *testing.T) {
 			composer, err := newComposer(t.TempDir(), source, review)
@@ -179,11 +186,21 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			reviewer, err := composer.Compose(claim.RoleReviewer, false)
 			merger, mergerErr := composer.Compose(claim.RoleMerger, false)
 			replaced, replacedErr := composer.ComposeReplaced(claim.RoleReviewer)
+			promptFile := filepath.Join(t.TempDir(), "checker.md")
+			if err := os.WriteFile(promptFile, []byte("The scratch repository's review instructions.\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stepText strings.Builder
+			for _, path := range composer.ComposeStep(reviewType, promptFile).RolePromptPaths {
+				stepText.WriteString(read(t, []string{path}, nil))
+				stepText.WriteByte('\n')
+			}
 			for _, text := range []struct{ name, part, body string }{
 				{"the reviewer's text", "reviewer.md", read(t, reviewer.RolePromptPaths, err)},
 				{"the merger's text", "merger.md", read(t, merger.RolePromptPaths, mergerErr)},
 				{"a replaced reviewer's text", podPart, read(t, replaced.RolePromptPaths, replacedErr)},
-				{"a deployment step's pod part", podPart, read(t, composer.ComposeStep(filepath.Join(t.TempDir(), "checker.md")).RolePromptPaths[:1], nil)},
+				{"a custom review step's pod part", podPart, stepText.String()},
+				{"a custom review step's review part", "reviewer.md", stepText.String()},
 			} {
 				for _, other := range reviews {
 					line := text.part + " " + string(other) + " line in Working with Legion"

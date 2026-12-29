@@ -4,13 +4,13 @@
 # must fail: TestTheHubNamesNoInputForAFaultOfTopologysRows/clustered-hub
 --- a/packages/envoy/infra/gcp/natshub.go
 +++ b/packages/envoy/infra/gcp/natshub.go
-@@ -523,9 +523,6 @@
+@@ -369,9 +369,6 @@
  	if errors.As(err, &input) {
  		return err
  	}
 -	if errors.Is(err, core.ErrTopologyRows) {
 -		return err
 -	}
- 	switch message := err.Error(); {
- 	case strings.HasPrefix(message, "sessionUser"), strings.HasPrefix(message, "noAuthUser"):
- 		return &core.InputError{Input: "sessionUser", Err: err}
+ 	var generated *core.RenderedHubConfigError
+ 	if errors.As(err, &generated) {
+ 		return err

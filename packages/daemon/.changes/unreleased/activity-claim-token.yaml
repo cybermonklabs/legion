@@ -1,3 +1,0 @@
-kind: Fixed
-body: |
-  The daemon logs the claim token, session and reason when an activity report cannot authenticate.

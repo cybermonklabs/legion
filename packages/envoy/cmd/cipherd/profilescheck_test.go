@@ -67,6 +67,7 @@ kind "openai": placeholder_prefix the default, agent-secrets-placeholder-
 kind "openai": max_grant none
 profile "GITHUB_ADMIN_PAT": added
 profile "GITHUB_ADMIN_PAT": source GITHUB_ADMIN_PAT
+profile "GITHUB_ADMIN_PAT": loginAlias no
 profile "GITHUB_ADMIN_PAT": tier the source's
 profile "GITHUB_ADMIN_PAT": requesters the source's
 profile "GITHUB_ADMIN_PAT": maxGrant the source's
@@ -77,6 +78,7 @@ profile "GITHUB_ADMIN_PAT": google none
 profile "GITHUB_ADMIN_PAT": proxy block none
 profile "OPENAI": added
 profile "OPENAI": source OPENAI
+profile "OPENAI": loginAlias no
 profile "OPENAI": tier agent
 profile "OPENAI": requesters the source's
 profile "OPENAI": maxGrant the source's
@@ -722,6 +724,7 @@ profile "GITHUB_READ": github.permissions pull_requests read added
 profile "GITHUB_READ": github.value installations → token
 profile "LEGACY": removed
 profile "LEGACY": source LEGACY
+profile "LEGACY": loginAlias no
 profile "LEGACY": tier the source's
 profile "LEGACY": requesters the source's
 profile "LEGACY": maxGrant the source's

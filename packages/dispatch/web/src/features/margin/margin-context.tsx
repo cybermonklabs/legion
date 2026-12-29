@@ -31,6 +31,7 @@ import type { MarkPlacement } from "./useMarginItems";
 
 export interface DocumentBridge {
   artifactId: string;
+  focusComment?(anchor: ComposerAnchor): void;
   focusBlock(blockId: string): void;
   focusMark(markId: string): void;
   removeMark(markId: string): void;

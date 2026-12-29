@@ -7,12 +7,12 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/context-source-reset-to-clients
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -860,7 +860,7 @@
- 			return
- 		}
+@@ -812,7 +812,7 @@
+ 	notifications := j.holder(bus.Stream)
+ 	j.exports(func(account, subject string, to []string) {
  		for _, name := range to {
--			if name != notifications {
-+			if name == "" && name != notifications {
+-			if name != notifications && CrossesContextSource(j.l.Step, rows, account, name, subject) {
++			if name == "" && name != notifications && CrossesContextSource(j.l.Step, rows, account, name, subject) {
  				j.refuse(RuleContextSourceCrossing, account, subject, "a row of the context-source crossing is exported to %s, not %s", name, notifications)
  			}
  		}

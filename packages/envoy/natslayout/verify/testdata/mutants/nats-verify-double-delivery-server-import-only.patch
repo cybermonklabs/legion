@@ -3,8 +3,8 @@
 # must fail: TestTheVerifierRefuses/double-delivery-declared
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -883,12 +883,7 @@
- // gets and pull next requests it drops, unless the two are a listed pair.
+@@ -798,12 +798,7 @@
+ 
  func doubleDelivery(j *judge) {
  	for _, a := range j.l.Accounts {
 -		for k, x := range a.ServiceImports {

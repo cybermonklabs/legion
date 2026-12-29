@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The rollback test of the idle-release slice expects the later migrations that have no way back, and the rig that closes a merged issue states the negative control of its passing check. The declared-wait test checks the notice that news queues, and that the session's receipt of it ends the wait.
-time: 2026-12-27T15:50:00Z
-custom:
-  Issue: INFRA-7352
