@@ -135,6 +135,7 @@ type claudeKeeper struct {
 	fence                 *ompsessions.KeeperFence
 	unfenced              *ompsessions.UnfencedWrite
 	claimed               map[string]ompsessions.KeeperRow
+	locals                map[string]localFile
 	rewrites              uint64
 	reopened              int
 	stale                 bool
@@ -146,6 +147,11 @@ type claudeKeeper struct {
 	done                  chan struct{}
 	saved                 func()
 	clock                 clock.Clock
+}
+
+type localFile struct {
+	content []byte
+	written time.Time
 }
 
 type rowWrite func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error
@@ -246,6 +252,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		closeSessions(conn)
 		return nil
 	}
+	k.readLocals()
 	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
 	defer cancel()
 	var refused error
@@ -273,7 +280,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 			return fmt.Errorf("keep Claude Code session %s: %v", k.session, err)
 		}
 	}
-	k.conn = conn
+	k.conn, k.locals = conn, nil
 	if refused != nil {
 		return fmt.Errorf("keep Claude Code session %s: %w", k.session, refused)
 	}
@@ -378,24 +385,33 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 
 func stamp(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z") }
 
+func (k *claudeKeeper) readLocals() {
+	if k.fence == nil {
+		return
+	}
+	k.locals = make(map[string]localFile)
+	for _, path := range []string{cmp.Or(k.transcript.path, k.find()), k.hostRecords.path} {
+		if content, written, err := readHead(path, math.MaxInt64); err == nil {
+			k.locals[path] = localFile{content, written}
+		}
+	}
+}
+
 func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
-	f := k.transcript
-	switch path {
-	case k.record.path:
+	local, there := k.locals[path]
+	if !there {
 		return nil, time.Time{}
-	case k.hostRecords.path:
+	}
+	f := k.transcript
+	if path == k.hostRecords.path {
 		f = k.hostRecords
 	}
-	local, written, err := readHead(path, math.MaxInt64)
-	if err != nil {
-		return nil, time.Time{}
-	}
-	rest, agrees := f.behind(row, local)
+	rest, agrees := f.behind(row, local.content)
 	added := f.complete(rest)
 	if !agrees || !utf8.Valid(added) || bytes.IndexByte(added, 0) >= 0 {
 		return nil, time.Time{}
 	}
-	return added, written
+	return added, local.written
 }
 
 func (f *keptFile) behind(row, local []byte) (rest []byte, agrees bool) {

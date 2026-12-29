@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (c *keeperRig) next(t *testing.T, dsnFile string, generation uint64) *keeperRig {
@@ -222,6 +224,56 @@ func TestClaudeKeeperStartMakesNoPhaseFileForASessionWithoutOne(t *testing.T) {
 	}
 }
 
+func TestClaudeKeeperStartReadsTheLocalFileBeforeItsTransaction(t *testing.T) {
+	t.Parallel()
+	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_start_reads")
+	ctx := context.Background()
+	c := newKeeperRig(t, dsnFile)
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	c.save()
+	appendTo(t, c.transcript, "{\"n\":2}\n")
+	c.k.close()
+	locker, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = locker.Close(ctx) })
+	tx, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT FROM public.omp_session_files WHERE path LIKE $1 FOR UPDATE", ompsessions.KeeperMetadataPrefix+"%"); err != nil {
+		t.Fatal(err)
+	}
+	k, err := newClaudeKeeper([]string{"CLAUDE_CONFIG_DIR=" + c.k.configDir, claudelaunch.SessionVariable + "=" + c.k.session,
+		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}, c.transcript, "", c.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.own(c.k.fence.Claim, 2, claudelaunch.NewSessionID())
+	t.Cleanup(k.close)
+	opened := make(chan error, 1)
+	go func() { opened <- k.open(ctx, nil) }()
+	testwait.Eventually(t, "the start to wait on the test's lock", func() bool {
+		var waiting bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks WHERE NOT granted AND "+
+			"pg_catalog.pg_backend_pid() = ANY (pg_catalog.pg_blocking_pids(pid)))").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	if err := os.Remove(c.transcript); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the start", opened); err != nil {
+		t.Fatal(err)
+	}
+	c.wantBoth(t, "after a start whose file went away while its transaction waited", `{"n":1}`, `{"n":2}`)
+}
+
 func TestClaudeKeeperStartTakesARowWhoseStoredLengthIsWrong(t *testing.T) {
 	t.Parallel()
 	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_start_length")
@@ -254,4 +306,20 @@ func TestClaudeKeeperStartTakesARowWhoseStoredLengthIsWrong(t *testing.T) {
 			c.wantBoth(t, "after the save", `{"n":1}`, `{"n":2}`)
 		})
 	}
+}
+
+func TestAClaudeResumeWhoseRowIsEmptyGoesOnFromTheLocalFile(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	const conversation = "{\"n\":1}\n{\"n\":2}\n"
+	write(t, c.transcript, conversation, time.Now())
+	told := filepath.Join(t.TempDir(), "seen")
+	c.launch(1, seeing(c.transcript, told), true)
+	if got := seen(t, told); semanticTranscript(got) != semanticTranscript(conversation) {
+		t.Errorf("the child found the transcript %q at its start, want %q", got, conversation)
+	}
+	if got, _ := c.row(c.transcript); semanticTranscript(got) != semanticTranscript(conversation) {
+		t.Errorf("the start left the row %q, want the lines of %q", got, conversation)
+	}
+	c.stopSaving(1)
 }

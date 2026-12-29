@@ -1,16 +1,21 @@
 package ompsessions
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 const keeperRecords = "/claude/envoy-host-records-session.ndjson"
@@ -217,6 +222,145 @@ func TestKeeperReportsAnOldImagesRowOfATranscriptItNeverBound(t *testing.T) {
 	state := acquire(t, conn, opening(3, "re-upgrade"), keeperFiles)
 	if want := (UnfencedWrite{ID: "re-upgrade", CurrentByteLen: 10}); state.Unfenced == nil || *state.Unfenced != want {
 		t.Fatalf("the unfenced write = %+v, want %+v", state.Unfenced, want)
+	}
+}
+
+type slowConn struct {
+	net.Conn
+	perSecond int
+	limits    *atomic.Int64
+}
+
+func (c slowConn) Write(b []byte) (int, error) {
+	const limit, shorter = "idle_in_transaction_session_timeout = '10s'", "idle_in_transaction_session_timeout = ' 1s'"
+	c.limits.Add(int64(bytes.Count(b, []byte(limit))))
+	b = bytes.ReplaceAll(b, []byte(limit), []byte(shorter))
+	sent := 0
+	for piece := range slices.Chunk(b, 64<<10) {
+		n, err := c.Conn.Write(piece)
+		if sent += n; err != nil {
+			return sent, err
+		}
+		if len(piece) == 64<<10 {
+			time.Sleep(time.Duration(len(piece)) * time.Second / time.Duration(c.perSecond))
+		}
+	}
+	return sent, nil
+}
+
+func TestKeeperClaimOutlastsTheIdleLimitOnASlowConnection(t *testing.T) {
+	t.Parallel()
+	_, dsn := connectWithTables(t)
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial, limits := config.DialFunc, new(atomic.Int64)
+	config.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		c, err := dial(ctx, network, address)
+		return slowConn{Conn: c, perSecond: 4 * partBytes, limits: limits}, err
+	}
+	c, err := pg.DialSessionStore(context.Background(), config, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &Conn{c: c}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	added := []byte(strings.Repeat("{\"line\":\"it has 32 bytes, all\"}\n", 8*partBytes/32))
+	began := time.Now()
+	opened, err := AcquireKeeper(context.Background(), conn, opening(1, "opening"), keeperFiles, func(path string, _ []byte) ([]byte, time.Time) {
+		if path != claudeTranscript {
+			return nil, time.Time{}
+		}
+		return added, time.Now()
+	})
+	took := time.Since(began)
+	if err != nil {
+		t.Fatalf("the claim of %d bytes ended after %s: %v", len(added), took, err)
+	}
+	if got := len(opened.Rows[claudeTranscript].Content); got != len(added)+1 || limits.Load() == 0 || took < time.Second {
+		t.Errorf("the claim left %d bytes in %s and set %d limits, want %d bytes, longer than the limit of 1 s that this test sets", got, took, limits.Load(), len(added)+1)
+	}
+}
+
+func TestKeeperClaimThatIsCutInTheMiddle(t *testing.T) {
+	t.Parallel()
+	const saved = "{\"n\":1}\n"
+	added := []byte(strings.Repeat("{\"line\":\"it has 32 bytes, all\"}\n", 3*partBytes/32))
+	claim := func(t *testing.T, cut func(killer *pgx.Conn, claiming *pgx.Conn, die context.CancelFunc)) (row string, calls int, err error) {
+		t.Helper()
+		ctx := context.Background()
+		plain, dsn := connectWithTables(t)
+		if err := Replace(ctx, plain, claudeTranscript, Absent, []byte(saved), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		trace, killer, parts := &tracer{}, connectFor(t, dsn), 0
+		conn := tracedConn(t, dsn, trace)
+		claiming, die := context.WithCancel(ctx)
+		defer die()
+		trace.mu.Lock()
+		trace.before = func(c *pgx.Conn, sql string) {
+			if strings.HasPrefix(sql, "INSERT INTO public.omp_session_files_parts") {
+				if parts++; parts == 2 {
+					cut(killer, c, die)
+				}
+			}
+		}
+		trace.mu.Unlock()
+		_, err = AcquireKeeper(claiming, conn, opening(1, "opening"), keeperFiles, func(path string, _ []byte) ([]byte, time.Time) {
+			if path != claudeTranscript {
+				return nil, time.Time{}
+			}
+			calls++
+			return added, time.Now()
+		})
+		content, _, readErr := Read(ctx, plain, claudeTranscript)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return string(content), calls, err
+	}
+	t.Run("a connection that ends adds the lines once", func(t *testing.T) {
+		row, calls, err := claim(t, func(killer, claiming *pgx.Conn, _ context.CancelFunc) { endBackend(t, killer, claiming.PgConn().PID()) })
+		if want := saved + "\n" + string(added); err != nil || row != want || calls != 2 {
+			t.Errorf("the claim ended with %v after %d tries and left %d bytes, want 2 tries and the %d bytes of one", err, calls, len(row), len(want))
+		}
+	})
+	t.Run("a start that dies leaves the row as it was", func(t *testing.T) {
+		row, _, err := claim(t, func(_, _ *pgx.Conn, die context.CancelFunc) { die() })
+		if err == nil || row != saved {
+			t.Errorf("the claim that was cut = %v and left %d bytes, want an error and the row %q", err, len(row), saved)
+		}
+	})
+}
+
+func TestKeeperClaimSendsItsLinesInParts(t *testing.T) {
+	t.Parallel()
+	conn, dsn := connectWithTables(t)
+	added := []byte(strings.Repeat("{\"é\":\"—界\"}\n", 3*partBytes/16))
+	opened, err := AcquireKeeper(context.Background(), conn, opening(1, "opening"), keeperFiles, func(path string, _ []byte) ([]byte, time.Time) {
+		if path != claudeTranscript {
+			return nil, time.Time{}
+		}
+		return added, time.Now()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(opened.Rows[claudeTranscript].Content); got != "\n"+string(added) {
+		t.Fatalf("the claim left %d bytes, want the empty line and the %d bytes added", len(got), len(added))
+	}
+	if row, _, err := ReadKeeper(context.Background(), conn, opening(1, "opening"), claudeTranscript); err != nil || string(row) != "\n"+string(added) {
+		t.Fatalf("the table holds %d bytes (%v), want the empty line and the %d bytes added", len(row), err, len(added))
+	}
+	parts := partsOf(t, connectFor(t, dsn), claudeTranscript)
+	for start, part := range parts {
+		if len(part) > partBytes {
+			t.Errorf("the part at byte %d has %d bytes, want at most %d in one statement", start, len(part), partBytes)
+		}
+	}
+	if len(parts) < 3 {
+		t.Errorf("the claim wrote %d parts for %d bytes, want one for each %d", len(parts), len(added), partBytes)
 	}
 }
 

@@ -324,6 +324,7 @@ Before the keeper reads any of the three rows, it writes the claim that the star
 In the same transaction it adds an empty line to each row, or makes a missing one with an empty line, or `{}` for the phase reminder's record.
 It also adds each whole line of the transcript and of the handled-message record that the local file holds and the row lacks; a last line without its newline stays only in the file.
 A keeper's transaction that hears nothing from its launcher for 10 seconds ends, so the rows that a vanished node had locked are free for the next start.
+The launcher reads its local files before the transaction of a start, and a transaction sends its bytes in parts of at most 1 MiB, so neither a slow disk nor a slow network uses up those 10 seconds.
 The transcript of a fresh session has no path yet, so the keeper makes its row when it first finds the file.
 Every read and save checks that ownership in its own transaction.
 So the launcher of an earlier pod can neither save nor confirm anything once a later generation has started, and a launcher that compares only a row's length finds that the row moved.
