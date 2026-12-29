@@ -1,0 +1,17 @@
+{"Package":"models:fixture","Action":"start"}
+{"Package":"models:fixture","Action":"run","Test":"mutex"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","OutputType":"frame","Output":"=== RUN   mutex\n"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","Output":"PASS fixture mutex simulate: no violation of mutex found [backend=quint 0.35.0 / rust-evaluator 0.8.0; bounds=samples=10000 steps=12 threads=1 main=fixture.qnt module=fixture; seed=0x51a7; completed=yes; samples=10000; time=4.0s]\n"}
+{"Package":"models:fixture","Action":"run","Test":"bothEntered"}
+{"Package":"models:fixture","Action":"output","Test":"bothEntered","OutputType":"frame","Output":"=== RUN   bothEntered\n"}
+{"Package":"models:fixture","Action":"output","Test":"bothEntered","Output":"PASS fixture bothEntered simulate: observed bothEntered [backend=quint 0.35.0 / rust-evaluator 0.8.0; bounds=samples=10000 steps=12 threads=1 main=fixture.qnt module=fixture; seed=0x51a7; completed=yes; samples=10000; time=3.5s]\n"}
+{"Package":"models:fixture","Action":"run","Test":"lockAgrees"}
+{"Package":"models:fixture","Action":"output","Test":"lockAgrees","OutputType":"frame","Output":"=== RUN   lockAgrees\n"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","Output":"PASS fixture mutex fault acquire-without-guard simulate: caught: mutex was violated [backend=quint 0.35.0 / rust-evaluator 0.8.0; bounds=samples=10000 steps=12 threads=1 main=fixture.qnt module=fixture; seed=0x51a7; completed=yes; samples=1; time=1.6s]\n"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","Output":"An example execution:\n\n[State 0] { entered: Set(), holders: Set() }\n\n[State 1] { entered: Set(\"a\"), holders: Set(\"a\") }\n\n[State 2] { entered: Set(\"a\"), holders: Set(\"a\") }\n\n[State 3] { entered: Set(\"a\", \"b\"), holders: Set(\"a\", \"b\") }\n\n[violation] Found an issue (51ms at 20 traces/second).\n  ❌ mutex\nUse --verbosity=3 to show executions.\nObservations:\nbothEntered was observed in 1 trace(s) out of 1 explored (100.00%)\nUse --seed=0x51a7 --backend=rust to reproduce.\nerror: Invariant violated\n"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","OutputType":"frame","Output":"--- PASS: mutex (5.53s)\n"}
+{"Package":"models:fixture","Action":"pass","Test":"mutex","Elapsed":5.53}
+{"Package":"models:fixture","Action":"output","Test":"bothEntered","OutputType":"frame","Output":"--- PASS: bothEntered (3.48s)\n"}
+{"Package":"models:fixture","Action":"pass","Test":"bothEntered","Elapsed":3.48}
+{"Package":"models:fixture","Action":"output","Output":"ok  \tmodels:fixture\t9.018s\n"}
+{"Package":"models:fixture","Action":"pass","Elapsed":9.018}

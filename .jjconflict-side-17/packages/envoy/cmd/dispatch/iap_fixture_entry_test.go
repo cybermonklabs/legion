@@ -1,0 +1,122 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+)
+
+const iapFixtureServeEnv = "DISPATCH_E2E_IAP_FIXTURE_SERVE"
+
+const iapFixtureKeySetEnv = "DISPATCH_E2E_IAP_KEY_SET_URL"
+
+func serveIAPFixture() {
+	keySet, err := iapFixtureKeySet(os.Getenv(iapFixtureKeySetEnv))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch IAP fixture: %v\n", err)
+		os.Exit(2)
+	}
+	startup := prepareStartup()
+	if startup.boot.IAPAudience == "" {
+		fmt.Fprintln(os.Stderr, "dispatch IAP fixture: the settings name no IAP identity; set DISPATCH_IDENTITY=iap with DISPATCH_IAP_AUDIENCE")
+		os.Exit(2)
+	}
+	startup.boot.IAPKeySetURL = keySet
+	runDispatch(startup)
+}
+
+func iapFixtureKeySet(value string) (string, error) {
+	parsed, err := url.Parse(value)
+	if value == "" || err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" ||
+		parsed.Port() == "" || parsed.Path == "" || parsed.User != nil {
+		return "", fmt.Errorf("%s must be the harness's loopback key set, http://127.0.0.1:<port>/<path>, not %q", iapFixtureKeySetEnv, value)
+	}
+	return value, nil
+}
+
+func iapAssertionAs(t *testing.T, keys *oidctest.Issuer, key *oidctest.Key, issuer, audience, subject, email string, exp time.Time) string {
+	t.Helper()
+	return keys.Mint(t, key, map[string]any{
+		"iss": issuer, "aud": audience, "sub": subject, "email": email, "hd": "example.com",
+		"iat": exp.Add(-10 * time.Minute).Unix(), "exp": exp.Unix(),
+	})
+}
+
+func TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal(t *testing.T) {
+	t.Parallel()
+	keys, signing := iapKeySet(t)
+	forger := oidctest.NewES256Key(t, "iap-key")
+	boot := iapBoot(t, keys, githubLinkSettings(nil))
+	handler := routerFor(t, boot, routes.AppContextOptions{People: peopleStore(t)})
+	now := time.Now()
+	const subject, email = "accounts.google.com:118000000000000000001", "A.Person@example.com"
+	const origin = "http://dispatch.test"
+	ask := func(method, path, from, assertion string, headers map[string]string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, origin+path, nil)
+		if from != "" {
+			request.Header.Set("Origin", from)
+		}
+		if assertion != "" {
+			request.Header.Set("X-Goog-IAP-JWT-Assertion", assertion)
+		}
+		for name, value := range headers {
+			request.Header.Set(name, value)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	startsGitHub := func(response *httptest.ResponseRecorder) bool {
+		return (response.Code == http.StatusFound || response.Code == http.StatusSeeOther) &&
+			strings.Contains(response.Header().Get("Location"), "/login/oauth/authorize")
+	}
+	valid := iapAssertionAs(t, keys, signing, oidc.IAPIssuer, testIAPAudience, subject, email, now.Add(9*time.Minute))
+	for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
+		if response := ask(http.MethodGet, path, "", valid, nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"unlinked"`) {
+			t.Fatalf("GET %s with a valid assertion: %d %s, want 200 naming an unlinked account", path, response.Code, response.Body.String())
+		}
+	}
+	if start := ask(http.MethodPost, "/auth/github/start", origin, valid, nil); !startsGitHub(start) {
+		t.Errorf("a same-origin POST /auth/github/start with a valid assertion: %d (Location %q), want a redirect to GitHub's authorization", start.Code, start.Header().Get("Location"))
+	}
+	if start := ask(http.MethodPost, "/auth/github/start", "https://elsewhere.example", valid, nil); start.Code != http.StatusForbidden || startsGitHub(start) {
+		t.Errorf("a cross-site POST /auth/github/start with a valid assertion: %d (Location %q), want 403 and no link started", start.Code, start.Header().Get("Location"))
+	}
+	if start := ask(http.MethodGet, "/auth/github/start", "", valid, nil); startsGitHub(start) || start.Code >= http.StatusInternalServerError {
+		t.Errorf("GET /auth/github/start with a valid assertion: %d (Location %q), want no link started: a start is a same-origin POST", start.Code, start.Header().Get("Location"))
+	}
+	refused := map[string]struct {
+		assertion string
+		headers   map[string]string
+	}{
+		"wrong issuer":   {iapAssertionAs(t, keys, signing, "https://accounts.google.com", testIAPAudience, subject, email, now.Add(9*time.Minute)), nil},
+		"wrong audience": {iapAssertionAs(t, keys, signing, oidc.IAPIssuer, "/projects/123456789012/global/backendServices/1", subject, email, now.Add(9*time.Minute)), nil},
+		"forged key":     {iapAssertionAs(t, keys, forger, oidc.IAPIssuer, testIAPAudience, subject, email, now.Add(9*time.Minute)), nil},
+		"expired":        {iapAssertionAs(t, keys, signing, oidc.IAPIssuer, testIAPAudience, subject, email, now.Add(-2*time.Minute)), nil},
+		"no subject":     {iapAssertionAs(t, keys, signing, oidc.IAPIssuer, testIAPAudience, "", email, now.Add(9*time.Minute)), nil},
+		"unsigned headers": {"", map[string]string{
+			"X-Goog-Authenticated-User-Email": "accounts.google.com:" + email,
+			"X-Goog-Authenticated-User-Id":    subject,
+		}},
+	}
+	for name, tc := range refused {
+		for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
+			if response := ask(http.MethodGet, path, "", tc.assertion, tc.headers); response.Code < 400 || response.Code >= 500 {
+				t.Errorf("%s at GET %s: %d %s, want a refusal that names no person", name, path, response.Code, response.Body.String())
+			}
+		}
+		start := ask(http.MethodPost, "/auth/github/start", origin, tc.assertion, tc.headers)
+		if startsGitHub(start) || start.Code >= 500 || start.Code < 300 {
+			t.Errorf("%s at a same-origin POST /auth/github/start: %d %s (Location %q), want a refusal or a sign-in redirect that starts no link", name, start.Code, start.Body.String(), start.Header().Get("Location"))
+		}
+	}
+}

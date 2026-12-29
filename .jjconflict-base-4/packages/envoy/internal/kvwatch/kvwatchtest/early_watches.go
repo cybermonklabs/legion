@@ -19,7 +19,8 @@ type EarlyWatches struct {
 }
 
 // End has the next watches end early, one for each number, which is how many entries that watch
-// delivers before its end marker. The watches after them end as the handle's own do.
+// delivers before its end marker. Such a watch then stays open and goes on as the handle's own does.
+// The watches after them end as the handle's own do.
 func (w *EarlyWatches) End(delivered ...int) { w.delivered, w.made = delivered, 0 }
 
 // Made is how many watches were made since End.
@@ -47,7 +48,12 @@ func (w *EarlyWatches) Watch(ctx context.Context, keys string, opts ...jetstream
 	for _, entry := range slices.Insert(held, w.delivered[watch], nil) {
 		updates <- entry
 	}
-	close(updates)
+	go func() {
+		defer close(updates)
+		for entry := range watcher.Updates() {
+			updates <- entry
+		}
+	}()
 	return earlyWatch{KeyWatcher: watcher, updates: updates}, nil
 }
 
