@@ -31,6 +31,11 @@ if re.search(r'\bstrings\.', s) and '\t"strings"\n' not in s: open(p,'w').write(
 P
   fi
   if [ $side = par ] && grep -rq 'func FillSearchVectors' /work/tmp/par/$A/; then cp $L/probe-par/*_test.go /work/tmp/par/$A/ || return 1; fi
+  if [ $side = pbroken ]; then python3 - /work/tmp/pbroken/packages/envoy/internal/dispatch/refs/issues.go <<'P' || { echo "PROVES NOTHING: the break does not fit"; return 1; }
+import sys
+p=sys.argv[1]; s=open(p).read(); a='jsonb_to_recordset(l.built) as one(key text, parent_key text, priority smallint)'; assert s.count(a)==1, s.count(a); open(p,'w').write(s.replace(a, a+' where one.priority is not null'))
+P
+  fi
   if [ $side = exact ] || [ $side = exactn ]; then python3 - /work/tmp/$side/$A/search_as_of.go <<'P' || { echo "PROVES NOTHING: the oracle's change does not fit"; return 1; }
 import sys
 p=sys.argv[1]; s=open(p).read(); a='x.embedding <=> $9::vector'; assert s.count(a)==2, s.count(a); open(p,'w').write(s.replace(a, '('+a+') + 0'))
@@ -142,6 +147,10 @@ do_trials() { local w=$(cat $L/WALK) n=3fcf61e94dcd1aaf99123ca76712dac0472e03cb 
   while [ "$(date -u +%H%M)" -lt ${TRIALS_END:-1718} ]; do k=$(git ls-remote $URL refs/heads/infra-7377-list-trials 2>/dev/null | cut -c1-40)
     if [ ${#k} = 40 ] && [ "$k" != "$h" ]; then h=$k; git fetch -q --no-tags $URL $k && rm -rf /work/tmp/trials/now && mkdir -p /work/tmp/trials/now && git archive $k | tar x -C /work/tmp/trials/now
       for f in $(cd /work/tmp/trials/now && ls *.trial.py 2>/dev/null); do cmp -s /work/tmp/trials/now/$f /work/tmp/trials/done/$f && continue; cp /work/tmp/trials/now/$f /work/tmp/trials/done/$f; echo "NAMED TRIAL ${f%.trial.py} of $k starts $(date -u +%T)"; rm -f $O/trial-${f%.trial.py}.jsonl; timeout 900 python3 $L/sqltrial.py 18209 $L/list-targets.json $O/trial-${f%.trial.py}.jsonl /work/tmp/trials/now/$f 2>&1 | cut -c1-900 | sed 's/^/NAMED /'; emit $O/trial-${f%.trial.py}.jsonl; done; fi; sleep 4; done; down; echo "NAMED TRIALS are closed $(date -u +%T)"; }  # other forms of the lists' SQL, each pushed as a file by the implementer
+do_prio() { local w=$(cat $L/WALK) n=3fcf61e94dcd1aaf99123ca76712dac0472e03cb h=2f6c71b59b6d16bc92257cee9b467f11bce90336 x; [ $N = Rs ] || return 1; for x in $n $h $w; do git fetch -q --no-tags $URL $x || return 1; done
+  B=$n tree pmain $n && B=$n tree pbefore $h && B=$n tree pwalk $w && B=$n tree pbroken $w || return 1; q postgres -c 'drop database if exists z_prio with (force)' > /dev/null 2>&1; q postgres -c "create database z_prio template z_kept_$N" > /dev/null || return 1; psql "$(at_db z_prio)" -XAtq -v ON_ERROR_STOP=1 -f $L/prio.sql 2>&1 | say $T-prio; [ ${PIPESTATUS[0]} = 0 ] || return 1
+  serve main pmain 18211 Z_DB=z_prio Z_NO_QUERIES=1 && serve before pbefore 18212 Z_DB=z_prio Z_NO_QUERIES=1 && serve walk pwalk 18213 Z_DB=z_prio Z_NO_QUERIES=1 && serve broken pbroken 18214 Z_DB=z_prio Z_NO_QUERIES=1 || return 1
+  python3 $L/prio.py "$(at_db z_prio)" $O/$T-prio.jsonl main=18211 before=18212 walk=18213 broken=18214 2>&1 | say $T-prio; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; q postgres -c 'drop database if exists z_prio with (force)' > /dev/null; emit $O/$T-prio.jsonl; }  # inherited priorities at past times, on a copy, against main and against a reckoning from the events alone
 do_newref() { local n=3fcf61e94dcd1aaf99123ca76712dac0472e03cb; git fetch -q --no-tags $URL $n; B=$n tree exactn $n && answers exactn; }  # the reference build on the main that both heads hold, against the stored answers
 do_truth() { local two= heads=rank:$O/$T-rank-asked.jsonl old=none; asked rank rank-asked || return 1; [ -z "$P" ] || { two=par=18202; heads="$heads par:$O/$T-par-asked.jsonl"; asked par par-asked && serve par par 18202 || return 1; }; [ $N != Rp ] || old=$L/old-pairs.json; serve rank rank 18203 && serve exact exact 18204 || return 1; rm -f $O/$T-truth.jsonl
   AT="early,middle,recent,8 minutes" QUERIES=2 python3 $L/turns3.py same $O/places-$N.json $O/$T-truth.jsonl rank=18203 $two exact=18204 > $O/$T-truth.txt 2>&1; local c=$?; down; [ $c = 0 ] || { tail -3 $O/$T-truth.txt | say $T-truth; return 1; }; emit $O/$T-truth.jsonl
@@ -159,5 +168,5 @@ do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $
   echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$3} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in why equal load vectors truth five usage eight one same matrix lanes slow hand base det lists prev shares newref prewalk walk trials; do stage $s; done
+for s in why equal load vectors truth five usage eight one same matrix lanes slow hand base det lists prev shares newref prewalk walk trials prio; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
