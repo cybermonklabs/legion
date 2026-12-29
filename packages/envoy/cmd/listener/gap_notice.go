@@ -8,24 +8,28 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-type gapMark uint8
+type gapAttempt uint8
 
 const (
-	gapNone gapMark = iota
-	gapPending
-	gapFrameTold
-	gapAnswered
+	gapNoAttempt gapAttempt = iota
+	gapAttemptOpen
+	gapAttemptFrameTold
 )
 
 type gapNotices struct {
 	mu       sync.Mutex
-	marks    map[string]gapNotice
+	sessions map[string]gapAccount
 	epoch    func() uint64
 	delivery *sessionDelivery
 }
 
-type gapNotice struct {
-	mark            gapMark
+type gapAccount struct {
+	attempt  gapAttempt
+	rejected *uint64
+	pair     *gapPair
+}
+
+type gapPair struct {
 	revision, epoch uint64
 }
 
@@ -42,46 +46,43 @@ func (n *gapNotices) bindEpoch() uint64 {
 	return n.epoch()
 }
 
-func (n *gapNotices) setLocked(sessionID string, mark gapMark) {
-	if mark == gapNone {
-		delete(n.marks, sessionID)
+func (n *gapNotices) setLocked(sessionID string, account gapAccount) {
+	if account.attempt == gapNoAttempt && account.pair == nil {
+		delete(n.sessions, sessionID)
 		return
 	}
-	if n.marks == nil {
-		n.marks = map[string]gapNotice{}
+	if n.sessions == nil {
+		n.sessions = map[string]gapAccount{}
 	}
-	n.marks[sessionID] = gapNotice{mark: mark}
+	n.sessions[sessionID] = account
 }
 
-func (n *gapNotices) answerFound(sessionID string) {
+func (n *gapNotices) registrationBegins(sessionID string) {
 	if n == nil {
 		return
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if mark := n.marks[sessionID].mark; mark != gapPending && mark != gapFrameTold {
-		n.setLocked(sessionID, gapPending)
-	}
+	n.setLocked(sessionID, gapAccount{attempt: gapAttemptOpen, pair: n.sessions[sessionID].pair})
 }
 
-func (n *gapNotices) answered(sessionID string, ok bool, revision uint64) {
+func (n *gapNotices) registrationEnds(sessionID string, told bool, revision uint64) {
 	if n == nil {
 		return
 	}
-	var epoch uint64
-	if ok {
-		epoch = n.bindEpoch()
-	}
+	epoch := n.bindEpoch()
 	n.mu.Lock()
-	mark := n.marks[sessionID].mark
-	switch {
-	case mark == gapPending && ok:
-		n.marks[sessionID] = gapNotice{mark: gapAnswered, revision: revision, epoch: epoch}
-	case mark == gapPending, mark == gapFrameTold:
-		n.setLocked(sessionID, gapNone)
+	account := n.sessions[sessionID]
+	counts := account.attempt == gapAttemptFrameTold
+	if told && account.attempt == gapAttemptOpen {
+		counts, account.pair = true, nil
+		if account.rejected == nil || revision > *account.rejected {
+			account.pair = &gapPair{revision: revision, epoch: epoch}
+		}
 	}
+	n.setLocked(sessionID, gapAccount{pair: account.pair})
 	n.mu.Unlock()
-	if mark == gapFrameTold || (mark == gapPending && ok) {
+	if counts {
 		n.count()
 	}
 }
@@ -92,9 +93,14 @@ func (n *gapNotices) notWanted(sessionID string, why relayCancelReason, revision
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if notice := n.marks[sessionID]; notice.mark == gapAnswered && notice.revision <= revision {
-		n.setLocked(sessionID, gapNone)
+	account := n.sessions[sessionID]
+	if account.pair != nil && account.pair.revision <= revision {
+		account.pair = nil
 	}
+	if account.rejected == nil || *account.rejected < revision {
+		account.rejected = &revision
+	}
+	n.setLocked(sessionID, account)
 }
 
 func (n *gapNotices) frameSent(sessionID string, gap bool) {
@@ -102,21 +108,16 @@ func (n *gapNotices) frameSent(sessionID string, gap bool) {
 		return
 	}
 	n.mu.Lock()
-	notice := n.marks[sessionID]
-	counts := false
-	switch notice.mark {
-	case gapNone:
-		counts = gap
-	case gapPending:
-		if gap {
-			n.setLocked(sessionID, gapFrameTold)
-		}
-	case gapFrameTold:
-		counts = gap
-	case gapAnswered:
-		counts = gap && notice.epoch != n.bindEpoch()
-		n.setLocked(sessionID, gapNone)
+	account, counts := n.sessions[sessionID], gap
+	pair := account.pair
+	account.pair = nil
+	switch {
+	case pair != nil && pair.epoch == n.bindEpoch():
+		counts = false
+	case gap && account.attempt == gapAttemptOpen:
+		account.attempt, counts = gapAttemptFrameTold, false
 	}
+	n.setLocked(sessionID, account)
 	n.mu.Unlock()
 	if counts {
 		n.count()
@@ -126,8 +127,7 @@ func (n *gapNotices) frameSent(sessionID string, gap bool) {
 type registrationGap struct {
 	notices   *gapNotices
 	sessionID string
-	marked    bool
-	carried   bool
+	tells     bool
 	told      *session.ToldResumePoint
 	replaced  *session.ToldResumePoint
 	revision  uint64
@@ -139,6 +139,7 @@ func (m *sessionDelivery) registrationGap(sessionID string) *registrationGap {
 	if m != nil {
 		g.notices = m.gaps
 	}
+	g.notices.registrationBegins(sessionID)
 	return g
 }
 
@@ -146,8 +147,7 @@ func (g *registrationGap) found() {
 	if g == nil {
 		return
 	}
-	g.marked = true
-	g.notices.answerFound(g.sessionID)
+	g.tells = true
 }
 
 func (g *registrationGap) recorded(told *session.ToldResumePoint, revision uint64) {
@@ -173,10 +173,10 @@ func (g *registrationGap) toldToRestore(toldResume *session.ToldResumePoint) (re
 }
 
 func (g *registrationGap) withdrawn() {
-	if g == nil || !g.marked {
+	if g == nil {
 		return
 	}
-	g.marked, g.carried = false, true
+	g.tells = false
 }
 
 func (g *registrationGap) recordedHere(told *session.ToldResumePoint) bool {
@@ -188,12 +188,7 @@ func (g *registrationGap) answeredOK() {
 		return
 	}
 	g.settled = true
-	switch {
-	case g.marked:
-		g.notices.answered(g.sessionID, true, g.revision)
-	case g.carried:
-		g.notices.answered(g.sessionID, false, 0)
-	}
+	g.notices.registrationEnds(g.sessionID, g.tells, g.revision)
 }
 
 // refused settles a registration that answered anything but 200: its mark clears, counting a
@@ -206,9 +201,7 @@ func (g *registrationGap) refused(logger *logging.Logger) {
 		return
 	}
 	g.settled = true
-	if g.marked || g.carried {
-		g.notices.answered(g.sessionID, false, 0)
-	}
+	g.notices.registrationEnds(g.sessionID, false, 0)
 	if g.told != nil {
 		logger.Warn("listener refused a registration whose entry records its resume point's gap as told; no answer told the session the gap",
 			slog.String("session_id", g.sessionID),

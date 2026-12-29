@@ -244,7 +244,7 @@ func (p *walkProduct) deletes(a walkAnswer) {
 	p.relays.looks.look(walkSessionID, consumerLook{by: lookDelete, steps: p.steps(a)})
 }
 
-func (p *walkProduct) frames(run *relayRun) { run.relay.gapStream = "" }
+func (p *walkProduct) frames(run *relayRun) { run.relay.gap = relayStartGap{} }
 
 func (p *walkProduct) forgets() { p.relays.looks.forget(walkSessionID) }
 

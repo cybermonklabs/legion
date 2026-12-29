@@ -45,12 +45,18 @@ type relayRecord struct {
 	streamRetired bool
 	done          map[string]*seqRanges
 	consumer      relayConsumer
-	gapStream     string
+	gap           relayStartGap
 	pending       relayConsumerFloor
 	floorReadAt   time.Time
 	endFloorRead  context.CancelFunc
 	open          int
 	receiver      string
+	expiry        relayExpiry
+}
+
+type relayStartGap struct {
+	streamID        string
+	position, first uint64
 }
 
 type relayPositions struct {
@@ -229,12 +235,11 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		case create.StreamID == start.StreamID:
 			position.boundary = max(position.boundary, create.LastSeq)
 			position.priorDelivered = max(position.priorDelivered, create.PriorDelivered)
-			start.Gap = start.Gap || create.Gap
 		case kept:
 			position.boundary = max(position.boundary, start.LastSeq)
 		}
 	}
-	record.holdGap(&start)
+	record.holdGap(&start, made)
 	position.priorDelivered = max(position.priorDelivered, start.PriorDelivered)
 	record.positions[start.StreamID] = position
 	ran := relayRan{relayID: record.id, runID: run.id, lastSeq: start.LastSeq, boundary: position.boundary}
@@ -254,6 +259,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 			m.outcomes().moved(record.move.kind)
 		}
 	}
+	record.startExpiryLocked(start, m.clk().Now())
 	record.consumer, record.pending = relayConsumer{created: start.CreatedAt, streamID: start.StreamID}, relayConsumerFloor{}
 	if start.StreamID != "" {
 		m.streamLeftLocked(record, start.StreamID)
@@ -294,15 +300,36 @@ func (r *relayRecord) onItsStream(recreation relayRecreation) relayRecreation {
 	return recreation
 }
 
-func (r *relayRecord) holdGap(start *bus.SessionConsumerStart) {
+func (r *relayRecord) holdGap(start *bus.SessionConsumerStart, made []bus.SessionConsumerStart) {
 	if start.StreamID == "" {
 		return
 	}
-	start.Gap = start.Gap || r.gapStream == start.StreamID
-	r.gapStream = ""
-	if start.Gap {
-		r.gapStream = start.StreamID
+	if r.gap.streamID != start.StreamID {
+		r.gap = relayStartGap{}
 	}
+	for _, from := range append(slices.Clone(made), *start) {
+		if from.Gap && from.StreamID == start.StreamID {
+			r.gap.join(from)
+		}
+	}
+	start.Gap = r.gap.streamID != ""
+}
+
+func (g *relayStartGap) join(start bus.SessionConsumerStart) {
+	if g.streamID == "" {
+		*g = relayStartGap{streamID: start.StreamID, position: start.AckFloor, first: start.FirstSeq}
+		return
+	}
+	g.position, g.first = min(g.position, start.AckFloor), max(g.first, start.FirstSeq)
+}
+
+func (m *sessionRelays) startGap(run *relayRun, start bus.SessionConsumerStart) relayStartGap {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.relay != nil && run.relay.gap.streamID != "" && run.relay.gap.streamID == start.StreamID {
+		return run.relay.gap
+	}
+	return relayStartGap{streamID: start.StreamID, position: start.AckFloor, first: start.FirstSeq}
 }
 
 func (m *sessionRelays) startRecordHold(r relayStartRecord) {
@@ -478,8 +505,8 @@ func (m *sessionRelays) framePublished(frame *relayFrame, whole bool) {
 	if !whole {
 		published = frame.notice
 	}
-	if frame.gap && frame.gapReason == bus.RelayGapRetention && frame.relay.gapStream == frame.streamID {
-		frame.relay.gapStream = ""
+	if frame.gap && !frame.gapLeftOut && frame.gapReason == bus.RelayGapRetention && frame.relay.gap.streamID == frame.streamID {
+		frame.relay.gap = relayStartGap{}
 	}
 	proven := published.is(relayTokenProven)
 	published.state &^= relayTokenProven

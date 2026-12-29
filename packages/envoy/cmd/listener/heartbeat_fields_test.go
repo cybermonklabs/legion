@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -199,12 +201,8 @@ func fieldsRowNoConsumer(t *testing.T) {
 
 func readPresenceOnce(t *testing.T, rig *causeRig) heldStreamFront {
 	t.Helper()
-	observer := &presenceObserver{
-		relays:  rig.relays,
-		reads:   streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client},
-		logger:  logging.NewWithWriter("test", io.Discard),
-		present: map[uint64]struct{}{},
-	}
+	reads := streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}
+	observer := newPresenceObserver(rig.relays, reads, logging.NewWithWriter("test", io.Discard))
 	observer.cycle(testwait.Context(t))
 	held := rig.deps.consumers.heldStream.Load()
 	if held == nil {
@@ -454,11 +452,8 @@ func TestAnUnchangedHeartbeatWhoseWriteLostToTheTellerOfItsGapCountsNone(t *test
 			return
 		}
 		once.Do(func() {
-			c.a.relays.gaps.mu.Lock()
-			mark := c.a.relays.gaps.marks[s.id].mark
-			c.a.relays.gaps.mu.Unlock()
-			if mark != gapPending {
-				t.Errorf("the heartbeat's unchanged pass sent its write with the gap mark of %s at %d, want pending (%d): the pass did not find the gap", s.id, mark, gapPending)
+			if mark := c.a.relays.gaps.markOf(s.id); mark != gapPending {
+				t.Errorf("the heartbeat's unchanged pass sent its write with the gap mark of %s at %q, want %q", s.id, mark, gapPending)
 			}
 			stored, err := raw.Get(s.id)
 			if err != nil {
@@ -561,9 +556,7 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone
 	unlocked.set(func(sessionID string) {
 		unlocks.Add(1)
 		firstUnlock.Do(func() {
-			c.a.relays.gaps.mu.Lock()
-			pending.Store(c.a.relays.gaps.marks[sessionID].mark == gapPending)
-			c.a.relays.gaps.mu.Unlock()
+			pending.Store(c.a.relays.gaps.markOf(sessionID) == gapPending)
 			if entry, err := c.a.deps.sessions.Get(sessionID); err == nil && entry.ToldResumeGap != nil {
 				recorded.Store(*entry.ToldResumeGap == point)
 			}
@@ -592,11 +585,8 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone
 	if got := gaps() - before; got != 0 {
 		t.Errorf("%s counted %g gap notices, want none: the 200 carried no gap", what, got)
 	}
-	c.a.relays.gaps.mu.Lock()
-	mark := c.a.relays.gaps.marks[s.id].mark
-	c.a.relays.gaps.mu.Unlock()
-	if mark != gapNone {
-		t.Errorf("after %s the gap mark of %s is %d, want none (%d): an answer with no gap leaves no mark", what, s.id, mark, gapNone)
+	if mark := c.a.relays.gaps.markOf(s.id); mark != gapNone {
+		t.Errorf("after %s the gap mark of %s is %q, want %q: an answer with no gap leaves no mark", what, s.id, mark, gapNone)
 	}
 	if told := c.a.entry(t, s.id).ToldResumeGap; told != nil {
 		t.Errorf("after %s the entry of %s records the told point %+v, want none: no answer told the point the unchanged write recorded, so the full path's write sets back the none it replaced", what, s.id, told)

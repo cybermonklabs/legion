@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -661,13 +663,6 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 	}
 	r.requireLateSettlementLoadedARoom()
 	r.requireNothingCounted("once the synchronous settlement that took the retry over has ended")
-}
-
-func signal(c chan struct{}) {
-	select {
-	case c <- struct{}{}:
-	default:
-	}
 }
 
 var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)

@@ -24,11 +24,30 @@ import (
 
 var gapSeries = outcomeSeries(outcomeGap)
 
-func gapMarkOf(rig *outcomeRig, sessionID string) gapMark {
-	rig.relays.gaps.mu.Lock()
-	defer rig.relays.gaps.mu.Unlock()
-	return rig.relays.gaps.marks[sessionID].mark
+type gapMark string
+
+const (
+	gapNone      gapMark = "none"
+	gapPending   gapMark = "pending"
+	gapFrameTold gapMark = "frame told"
+	gapAnswered  gapMark = "answered"
+)
+
+func (n *gapNotices) markOf(sessionID string) gapMark {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch account := n.sessions[sessionID]; {
+	case account.attempt == gapAttemptFrameTold:
+		return gapFrameTold
+	case account.attempt == gapAttemptOpen:
+		return gapPending
+	case account.pair != nil:
+		return gapAnswered
+	}
+	return gapNone
 }
+
+func gapMarkOf(rig *outcomeRig, sessionID string) gapMark { return rig.relays.gaps.markOf(sessionID) }
 
 func streamFirst(t *testing.T, rig *outcomeRig) (string, uint64) {
 	t.Helper()
@@ -299,13 +318,13 @@ func TestAFrameGapSentBeforeTheAnswerIsTheSameNotice(t *testing.T) {
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: 0})
 		if mark := gapMarkOf(rig, sessionID); mark != gapFrameTold {
-			t.Errorf("before the answer the mark of %s is %d, want frame told", sessionID, mark)
+			t.Errorf("before the answer the mark of %s is %q, want frame told", sessionID, mark)
 		}
 	}
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
-		t.Fatalf("after the answer the mark of %s is %d, want none", sessionID, mark)
+		t.Fatalf("after the answer the mark of %s is %q, want none", sessionID, mark)
 	}
 }
 
@@ -320,7 +339,7 @@ func TestAnAnswerGapAndTheNextFrameGapAreOneNotice(t *testing.T) {
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
-		t.Fatalf("after the answer the mark of %s is %d, want answered", sessionID, mark)
+		t.Fatalf("after the answer the mark of %s is %q, want answered", sessionID, mark)
 	}
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 	rig.relays.setOwned(true)
@@ -328,7 +347,7 @@ func TestAnAnswerGapAndTheNextFrameGapAreOneNotice(t *testing.T) {
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
-		t.Fatalf("after the frame the mark of %s is %d, want none", sessionID, mark)
+		t.Fatalf("after the frame the mark of %s is %q, want none", sessionID, mark)
 	}
 }
 
@@ -357,7 +376,7 @@ func TestTheAnswerMarkCoversOnlyTheNextFrame(t *testing.T) {
 	awaitAcked(t, rig.consumers, sessionID, first.seq)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
-		t.Fatalf("after the frame with no gap the mark of %s is %d, want none", sessionID, mark)
+		t.Fatalf("after the frame with no gap the mark of %s is %q, want none", sessionID, mark)
 	}
 
 	run := rig.ownerOf(t, sessionID)
@@ -399,7 +418,7 @@ func TestARefusedRegistrationCountsOnlyTheNoticeItSent(t *testing.T) {
 		requireKnownRecordRefusal(t, rig.refusedSubscribe(t, resumeAt(t, rig, sessionID, gone[0])))
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: 0})
 		if mark := gapMarkOf(rig, sessionID); mark != gapNone {
-			t.Fatalf("after the refusal the mark of %s is %d, want none", sessionID, mark)
+			t.Fatalf("after the refusal the mark of %s is %q, want none", sessionID, mark)
 		}
 	})
 	t.Run("a frame told", func(t *testing.T) {
@@ -418,7 +437,7 @@ func TestARefusedRegistrationCountsOnlyTheNoticeItSent(t *testing.T) {
 		requireKnownRecordRefusal(t, rig.refusedSubscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)))
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 		if mark := gapMarkOf(rig, sessionID); mark != gapNone {
-			t.Fatalf("after the refusal the mark of %s is %d, want none", sessionID, mark)
+			t.Fatalf("after the refusal the mark of %s is %q, want none", sessionID, mark)
 		}
 	})
 }
@@ -622,10 +641,10 @@ func TestAPassThatReadTheEarlierEntryLeavesAnAnswerMadeAfterTheWrite(t *testing.
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	rig.relays.gaps.mu.Lock()
-	answer := rig.relays.gaps.marks[sessionID]
+	answer := rig.relays.gaps.sessions[sessionID].pair
 	rig.relays.gaps.mu.Unlock()
-	if answer.mark != gapAnswered || rejected == 0 || answer.revision <= rejected {
-		t.Fatalf("answered mark %+v, rejected revision %d; want an answered mark of a later entry", answer, rejected)
+	if answer == nil || rejected == 0 || answer.revision <= rejected {
+		t.Fatalf("the answer's pair is %+v, rejected revision %d; want the pair of a later entry", answer, rejected)
 	}
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 	resumePass()
@@ -633,7 +652,7 @@ func TestAPassThatReadTheEarlierEntryLeavesAnAnswerMadeAfterTheWrite(t *testing.
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
-		t.Fatalf("after the frame the mark of %s is %d, want none", sessionID, mark)
+		t.Fatalf("after the frame the mark of %s is %q, want none", sessionID, mark)
 	}
 }
 
@@ -654,7 +673,7 @@ func TestAPassThatRejectsTheAnswersEntryRetiresItsMark(t *testing.T) {
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
-		t.Fatalf("after the answer the mark of %s is %d, want answered", sessionID, mark)
+		t.Fatalf("after the answer the mark of %s is %q, want answered", sessionID, mark)
 	}
 	registeredElsewhere(t, rig, sessionID)
 	gate.release()
@@ -685,7 +704,7 @@ func TestAGainThatReadAnotherHolderEndsAnEarlierAnswersPairing(t *testing.T) {
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
-		t.Fatalf("after the answer the mark of %s is %d, want answered", sessionID, mark)
+		t.Fatalf("after the answer the mark of %s is %q, want answered", sessionID, mark)
 	}
 	acquisition := holder.acquire()
 	acquisition.read(&natsgo.ConsumerInfo{PushBound: true, Config: natsgo.ConsumerConfig{DeliverSubject: "another-process"}}, time.Now(), "")
@@ -696,7 +715,7 @@ func TestAGainThatReadAnotherHolderEndsAnEarlierAnswersPairing(t *testing.T) {
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 2})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
-		t.Fatalf("after the frame the mark of %s is %d, want none", sessionID, mark)
+		t.Fatalf("after the frame the mark of %s is %q, want none", sessionID, mark)
 	}
 }
 
@@ -872,7 +891,7 @@ func TestAProbeResendLeavesAnAnswersGapPairingToTheNextFrame(t *testing.T) {
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, ackedSeq)), true)
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
-		t.Fatalf("after the answer the mark of %s is %d, want answered", sessionID, mark)
+		t.Fatalf("after the answer the mark of %s is %q, want answered", sessionID, mark)
 	}
 
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
@@ -884,7 +903,7 @@ func TestAProbeResendLeavesAnAnswersGapPairingToTheNextFrame(t *testing.T) {
 	requireFrameGap(t, probe, false)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapAnswered {
-		t.Fatalf("after the probe's resend the mark of %s is %d, want it answered still", sessionID, mark)
+		t.Fatalf("after the probe's resend the mark of %s is %q, want it answered still", sessionID, mark)
 	}
 
 	standIn.reply(probe, bus.RelayReplyReceived)
@@ -896,7 +915,7 @@ func TestAProbeResendLeavesAnAnswersGapPairingToTheNextFrame(t *testing.T) {
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 2})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
-		t.Fatalf("after the restart's frame the mark of %s is %d, want none", sessionID, mark)
+		t.Fatalf("after the restart's frame the mark of %s is %q, want none", sessionID, mark)
 	}
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindReply.String())
 }
@@ -927,8 +946,10 @@ func TestAGapAnUnchangedPassWithdrewCountsOnceWhateverTheFullPathAnswers(t *test
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			met := metrics.New()
-			notices := &gapNotices{delivery: &sessionDelivery{outcomes: newDeliveryOutcomes(met)}}
-			g := &registrationGap{notices: notices, sessionID: sessionID}
+			delivery := &sessionDelivery{outcomes: newDeliveryOutcomes(met)}
+			notices := &gapNotices{delivery: delivery}
+			delivery.gaps = notices
+			g := delivery.registrationGap(sessionID)
 			g.found()
 			if row.frame {
 				notices.frameSent(sessionID, true)

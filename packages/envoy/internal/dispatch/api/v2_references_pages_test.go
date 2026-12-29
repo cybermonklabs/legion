@@ -12,7 +12,7 @@ import (
 
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.New(time.Now()), referencesBound: referencesClosureBound})
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.New(time.Now()), graphTestOptions: graphTestOptions{referencesBound: referencesClosureBound}})
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
