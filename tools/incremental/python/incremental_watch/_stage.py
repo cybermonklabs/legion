@@ -16,7 +16,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Iterator
 from typing import TypedDict
 
 import incremental_watch._hooks as _hooks
@@ -28,7 +28,7 @@ from incremental_watch._places import (
     normal,
     on_path,
     places,
-    places_of_modules,
+    names_of_modules,
     there,
     whole,
 )
@@ -70,6 +70,10 @@ class Record(TypedDict):
     did not change since then."""
     as_of: dict[str, int]
     """The same moment for some of `files`, `links` and `dirs`, where it is another one."""
+    got: dict[str, str | None]
+    """What each look of the stage found, for those of `files` and `links` where that is known: None
+    for nothing, or `directory` or `file`. For the others, what is there now is it, as `began` and
+    `as_of` say."""
     wrote_in: list[str]
     """The directories in which the stage gave something a name, or took one away."""
 
@@ -149,7 +153,9 @@ class Seen:
         self.unseen: dict[str, bool] = {}
         self.began = time.time_ns()
         self.is_between = False  # whether it goes on before a stage, and not in one
-        self.modules: dict[tuple[str, str], None] = {}  # that it looked for, and where
+        # That it looked for, and where, each with the names that it had to look in.
+        self.modules: dict[tuple[str, str], list[Collection[str] | None]] = {}
+        self.got: dict[str, int] = {}  # what the looks at a path found, as for `Listener.found`
         self.before_python: dict[str, None] = {}  # where it looked for one of Python's own
 
     def read(self, path: str) -> None:
@@ -158,6 +164,15 @@ class Seen:
         elif path not in self.reads:
             self.reads[path] = None
             _find_askers(path)
+            if _hooks.listener is not None and there(path, follow=False) is None:
+                self.found(path, _hooks.NOTHING)
+                return
+        if self.got.get(path) == _hooks.NOTHING and there(path, follow=False) is not None:
+            self.found(path, _hooks.SOMETHING)
+
+    def found(self, path: str, what: int) -> None:
+        if self.got.setdefault(path, what) != what:
+            self.got[path] = _hooks.SOMETHING
 
     def load(self, path: str) -> None:
         """A module of which the host does not know. Before a stage it is the host that loads."""
@@ -174,6 +189,7 @@ class Seen:
             self.made.add(path)
         elif is_first:
             self.reads[path] = None
+            _find_askers(path)
 
     def list(self, path: str) -> None:
         if path not in self.lists:
@@ -187,23 +203,23 @@ class Seen:
             self.links[path] = None
             _find_askers(path)
 
-    def look_for(self, folder: str, module: str) -> None:
+    def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         if _places.is_installed(folder + "/"):
             return
         if module in sys.stdlib_module_names or module == PACKAGES:
             if folder not in self.before_python:
                 self.before_python[folder] = None
                 _find_askers(folder)
-        elif (folder, module) not in self.modules:
-            self.modules[folder, module] = None
-            _find_askers(folder)
+        else:
+            lists = self.modules.setdefault((folder, module), [])
+            if not lists:
+                _find_askers(folder)
+            if not any(one is names for one in lists):
+                lists.append(names)
 
     def make(self, path: str) -> None:
-        if there(path, follow=False) is None:
-            self._changes(path)
-            self.folders.add(path)
-        else:
-            self.ask(path)
+        self._changes(path)
+        self.folders.add(path)
 
     def remove(self, path: str) -> None:
         self._changes(path)
@@ -314,8 +330,10 @@ class _Forked:
     def ask(self, path: str) -> None:
         self._tell(b"q", path)
 
-    def look_for(self, folder: str, module: str) -> None:
+    def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         self._tell(b"i", f"{folder}/{module}")
+
+    def found(self, path: str, what: int) -> None: ...
 
     def make(self, path: str) -> None:
         self._tell(b"m", path)
@@ -505,11 +523,19 @@ def _find_searches(seen: Seen) -> None:
 
 
 def _find_modules(seen: Seen) -> None:
-    seen.links.update(dict.fromkeys(places_of_modules(seen.modules)))
+    for look, name in names_of_modules(seen.modules):
+        path = f"{look[0]}/{name}"
+        seen.links.setdefault(path)
+        lists = seen.modules[look]
+        is_nowhere = "/" not in name and all(one is not None and name not in one for one in lists)
+        seen.found(path, _hooks.NOTHING if is_nowhere else _hooks.SOMETHING)
     if seen.modules:
         # Python asks once in a process whether a place for modules is there.
-        places = [whole(entry or ".") for entry in sys.path if isinstance(entry, str)]
-        seen.links.update(dict.fromkeys(path for path in places if there(path) is None))
+        for entry in sys.path:
+            if isinstance(entry, str) and there(path := whole(entry or ".")) is None:
+                seen.links.setdefault(path)
+                is_nowhere = _hooks.was_nowhere(entry)
+                seen.found(path, _hooks.NOTHING if is_nowhere else _hooks.SOMETHING)
 
 
 # -- the notes of the library ---------------------------------------------------------------------
@@ -575,6 +601,7 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
         seen.look_for(_folder(path), path.rpartition("/")[2])
     else:
         seen.ask(path)
+        seen.found(path, _hooks.NOTHING if kind == "s" else _hooks.SOMETHING)
 
 
 class _Programs:
@@ -753,8 +780,30 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
             for path in (*files, *left, *links, *dirs)
             if path in seen.since
         },
+        "got": {short(path): what for path, what in _got(seen, files, links)},
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
     }
+
+
+def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, str | None]]:
+    asked = {*seen.links, *_earlier.links}
+    for path in (*files, *links):
+        # A look of which nobody knows what it found can have found something else.
+        looks = [one for one in (seen, _earlier) if path in one.links or path in one.reads]
+        found = {one.got.get(path, _hooks.SOMETHING) for one in looks}
+        if len(found) != 1 or (what := found.pop()) == _hooks.SOMETHING:
+            continue
+        try:
+            now = posix.lstat(path)
+        except FileNotFoundError:
+            now = None
+        except OSError:  # such as a path through a file, where nothing is there for another reason
+            continue
+        if what == _hooks.NOTHING:
+            yield path, None
+        elif now is not None and now.st_ino == what and path in asked:
+            if stat.S_ISDIR(now.st_mode) or stat.S_ISREG(now.st_mode):
+                yield path, "directory" if stat.S_ISDIR(now.st_mode) else "file"
 
 
 def _is_named(path: str) -> bool:
@@ -857,6 +906,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
             is_left = is_all or _kept.is_kept_by_library(path)
             if is_left or (is_left is None and is_some and not is_declared):
                 left[path] = None
+                _earlier.found(path, seen.got.get(path, _hooks.SOMETHING))
                 _earlier.since.setdefault(path, seen.since.get(path, seen.began))
             elif not is_declared:
                 _earlier.unseen[path] = found is seen.reads

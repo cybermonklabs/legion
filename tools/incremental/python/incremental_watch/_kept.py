@@ -45,6 +45,7 @@ _LEAVES = {
     *(types.BuiltinFunctionType, types.GetSetDescriptorType, types.MemberDescriptorType),
 }
 _HOST, _LIBRARY, _OTHER = 1, 2, 3
+_NOBODY = frozenset[int]()
 _LEADS_ON = 1 << 14  # `Py_TPFLAGS_HAVE_GC`
 
 
@@ -60,7 +61,7 @@ class Kept:
         # Of each library that looked at something: what it held then, or None while it is imported.
         self._libraries: dict[int, tuple[_Space, list[int] | None]] = {}
         self._others: dict[int, bool] = {}
-        self._askers: dict[str, set[int]] = {}
+        self._askers: dict[str, frozenset[int]] = {}
         self._kinds: dict[int, tuple[int, _Space]] = {}
         self._sent: dict[int, list[int]] = {}
         self._variables: dict[bytes, bytes] = {}
@@ -105,9 +106,7 @@ class Kept:
                     before = None if _is_being_imported(space) else _state(space, set())
                     self._libraries[at] = space, before
             frame = frame.f_back
-        if askers:
-            others = self._askers.get(path)
-            self._askers[path] = askers if others is None else others | askers
+        self._askers[path] = self._askers.get(path, _NOBODY) | askers
 
     def _kind_of(self, frame: types.FrameType, own: tuple[str, ...]) -> int:
         """Of the module, also for code that it made itself (`<string>`). Python tells each hook
@@ -121,10 +120,10 @@ class Kept:
         return _OTHER if file.startswith(_KEEP_NOTHING) or self._is_of_project(file) else _LIBRARY
 
     def is_kept_by_library(self, path: str) -> bool | None:
-        """Whether one of the libraries that looked at it holds something else now. None where no
-        library did, as for what C code read."""
+        """Whether one of the libraries that looked at it holds something else now. None where nobody
+        knows who looked, as for what C code read."""
         askers = self._askers.get(path)
-        return any(map(self._is_other, askers)) if askers else None
+        return None if askers is None else any(map(self._is_other, askers))
 
     def is_library_other(self) -> bool:
         return any(map(self._is_other, self._libraries))

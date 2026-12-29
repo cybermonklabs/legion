@@ -33,7 +33,7 @@ import incremental_watch as watch
 from incremental_watch import _explain, _hooks, _places, _stage
 
 type Finish = Callable[..., watch.Record]
-OF_EACH = {"earlier", "earlier_variables", "earlier_searched", "began", "as_of", "wrote_in"}
+OF_EACH = {"earlier", "earlier_variables", "earlier_searched", "began", "as_of", "got", "wrote_in"}
 
 
 @pytest.fixture
@@ -301,7 +301,19 @@ def test_what_the_host_keeps_does_not_count(root: pathlib.Path, stage: Finish) -
 
 def test_what_the_host_itself_uses_does_not_count(root: pathlib.Path, stage: Finish) -> None:
     (root / "words.txt").write_text("old")
-    source = "import os\ndef use():\n    open('words.txt').read()\n    os.path.getsize('words.txt')\n    os.environ.get('HOSTS')\n    os.listdir('.')\n"
+    (root / "outputs").mkdir()
+    source = """
+import contextlib, os
+def use():
+    open('words.txt').read()
+    os.path.getsize('words.txt')
+    os.environ.get('HOSTS')
+    os.listdir('.')
+    os.makedirs('outputs', exist_ok=True)
+    for change in (lambda: os.remove('no'), lambda: os.rename('no', 'other')):
+        with contextlib.suppress(FileNotFoundError):
+            change()
+"""
     host: dict[str, Callable[[], object]] = {}
     exec(compile(source, str(root / "host/code.py"), "exec"), host)
     assert used(stage(host["use"])) == {}
@@ -345,6 +357,122 @@ def test_what_was_used_before_the_first_stage_counts_for_each(
     (root / "settings.txt").read_text()
     assert stage(lambda: None)["earlier"] == ["settings.txt"]
     assert stage(lambda: None)["earlier"] == ["settings.txt"]
+
+
+FOUND = {
+    "os.path.exists('no')": {"no": None},
+    "os.path.exists('notes')": {"notes": "directory"},
+    "os.path.exists('words.txt')": {"words.txt": "file"},
+    "os.path.exists('led')": {},
+    "os.path.exists('led to nothing')": {},
+    "os.path.exists('words.txt/below')": {},
+    "os.access('no', os.R_OK)": {"no": None},
+    "os.access('notes', os.R_OK)": {},
+    "os.readlink('no')": {"no": None},
+    "os.path.getsize('no')": {"no": None},
+    "os.path.getsize('words.txt')": {},
+    "open('no')": {"no": None},
+    "open('words.txt')": {},
+    "os.mkdir('notes')": {"notes": "directory"},
+    "os.remove('no')": {"no": None},
+    # Somebody else makes it: after the look, and between two of them.
+    "os.path.exists('no'); another()": {"no": None},
+    "os.path.exists('no'); another(); os.path.exists('no')": {},
+    "os.path.exists('no'); another(); open('no')": {},
+    "another(); os.path.exists('no')": {"no": "file"},
+}
+
+
+@pytest.mark.parametrize("look", FOUND)
+def test_what_a_look_found_is_in_the_record(look: str, root: pathlib.Path, stage: Finish) -> None:
+    (root / "words.txt").write_text("old")
+    (root / "notes").mkdir()
+    (root / "led").symlink_to("notes")
+    (root / "led to nothing").symlink_to("nowhere")
+
+    def another() -> None:
+        with _hooks.quiet():
+            (root / "no").write_text("")
+
+    def work() -> None:
+        with contextlib.suppress(OSError):
+            exec(look, {"os": os, "another": another})
+
+    assert stage(work)["got"] == FOUND[look]
+
+
+def test_a_look_that_found_nothing_is_so_for_a_later_stage(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    watch.before_stages(str(root), str(root / ".scratch"))
+    os.path.exists("maybe")
+    watch.pause()
+    for _ in range(2):
+        assert stage(lambda: None)["got"] == {"maybe": None}
+    (root / "maybe").write_text("")
+    assert stage(lambda: None)["got"] == {"maybe": None}
+    assert stage(lambda: os.path.exists("maybe"))["got"] == {}
+
+
+@pytest.mark.parametrize(
+    ("work", "nowhere"),
+    [
+        ("asks()", True),
+        ("asks(); makes()", True),
+        ("makes(); asks()", False),
+        ("asks(); makes(); asks()", False),
+        ("asks(); makes(); asks('another')", True),
+        ("makes(); asks(); os.remove('plugin.py')", False),
+        ("asks(); makes(); asks(); os.remove('plugin.py')", False),
+    ],
+)
+def test_where_a_module_was_not_found(work: str, nowhere: bool, root: pathlib.Path) -> None:
+    program = f"""
+        import json, os, subprocess, sys, time
+        import incremental_watch as watch
+        from importlib.util import find_spec
+        def asks(name="plugin"):
+            find_spec(name)
+        def makes():
+            time.sleep(0.02)
+            subprocess.run(["touch", "plugin.py"], check=True)
+        watch.install(own=[])
+        watch.begin(os.getcwd(), "/tmp")
+        {work}
+        found = watch.finish_stage()
+        print(json.dumps([found["got"], found["links"]]))
+    """
+    got, links = json.loads(in_a_new_process(program, root))
+    assert "plugin.py" in links
+    assert ("plugin.py" in got) == nowhere
+    assert {"plugin", "plugin.abi3.so"} <= got.keys()
+    assert set(got.values()) == {None}
+
+
+def test_what_the_stages_own_code_looked_at_is_not_left_by_a_library(root: pathlib.Path) -> None:
+    (root / "notes").mkdir()
+    (root / "lib").mkdir()
+    (root / "lib/keeps.py").write_text("""
+found = {}
+def use(name):
+    found[name] = open(name).read()
+""")
+    (root / "words.txt").write_text("old")
+    program = """
+        import os, sys
+        import incremental_watch as watch
+        from incremental_watch import _hooks
+        watch.install(own=[])
+        sys.path.append("lib")
+        _hooks._libraries += (os.path.abspath("lib") + "/",)
+        import keeps
+        for work in (lambda: (os.listdir("notes"), keeps.use("words.txt")), lambda: None):
+            watch.begin(os.getcwd(), "/tmp")
+            work()
+            record = watch.finish_stage()
+            print(record["dirs"], record["files"])
+    """
+    assert in_a_new_process(program, root) == "['notes'] ['words.txt']\n[] ['words.txt']\n"
 
 
 def test_an_import_does_not_count_but_a_read_of_the_source_does(root: pathlib.Path) -> None:
@@ -1284,6 +1412,7 @@ def test_the_words_of_a_record() -> None:
         "named": ["LEVEL", "MODE"],
         "began": 1,
         "as_of": {},
+        "got": {},
         "wrote_in": [],
     }
     assert watch.explain(record) == [

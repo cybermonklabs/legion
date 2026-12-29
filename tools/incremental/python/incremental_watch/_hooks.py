@@ -19,7 +19,7 @@ import posix
 import sys
 import threading
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from typing import Any, Protocol
 
 import incremental_watch._texts as _texts
@@ -68,7 +68,13 @@ class Listener(Protocol):
     def write(self, path: str, *, anew: bool) -> None: ...
     def list(self, path: str) -> None: ...
     def ask(self, path: str) -> None: ...
-    def look_for(self, folder: str, module: str) -> None: ...
+    def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
+        """`names` are those in the directory, where somebody knows them."""
+
+    def found(self, path: str, what: int) -> None:
+        """What a look found at a path of which `read` or `ask` told: `NOTHING`, `SOMETHING`, or the
+        number of its inode."""
+
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -99,6 +105,7 @@ _kind_of_environment = type(os.environ)
 _import_system: Any = importlib._bootstrap_external
 _FINDS = importlib.machinery.FileFinder.find_spec.__code__
 _path_time: Callable[[str], os.stat_result] | None = None
+NOTHING, SOMETHING = 0, -1
 
 
 def install(host: tuple[str, ...]) -> None:
@@ -321,12 +328,16 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                     told.look_for(whole(path or "."), PACKAGES)
         elif event == "os.mkdir":
             if given[2] == -1:
-                told.make(whole(given[0]))
+                path = whole(given[0])
+                if there(path, follow=False) is None:
+                    told.make(path)
+                else:
+                    _fails(told, path)
         elif event in {"os.rename", "os.link"}:
             if given[2] == given[3] == -1:
                 source = whole(given[0])
                 if there(source, follow=False) is None:
-                    told.ask(source)
+                    _fails(told, source)
                     return
                 told.write(whole(given[1]), anew=True)
                 if event == "os.rename":
@@ -334,7 +345,10 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         elif event in {"os.remove", "os.rmdir"}:
             if given[1] == -1:
                 path = whole(given[0])
-                (told.ask if there(path, follow=False) is None else told.remove)(path)
+                if there(path, follow=False) is None:
+                    _fails(told, path)
+                else:
+                    told.remove(path)
         elif event == "os.symlink":
             if given[2] == -1:
                 told.write(whole(given[1]), anew=True)
@@ -363,6 +377,15 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             told.start(program)
     except Exception as error:  # the program that is watched goes on
         told.failed(error)
+
+
+def _fails(told: Listener, path: str) -> None:
+    """A change fails for what is at the path, or is not. The host makes each directory of an output
+    whether it is there or not, and that is no look of the stage."""
+    if not _asker(3).startswith(own):
+        told.ask(path)
+        at = there(path, follow=False)
+        told.found(path, NOTHING if at is None else at.st_ino)
 
 
 def _fails_for(path: str, flags: int) -> str | None:
@@ -446,16 +469,26 @@ def _put_before(name: str) -> None:
             path = os.fspath(path)
         if told is None or not is_path or args[1:]:
             return real(path, *args, **named)
+        place = None
         try:
             if told.hears_all or not _asker().startswith(own):
                 place = _whole_from(named.get("dir_fd"), path)
                 if not told.hears_all and _is_for_packages():
                     told.look_for(place, PACKAGES)
+                    place = None
                 elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
                     (told.read if _asks_all(name) else told.ask)(place)
+                else:
+                    place = None
         except Exception as error:
             told.failed(error)
-        return real(path, *args, **named)
+        answer: Any = None
+        try:
+            answer = real(path, *args, **named)
+            return answer
+        finally:
+            if place is not None:
+                told.found(place, _number(place, answer))
 
     look.__module__ = "os"  # where pickle finds it
     setattr(os, name, look)
@@ -465,6 +498,13 @@ def _put_before(name: str) -> None:
             getattr(os, group).add(look)
     if real in os.supports_effective_ids:
         os.supports_effective_ids.add(look)
+
+
+def _number(place: str, answer: object) -> int:
+    """For `Listener.found`, from what a look gave, or None or False where it did not find it."""
+    if isinstance(answer, os.stat_result):
+        return answer.st_ino
+    return NOTHING if not answer and there(place, follow=False) is None else SOMETHING
 
 
 def _put_before_modules() -> None:
@@ -479,16 +519,46 @@ def _put_before_modules() -> None:
     @functools.wraps(real)
     def _path_stat(path: str) -> os.stat_result:
         told = listening()
-        if told is not None:
-            try:
-                frame = caller(1)
-                if frame.f_code is _FINDS and (told.hears_all or not _is_import_of_host(3)):
-                    told.look_for(whole(path), frame.f_locals["fullname"])
-            except Exception as error:
-                told.failed(error)
-        return real(path)
+        if told is None:
+            return real(path)
+        module, finder, time = None, None, -1.0  # as the finder has it where nothing is there
+        try:
+            frame = caller(1)
+            if frame.f_code is _FINDS and (told.hears_all or not _is_import_of_host(3)):
+                module, finder = frame.f_locals["fullname"], frame.f_locals["self"]
+        except Exception as error:
+            told.failed(error)
+        try:
+            found = real(path)
+            time = found.st_mtime
+            return found
+        finally:
+            if module is not None:
+                try:
+                    told.look_for(whole(path), module, _names_for(finder, time))
+                except Exception as error:
+                    told.failed(error)
 
     _import_system._path_stat = _path_time = _path_stat
+
+
+def _names_for(finder: Any, time: float) -> Collection[str] | None:
+    """The names in which the import system looks for the module: it lists the directory again
+    where this is another time than at its last look. That is done for it here, so that nobody can
+    change the directory before it is known what the import system finds."""
+    try:
+        if finder._path_mtime != time:
+            with quiet():
+                finder._fill_cache()
+            finder._path_mtime = time
+        return finder._path_cache
+    except AttributeError:
+        return None
+
+
+def was_nowhere(place: str) -> bool:
+    """Whether the import system found no directory at this place of `sys.path`. It asks once."""
+    return sys.path_importer_cache.get(place, place) is None
 
 
 def _is_passed(key: str | bytes) -> bool:
