@@ -183,8 +183,8 @@ func requireSessionOfAnotherPersonRefused(t *testing.T, what string, response *h
 // subscriber routes name the session they change in the path, and a credential holding the person
 // scope may change it for a session other than its own. bob's token may not, for a session alice's
 // broker token proved: a follow of an ask, in /api/v1 and /api/v2, its unfollow, a follow of a
-// comment thread and a removal of the session's subscription to an issue and to a document are each
-// refused, and alice's own token, from another of her machines, is taken on each.
+// comment thread and a request to remove the session's subscription to an issue and to a document
+// are each refused, and alice's own token, from another of her machines, is taken on each.
 func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *testing.T) {
 	t.Parallel()
 	envoyURL, listener := newFakeListener(t, nil, nil)
@@ -219,8 +219,8 @@ func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *te
 		{"a follow of an ask in /api/v2", http.MethodPut, "/api/v2/asks/" + asked + "/followers/" + brokerTestSession, http.StatusOK},
 		{"an unfollow of an ask in /api/v2", http.MethodDelete, "/api/v2/asks/" + asked + "/followers/" + brokerTestSession, http.StatusNoContent},
 		{"a follow of a comment thread", http.MethodPut, "/api/v1/comments/" + comment + "/followers/" + brokerTestSession, http.StatusNoContent},
-		{"a removal of an issue subscription", http.MethodDelete, "/api/v1/issues/" + p.key + "/subscribers/" + brokerTestSession, http.StatusNoContent},
-		{"a removal of a document subscription", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + brokerTestSession, http.StatusNoContent},
+		{"a request to remove an issue subscription", http.MethodDelete, "/api/v1/issues/" + p.key + "/subscribers/" + brokerTestSession, http.StatusAccepted},
+		{"a request to remove a document subscription", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + brokerTestSession, http.StatusAccepted},
 	} {
 		before, calls := readAskFollowers(t, handler, asked), unsubscribed()
 		requireSessionOfAnotherPersonRefused(t, "bob's token, "+change.what+" of alice's session",
@@ -234,6 +234,21 @@ func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *te
 		wantStatus(t, "alice's token, "+change.what+" of her own session",
 			agentRequest(t, handler, change.method, change.path, nil, alice.Token), change.taken)
 	}
+}
+
+// TestAPersonalTokenListsNoUnsubscribeRequestsOfAnotherPersonsSession: the open unsubscribe
+// requests of a session are read by naming the session in the path, which a personal token proves
+// nothing about. bob's token is refused the list of a session alice's broker token proved, and
+// alice's own token reads it.
+func TestAPersonalTokenListsNoUnsubscribeRequestsOfAnotherPersonsSession(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	bob, alice := p.tokens(t, nil)
+	path := "/api/v2/agents/" + brokerTestSession + "/unsubscribe-requests"
+	requireSessionOfAnotherPersonRefused(t, "bob's token, the unsubscribe requests of alice's session",
+		agentRequest(t, p.rig.handler, http.MethodGet, path, nil, bob.Token))
+	wantStatus(t, "alice's token, the unsubscribe requests of her own session",
+		agentRequest(t, p.rig.handler, http.MethodGet, path, nil, alice.Token), http.StatusOK)
 }
 
 // TestTheNewestTieOfASessionDecidesItsPerson: the broker gives a session's name to another person

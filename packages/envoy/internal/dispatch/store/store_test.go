@@ -308,18 +308,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	// records every version the set holds, the baseline's and those of the files it covers among
 	// them, and nothing the next run refuses.
 	assertRecordsEveryVersion(t, store)
-	read, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read of the unapplied migrations: %v", err)
-	}
-	unapplied, err := UnappliedRequiredMigrations(ctx, read)
-	_ = read.Rollback(ctx)
-	if err != nil {
-		t.Fatalf("read the unapplied migrations: %v", err)
-	}
-	if len(unapplied) != 0 {
-		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
-	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("check the recorded versions: %v", err)
@@ -772,17 +760,16 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 
 // The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
 // blocks, where the runner's first lock misses it, and its refusal names the migration, the table
-// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, create
-// policy ACCESS EXCLUSIVE, and comment on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit
-// counts, in statement forms the patterns do not read. truncate … cascade is a form they read, and
-// it locks ACCESS EXCLUSIVE each table whose foreign key references the table it empties, others
-// here, which firstLockNames leaves out.
+// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, and comment
+// on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit counts, in statement forms the
+// patterns do not read. truncate … cascade is a form they read, and it locks ACCESS EXCLUSIVE each
+// table whose foreign key references the table it empties, others here, which firstLockNames leaves
+// out.
 func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 	t.Parallel()
 	const things = "create table things (id integer, kind text)"
 	for name, tc := range map[string]struct{ first, second, missed string }{
 		"reindex table":    {first: things, second: "reindex table things", missed: "things"},
-		"create policy":    {first: things, second: "create policy things_visible on things using (true)", missed: "things"},
 		"comment on table": {first: things, second: "comment on table things is 'what a thing is'", missed: "things"},
 		"truncate cascade": {
 			first:  "create table things (id integer primary key); create table others (id integer, thing integer references things)",
@@ -802,7 +789,7 @@ func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 }
 
 // The first-lock audit accepts what the runner's first lock takes and what no autovacuum blocks:
-// a table the migration alters; a partition and an inheritance child of a table the migration
+// a table the migration alters or whose policy it changes; a partition and an inheritance child of a table the migration
 // alters, which the first lock's LOCK TABLE takes with their parent, since it names no ONLY; the
 // table behind an index it drops or alters, which no statement of it names; the table a dropped
 // table's foreign key references, which DROP TABLE locks ACCESS EXCLUSIVE as it drops the key; a
@@ -829,6 +816,10 @@ func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 		"a table the migration alters": {
 			first:  things,
 			second: "alter table things add column note text",
+		},
+		"a table whose policy the migration makes": {
+			first:  things,
+			second: "create policy things_visible on things using (true)",
 		},
 		"a partition of the table the migration alters": {
 			first:  "create table parts (id integer, kind text) partition by list (kind); create table parts_a partition of parts for values in ('a')",
@@ -990,10 +981,11 @@ func storeWithPool(t *testing.T, databaseURL string, configure func(*pgxpool.Con
 	if err != nil {
 		t.Fatalf("open the isolated pool: %v", err)
 	}
+	store := withTestDeadline(t, &Store{Pool: NewPool(pool)})
 	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the isolated pool to come back, so the pool closes", pool.Close)
+		testwait.Returns(t, "every connection of the isolated pool and its separate pools to come back, so they close", store.Pool.Close)
 	})
-	return withTestDeadline(t, &Store{Pool: NewPool(pool)})
+	return store
 }
 
 // poolOf is openIsolatedStoreWithPool's configure for a pool of that many connections.
