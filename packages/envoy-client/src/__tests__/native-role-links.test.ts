@@ -417,6 +417,38 @@ test("rule 14: capabilities describe only the presence actually written", async 
   links.close();
 });
 
+test("P14: a logger that throws and a sign-in that throws at once stop no later dial", async () => {
+  const bench = new Bench();
+  const lost: unknown[] = [];
+  const hear = (reason: unknown) => lost.push(reason);
+  process.on("unhandledRejection", hear);
+  let dials = 0;
+  bench.onLog = () => {
+    throw new Error("the log is full");
+  };
+  bench.presence = { title: "\n" };
+  const program = bench.start({
+    signIn: () => {
+      dials += 1;
+      if (dials < 5) throw new Error("no sign-in");
+      return Promise.resolve({
+        connection: bench.hub.connect(),
+        rights: rightsTo("ACME"),
+        current: () => true,
+        follow: () => () => {},
+      });
+    },
+  });
+  await bench.run(120);
+  await Bun.sleep(0);
+  process.off("unhandledRejection", hear);
+  expect(dials).toBe(5);
+  expect(bench.said).toEqual(["reviewer held"]);
+  expect(bench.service.presences.at(-1)?.title).toBe(" ");
+  expect(lost).toEqual([]);
+  program.crash();
+});
+
 test("P14: an attempt that fails on an open connection closes it", async () => {
   const clock = new Timeline(0, 20);
   const hub = new MemoryHub(clock);

@@ -39,7 +39,14 @@ interface Rights {
 export function brokerSignIn(
   options: BrokerSignInOptions
 ): (signal?: AbortSignal) => Promise<SignedIn> {
-  const { servers, connectionName, warn, dial = connect } = options;
+  const { servers, connectionName, dial = connect } = options;
+  const warn = (text: string) => {
+    try {
+      options.warn(text);
+    } catch {
+      return;
+    }
+  };
   const clock = dialClock(options.clock ?? systemClock);
   return async (signal) => {
     const broker = options.credential();

@@ -173,6 +173,46 @@ test("A5: a token without rights is renewed on its connection until one states t
   await signed.connection.close();
 });
 
+test("A5: a warning that the host throws on does not end the renewal", async () => {
+  const r = rig();
+  r.change(null);
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  process.on("unhandledRejection", reject);
+  const signed = await brokerSignIn({
+    credential: () => ({
+      ...r.credential,
+      renewsAt: () => new Date(),
+      expiresAt: () => new Date(Date.now() + 1),
+    }),
+    token: r.token,
+    servers: ["nats://unused"],
+    connectionName: "host",
+    warn: () => {
+      throw new Error("the log is full");
+    },
+    clock: r.clock,
+    dial: async (options) => {
+      await authenticate(options);
+      return r.hub.connect();
+    },
+  })();
+  let tries = 0;
+  r.renews(() => {
+    tries += 1;
+    if (tries === 1) throw new Error("the broker is away");
+    r.change(rightsTo("ACME"));
+  });
+  const unfollow = signed.follow?.(resolve);
+  try {
+    await promise;
+  } finally {
+    process.off("unhandledRejection", reject);
+    unfollow?.();
+    await signed.connection.close();
+  }
+  expect(tries).toBe(2);
+});
+
 test("A5: a token from a file states no rights, and is not followed for them", async () => {
   const r = rig();
   const signed = await brokerSignIn({

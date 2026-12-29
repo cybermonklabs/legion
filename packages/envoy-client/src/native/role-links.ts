@@ -67,7 +67,7 @@ export class RoleLinks implements RoleWire {
   constructor(options: RoleLinksOptions) {
     this.#options = options;
     this.#clock = options.clock ?? systemClock;
-    this.#presence = fittingPresence(options.presence, options.log);
+    this.#presence = fittingPresence(options.presence, this.#log);
   }
 
   start(mail: Mail): void {
@@ -101,8 +101,16 @@ export class RoleLinks implements RoleWire {
     open.close().catch((error: unknown) => this.#warn("a connection did not close", error));
   }
 
+  readonly #log: RoleLinksOptions["log"] = (level, text) => {
+    try {
+      this.#options.log(level, text);
+    } catch {
+      return;
+    }
+  };
+
   #warn(what: string, error: unknown): void {
-    this.#options.log("warn", `${what}: ${String(error)}`);
+    this.#log("warn", `${what}: ${String(error)}`);
   }
 
   async #connect(isLost = false): Promise<void> {
@@ -138,7 +146,7 @@ export class RoleLinks implements RoleWire {
     };
     this.#cancelDial = expire;
     const cancel = this.#clock.setTimer(DIAL_MS, expire);
-    const signingIn = this.#options.signIn(life.signal);
+    const signingIn = (async () => this.#options.signIn(life.signal))();
     signingIn.then(
       (signed) => {
         if (life.signal.aborted) void signed.connection.close();
@@ -216,7 +224,7 @@ export class RoleLinks implements RoleWire {
     rights: CanonicalScope,
     isCurrent: () => boolean
   ): RoleLink {
-    const { session, process, log } = this.#options;
+    const { session, process } = this.#options;
     return new RoleLink({
       connection,
       rights,
@@ -237,7 +245,7 @@ export class RoleLinks implements RoleWire {
       push: (role, epoch) => {
         if (isCurrent()) this.#mail?.push(role, epoch);
       },
-      warn: (text) => log("warn", text),
+      warn: (text) => this.#log("warn", text),
     });
   }
 }
