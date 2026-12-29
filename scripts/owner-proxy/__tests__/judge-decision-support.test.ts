@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseModelReply } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { decisionContext } from "../../../skills/owner-proxy/scripts/lib/judge-context.ts";
 import type { DispatchItem } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { decisionReadPath } from "../../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts";
@@ -14,6 +15,13 @@ const priorAnswer = {
   same_question: false,
   context: "A direct answer on comparing two migration proposals.",
 };
+
+test("a fenced model reply must carry one unambiguous JSON value", () => {
+  const fenced = '```json\n{"verdict":"hold"}\n```';
+  expect(parseModelReply(`Here is the verdict.\n${fenced}`)).toEqual({ verdict: "hold" });
+  expect(() => parseModelReply(`${fenced}\n${fenced}`)).toThrow();
+  expect(() => parseModelReply(`${fenced}\n{"verdict":"act"}`)).toThrow();
+});
 
 // Not parallel: the judge launcher reads OWNER_PROXY_OMP from the process environment.
 test("decision support passes only the factual question and issue to a fresh skill reader", async () => {
@@ -45,7 +53,8 @@ test("decision support passes only the factual question and issue to a fresh ski
           await tools.get("decision_read_skill").execute("test-read", {uri});
         }
         await Bun.write("reader-input.json", request.message);
-        console.log(JSON.stringify({type: "message_end", message: {role: "assistant", content: [{type: "text", text: JSON.stringify(${JSON.stringify([priorAnswer])})}]}}));
+        const reply = ["\x60\x60\x60json", JSON.stringify(${JSON.stringify([priorAnswer])}), "\x60\x60\x60", "I used the dated records."].join("\\n");
+        console.log(JSON.stringify({type: "message_end", message: {role: "assistant", content: [{type: "text", text: reply}]}}));
         console.log(JSON.stringify({type: "prompt_result", id: request.id, status: "completed"}));
       }
     `}`
