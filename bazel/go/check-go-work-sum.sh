@@ -21,9 +21,9 @@ fi
 find "$cache" -mindepth 1 \( -path "$cache/cache" -prune -o -type d -name '*@v*' -print0 -prune \) \
   > "$TEST_TMPDIR/cached-module-dirs"
 while IFS= read -r -d '' dir; do
-  path=${dir#"$cache/"}
-  mkdir -p "$modcache/${path%/*}"
-  ln -s -- "$dir" "$modcache/$path"
+  destination=$modcache/${dir#"$cache/"}
+  mkdir -p -- "${destination%/*}"
+  ln -sT -- "$dir" "$destination"
 done < "$TEST_TMPDIR/cached-module-dirs"
 export GOPROXY=off
 
