@@ -800,15 +800,56 @@ func (r *personHandoverRig) gates(key string) map[record.DesignStep]record.Desig
 
 func (r *personHandoverRig) quiet(keys ...string) {
 	r.t.Helper()
+	js := r.bus()
 	for _, key := range keys {
 		events := r.issueEvents(key)
 		for i := len(events) - 1; i >= 0; i-- {
 			if factEvent(events[i].Type) {
-				r.applied(events[i])
+				legacy := r.busMessage(js, dispatchSubject(key, events[i].Type), events[i])
+				canonical := r.busMessage(js, dispatchSubject(r.cfg.Project+"."+key, events[i].Type), events[i])
+				dispatchHandled(r.t, js, r.cfg.Project, max(legacy.Sequence, canonical.Sequence))
 				break
 			}
 		}
 	}
+}
+
+func (r *personHandoverRig) bus() jetstream.JetStream {
+	r.t.Helper()
+	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		r.t.Fatalf("open JetStream: %v", err)
+	}
+	return js
+}
+
+func (r *personHandoverRig) busMessage(js jetstream.JetStream, subject string, event scratchEvent) *jetstream.RawStreamMsg {
+	t := r.t
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	next := uint64(1)
+	return testwait.Until(t, fmt.Sprintf("Dispatch event %s to be on %s", event.factID(), subject), func() (*jetstream.RawStreamMsg, bool) {
+		for {
+			message, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				return nil, false
+			}
+			if err != nil {
+				t.Fatalf("read the messages on %s from %d: %v", subject, next, err)
+			}
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			if json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID() {
+				return message, true
+			}
+			next = message.Sequence + 1
+		}
+	})
 }
 
 func factEvent(kind string) bool {
