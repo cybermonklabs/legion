@@ -16,8 +16,10 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
+import type { SearchResult } from "../../api/types";
 import { pageComposer } from "../../theme/classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { RefPickerDoor } from "../refs/ref-picker";
 import { MentionField, type MentionFieldHandle } from "./MentionField";
 
 beforeAll(async () => {
@@ -35,12 +37,14 @@ interface HeldWrites {
 }
 
 function Host({
+  doors,
   held,
   initialBody = "",
   inline,
   keys,
   writing,
 }: {
+  doors?: readonly RefPickerDoor[];
   held?: HeldWrites;
   initialBody?: string;
   inline: boolean;
@@ -52,6 +56,7 @@ function Host({
     <>
       <MentionField
         body={body}
+        doors={doors}
         inline={inline}
         issueKey="CORE-1"
         label="Comment"
@@ -74,7 +79,11 @@ function renderField(
   writing = dispatchWritingBox("conversation-composer", "comment"),
   inline = false,
   held?: HeldWrites,
-  initialBody = ""
+  initialBody = "",
+  {
+    doors,
+    hits = [],
+  }: { readonly doors?: readonly RefPickerDoor[]; readonly hits?: readonly SearchResult[] } = {}
 ) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
@@ -84,7 +93,7 @@ function renderField(
     })
   );
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
-  const search = spyOn(api, "search").mockResolvedValue(searchResponse([]));
+  const search = spyOn(api, "search").mockResolvedValue(searchResponse(hits));
   const keys: HostKeys = { fromField: [], fromWindow: [] };
   const windowKeys = (event: KeyboardEvent) => keys.fromWindow.push(event.key);
   window.addEventListener("keydown", windowKeys);
@@ -97,12 +106,20 @@ function renderField(
           })
         }
       >
-        <Host held={held} initialBody={initialBody} inline={inline} keys={keys} writing={writing} />
+        <Host
+          doors={doors}
+          held={held}
+          initialBody={initialBody}
+          inline={inline}
+          keys={keys}
+          writing={writing}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
   return {
     keys,
+    search,
     restore: () => {
       window.removeEventListener("keydown", windowKeys);
       search.mockRestore();
@@ -174,6 +191,40 @@ test("a closed picker leaves every key to the host", async () => {
     await user.keyboard("{ArrowDown}{ArrowUp}{Enter}{Escape}");
     expect(keys.fromField).toEqual(["ArrowDown", "ArrowUp", "Enter", "Escape"]);
     expect(keys.fromWindow).toEqual(["ArrowDown", "ArrowUp", "Enter", "Escape"]);
+  } finally {
+    restore();
+  }
+});
+
+test("a field whose doors leave out issues opens nothing at #, and its [[ still finds an issue", async () => {
+  const user = userEvent.setup();
+  const relay: SearchResult = {
+    href: "/issues/CORE-2",
+    id: "CORE-2",
+    kind: "issue",
+    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    rank: 0.1,
+    snippet: "The relay drops a reply",
+  };
+  const { keys, restore, search } = renderField(undefined, false, undefined, "", {
+    doors: ["all", "parties"],
+    hits: [relay],
+  });
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("#CORE");
+    expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
+    keys.fromField.length = 0;
+    await user.keyboard("{Enter}");
+    expect(keys.fromField).toEqual(["Enter"]);
+    await waitFor(() => expect(field.value).toBe("#CORE\n"));
+
+    await user.paste("[[Relay");
+    await screen.findByRole("option", { name: /Relay drops a reply/ });
+    expect(search.mock.calls.map((call) => call[0])).not.toContain("CORE");
+    expect(search.mock.calls.some((call) => call[1]?.kind?.includes("issue"))).toBe(true);
   } finally {
     restore();
   }

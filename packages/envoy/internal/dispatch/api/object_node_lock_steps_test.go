@@ -78,24 +78,6 @@ func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 	}
 }
 
-func (r *storeWriterRig) objectNodeSteps(object, table, insert string) []storeStep {
-	node := object + "'s node"
-	return []storeStep{
-		{
-			name: node, order: nodeStep,
-			hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
-			takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
-		},
-		{
-			name: object + "'s row", order: projectionStep, names: node,
-			hold: holdTableWrites(r, table), at: insert,
-			takes: []tableLock{{table, rowExclusiveMode}},
-		},
-		r.eventAppendStep(),
-		r.tupleAppendStep(),
-	}
-}
-
 func (r *storeWriterRig) objectCreate(name, object, table, insert string, owner []storeStep, route string, body map[string]any) storeWriter {
 	return storeWriter{
 		name:  name,

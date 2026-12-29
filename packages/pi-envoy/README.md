@@ -236,9 +236,9 @@ the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
 runs nothing. If the relay already received a side question but closed before it could start,
 the original session posts one refusal instead. That question does not return as a card.
-When a direct post reached the session as a comment and Dispatch stored no try of a side question's
-answer or of a command's outcome in it, the session gets a notice with its text and the command that
-sends it again; the notice starts no turn. For a direct message only the log says so.
+When Dispatch stored no try of a side question's answer or of a command's outcome in a direct post,
+the session gets a notice with its text and the command that sends it again; the notice starts no
+turn. For a message on an issue only the log says so.
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
@@ -335,14 +335,18 @@ On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending
 and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
 started.
-A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is not withdrawn,
-since Stop cannot know yet whether Dispatch accepts it. If Dispatch accepts it, it reaches the
-host after the stop, and the stopped answer does not name it.
+A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is withdrawn once
+Dispatch accepts it. The turn is aborted at once, and the stopped answer waits for the accept,
+within the accept's own time limit, and names the message. If Dispatch refuses the accept, the
+message is not withdrawn and the answer does not name it. If the abort throws, the message is not
+withdrawn either and runs as the next turn. The live view shows the turn's end at once, and a run
+that starts during that wait is a turn of its own, with its own Stop.
 The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
 Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
-so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
-with the turn id, message ids and time. That entry reaches neither the model nor a card.
+so they do not return as cards, and writes a private `envoy-stop-withdrawn` transcript entry with
+the turn id, message ids and time: one for what it withdrew at once, and one for each message
+whose accept was answered after it. No such entry reaches the model or a card.
 If abort throws synchronously, the frames are released for redelivery without either record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:
@@ -417,6 +421,19 @@ The parent can revive a parked subagent to deliver a reply.
 The parent records each direct message a subagent took in its own session file (`envoy-replay-delivered`), so a redelivered copy of that message is dropped without reviving the subagent.
 The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
 Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
+
+A subagent that cannot be woken is given up when it has taken none of its direct messages for 30 seconds, counted from the first one it could not take.
+So is one that ends for good while a message for it waits.
+A subagent that is at work and slow to write a message keeps its address, and the listener sends the message again.
+The parent then gets one card with the subagent's name, each sender and what they wrote, and the plugin answers those messages as delivered only once the card is in the conversation.
+Later mail for the address reaches the parent in short cards.
+Mail that comes in the first 30 seconds after the end shares one card at the end of that time, because the listener can hold a refused message back that long.
+Once no mail has come for 60 seconds of one unbroken connection, the plugin takes the address out of the registration, and the listener answers a send to it with 404.
+A subagent that comes back to work ends the count.
+One that comes back later takes its address back, and with it the mail that no card to its parent holds.
+A text the card had to cut is whole in the session file, in an `envoy-ended-subagent-mail` entry.
+After a restart the plugin keeps the addresses of the subagents that ran before it until each comes back, or until its waiting mail has reached the parent the same way.
+That card names the subagent by its address when it has not been back since the restart, since names are not recorded.
 
 `envoy_publish` uses the parent's session as the source when it can find the parent.
 The listener forwards a role message to no holder that is the message's own source, so a
@@ -609,10 +626,10 @@ without it fails to load naming the file. The Legion skills and the task agents 
 dispatch ship in `@sjawhar/pi-legion`.
 Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
-`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and says which
-skills each ships: a new skill of this package joins its list there, and a Legion skill joins a
-row of `packages/pi-shared/src/role-skills.json`. It builds this
-package's one entry, writes the notices, stages this package's partition into `dist/skills`,
+`scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`. This
+package ships the skills its list there names and each skill whose front matter names `pi-envoy`
+(`skills/AGENTS.md`). It builds this
+package's one entry, writes the notices, stages this package's skills into `dist/skills`,
 and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes
