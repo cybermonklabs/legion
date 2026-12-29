@@ -1657,10 +1657,6 @@ func (p *dispatchProcess) listening() bool {
 	return found && address == p.address()
 }
 
-func (p *dispatchProcess) listeningLine() string {
-	return `msg="dispatch: listening" addr=127.0.0.1:` + strconv.Itoa(p.port)
-}
-
 func (p *dispatchProcess) listeningWant() lineWant {
 	return logLine(listeningMessage, "addr", p.address())
 }
