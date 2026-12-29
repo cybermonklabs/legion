@@ -14,6 +14,7 @@ type autopilotPod struct {
 	defaultCPU, defaultMemory string
 	memoryExamples            string
 	sidecars                  []autopilotSidecar
+	namedMachines             bool
 }
 
 type autopilotSidecar struct{ name, cpu, memory string }
@@ -66,14 +67,17 @@ func autopilotPodSize(pod autopilotPod) (cpu, memory string, err error) {
 	}
 	gibPerCPU := new(big.Rat).Quo(podMemory, podCPU)
 	gibPerCPU.Quo(gibPerCPU, gibibyte)
-	if gibPerCPU.Cmp(autopilotMinGiBPerCPU) >= 0 && gibPerCPU.Cmp(autopilotMaxGiBPerCPU) <= 0 {
+	smaller, bounds := pod.cpuInput, "between 1 and 6.5 GiB"
+	if pod.namedMachines {
+		bounds = "at least 1 GiB"
+	}
+	switch {
+	case gibPerCPU.Cmp(autopilotMinGiBPerCPU) < 0:
+		smaller = pod.memoryInput
+	case pod.namedMachines || gibPerCPU.Cmp(autopilotMaxGiBPerCPU) <= 0:
 		return cpu, memory, nil
 	}
-	smaller := pod.cpuInput
-	if gibPerCPU.Cmp(autopilotMinGiBPerCPU) < 0 {
-		smaller = pod.memoryInput
-	}
-	return "", "", core.InputErrorf(smaller, "%s %q and %s %q: %s must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two",
+	return "", "", core.InputErrorf(smaller, "%s %q and %s %q: %s must hold %s of memory per CPU, or Autopilot raises the smaller of the two",
 		pod.cpuInput, cpu, pod.memoryInput, memory,
-		subject(func(s autopilotSidecar) string { return s.cpu + " and " + s.memory }))
+		subject(func(s autopilotSidecar) string { return s.cpu + " and " + s.memory }), bounds)
 }

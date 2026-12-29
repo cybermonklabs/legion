@@ -81,6 +81,7 @@ github.com/google/s2a-go
 github.com/google/uuid
 github.com/googleapis/enterprise-certificate-proxy
 github.com/googleapis/gax-go/v2
+github.com/gorilla/websocket
 github.com/h2non/filetype
 github.com/hashicorp/errwrap
 github.com/hashicorp/go-multierror
@@ -217,7 +218,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 		}
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.Command("go", "list", "-deps", "-json=ImportPath,Imports,Module,Standard", ".")
+			cmd := exec.Command("go", "list", "-deps", "-json=ImportPath,Imports,Module", ".")
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 			stdout, err := cmd.StdoutPipe()
@@ -230,7 +231,6 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 				t.Fatal(err)
 			}
 			modules := make(map[string]bool)
-			standard := make(map[string]bool)
 			var imports []string
 			dec := json.NewDecoder(stdout)
 			for {
@@ -238,7 +238,6 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 					ImportPath string
 					Imports    []string
 					Module     *struct{ Path, Version string }
-					Standard   bool
 				}
 				if err := dec.Decode(&p); err != nil {
 					if err != io.EOF {
@@ -251,9 +250,6 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 				if p.ImportPath == modulePath+"/cmd/legiond" {
 					imports = p.Imports
 				}
-				if p.Standard {
-					standard[p.ImportPath] = true
-				}
 				if p.Module != nil && p.Module.Version != "" {
 					modules[p.Module.Path] = true
 				}
@@ -261,13 +257,9 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 			if err := cmd.Wait(); err != nil {
 				t.Fatalf("go list: %v: %s", err, stderr.String())
 			}
-			if !slices.Contains(imports, appPackage) {
-				t.Fatalf("legiond must import its application entry point %s, got %v", appPackage, imports)
-			}
-			for _, imported := range imports {
-				if imported != appPackage && !standard[imported] {
-					t.Fatalf("legiond imports %s directly; daemon dependencies must go through %s", imported, appPackage)
-				}
+			slices.Sort(imports)
+			if !slices.Equal(imports, []string{appPackage, "os"}) {
+				t.Fatalf("legiond imports = %v", imports)
 			}
 			var got []string
 			for name := range modules {

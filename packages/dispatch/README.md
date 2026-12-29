@@ -360,24 +360,25 @@ The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` a
 `//packages/dispatch:bun_test_web_sign_out`.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
-`tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
+`tsgo -b --clean`, then builds them with `tsgo -b` over `tsconfig.json`: the app
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
 checks (`web/tsconfig.scripts.json`) and the browser tests (`e2e/tsconfig.json`). Each writes
 declarations only, under the ignored `.tsbuild/`, and an import of another program's source file
 that no reference allows fails. The clean comes first so that every run checks every file:
-`tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
-`paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
-The command also checks `web/tsconfig.scripts.json` with the native checker used in CI.
+`tsgo -b` leaves behind the declarations it wrote for a source file that was later deleted or
+renamed, and an import of that file keeps resolving through them, so a build over an earlier
+run's outputs passes a removal unchecked.
 
 CI checks the same four programs as four Bazel targets that run at once
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
 `:typecheck_e2e`). A program that references others reads their declarations, which
-`bun run typecheck:declarations` writes under `.tsbuild/` without checking them
-(`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and
-the scripts). To check the scripts locally, run `bun run typecheck:declarations`
-and then `bun x --no-install tsgo -p web/tsconfig.scripts.json --noEmit`.
-The Bazel declaration build uses the generated API files declared by `//packages/contracts:api_generated` and runs only declaration emission.
-For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --noEmit`.
+`bun run typecheck:declarations` writes under `.tsbuild/` with `tsgo -b --noCheck`
+over `web/tsconfig.test.json`, which references the app and the scripts. The
+Bazel declaration build uses the generated API files from
+`//packages/contracts:api_generated` and runs only `typecheck:declarations:emit`.
+To check one program locally, run `bun run typecheck:declarations`, then
+`bun x --no-install tsgo -p e2e/tsconfig.json --noEmit` (or use the config for
+the program you changed).
 
 Shared list marks import no issue-page vocabulary.
 Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
@@ -426,7 +427,7 @@ The command then creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
 PostgreSQL 18 is the version Dispatch's tests and dev databases run.
 Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
-Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Search](../../docs/site/src/content/docs/dispatch/server/search.md#ranking-without-pg_textsearch)).
+Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Search](../../docs/site/src/content/docs/dispatch/server/search.md#ranking-without-pg_textsearch)).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
 With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
 The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
@@ -509,7 +510,7 @@ comparisons and any newly captured baselines under its test outputs.
 wide widths, and that resizing an open Inbox approval raises no browser error. The machine
 sign-in spec checks its real page for columns that exceed the available room.
 
-Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
+Point 5 of the [layout rule](ARCHITECTURE.md#layout) sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
 property that seems to serve no reader in place until that page's owner decides otherwise and the
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
@@ -627,6 +628,8 @@ in the request path. A file-only read has no ask lists, so it counts answer requ
 unassigned and gives no issue-attributed answer timings.
 An old live Send without a message ID can time its endpoint but cannot time delivery.
 Leave the stored historical records unchanged.
+
+`bazel test --config=ci //packages/dispatch:expert_path_access_test` checks the request projection from structured JSON and legacy text, with and without a Cloud Logging envelope.
 
 The merge can happen before the RUM seed.
 To enable browser Real User Monitoring (RUM), set `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`,
