@@ -71,10 +71,12 @@ func Landings(ctx context.Context, q planQueryer, run string) ([]Landing, error)
 }
 
 // KeepLanding and the canonical route's write commit together, with the row
-// event that tells the run's reader what became of the change; reason is what
-// the plan read shows for a change that was not made. The caller holds the live
-// run lock and has checked the approved row and its dependencies.
-func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, state, reason string) error {
+// event that tells the run's reader what became of the change. The event holds
+// no reason: a refusal can name an issue that a reader of the run cannot see,
+// so the reader takes the reason from the plan read, which filters it on each
+// read. The caller holds the live run lock and has checked the approved row and
+// its dependencies.
+func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, state string) error {
 	if _, err := tx.Exec(ctx, `insert into going_plan_landings (run_id, plan, row, step, call, answer, effect)
 		values ($1::uuid, $2, $3, $4, $5, $6, $7)`, run, landing.Plan, landing.Row, landing.Step, landing.Call, landing.Answer, landing.Effect); err != nil {
 		return err
@@ -92,12 +94,13 @@ func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, st
 		and not exists (select from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan and r.state = 'approved')`, run, landing.Plan); err != nil {
 		return err
 	}
-	return goingrun.RowFrame(ctx, tx, run, landing.Plan, landing.Row, state, reason)
+	return goingrun.RowFrame(ctx, tx, run, landing.Plan, landing.Row, state, "")
 }
 
 // KeepReversal stores what an Undo did to one change and announces it: the
 // change is reversed when every field went back, and kept otherwise, with the
-// first kept field's words as the reason. The caller holds the run row lock.
+// first kept field's words as the reason, which are the server's own words and
+// name no issue. The caller holds the run row lock.
 func KeepReversal(ctx context.Context, tx pgx.Tx, run string, l Landing, line UndoLine) error {
 	tag, err := tx.Exec(ctx, `update going_plan_landings set reversal = $4
 		where run_id = $1::uuid and plan = $2 and row = $3 and reversal is null`, run, l.Plan, l.Row, line)
