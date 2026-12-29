@@ -31,7 +31,7 @@ A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
 Only use that setting when the harness needs no writes to its input tree and can read Bazel's links in place, as `//:check_private_names_rest` does.
-With `checkout = True` and the tag `no-sandbox`, a harness runs from the checkout under `bazel/sh/checkout.sh`, as `step_test` and `tool_step_test` do.
+With `checkout = True` and the tag `no-sandbox`, a harness runs from the checkout under `bazel/sh/checkout.sh`.
 With `services`, `with_tools_test` runs through a private `<name>_run` executable.
 The service test starts the servers; when a deadline is set, the public test also bounds startup and cleanup.
 The tool names are the keys of `TOOLS` in `bazel/tools/defs.bzl`: each entry names the labels the wrapper puts first on `PATH` (`path`), the variables it sets to a runfile or to its directory (`files`, `dirs`), and the tool's other runfiles (`data`).
@@ -42,7 +42,7 @@ Its `npm` and `npx` run from the same distribution.
 A tool whose `linux_tool` in `bazel/tools/BUILD.bazel` sets `arm64 = False` is declared only for Linux x86_64 (for example, `omp`).
 A test that names it is incompatible with arm64 and carries the `x86_64` tag.
 `pyyaml` is one repository for both CPU types, since PyYAML is pure Python: the wrapper sets `PYTHONPATH` to the directory that holds its pinned `yaml` package, so the runner's `python3` imports that and no host copy.
-A test whose code runs `import yaml`, itself or through a script or module it runs, names `pyyaml` (in `tools` of `tool_harness_test`, `tool_step_test`, `bun_test` or a Go test macro).
+A test whose code runs `import yaml`, itself or through a script or module it runs, names `pyyaml` (in `tools` of `tool_harness_test`, `bun_test` or a Go test macro).
 A script that sets `PYTHONPATH` keeps the caller's paths after its own: `PYTHONPATH=bazel/go${PYTHONPATH:+:$PYTHONPATH}`.
 A program that sets a child's environment, such as `env -i` or a Go `cmd.Env`, also passes `PYTHONPATH` so the child can find the declared PyYAML.
 These tools are not repositories of `bazel/ci_tools.bzl`:
@@ -202,10 +202,10 @@ An `external` test can inherit the caller's path because Bazel does not reuse it
 Declare what a cacheable test reads as a Bazel input, and use test-owned services for servers it needs.
 Connection addresses configure connections; they do not establish that a server belongs to the test.
 
-The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
+The Go macros, shell `harness_test` and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
 That opt-out never lifts `external` from a target tagged `requires-network`.
 An opt-out requires declared inputs and target-owned services where the test uses services.
-The job's server URLs and the directory of its Postgres's test connection budget (`bazel/go/services.bzl#JOB_URLS`) reach an `external` target without its own services: `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`.
+The job's server URLs and the directory of its Postgres's test connection budget (`bazel/go/services.bzl#JOB_URLS`) reach an `external` target without its own services: `go_test`, `go_test_part`, `harness_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`.
 A Go target tagged `no-test-services` takes none.
 Neither `.bazelrc` nor a configuration's flags pass them to a test.
 Bazel's action keys, not a test's duration or comparison of results, decide reuse.
