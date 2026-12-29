@@ -38,8 +38,14 @@ function onlyKey(lines: string[], key: string): number {
 
 function blockEnd(lines: string[], start: number): number {
   let end = start + 1;
-  while (end < lines.length && /^(?:\s|-(?:\s|$))/.test(lines[end] as string)) end += 1;
-  return end;
+  let last = end;
+  while (end < lines.length) {
+    const line = lines[end] as string;
+    if (line.trim() !== "" && !/^(?:\s|-(?:\s|$))/.test(line)) break;
+    end += 1;
+    if (line.trim() !== "") last = end;
+  }
+  return last;
 }
 
 function itemIndent(lines: string[], start: number, end: number): string {
@@ -91,7 +97,7 @@ function editTrackedBy(
   const indent = itemIndent(lines, at, end);
   const added = fresh.map((u) => `${indent}- ${JSON.stringify(u)}`);
   if (next.length === 0) {
-    if (rest === "" && end === at + 1) return undefined;
+    if (current.length === 0) return undefined;
     lines.splice(at, end - at, "tracked_by: []");
     return next;
   }

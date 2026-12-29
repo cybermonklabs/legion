@@ -1,3 +1,4 @@
+import { isDispatchAct } from "./act.ts";
 import type { GraphConfig } from "./config.ts";
 import { type GraphEntry, type GraphVerdict, latestEntries } from "./entry.ts";
 import { lastReadable, type WakeRecord } from "./wakes.ts";
@@ -97,7 +98,7 @@ export function verdictAgeAlerts(
   const alerts: VerdictAgeAlert[] = [];
   for (const latest of latestEntries(entries).values()) {
     if (HAS_VERDICT.includes(latest.state)) continue;
-    if (listed !== null && latest.act === null && !listed.has(latest.item)) continue;
+    if (listed !== null && !isDispatchAct(latest.act) && !listed.has(latest.item)) continue;
     const since = entries
       .filter((e) => e.id === latest.id)
       .map((e) => e.at)

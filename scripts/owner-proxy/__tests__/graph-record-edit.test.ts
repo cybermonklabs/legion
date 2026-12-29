@@ -120,3 +120,15 @@ test("a body that holds --- lines of its own is kept whole", () => {
   const out = editRecord(text, { status: "closed" });
   expect(out).toBe("---\ntype: question\nstatus: closed\n---\n\nBody.\n\n---\n\nMore body.\n");
 });
+
+test("a list with a blank line between its items takes an add and a removal", () => {
+  const text =
+    '---\ntype: decision\nstatus: open\ntracked_by:\n\n  - "https://x.example/1"\n\n  - "https://x.example/2"\n---\n\nBody.\n';
+  expect(front(editRecord(text, { addTrackedBy: ["https://x.example/3"] })).tracked_by).toEqual([
+    "https://x.example/1",
+    "https://x.example/2",
+    "https://x.example/3",
+  ]);
+  const removed = editRecord(text, { removeTrackedBy: ["https://x.example/1"] });
+  expect(front(removed).tracked_by).toEqual(["https://x.example/2"]);
+});

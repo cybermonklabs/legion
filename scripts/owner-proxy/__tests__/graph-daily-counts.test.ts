@@ -200,6 +200,31 @@ test("an entry that holds an act Dispatch already took keeps its alert when the 
   ).toEqual([]);
 });
 
+test("an entry whose act asked Dispatch for nothing loses its alert when its item leaves", () => {
+  const closed = [
+    entry({
+      id: "e3",
+      item: B,
+      state: "retry",
+      ...CLOSE,
+      at: ago(25 * HOUR_MS),
+    } as Partial<GraphEntry>),
+  ];
+  const wake: WakeRecord = {
+    at: ago(HOUR_MS),
+    source: "graph_items",
+    ok: true,
+    owner: [],
+    waiting_on: [A],
+    items: 1,
+    listed: [],
+    running: 0,
+    waiting: 0,
+    dispatch_actor: null,
+  };
+  expect(verdictAgeAlerts(config(), closed, [wake], NOW)).toEqual([]);
+});
+
 test("an in_progress entry stays out of the day's record unless it carries an act", () => {
   expect(inDayRecord(entry())).toBe(false);
   const act = {

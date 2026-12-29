@@ -1,3 +1,4 @@
+import { TRACKED_BY } from "./args.ts";
 import { shadowAskAct } from "./ask-marker.ts";
 import type { GraphConfig } from "./config.ts";
 import { type GraphAct, type GraphEntry, parseJudgedAct } from "./entry.ts";
@@ -16,19 +17,14 @@ export interface ActDeps {
 
 class ActRefused extends Error {}
 
-export type ActProgress = "none" | "made" | "pending";
-
-export function actProgress(act: GraphAct | null): ActProgress {
-  if (act === null) return "none";
-  if (act.type === "hand_on") return act.url === "" ? "pending" : "made";
-  if (act.type === "ask") return act.ask_id === null ? "pending" : "made";
-  return "none";
-}
-
 class ActUnconfirmed extends Error {}
 
+export function isDispatchAct(act: GraphAct | null): boolean {
+  return act !== null && (act.type === "hand_on" || act.type === "ask");
+}
+
 const ISSUE_KEY = /(?:\/issues\/|^dispatch:\/\/)([A-Z][A-Z0-9]*-\d+)(?![\w-])/;
-const CREATED = /^Created ([A-Z][A-Z0-9]*-\d+): .* → (\S*\1)(?=[;\s]|$)/m;
+const CREATED = /^Created ([A-Z][A-Z0-9]*-\d+): .* → ((?:https|dispatch):\/\/\S*\1)(?=[;\s]|$)/m;
 const ASKED = /^Asked ([0-9a-f-]{36}) on /m;
 const ANY = /^/;
 const MAX_SAID = 300;
@@ -41,14 +37,18 @@ async function dispatched(
 ): Promise<string> {
   const { code, stdout } = await deps.dispatch(argv, stdin);
   const said = stdout.trim().slice(0, MAX_SAID);
-  if (code !== 0) {
-    throw new ActRefused(`dispatch ${argv[0]} refused the act (exit ${code}): ${said}`);
-  }
   const found = made.exec(stdout);
-  if (found === null) {
+  if (found !== null && code === 0) return found.at(-1) as string;
+  if (found !== null) {
+    throw new ActUnconfirmed(`dispatch ${argv[0]} named what it made and exited ${code}: ${said}`);
+  }
+  if (said === "") {
+    throw new ActUnconfirmed(`dispatch ${argv[0]} exited ${code} and said nothing`);
+  }
+  if (code === 0) {
     throw new ActUnconfirmed(`dispatch ${argv[0]} exited 0 and named nothing it made: ${said}`);
   }
-  return found.at(-1) as string;
+  throw new ActRefused(`dispatch ${argv[0]} refused the act (exit ${code}): ${said}`);
 }
 
 async function handOn(
@@ -66,7 +66,7 @@ async function handOn(
     answer.evidence.map((source) => `- ${source}`).join("\n"),
   ].join("\n\n");
   if (act.via === "comment") {
-    const key = ISSUE_KEY.exec(act.url)?.[1];
+    const key = TRACKED_BY.test(act.url) ? ISSUE_KEY.exec(act.url)?.[1] : undefined;
     if (key === undefined) {
       throw new ActRefused(`the comment's url names no Dispatch issue: ${act.url}`);
     }
@@ -154,6 +154,16 @@ export async function performAct(
     made === null
       ? record({ state: "retry", verdict: null, act: null, reason })
       : record({ state: "in_progress", verdict: made.type, act: made, reason });
+  const parked = (reason: string) =>
+    made === null
+      ? record({ state: "retry", verdict: null, act: null, reason })
+      : record({
+          state: "unknown",
+          verdict: made.type,
+          act: made,
+          sha_expected: item.revision,
+          reason: `${reason}; the act Dispatch holds waits for a person`,
+        });
 
   const read = await deps.graph(["read", "--path", item.item]);
   if (read.code !== 0) return unfinished(`graph.ts read exited ${read.code}`);
@@ -200,9 +210,7 @@ export async function performAct(
     case 3:
       return unfinished("the record changed before the write");
     case 4:
-      return unfinished(
-        `the graph refused the write: ${stringsField(json, "findings").join("; ")}`
-      );
+      return parked(`the graph refused the write: ${stringsField(json, "findings").join("; ")}`);
     case 5:
       return unfinished("the write did not land");
     case 6:
@@ -213,6 +221,6 @@ export async function performAct(
         reverse,
       });
     default:
-      return unfinished(`graph.ts write exited ${code}`);
+      return parked(`graph.ts write exited ${code}`);
   }
 }

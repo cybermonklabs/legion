@@ -197,13 +197,26 @@ test("exit 6 gives an unknown entry with sha_expected and the reverse of that wr
   });
 });
 
-test.each([2, 3, 4, 5])(
+test.each([3, 5])(
   "exit %d of the write of a made act keeps the act in an in_progress entry",
+  async (code) => {
+    const { last } = await perform(HAND_ON, { write: { code, json: {} } });
+    expect(last).toMatchObject({ state: "in_progress", act: { url: MADE }, verdict: "hand_on" });
+  }
+);
+
+test.each([2, 4])(
+  "exit %d of the write of a made act parks the act for a person, not a wake",
   async (code) => {
     const { last } = await perform(HAND_ON, {
       write: { code, json: { findings: ["bad status"] } },
     });
-    expect(last).toMatchObject({ state: "in_progress", act: { url: MADE }, verdict: "hand_on" });
+    expect(last).toMatchObject({
+      state: "unknown",
+      act: { url: MADE },
+      verdict: "hand_on",
+      sha_expected: ITEM.revision,
+    });
     expect(last.reason.includes("bad status")).toBe(code === 4);
   }
 );
@@ -215,3 +228,29 @@ test.each([2, 3, 4, 5])(
     expect(last).toMatchObject({ state: "retry", act: null, verdict: null });
   }
 );
+
+test("a dispatch command that names what it made and exits non-zero is unknown, not a retry", async () => {
+  const r = await perform(HAND_ON, {
+    dispatch: { code: 1, stdout: `${SAID.issue as string}; the assignment failed\n` },
+  });
+  expect(r.order).toEqual(["read", "issue", "unknown"]);
+  expect(r.last).toMatchObject({ state: "unknown", sha_expected: ITEM.revision });
+});
+
+test("a dispatch command that says nothing at all is unknown, not a retry", async () => {
+  const r = await perform(HAND_ON, { dispatch: { code: 1, stdout: "" } });
+  expect(r.order).toEqual(["read", "issue", "unknown"]);
+});
+
+test("a created issue whose URL the writer would refuse is not taken as made", async () => {
+  const said = "Created REC-9: About a → http://dispatch.internal/issues/REC-9\n";
+  const r = await perform(HAND_ON, { dispatch: { code: 0, stdout: said } });
+  expect(r.order).toEqual(["read", "issue", "unknown"]);
+  expect(r.write).toEqual([]);
+});
+
+test("a comment whose url is no https or dispatch reference is refused before the comment", async () => {
+  const r = await perform({ ...COMMENT, url: "http://dispatch.internal/issues/ACME-3" });
+  expect(r.order).toEqual(["read", "retry"]);
+  expect(r.dispatch).toEqual([]);
+});

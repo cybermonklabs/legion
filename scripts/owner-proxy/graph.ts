@@ -1,5 +1,5 @@
-import { actProgress } from "./graph/act.ts";
-import { ArgsError, type Flags, parseFlags, shellArg } from "./graph/args.ts";
+import { isDispatchAct } from "./graph/act.ts";
+import { ArgsError, type Flags, parseFlags, shellArg, TRACKED_BY } from "./graph/args.ts";
 import { graphAskLine } from "./graph/ask-marker.ts";
 import type { GraphConfig, Mode } from "./graph/config.ts";
 import {
@@ -9,7 +9,7 @@ import {
   reviewCoverage,
 } from "./graph/coverage.ts";
 import type { RunCtx } from "./graph/ctx.ts";
-import type { GraphEntry } from "./graph/entry.ts";
+import type { GraphAct, GraphEntry } from "./graph/entry.ts";
 import { recordFacts } from "./graph/frontmatter.ts";
 import type { RecordChange } from "./graph/record-edit.ts";
 import type { DispatchGet } from "./graph/source.ts";
@@ -62,12 +62,10 @@ const WRITE_FLAGS = [
   "--note",
 ];
 
-const LINK = /^(?:https|dispatch):\/\/\S+$/;
-
 function linksOf(found: Flags, name: string): string[] {
   const urls = found.all(name);
   for (const url of urls) {
-    if (!LINK.test(url)) {
+    if (!TRACKED_BY.test(url)) {
       throw new ArgsError(`${name} takes an https:// or dispatch:// reference, not ${url}`);
     }
   }
@@ -168,26 +166,82 @@ async function readCommand(argv: string[], deps: GraphCliDeps): Promise<number> 
 const CONFIRMED = "write confirmed by settle-unknown";
 const REQUEUED = "write did not land; the next wake judges the item again";
 const RESUMED = "write did not land; the next wake writes the act this entry holds again";
+const MADE = "the act is made; the next wake writes its link";
+const UNMADE = "the act was not made; the next wake judges the item again";
+const ASK_ID = /\/ask\/([0-9a-f-]{36})$/;
+
+function actMadeAt(act: GraphAct | null, where: string): GraphAct {
+  if (!TRACKED_BY.test(where)) {
+    throw new ArgsError(`--made takes an https:// or dispatch:// reference, not ${where}`);
+  }
+  if (act?.type === "hand_on") return { ...act, url: where, tracked_by: where };
+  if (act?.type === "ask") {
+    const id = ASK_ID.exec(where)?.[1];
+    if (id === undefined) {
+      throw new ArgsError(`--made takes the ask's dispatch:// reference, not ${where}`);
+    }
+    return { ...act, ask_id: id, tracked_by: where };
+  }
+  throw new ArgsError("--made answers a hand_on or an ask; this entry holds neither");
+}
 
 async function settleCommand(argv: string[], deps: GraphCliDeps): Promise<number> {
-  const id = parseFlags(argv, ["--entry"]).one("--entry");
+  const found = parseFlags(argv, ["--entry", "--made"], ["--not-made"]);
+  const id = found.one("--entry");
   if (id === undefined) return usage("--entry is required");
+  const where = found.one("--made");
+  const notMade = found.has("--not-made");
+  if (where !== undefined && notMade)
+    return usage("--made and --not-made are two answers; give one");
   const last = (await deps.readEntry(id)).at(-1);
   if (last === undefined) return usage(`no entry ${id}`);
   if (last.state !== "unknown") return usage(`entry ${id} is ${last.state}, not unknown`);
+  const at = deps.now().toISOString();
+  const unwritten = last.sha_expected === last.revision;
+  if (!unwritten && (where !== undefined || notMade)) {
+    return usage(`entry ${id} holds a write to confirm, not an act: give --entry alone`);
+  }
+  if (unwritten && where === undefined && !notMade) {
+    return usage(
+      `entry ${id} holds an act Dispatch did not confirm: give --made <url or ask reference> or --not-made`
+    );
+  }
+  if (where !== undefined) {
+    const act = actMadeAt(last.act, where);
+    const made = { ...last, at, state: "in_progress" as const, act };
+    await deps.appendEntry({
+      ...made,
+      sha_after: null,
+      sha_expected: null,
+      reverse: null,
+      reason: MADE,
+    });
+    return answer({ result: "made", item: last.item, tracked_by: where }, 0);
+  }
+  if (notMade) {
+    const again = { ...last, at, state: "retry" as const, verdict: null, act: null };
+    await deps.appendEntry({
+      ...again,
+      sha_after: null,
+      sha_expected: null,
+      reverse: null,
+      reason: UNMADE,
+    });
+    return answer({ result: "requeued", item: last.item }, 0);
+  }
   const shown = await showRecord(deps.run, last.item);
   if (!shown.ok)
     return answer({ result: "not_written", item: last.item }, EXIT.not_written as number);
-  const progress = actProgress(last.act);
-  const confirmed = progress !== "pending" && shown.sha256 === last.sha_expected;
+  const confirmed = shown.sha256 === last.sha_expected;
+  const held = isDispatchAct(last.act);
   await deps.appendEntry({
     ...last,
-    at: deps.now().toISOString(),
-    state: confirmed ? "final" : progress === "made" ? "in_progress" : "retry",
+    at,
+    state: confirmed ? "final" : held ? "in_progress" : "retry",
     sha_after: confirmed ? last.sha_expected : null,
     sha_expected: confirmed ? last.sha_expected : null,
     reverse: confirmed ? last.reverse : null,
-    reason: confirmed ? CONFIRMED : progress === "made" ? RESUMED : REQUEUED,
+    reason: confirmed ? CONFIRMED : held ? RESUMED : REQUEUED,
   });
   return answer(
     { result: confirmed ? "confirmed" : "requeued", item: last.item, sha_now: shown.sha256 },

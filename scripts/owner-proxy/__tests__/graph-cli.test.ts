@@ -29,6 +29,7 @@ const writeArgs = [
   "n",
 ];
 const MADE = "https://dispatch.example/issues/REC-9";
+const HELD = "https://dispatch.example/issues/ACME-3";
 const REVERSE = "graph.ts reverse --path q/a.md --expect-sha256 x --entry e1 --status open";
 const unknownEntry = (over: Record<string, unknown> = {}) =>
   entry({ id: "e1", item: "q/a.md", state: "unknown", sha_expected: sha256Hex(AFTER), ...over });
@@ -237,28 +238,79 @@ test("settle-unknown keeps an entry whose act Dispatch already holds, so no seco
   });
 });
 
-test("settle-unknown judges again an entry whose act Dispatch never confirmed", async () => {
-  const pending = unknownEntry({
-    revision: H,
-    sha_expected: H,
-    verdict: "hand_on",
-    act: { type: "hand_on", via: "issue", url: "", to: "legion", tracked_by: "" },
-    reason: "dispatch issue exited 0 and named nothing it made",
-  });
-  const r = await cli(
-    ["settle-unknown", "--entry", "e1"],
-    fakeCtx({ "q/a.md": RECORD }, {}, { entries: [pending] })
-  );
-  expect(r).toMatchObject({ code: 0, json: { result: "requeued" } });
-  expect(r.appended[0]).toMatchObject({ id: "e1", state: "retry" });
-});
-
 test("a write confirmed by settle-unknown keeps the reverse of that write", async () => {
   const landed = await cli(
     ["settle-unknown", "--entry", "e1"],
     fakeCtx({ "q/a.md": AFTER }, {}, { entries: [unknownEntry({ reverse: REVERSE })] })
   );
   expect(landed.appended[0]).toMatchObject({ state: "final", reverse: REVERSE });
+});
+
+test("settle-unknown reads no unconfirmed act as a confirmed write", async () => {
+  const unconfirmed = unknownEntry({
+    revision: H,
+    sha_expected: H,
+    verdict: "hand_on",
+    act: { type: "hand_on", via: "comment", url: HELD, to: "grace", tracked_by: HELD },
+    reason: "dispatch comment exited 0 and named nothing it made",
+  });
+  const ctx = fakeCtx({ "q/a.md": RECORD }, {}, { entries: [unconfirmed] });
+  const r = await cli(["settle-unknown", "--entry", "e1"], ctx);
+  expect(r).toMatchObject({ code: 2, json: { result: "usage" } });
+  expect(String(r.json.error)).toContain("--made");
+  expect(ctx.appended).toEqual([]);
+});
+
+test("settle-unknown --made records the act Dispatch holds, so the next wake writes its link", async () => {
+  const unconfirmed = unknownEntry({
+    revision: H,
+    sha_expected: H,
+    verdict: "hand_on",
+    act: { type: "hand_on", via: "issue", url: "", to: "legion", tracked_by: "" },
+    reason: "dispatch issue exited 0 and named nothing it made",
+  });
+  const ctx = fakeCtx({ "q/a.md": RECORD }, {}, { entries: [unconfirmed] });
+  const r = await cli(["settle-unknown", "--entry", "e1", "--made", MADE], ctx);
+  expect(r).toMatchObject({ code: 0, json: { result: "made" } });
+  expect(ctx.appended[0]).toMatchObject({
+    state: "in_progress",
+    act: { url: MADE, tracked_by: MADE },
+    sha_expected: null,
+  });
+  const bad = await cli(["settle-unknown", "--entry", "e1", "--made", "ACME-12"], ctx);
+  expect(bad).toMatchObject({ code: 2, json: { result: "usage" } });
+});
+
+test("settle-unknown --not-made judges the item again with no act", async () => {
+  const act = {
+    type: "ask",
+    ask_id: null,
+    project: "ACME",
+    reused: false,
+    tracked_by: null,
+    question: "Renew?",
+    options: [{ label: "Done", description: "Renewed." }],
+    drafts: [],
+  };
+  const unconfirmed = unknownEntry({
+    revision: H,
+    sha_expected: H,
+    verdict: "ask",
+    act,
+    reason: "dispatch ask exited 0 and named nothing it made",
+  });
+  const ctx = fakeCtx({ "q/a.md": RECORD }, {}, { entries: [unconfirmed] });
+  const r = await cli(["settle-unknown", "--entry", "e1", "--not-made"], ctx);
+  expect(r).toMatchObject({ code: 0, json: { result: "requeued" } });
+  expect(ctx.appended[0]).toMatchObject({ state: "retry", act: null, verdict: null });
+  const made = await cli(
+    ["settle-unknown", "--entry", "e1", "--made", ASK],
+    fakeCtx({ "q/a.md": RECORD }, {}, { entries: [unconfirmed] })
+  );
+  expect(made.appended[0]).toMatchObject({
+    state: "in_progress",
+    act: { ask_id: "01930000-0000-7000-8000-000000000001", tracked_by: ASK },
+  });
 });
 
 test("settle-unknown refuses an entry that is not unknown", async () => {
