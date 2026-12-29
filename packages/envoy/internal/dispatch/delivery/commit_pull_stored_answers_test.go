@@ -521,3 +521,103 @@ func TestAFormerHeadOfAnIncompletePullRequestIsNotAStoredHead(t *testing.T) {
 		}
 	}
 }
+
+// A former head that a complete pull request and an incomplete, uncredited one shared answers
+// nothing: the incomplete one may be the asking issue's pull request, so the complete one does not
+// answer for it, and the results read reads the commit through as it would with no former heads
+// stored. Once the incomplete one credits the asking issue, the former head answers the commit
+// (INFRA-3663).
+func TestAFormerHeadSharedWithAnIncompletePullRequestIsNotAStoredHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 10)
+	const former = "2222222222222222222222222222222222222222"
+	at := time.Now()
+	for number, head := range map[int]string{10: "3333333333333333333333333333333333333333", 11: "4444444444444444444444444444444444444444"} {
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("topic-%d", number), BaseRef: "main", State: "open",
+			AttributionSource: "none", Title: "the work", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), EventAt: &at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', $1, $2)`, number, former); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_complete = (number = 10), issue_key = null where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	var none HeadAnswers
+	stored, unattributed, err := HeadStoredAt(ctx, pool, "Acme/Widgets", former, issue, none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored || unattributed {
+		t.Fatalf("HeadStoredAt at a former head of complete #10 and incomplete, uncredited #11 = (%v, %v), want (false, false): #11 may be %s's pull request",
+			stored, unattributed, issue)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = 'acme/widgets' and number = 11`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if stored, unattributed, err = HeadStoredAt(ctx, pool, "Acme/Widgets", former, issue, none); err != nil {
+		t.Fatal(err)
+	}
+	if !stored || unattributed {
+		t.Fatalf("HeadStoredAt at the former head once incomplete #11 credits %s = (%v, %v), want (true, false)", issue, stored, unattributed)
+	}
+}
+
+// A send the transport makes again after the hour's last permit has gone before the budget hears of
+// it, so the hour holds one send more than the budget: the budget records that send, and the next
+// read is paced and sends nothing (INFRA-3663). This pins the limit the pull request names: a
+// connection dropped as the budget fills adds the transport's resends of each request in flight.
+func TestAResendAfterTheLastPermitIsRecordedAndPacesTheNextRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const kept = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
+	const sha = "afafafafafafafafafafafafafafafafafafafaf"
+	const next = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	fake := newFakeGitHub(t)
+	var sends, nextSends atomic.Int32
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		switch r.PathValue("sha") {
+		case next:
+			nextSends.Add(1)
+		case sha:
+			if sends.Add(1) == 1 {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Errorf("take the connection of the first send: %v", err)
+					return
+				}
+				_ = conn.Close()
+				return
+			}
+		}
+		mustEncode(t, w, []any{})
+	})
+	client := fake.newTestClient()
+	attributor := NewAttributor()
+	if _, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", kept, time.Now()); err != nil {
+		t.Fatalf("read the commit whose answer leaves a kept-alive connection: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `delete from commit_pull_read_minutes`); err != nil {
+		t.Fatal(err)
+	}
+	leaveCommitPullPermits(t, ctx, pool, 1, 1)
+	if _, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now()); err != nil {
+		t.Fatalf("read the commit whose first send, on the last permit, lost its connection: %v", err)
+	}
+	if sent := sends.Load(); sent != 2 {
+		t.Fatalf("GitHub received the commit's request %d times, want 2: the send on the last permit and the transport's send again", sent)
+	}
+	if taken := commitPullPermitsTaken(t, ctx, pool); taken != CommitPullReadsPerHour+1 {
+		t.Fatalf("the budget holds %d permits, want %d: the last permit and the send again it recorded", taken, CommitPullReadsPerHour+1)
+	}
+	if _, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", next, time.Now()); !errors.Is(err, ErrCommitPullPaced) {
+		t.Fatalf("the read after the budget recorded the send again answered %v, want ErrCommitPullPaced", err)
+	}
+	if sent := nextSends.Load(); sent != 0 {
+		t.Fatalf("the paced read sent %d requests, want 0", sent)
+	}
+}

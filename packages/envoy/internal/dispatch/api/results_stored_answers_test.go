@@ -242,6 +242,41 @@ func TestAFormerHeadOfAnIncompletePullRequestIsReadThrough(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "the read after the pull request was credited to the issue", 0)
 }
 
+// A complete pull request that shares a former head with an incomplete one answers nothing for the
+// incomplete one: the result at that commit is read through, GitHub names both pull requests at
+// their current heads, the incomplete one's commit names the issue, and the result stands behind the
+// issue's head (INFRA-3663).
+func TestAFormerHeadSharedWithAnIncompletePullRequestIsReadThrough(t *testing.T) {
+	t.Parallel()
+	const unrelatedHead = "d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9"
+	rig := newHeldRig(t, "FRMS", true)
+	writeHead(t, rig.database, "acme/widgets", 96, unrelatedHead, "open", "")
+	writeHead(t, rig.database, "acme/widgets", 97, newHeadCommit, "open", "")
+	execHeld(t, rig.database, "leave #97 as an incomplete write leaves it", `
+		update pull_request_heads set attribution_complete = false, checked_at = null, event_at = '2026-11-01T00:00:00Z'
+		where repo = 'acme/widgets' and number = 97`)
+	execHeld(t, rig.database, "store the former head both pull requests shared",
+		`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 96, $1), ('acme/widgets', 97, $1)`, headCommit)
+	rig.standIn.fake.answers(func(repo, _ string) string {
+		pull := func(number int, title, head string) string {
+			return fmt.Sprintf(`{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+				"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
+				"head":{"ref":"legion/pull-%d","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+				number, title, repo, number, number, head, repo, repo)
+		}
+		return "[" + pull(96, "Unrelated work", unrelatedHead) + "," + pull(97, "Tidy the build", newHeadCommit) + "]"
+	})
+	rig.standIn.fake.listsCommits(func(_, number string) string {
+		if number == "96" {
+			return fmt.Sprintf(`[{"sha":%q,"commit":{"message":"chore: unrelated work"}}]`, unrelatedHead)
+		}
+		return fmt.Sprintf(`[{"sha":%q,"commit":{"message":%q}}]`, newHeadCommit, "fix: tidy the build\n\nDispatch: "+rig.issue.Key)
+	})
+	standsAt(t, rig.requireAsks(t, rig.handler, "a read of a result at a former head two pull requests shared, one of them incomplete", 1),
+		"k1", rig.recorded.Result.ID, "the result at a former head of the issue's pull request", model.CommitOtherCommit, false)
+	rig.requireAsks(t, rig.handler, "the read after the incomplete pull request was credited to the issue", 0)
+}
+
 // A result recorded at the commit a day or more after its stored answer makes the next read ask
 // GitHub once: a pull request opened at the commit while its event was lost is found then. A result
 // recorded within the day asks nothing (INFRA-3663).
