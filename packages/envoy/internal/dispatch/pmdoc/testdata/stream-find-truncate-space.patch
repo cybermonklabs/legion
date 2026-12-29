@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/stream_find.go
++++ b/packages/envoy/internal/dispatch/pmdoc/stream_find.go
+@@ -349,8 +349,8 @@
+ }
+ 
+ func (h *endSpaceHold) textblockEnd(contentEnd int) {
+-	if h.holding && h.to == contentEnd { h.held.To, h.held.textTo = h.to, h.textTo }
++	_ = contentEnd
+ 	h.release()
+ }
+ func (h *endSpaceHold) release() {
+ 
