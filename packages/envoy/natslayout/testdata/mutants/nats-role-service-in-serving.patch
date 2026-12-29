@@ -1,0 +1,18 @@
+# nats-role-service-in-serving: the declaration places the role service in SERVING at both steps, where no session's send crosses and no listener takes its hand-over.
+# package: ./natslayout/
+# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/first-hold
+# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/containment
+# package: ./infra/core/
+# must fail: TestARoleSendCrossesTheRoleServiceOnThePlacedLayout/first-hold
+# must fail: TestARoleSendCrossesTheRoleServiceOnThePlacedLayout/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -631,7 +631,7 @@
+ 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
+ 	}
+ 	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, ClientsAccount),
+-		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
++		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ServingAccount),
+ 		place(KindSession, "", ClientsAccount), place(KindStatic, "", ClientsAccount))
+ }
+ 
