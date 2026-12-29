@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A comment's or suggestion's margin record is written without reading or rendering the document
@@ -83,6 +84,17 @@ func runMarginEquivalence(t *testing.T, source equivalenceSource, flows []equiva
 		newEquivalenceSide(t, "whole-document write", false, wholeDocumentWrite),
 	}
 	document := prepareEquivalenceDocument(t, source)
+	// The floor under a generated spec, held against the store's own bound rather than a copy of
+	// it, and against the bytes the store is given: each side's setUp passes this Markdown as one
+	// statement's argument, and the store marks a statement large when its arguments pass the
+	// bound (markLargeArguments). Under the floor every flow would compare the two writes with the
+	// store on the short side of that bound, where a real spec never is, and the matrix would go on
+	// passing. Keep every generated size above it, the race build's included. A corpus spec is a
+	// reader's own file and carries no floor.
+	if !source.private && len(document.markdown) <= store.LargeArgumentBytesForTest {
+		t.Fatalf("%s stores %d bytes of Markdown, want more than the store's large-argument bound of %d",
+			source.name, len(document.markdown), store.LargeArgumentBytesForTest)
+	}
 	for i, flow := range flows {
 		t.Run(flow.name, func(t *testing.T) {
 			compareFlow(t, sides, document, flow, flowIDsFor(i+1))
