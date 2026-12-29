@@ -430,6 +430,14 @@ Rerun an apply that failed on that row before the auth service update.
 The topology apply must succeed before Dispatch can write the list; if it lags, listeners act as before until their first synced listing, but for one with `ENVOY_STREAMS_OPERATOR_MADE=1`, which is unknown until then.
 That apply also gives an existing `envoy_private_projects` its identity (`envoy_stream_id`); until it has run, no project's switch to private completes.
 
+The stream `KV_envoy_private_projects` carries that identity in its metadata key `envoy_stream_id`, by which Dispatch tells a bucket that was made again from the one it replaced.
+`apply` makes the bucket with a new random identity, and keeps the identity that an existing bucket holds.
+To a bucket without one it gives an identity derived from the bucket's name and creation time, so two applies at once give the same one; until then `check` names `metadata.envoy_stream_id`.
+`apply` also keeps each metadata key of this bucket that starts `envoy_recovery.`, where an operator's recovery records the identity before it.
+It gives no new identity to a bucket that holds one, so a restored snapshot comes back with the identity it had.
+An `apply` of a release that does not know these keys removes them, so run none on the hub after this release's.
+`check` skips these identity and recovery keys and the metadata keys that start `_nats.`, which the server sets itself.
+
 A listener that is not an edge listener is in one of three states:
 
 - **Absent**: the bucket is missing or has no `synced` key, the listener has never seen a synced listing, and `ENVOY_STREAMS_OPERATOR_MADE` is not `1`.
@@ -464,7 +472,7 @@ A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, the one beside Dispatch,
 
 ### Restoring Dispatch's database
 
-[Stop every Dispatch process before restoring the database](../infra/docs/gcp-dispatch-operations.md#restoring-the-database).
+Stop every Dispatch process before restoring the database.
 
 `envoy_private_projects` and Dispatch's Postgres have separate backups, so a restored database can call a project public that a person has made private since the backup.
 The first comparison after the restore makes each such project private again and begins its wait again.
