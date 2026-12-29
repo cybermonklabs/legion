@@ -1,0 +1,5 @@
+kind: Added
+body: "The command bar plans the same words to several agents as one row: a broadcast, which Dispatch sends to each of them and keeps in the deployment's list of broadcasts. A message on an issue stays a row of its own, since it is posted on that issue."
+time: 2026-12-29T13:10:30Z
+custom:
+  Issue: INFRA-1588

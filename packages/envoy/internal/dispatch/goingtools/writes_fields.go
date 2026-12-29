@@ -44,16 +44,26 @@ const (
 )
 
 type fieldWrite struct {
-	class  WriteClass
-	undo   UndoKind
-	event  string
-	routes []Route
-	extra  []toolspec.ToolField
+	class WriteClass
+	undo  UndoKind
+	event string
+	// optional names the arguments of the generated tool that a plan may leave out, because an
+	// argument of extra stands in for them. The write itself still refuses a change that names
+	// neither.
+	optional []string
+	routes   []Route
+	extra    []toolspec.ToolField
 }
 
 func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
-	if len(write.extra) != 0 {
-		spec.Arguments = append(slices.Clone(spec.Arguments), write.extra...)
+	if len(write.extra) != 0 || len(write.optional) != 0 {
+		arguments := slices.Clone(spec.Arguments)
+		for at, field := range arguments {
+			if slices.Contains(write.optional, field.Name) {
+				arguments[at].Required = false
+			}
+		}
+		spec.Arguments = append(arguments, write.extra...)
 	}
 	return Tool{Spec: spec, Routes: write.routes, Class: write.class, Undo: write.undo, Event: write.event}
 }

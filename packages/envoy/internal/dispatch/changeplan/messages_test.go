@@ -660,8 +660,9 @@ func TestARequestForTwoAgentsGetsBothPastOneBatch(t *testing.T) {
 		return map[string][]Agent{"": agents}
 	}
 	both := "tell the reviewer and the implementer that the build is green"
-	reviewer := `dispatch_send_to_agent {"body":"The build is green.","delivery":"aside","session":"session-rev-07"}`
 	implementer := `dispatch_send_to_agent {"body":"The build is green.","delivery":"aside","session":"session-impl-04"}`
+	// The same words to two agents that work on no issue are one row, a broadcast.
+	pair := `dispatch_send_to_agent {"body":"The build is green.","delivery":"aside","sessions":["session-impl-04","session-rev-07"]}`
 	for name, tc := range map[string]struct {
 		agents  map[string][]Agent
 		words   string
@@ -670,8 +671,8 @@ func TestARequestForTwoAgentsGetsBothPastOneBatch(t *testing.T) {
 		line    string
 		weighed bool
 	}{
-		"50 agents":                {roster(30, 20), both, []string{"pick:send:session-rev-07", "another"}, []string{implementer, reviewer}, "", true},
-		"35 agents":                {roster(21, 14), both, []string{"pick:send:session-rev-07"}, []string{reviewer, implementer}, "", true},
+		"50 agents":                {roster(30, 20), both, []string{"pick:send:session-rev-07", "another"}, []string{pair}, "", true},
+		"35 agents":                {roster(21, 14), both, []string{"pick:send:session-rev-07"}, []string{pair}, "", true},
 		"50 agents, no second one": {roster(30, 20), both, []string{"another"}, []string{implementer}, "Left out: a message to another agent beside Implementer 4, since I found no such agent", true},
 		"50 agents, one asked for": {roster(30, 20), "tell the implementer that the build is green", nil, []string{implementer}, "", false},
 	} {
@@ -724,6 +725,43 @@ func TestAMessageWithNoIssueIsLeftOutAloneForARestrictedMember(t *testing.T) {
 		line := "Left out: the message to Triage agent, since I could not tell which issue it goes on, and you send a message to an agent only on an issue"
 		if slices.Contains(notes, line) != tc.line {
 			t.Errorf("%s: notes = %q; want the line %q: %t", name, notes, line, tc.line)
+		}
+	}
+}
+
+// The same words to several agents that work on no issue are one row: a broadcast. Words on an
+// issue stay one row for each agent, since each is posted on that issue.
+func TestTheSameWordsToSeveralAgentsAreOneBroadcastRow(t *testing.T) {
+	t.Parallel()
+	const body = "The deploy is frozen until monday."
+	bodies := `{"items":[{"id":"send:ses-ops-a","body":"` + body + `"},{"id":"send:ses-ops-b","body":"` + body + `"}]}`
+	for name, tc := range map[string]struct {
+		issues []string
+		yes    []string
+		want   []string
+	}{
+		"agents on no issue": {nil, nil, []string{
+			`dispatch_send_to_agent {"body":"` + body + `","delivery":"aside","sessions":["ses-ops-a","ses-ops-b"]}`}},
+		"agents on an issue": {[]string{"DEMO-6"}, []string{"on:send:ses-ops-a:DEMO-6", "on:send:ses-ops-b:DEMO-6"}, []string{
+			`dispatch_send_to_agent {"body":"` + body + `","delivery":"aside","issue":"DEMO-6","session":"ses-ops-a"}`,
+			`dispatch_send_to_agent {"body":"` + body + `","delivery":"aside","issue":"DEMO-6","session":"ses-ops-b"}`}},
+	} {
+		var notes []string
+		agents := []Agent{
+			{ID: "ses-ops-a", Title: "Deploy watcher", Role: "deploy", State: "live", Issues: tc.issues},
+			{ID: "ses-ops-b", Title: "Release runner", Role: "release", State: "live", Issues: tc.issues},
+		}
+		source := scripted{issues: board(demo("DEMO-6", nil)), agents: map[string][]Agent{"": agents}, notes: &notes, bodies: bodies,
+			yes:     yesTo(append([]string{"op:send", "only:send", "pick:send:ses-ops-a", "pick:send:ses-ops-b"}, tc.yes...)...),
+			choices: map[string]string{"val:send:ses-ops-a:delivery": "aside", "val:send:ses-ops-b:delivery": "aside"}}
+		got := calls(t, source, Request{Words: "tell the deploy watcher and the release runner on DEMO-6 that the deploy is frozen", Project: "DEMO"})
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: plan = %q; want %q", name, got, tc.want)
+		}
+		line := "Planned one message to 2 agents at once"
+		if slices.Contains(notes, line) != (len(tc.want) == 1) {
+			t.Errorf("%s: notes = %q; want the line %q: %t", name, notes, line, len(tc.want) == 1)
 		}
 	}
 }

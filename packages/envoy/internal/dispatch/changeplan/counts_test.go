@@ -378,13 +378,22 @@ func check(t *testing.T, g generated) {
 	}
 	row := map[string]int{}
 	for at, change := range outcome.Proposal.Changes {
-		var arguments struct{ Issue, Session string }
+		var arguments struct {
+			Issue, Session string
+			Sessions       []string
+		}
 		_ = json.Unmarshal(change.Arguments, &arguments)
 		switch change.Tool {
 		case "dispatch_comment":
 			row["comment:"+arguments.Issue] = at
 		case "dispatch_send_to_agent":
-			row["send:"+arguments.Session] = at
+			// One row carries the same words to several agents at once: it answers for each of them.
+			for _, session := range arguments.Sessions {
+				row["send:"+session] = at
+			}
+			if arguments.Session != "" {
+				row["send:"+arguments.Session] = at
+			}
 		}
 	}
 	gone := map[string]string{}

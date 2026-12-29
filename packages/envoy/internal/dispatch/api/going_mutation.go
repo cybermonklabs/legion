@@ -31,7 +31,9 @@ type goingRouteMutation struct {
 	made          []string
 	post          string
 	target        string
-	deletes       string
+	// targets holds the agents of a row that sends the same words to several at once: a broadcast.
+	targets []string
+	deletes string
 	// delivered reads, under the comment's lock and before the delete stops them, the delivery
 	// attempts of a comment that an Undo deletes, with the targets whose send Dispatch had already
 	// tried.

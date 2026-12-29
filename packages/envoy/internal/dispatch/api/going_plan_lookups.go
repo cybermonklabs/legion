@@ -385,6 +385,26 @@ func (b *planBackend) freshRowNames(ctx context.Context, row *goingplan.Row) err
 	}
 	switch row.Class {
 	case goingtools.Send:
+		if listed, many := after["sessions"].([]any); many {
+			sessions := goingPostArguments(after).texts("sessions")
+			if len(sessions) != len(listed) {
+				return nil
+			}
+			names, err := b.sessionNames(ctx, sessions, row.Issue)
+			if err != nil {
+				return err
+			}
+			named := make([]string, 0, len(sessions))
+			for _, session := range sessions {
+				named = append(named, names[session])
+			}
+			if name, shown := after["to"].(string); !shown || name == strings.Join(named, ", ") {
+				return nil
+			}
+			after["to"] = strings.Join(named, ", ")
+			row.After = goingValue(after)
+			return nil
+		}
 		session, _ := after["session"].(string)
 		if session == "" {
 			return nil

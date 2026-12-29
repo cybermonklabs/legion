@@ -425,6 +425,15 @@ func (s *server) writeBroadcast(
 			return broadcastRead{}, nil, err
 		}
 	}
+	if mutation := goingMutation(ctx); mutation != nil {
+		reached := make([]string, 0, len(recipients))
+		for _, recipient := range recipients {
+			reached = append(reached, recipient.sessionID)
+		}
+		if err := mutation.keepBroadcast(ctx, tx, sent.ID, reached); err != nil {
+			return broadcastRead{}, nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return broadcastRead{}, nil, err
 	}

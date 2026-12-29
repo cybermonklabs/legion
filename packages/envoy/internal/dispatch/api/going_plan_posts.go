@@ -30,6 +30,18 @@ func (a goingPostArguments) text(name string) string {
 	return value
 }
 
+// texts reads a list of words, as the sessions of a broadcast are given.
+func (a goingPostArguments) texts(name string) []string {
+	listed, _ := a[name].([]any)
+	words := make([]string, 0, len(listed))
+	for _, one := range listed {
+		if word, ok := one.(string); ok {
+			words = append(words, strings.TrimSpace(word))
+		}
+	}
+	return words
+}
+
 func (a goingPostArguments) only(names ...string) error {
 	for name := range a {
 		if !slices.Contains(names, name) {
@@ -75,7 +87,7 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 			Call: goingplan.Call{Method: http.MethodPost, Path: "/api/v2/issues/" + url.PathEscape(issue.Key) + "/comments",
 				Body: goingValue(map[string]string{"body": body})}}, nil
 	case "dispatch_send_to_agent":
-		if err := args.only("session", "issue", "delivery", "body"); err != nil {
+		if err := args.only("session", "sessions", "issue", "delivery", "body"); err != nil {
 			return goingplan.Words{}, err
 		}
 		session, body, mode := strings.TrimSpace(args.text("session")), args.text("body"), args.text("delivery")
@@ -87,6 +99,15 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 		}
 		if strings.TrimSpace(body) == "" {
 			return goingplan.Words{}, goingplan.Refusal{Reason: "the message has no words"}
+		}
+		if sessions := args.texts("sessions"); len(sessions) != 0 {
+			if session != "" {
+				return goingplan.Words{}, goingplan.Refusal{Reason: "a message names one agent in session or several in sessions, not both"}
+			}
+			return b.broadcastWords(ctx, sessions, args.text("issue"), mode, body)
+		}
+		if session == "" {
+			return goingplan.Words{}, goingplan.Refusal{Reason: "a message names the agent it goes to"}
 		}
 		// The issue is read before the agent is named: a row on an issue the person may not see is
 		// refused for the issue, and no name of an agent is worked out for it.
@@ -116,6 +137,37 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 		return goingplan.Words{}, goingplan.Refusal{Reason: "the command bar cannot write this change"}
 	}
 }
+
+// broadcastWords plans one row for the same words to several agents at once. Dispatch sends a copy
+// to each of them and keeps the send in the deployment's list of broadcasts. A message on an issue
+// is never a broadcast: it is posted on its issue, where its replies stay with it.
+func (b *planBackend) broadcastWords(ctx context.Context, sessions []string, issue, mode, body string) (goingplan.Words, error) {
+	if issue != "" {
+		return goingplan.Words{}, goingplan.Refusal{Reason: "a message on an issue goes to one agent, since it is posted on that issue"}
+	}
+	if len(sessions) < 2 {
+		return goingplan.Words{}, goingplan.Refusal{Reason: "a message to several agents at once names two of them or more"}
+	}
+	if len(sessions) != len(slices.Compact(slices.Sorted(slices.Values(sessions)))) {
+		return goingplan.Words{}, goingplan.Refusal{Reason: "a message to several agents at once names each of them once"}
+	}
+	names, err := b.sessionNames(ctx, sessions, "")
+	if err != nil {
+		return goingplan.Words{}, err
+	}
+	named := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		named = append(named, names[session])
+	}
+	return goingplan.Words{Item: goingBroadcastItem, Fields: []string{"message"},
+		After: map[string]any{"to": strings.Join(named, ", "), "sessions": sessions, "delivery": mode, "body": body},
+		Call: goingplan.Call{Method: http.MethodPost, Path: "/api/v2/broadcasts",
+			Body: goingValue(map[string]any{"body": body, "delivery": mode, "session_ids": sessions})}}, nil
+}
+
+// goingBroadcastItem is the item of a row that sends to several agents at once: the send belongs to
+// the deployment's list of broadcasts, not to one agent or one issue.
+const goingBroadcastItem = "broadcast"
 
 // commentReaches names whom a comment's dispatch links send it to, as the comment route reads
 // them: the agents and roles, each session by its title where the person may see it, then the
@@ -401,6 +453,17 @@ func listedTargets(targets []string) string {
 func (m *goingRouteMutation) keepMessage(ctx context.Context, tx pgx.Tx, issue, target *string, id string) error {
 	if m.post != "dispatch_send_to_agent" || target == nil || *target != m.target ||
 		issue != nil && m.item != *issue || issue == nil && "session:"+m.item != m.target {
+		return errGoingMutation
+	}
+	m.answerBody = goingValue(map[string]string{"id": id})
+	return m.keep(ctx, tx, nil, http.StatusCreated)
+}
+
+// keepBroadcast records the outcome of a row that sent the same words to several agents at once.
+// The row named those agents and no single one, so the broadcast's recipients must be exactly them.
+func (m *goingRouteMutation) keepBroadcast(ctx context.Context, tx pgx.Tx, id string, sent []string) error {
+	if m.post != "dispatch_send_to_agent" || m.item != goingBroadcastItem || m.target != "" ||
+		!slices.Equal(sent, m.targets) {
 		return errGoingMutation
 	}
 	m.answerBody = goingValue(map[string]string{"id": id})

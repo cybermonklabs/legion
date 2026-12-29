@@ -111,6 +111,40 @@ func TestCommandBarMessagesAnAgentFromThePersonsWords(t *testing.T) {
 	})
 }
 
+// The same words to several agents at once are one row, and approving it sends one broadcast,
+// which Dispatch keeps in the deployment's list of broadcasts.
+func TestTheSameWordsToSeveralAgentsAreOneBroadcastRow(t *testing.T) {
+	t.Parallel()
+	listener, _ := newBroadcastListener(t, `[{"session_id":"ses-ops-a","title":"Deploy watcher","capabilities":["btw","aside","steer"],"last_seen":500},`+
+		`{"session_id":"ses-ops-b","title":"Release runner","capabilities":["btw","aside","steer"],"last_seen":400}]`)
+	w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: listener.URL})
+	const body = "The deploy is frozen until monday."
+	sessions := []string{"ses-ops-a", "ses-ops-b"}
+	change := agentwire.PlanChange{Tool: "dispatch_send_to_agent", Arguments: commandJSON(t, map[string]any{
+		"sessions": sessions, "delivery": "aside", "body": body})}
+	path, client := w.propose(t, "tell both agents that the deploy is frozen", change)
+	plan := w.readPlan(t, path)
+	row := plan.Rows[0]
+	var after struct {
+		To, Delivery, Body string
+		Sessions           []string
+	}
+	if len(plan.Rows) != 1 || row.Item != "broadcast" || json.Unmarshal(row.After, &after) != nil ||
+		after.To != "Deploy watcher, Release runner" || !slices.Equal(after.Sessions, sessions) || after.Body != body {
+		t.Fatalf("the plan shows %d rows; row 0 is %+v with %s; want one broadcast row naming both agents", len(plan.Rows), row, row.After)
+	}
+	requireCommandStatus(t, "approve the broadcast", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	var broadcasts, messages int
+	if err := w.db.Pool.QueryRow(t.Context(), `select (select count(*) from broadcasts),
+		(select count(*) from messages where broadcast_id is not null and deleted_at is null)`).Scan(&broadcasts, &messages); err != nil {
+		t.Fatal(err)
+	}
+	if broadcasts != 1 || messages != len(sessions) {
+		t.Fatalf("the approved row left %d broadcasts and %d messages; want 1 and %d", broadcasts, messages, len(sessions))
+	}
+}
+
 // The plan refreshes the listener's answer before it opens its transaction, so a row is named from
 // what the listener says now and not from a stored answer that has run out, and nothing inside the
 // transaction waits for the listener.

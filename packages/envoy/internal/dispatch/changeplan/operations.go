@@ -377,12 +377,61 @@ func (p *planner) words(asked intent) error {
 	if err != nil {
 		return err
 	}
+	together := map[string][]chosen{}
 	for _, c := range kept {
+		if key, may := broadcastKey(c, found, bodies); may {
+			together[key] = append(together[key], c)
+		}
+	}
+	sent := map[string]bool{}
+	for _, c := range kept {
+		key, may := broadcastKey(c, found, bodies)
+		if may && len(together[key]) > 1 {
+			if sent[key] {
+				continue
+			}
+			sent[key] = true
+			if err := p.broadcast(together[key], found, bodies, needs); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := p.change(c.action.tool, c.action.row(c.target, found, bodies[c.id()]), needs[c.id()]...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// broadcastKey names the messages one broadcast can carry: the same words, sent the same way, to
+// agents that work on no issue. A message on an issue is posted on that issue, so it stays a row of
+// its own.
+func broadcastKey(c chosen, found answers, bodies map[string]string) (string, bool) {
+	if c.action.id != "send" || c.target.issue != "" {
+		return "", false
+	}
+	return found.pick("val:send:"+c.target.id+":delivery") + "\x00" + bodies[c.id()], true
+}
+
+// broadcast plans one row for the same words to several agents at once. Dispatch sends a copy to
+// each of them and keeps the send in the deployment's list of broadcasts.
+func (p *planner) broadcast(group []chosen, found answers, bodies map[string]string, needs map[string][]int) error {
+	sessions := make([]string, 0, len(group))
+	var waits []int
+	for _, c := range group {
+		sessions = append(sessions, c.target.id)
+		waits = append(waits, needs[c.id()]...)
+	}
+	slices.Sort(waits)
+	waits = slices.Compact(waits)
+	// The agents are named in one order whatever order they were picked in, so the row reads the
+	// same for the same request.
+	slices.Sort(sessions)
+	if err := p.source.Note(p.ctx, "Planned one message to "+counted(len(sessions), "agent")+" at once"); err != nil {
+		return err
+	}
+	return p.change("dispatch_send_to_agent", map[string]any{"sessions": sessions,
+		"delivery": found.pick("val:send:" + group[0].target.id + ":delivery"), "body": bodies[group[0].id()]}, waits...)
 }
 
 // picks asks whether the request asks for each offered comment and message, one decision batch at a

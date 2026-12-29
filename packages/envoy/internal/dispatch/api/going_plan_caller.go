@@ -219,7 +219,10 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID, made: slices.Collect(maps.Values(created))}
 	if goingPost(row.Class) {
-		var to struct{ Session string }
+		var to struct {
+			Session  string
+			Sessions []string
+		}
 		if err := json.Unmarshal(row.Arguments, &to); err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -227,6 +230,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if to.Session != "" {
 			mutation.target = "session:" + to.Session
 		}
+		mutation.targets = to.Sessions
 	} else if row.Class == goingtools.Link {
 		var shown struct{ Following bool }
 		if err := json.Unmarshal(before.Before, &shown); err != nil {
