@@ -905,3 +905,84 @@ test("a child shut down before its own rollout records a turn ends incomplete at
     { endedAt: at("23:28:57.983"), id: FAILING, state: "failed" },
   ])
 })
+
+function subagentItem(time: string, item: Record<string, unknown>): string {
+  const ms = atNext(time)
+  return JSON.stringify({
+    payload: { completed_at_ms: ms, item, started_at_ms: ms, type: "item_completed" },
+    timestamp: new Date(ms).toISOString(),
+    type: "event_msg",
+  })
+}
+
+function turnLine(time: string, type: string, turn: string): string {
+  return JSON.stringify({
+    payload: { turn_id: turn, type },
+    timestamp: new Date(atNext(time)).toISOString(),
+    type: "event_msg",
+  })
+}
+
+const activity = (time: string, call: string, kind: string): string =>
+  subagentItem(time, {
+    agent_path: "/root/notes",
+    agent_thread_id: "kid",
+    id: call,
+    kind,
+    type: "SubAgentActivity",
+  })
+
+const collab = (time: string, tool: string, state: string): string =>
+  subagentItem(time, {
+    agents_states: { kid: state },
+    id: `call_${tool}`,
+    receiver_agents: tool === "spawn_agent" ? [{ agent_nickname: "notes", thread_id: "kid" }] : [],
+    status: "completed",
+    tool,
+    type: "CollabAgentToolCall",
+  })
+
+test("a child still at work when the host restarts runs again when the main agent gives it more work, and ends with its own turn", () => {
+  const v2 = [
+    activity("01:00:01.000", "call_spawn", "started"),
+    JSON.stringify({
+      payload: {
+        arguments: "{}",
+        call_id: "call_follow",
+        name: "followup_task",
+        type: "function_call",
+      },
+      timestamp: new Date(atNext("01:00:20.900")).toISOString(),
+      type: "response_item",
+    }),
+    activity("01:00:21.000", "call_follow", "interacted"),
+  ]
+  const v1 = [
+    collab("01:00:01.000", "spawn_agent", "pending_init"),
+    collab("01:00:21.000", "send_input", "running"),
+  ]
+  for (const [spawned, ...given] of [v2, v1]) {
+    for (const nextTurn of [true, false]) {
+      const { shown, work, feed } = watching(atNext("01:00:10.000"))
+      feed([turnLine("01:00:00.000", "task_started", "one"), spawned ?? ""])
+      const child = transcriptReader()
+      for (const event of child(turnLine("01:00:01.010", "task_started", "kid")))
+        work.child("kid", event)
+      expect(shown.at(-1)?.subagents.map(({ state }) => state)).toEqual(["incomplete"])
+      if (nextTurn) {
+        feed([
+          turnLine("01:00:05.000", "task_complete", "one"),
+          turnLine("01:00:20.000", "task_started", "two"),
+        ])
+        expect(shown.at(-1)?.subagents).toEqual([])
+      }
+      feed(given)
+      expect(shown.at(-1)?.subagents.map(({ state }) => state)).toEqual(["running"])
+      for (const event of child(turnLine("01:00:40.000", "task_complete", "kid")))
+        work.child("kid", event)
+      expect(shown.at(-1)?.subagents.map(({ endedAt, state }) => [state, endedAt])).toEqual([
+        ["completed", atNext("01:00:40.000")],
+      ])
+    }
+  }
+})

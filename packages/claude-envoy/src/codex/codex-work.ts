@@ -9,7 +9,7 @@ import {
   WORK_ROWS_MAX,
   type WorkDeps,
 } from "../agent-work"
-import { rememberBoundedEntry } from "../bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "../bounded-set"
 import {
   type CodexSubagentItem,
   type CodexTranscriptEvent,
@@ -85,6 +85,7 @@ export class CodexWork {
   readonly #paths = new Map<string, string>()
   readonly #spawned = new Map<string, Launch>()
   readonly #wanted = new Map<string, Wanted>()
+  readonly #followups = new Set<string>()
   #plan: readonly AgentStreamPlanEntry[] = []
   #changed = false
 
@@ -103,6 +104,9 @@ export class CodexWork {
         break
       case "tool-call":
         if (event.name === "update_plan") this.#planned(event.arguments)
+        else if (event.name === "followup_task") {
+          rememberBounded(this.#followups, event.callId, WORK_ROWS_MAX)
+        }
         break
       case "subagent":
         this.#subagent(
@@ -157,6 +161,7 @@ export class CodexWork {
     this.#paths.clear()
     this.#spawned.clear()
     this.#wanted.clear()
+    this.#followups.clear()
     this.#plan = []
     this.#subagents.clear()
     this.#changed = false
@@ -246,7 +251,11 @@ export class CodexWork {
     }
     for (const { id, status } of item.states) {
       if (status === "shutdown") this.#shutDown(id, at)
-      else if (status !== "not_found") this.#want(id, this.#spawned.get(id), started)
+      else if (status !== "not_found") {
+        this.#want(id, this.#spawned.get(id), started)
+        if (item.tool === "send_input" && !item.failed)
+          this.#mark(this.#subagents.given(id, started))
+      }
     }
   }
 
@@ -260,7 +269,12 @@ export class CodexWork {
     if (item.activity === "started") {
       rememberBoundedEntry(this.#spawned, id, launch, WORK_ROWS_MAX)
       this.#mark(this.#subagents.start(id, { ...launch, at: started }))
-    } else if (item.activity === "interacted") this.#want(id, launch, started)
+    } else if (item.activity === "interacted") {
+      this.#want(id, launch, started)
+      if (item.call !== undefined && this.#followups.has(item.call)) {
+        this.#mark(this.#subagents.given(id, started))
+      }
+    }
   }
 
   #want(id: string, launch: Launch | undefined, at: number | undefined): void {

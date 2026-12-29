@@ -5,8 +5,10 @@ body: |-
   completed, as failed when the turn errors, or as incomplete when something stops it: the main
   agent, a person's `turn/interrupt` on the subagent's thread, or Guardian. A subagent that gets a
   second task runs again while it works on it, also a multi-agent v1 `send_input` task that the main
-  agent does not wait for, and it shows again in a later turn. A subagent that fails while the main
-  agent is idle shows as failed at once. The main agent's rollout still adds each subagent, and
+  agent does not wait for, and it shows again in a later turn when the main agent gives it that
+  task. A task that another subagent gives it, or that a person gives it in its own thread, shows no
+  row once its earlier row has left. A subagent that fails while the main agent is idle shows as
+  failed at once. The main agent's rollout still adds each subagent, and
   still ends a running subagent that it shuts down. A host that starts reads each subagent's rollout
   after the main agent's, and still sends each list once.
 time: 2026-12-29T05:10:34Z

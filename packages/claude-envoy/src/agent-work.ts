@@ -199,6 +199,21 @@ export class Subagents {
     return true
   }
 
+  given(id: string, at: number | undefined): boolean {
+    if (at === undefined || !this.#live(at)) return false
+    const row = this.#rows.get(id)
+    if (row !== undefined) {
+      return row.state === "incomplete" && row.endedAt === undefined && this.run(id, at)
+    }
+    const left = this.#unended.get(id)
+    if (left === undefined || (left.changedAt !== undefined && at < left.changedAt)) return false
+    this.#unended.delete(id)
+    this.#rows.set(id, { ...left.row, state: "running" })
+    this.#changed(id, at)
+    this.#bound()
+    return true
+  }
+
   working(id: string, at: number | undefined): boolean {
     if (this.#live(at)) return this.run(id, at)
     const row = this.#rows.get(id)
