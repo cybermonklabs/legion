@@ -218,7 +218,8 @@ const factMember: Readonly<Record<string, Member>> = {
  * intervals that touch the window, and its facts. */
 export type StateSet = {
   classifier: string;
-  classified: Span | undefined;
+  /** Null is a recorded coverage row without bounds. Undefined means no coverage metadata. */
+  classified: Span | null | undefined;
   intervals: readonly StateInterval[];
   /** The facts of an `r6Next` set that touch the window; null for a set of an earlier version. */
   facts: Read<readonly SetFact[]> | null;
@@ -408,7 +409,13 @@ type GapReason = InputReason;
 export type Verdict = { cause: Cause } | { gap: Gap; reasons: readonly GapReason[] } | null;
 type CutSpan = { from: Ns; to: Ns; note: SliceNote; endNote: SliceNote };
 type Place = { interval: StateInterval } | { afterLast: boolean };
-type TopicState = { since: number; callId: string; raw: string; doubts: readonly GapReason[] };
+type TopicState = {
+  since: number;
+  callId: string;
+  raw: string;
+  filter: ReturnType<typeof envoyFilter>;
+  doubts: readonly GapReason[];
+};
 
 const prMembers = ["merge_queue_wait", "ci_wait", "agent_wait"] as const;
 const ciMembers = ["ci_wait", "agent_wait"] as const;
@@ -666,6 +673,7 @@ const envoyProject: SlotDomain = {
 const issueKey = domain(/^[A-Z][A-Z0-9]*-[0-9]+$/, 3);
 const artifactSlug = domain(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 1);
 const roleToken = domain(/^[a-z0-9][a-z0-9_-]*$/, 1);
+const whatsappGroup = domain(/^[^. \t\r\n*>]+@g$/, 3);
 
 const dispatchDocumentEvents = [
   "artifact.approved",
@@ -831,6 +839,7 @@ const publishers: readonly PublisherPattern[] = [
   { slots: ["ghostwispr", segment, "session", "ended"] },
   { slots: ["whatsapp", segment, segment, segment] },
   { slots: ["whatsapp", segment, segment, "whatsapp", "net", segment] },
+  { slots: ["whatsapp", segment, whatsappGroup, "us", "message"] },
 ];
 const publisherPatterns: readonly PublisherPattern[] = [
   ...publishers.map((row) => ({ ...row, slots: ["notifications", ...row.slots] })),
@@ -922,7 +931,8 @@ class Session {
 
   constructor(
     readonly input: SessionInput,
-    readonly set: StateSet
+    readonly set: StateSet,
+    readonly span: Span
   ) {
     const quote = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     this.prTextPattern = new RegExp(
@@ -1268,10 +1278,17 @@ class Session {
         wildcard.push(doubt);
         for (const state of live.values()) state.doubts = [...state.doubts, doubt];
       } else if (call.outcome === "ok") {
-        if (call.op === "subscribe")
+        if (call.op === "subscribe") {
           for (const raw of call.topics ?? [])
-            live.set(wireFilter(raw), { since: call.at, callId: call.callId, raw, doubts: [] });
-        else if (call.topics !== null) for (const raw of call.topics) live.delete(wireFilter(raw));
+            live.set(wireFilter(raw), {
+              since: call.at,
+              callId: call.callId,
+              raw,
+              filter: envoyFilter(raw, this.input.repository, call.at),
+              doubts: [],
+            });
+        } else if (call.topics !== null)
+          for (const raw of call.topics) live.delete(wireFilter(raw));
         else {
           live.clear();
           wildcard.length = 0;
@@ -1282,9 +1299,11 @@ class Session {
           for (const raw of call.topics ?? []) {
             const key = wireFilter(raw);
             const state = live.get(key);
-            if (state === undefined)
-              live.set(key, { since: call.at, callId: call.callId, raw, doubts: [doubt] });
-            else if (state.doubts.length !== 0) state.doubts = [...state.doubts, doubt];
+            const filter = envoyFilter(raw, this.input.repository, call.at);
+            // An earlier call without a publisher cannot account for a newly eligible retry.
+            if (state === undefined || (state.filter === undefined && filter !== undefined)) {
+              live.set(key, { since: call.at, callId: call.callId, raw, filter, doubts: [doubt] });
+            } else if (state.doubts.length !== 0) state.doubts = [...state.doubts, doubt];
           }
         else
           for (const key of call.topics?.map(wireFilter) ?? live.keys()) {
@@ -1294,10 +1313,7 @@ class Session {
       }
     }
     const latest = new Map<number, number>();
-    const filters = [...live.values()].map((state) => ({
-      state,
-      pr: envoyFilter(state.raw, this.input.repository, state.since),
-    }));
+    const filters = [...live.values()].map((state) => ({ state, pr: state.filter }));
     for (const { state, pr } of filters) {
       if (typeof pr === "number" && state.doubts.length === 0)
         latest.set(pr, Math.max(latest.get(pr) ?? -Infinity, state.since));
@@ -1561,8 +1577,11 @@ class Session {
       return { input: "intervals", key: `${state} [${from},${to})`, defect: "absent" };
     }
     const { classified, classifier } = this.set;
-    const bounds =
-      classified === undefined ? "bounds absent" : `[${classified.from},${classified.to})`;
+    if (classified === undefined) {
+      const { from, to } = this.span;
+      return { input: "span", key: `[${from},${to})`, defect: "absent" };
+    }
+    const bounds = classified === null ? "bounds absent" : `[${classified.from},${classified.to})`;
     return { input: "set", key: `${classifier} coverage ${bounds}`, defect: "absent" };
   }
 }
@@ -1781,7 +1800,8 @@ function outsideSlices(
   const first = startNs(set.classified?.from ?? -Infinity);
   const lower = floorMs(window.fromNs);
   const upper = ceilMs(window.toNs);
-  for (const gap of outsideIntervals(span, set.intervals, set.classified, lower, upper)) {
+  const coverage = set.classified ?? undefined;
+  for (const gap of outsideIntervals(span, set.intervals, coverage, lower, upper)) {
     const lo = gap.from === lower ? window.fromNs : startNs(gap.from);
     const hi = gap.to === upper ? window.toNs : endNs(gap.to);
     const bounds = [...new Set([lo, hi, first, last].filter((x) => lo <= x && x <= hi))].sort(
@@ -1791,7 +1811,7 @@ function outsideSlices(
     for (const to of bounds) {
       if (to <= from) continue;
       const residual =
-        set.classified === undefined ? gap.state === "residual_gap" : first <= from && from < last;
+        coverage === undefined ? gap.state === "residual_gap" : first <= from && from < last;
       if (residual)
         appendSlice(
           out,
@@ -2113,7 +2133,7 @@ export function splitSession(input: SessionInput, window: ExactWindow): TimeSpli
     return summarize(input, window, pieces, openNs, null, defect);
   }
   if (openNs === 0n) return summarize(input, window, [], openNs, null, null);
-  const session = new Session(input, set);
+  const session = new Session(input, set, span);
   const classified = countedSlices(session, set.intervals, bounds);
   const outside = outsideSlices(session, span, set, bounds);
   const pieces = [...classified, ...outside].sort((a, b) => order(a.startNs, b.startNs));

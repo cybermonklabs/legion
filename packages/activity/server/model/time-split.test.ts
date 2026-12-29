@@ -3499,6 +3499,16 @@ const topicCases: readonly TopicCase[] = [
     "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message",
     "agent",
   ],
+  [
+    "WhatsApp bridge group message",
+    "notifications.whatsapp.15559876543.group-abc@g.us.message",
+    "agent",
+  ],
+  [
+    "WhatsApp bridge group message with extra suffix",
+    "notifications.whatsapp.15559876543.group-abc@g.us.message.extra",
+    "unknown",
+  ],
   ["global Legion wake", "notifications.legion.wake", "agent"],
   ["B5 exactly 4,032 wire bytes", `team.${"x".repeat(4013)}`, "agent"],
   ["B5 over the wire limit by one", `team.${"x".repeat(4014)}`, "corrupt"],
@@ -3603,6 +3613,99 @@ for (const [id, topic, expectedByPath, repository = "example/project", pr = 7] o
     });
   }
 }
+
+test.each(["ok", "unknown"] as const)(
+  "an uncertain retry at release can match after an earlier %s subscribe",
+  (firstOutcome) => {
+    const release = Date.parse("2026-12-27T09:16:18Z");
+    const raw = "notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted";
+    const from = release + 100;
+    const to = from + 2000;
+    const split = splitSession(
+      recoveryInput([iv("message_wait", from, to)], {
+        envoyCalls: [
+          {
+            at: release - 1,
+            callId: "earlier",
+            op: "subscribe",
+            topics: [raw],
+            outcome: firstOutcome,
+          },
+          {
+            at: release,
+            callId: "at-release",
+            op: "subscribe",
+            topics: [raw],
+            outcome: "unknown",
+          },
+        ],
+      }),
+      exact(from, to)
+    );
+    expect(split.slices.map(topicSlice)).toEqual([
+      [
+        "cause_unknown",
+        nsOfMs(from),
+        nsOfMs(to),
+        "gap",
+        [source("envoyCalls", "at-release", "outcome_unknown")],
+      ],
+    ]);
+  }
+);
+
+test("an uncertain alias retry keeps the first unmatched call as evidence", () => {
+  const raw = "github.example.project.issue.seven.comment";
+  const split = splitSession(
+    recoveryInput([iv("message_wait", 0, 2000)], {
+      envoyCalls: [
+        { at: 0, callId: "earlier", op: "subscribe", topics: [raw], outcome: "unknown" },
+        {
+          at: 100,
+          callId: "later",
+          op: "subscribe",
+          topics: [`notifications.${raw}`],
+          outcome: "unknown",
+        },
+      ],
+    }),
+    exact(200, 1900)
+  );
+  expect(split.slices.map(topicSlice)).toEqual([
+    [
+      "cause_unknown",
+      200_000_000n,
+      1_900_000_000n,
+      "14",
+      [
+        source(
+          "envoyCalls",
+          '["earlier","github.example.project.issue.seven.comment"]',
+          "unrecognized"
+        ),
+        source("intervals", "message_wait [0,2000)", "absent"),
+      ],
+    ],
+  ]);
+});
+
+test("a packed direct field orders supplementary characters before BMP private-use characters", () => {
+  const set = recordedEnvoyWait("weather.\uE000 weather.\u{10000}");
+  const split = splitSession(recoveryInput([...set.intervals], { set }), exact(0, 2000));
+  expect(split.slices.map(topicSlice)).toEqual([
+    [
+      "cause_unknown",
+      0n,
+      2_000_000_000n,
+      "14",
+      [
+        source("intervals", '["example-call","weather.\u{10000}"]', "unrecognized"),
+        source("intervals", '["example-call","weather.\uE000"]', "unrecognized"),
+        source("intervals", "message_wait [0,2000)", "absent"),
+      ],
+    ],
+  ]);
+});
 
 test.each([
   ["weather.x", "notifications.weather.x"],

@@ -1115,7 +1115,7 @@ test("an interval row maps to the module's intervals, with no classified span wh
   };
   expect(intervalsFromRow(row)).toEqual({
     classifier: "r6-2026-12-22.2",
-    classified: undefined,
+    classified: null,
     facts: null,
     intervals: [
       {

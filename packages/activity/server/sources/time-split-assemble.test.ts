@@ -95,18 +95,19 @@ function decisionAt(answers: TimeSplitAnswers, at: number) {
   );
 }
 
-test.each([
-  ["direct", -1, "14"],
-  ["direct", 0, "6"],
-  ["direct", null, "14"],
-  ["subscription", -1, "14"],
-  ["subscription", 0, "7"],
-] as const)("a dated %s topic uses the recorded call start %s", (path, offset, ruleId) => {
+storeTest.each([
+  ["mcp:envoy.envoy_subscribe", -1, "14"],
+  ["mcp:envoy.envoy_subscribe", 0, "6"],
+  ["mcp__plugin_claude-envoy_envoy__envoy_subscribe", 0, "6"],
+  ["mcp:envoy.envoy_subscribe", null, "14"],
+  ["envoy_subscribe", -1, "14"],
+  ["envoy_subscribe", 0, "7"],
+] as const)("a dated %s topic uses the scoped raw call start %s", async (tool, offset, ruleId) => {
   const release = Date.parse("2026-12-27T09:16:18Z");
   const start = release + 100;
   const end = start + 2000;
   const raw = "notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted";
-  const direct = path === "direct";
+  const direct = tool !== "envoy_subscribe";
   const id = direct ? "example-direct" : "example-subscribe";
   const answers = base(window(start, end));
   answers.sessions = [{ host, sessionId, issue: "EXA-1", kind: "other", role: null }];
@@ -131,28 +132,25 @@ test.each([
       ],
     },
   ]);
-  const decoy: KeyedCallRow = {
-    ...hostRow,
-    call_id: "example-unrelated",
-    newest: ["other", release + (offset === 0 ? -1 : 1), false, "{}", false],
-  };
-  answers.calls =
-    offset === null
-      ? answer([decoy])
-      : answer([
-          decoy,
-          {
-            ...hostRow,
-            call_id: id,
-            newest: [
-              direct ? "other" : "envoy_subscribe",
-              release + offset,
-              false,
-              JSON.stringify({ topics: [raw] }),
-              false,
-            ],
-          },
-        ]);
+  const call = (session: string, callId: string, tool: string, at: number | null) =>
+    `(${quote(host)}, ${quote(session)}, ${quote(callId)}, ${quote(tool)}, ${
+      at === null ? "NULL" : ts(at)
+    }, false, ${quote(JSON.stringify({ topics: [raw] }))}, 1, 1)`;
+  const mcp = "mcp:envoy.envoy_subscribe";
+  const rows = inline(
+    "host String, session_id String, call_id String, tool Nullable(String), " +
+      "started_at Nullable(DateTime64(3, 'UTC')), is_error Nullable(Bool), command Nullable(String), rev Int64, batch Int32",
+    [
+      call(sessionId, id, tool, offset === null ? null : release + offset),
+      call(sessionId, "example-unrelated", mcp, release + (offset === 0 ? -1 : 1)),
+      call("outside-scope", id, mcp, release + 1),
+    ]
+  );
+  const calls = (await runOn(timeSplitSql.calls(keys), {
+    "transcripts.tool_calls": rows,
+  })) as KeyedCallRow[];
+  answers.calls = answer(calls);
+  expect(input(answers).callStarts?.get(id)).toBe(offset === null ? undefined : release + offset);
   const split = splitSession(input(answers), answers.window);
   const sources =
     ruleId === "14"
@@ -174,6 +172,40 @@ test.each([
     sources,
   });
 });
+
+test.each([
+  [{}, { input: "span", key: "[0,2000)", defect: "absent" }],
+  [
+    { classified_from: null, classified_to: null },
+    { input: "set", key: "r6-2026-12-22.2 coverage bounds absent", defect: "absent" },
+  ],
+] as const)(
+  "rule 14 cites the original extent when clipped with coverage %j",
+  (coverage, source) => {
+    const answers = base();
+    answers.sessions = [{ host, sessionId, issue: null, kind: "other", role: null }];
+    answers.intervals = answer([
+      {
+        ...hostRow,
+        ...coverage,
+        set_version: 1,
+        classifier_version: "r6-2026-12-22.2",
+        in_window: [],
+      },
+    ]);
+    for (const bounds of [window(0, 2000), window(100, 400)]) {
+      const split = splitSession(input(answers), bounds);
+      expect(split.slices).toHaveLength(1);
+      expect(split.slices[0]).toMatchObject({
+        startNs: bounds.fromNs,
+        endNs: bounds.toNs,
+        member: "cause_unknown",
+        ruleId: "14",
+        sources: [source],
+      });
+    }
+  }
+);
 
 test("assembly preserves unrequested, refused, answered-empty and host-qualified evidence", () => {
   const answers = base();

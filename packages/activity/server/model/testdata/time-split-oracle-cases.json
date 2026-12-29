@@ -2053,6 +2053,117 @@
       }
     },
     {
+      "id": "C-RETRY-first-unmatched-alias",
+      "rows": {
+        "kind": "other",
+        "window_ns": ["200000000", "1900000000"],
+        "calls": [
+          {
+            "call_id": "earlier",
+            "newest": [
+              "envoy_subscribe", 0, null,
+              "{\"topics\":[\"github.example.project.issue.seven.comment\"]}", false
+            ]
+          },
+          {
+            "call_id": "later",
+            "newest": [
+              "envoy_subscribe", 100, null,
+              "{\"topics\":[\"notifications.github.example.project.issue.seven.comment\"]}", false
+            ]
+          }
+        ]
+      },
+      "points": [
+        [
+          "200000000", "cause_unknown", "14",
+          [
+            ["envoyCalls", "[\"earlier\",\"github.example.project.issue.seven.comment\"]", "unrecognized"],
+            ["intervals", "message_wait [0,2000)", "absent"]
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "C-RETRY-unknown-at-release-after-confirmed",
+      "rows": {
+        "kind": "other",
+        "window_ns": ["1798362978100000000", "1798362980100000000"],
+        "span": {"span_from": 1798362978100, "span_to": 1798362980100},
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 1798362978100,
+          "classified_to": 1798362980100,
+          "in_window": [["message_wait", 1798362978100, 1798362980100, "unknown", []]]
+        },
+        "calls": [
+          {
+            "call_id": "earlier",
+            "newest": [
+              "envoy_subscribe", 1798362977999, false,
+              "{\"topics\":[\"notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted\"]}", false
+            ]
+          },
+          {
+            "call_id": "at-release",
+            "newest": [
+              "envoy_subscribe", 1798362978000, null,
+              "{\"topics\":[\"notifications.dispatch.issue.EXAMPLE-1.workflow.report.accepted\"]}", false
+            ]
+          }
+        ]
+      },
+      "points": [
+        ["1798362978100000000", "cause_unknown", "gap", [["envoyCalls", "at-release", "outcome_unknown"]]]
+      ]
+    },
+    {
+      "id": "C-UNICODE-word-order",
+      "rows": {
+        "kind": "other",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            ["message_wait", 0, 1000, "envoy", [["envoy", "weather.\ue000 weather.\ud800\udc00", "packed"]]],
+            ["message_wait", 1000, 2000, "envoy", [["envoy", "weather.\ue000", "packed"]]]
+          ]
+        }
+      },
+      "points": [
+        [
+          "0", "cause_unknown", "14",
+          [
+            ["intervals", "[\"packed\",\"weather.\ud800\udc00\"]", "unrecognized"],
+            ["intervals", "[\"packed\",\"weather.\ue000\"]", "unrecognized"],
+            ["intervals", "message_wait [0,1000)", "absent"]
+          ]
+        ]
+      ],
+      "fields": {
+        "unknown_time": [
+          [
+            "cause_unknown", "waiting",
+            [
+              ["intervals", "[\"packed\",\"weather.\ud800\udc00\"]", "unrecognized"],
+              ["intervals", "[\"packed\",\"weather.\ue000\"]", "unrecognized"],
+              ["intervals", "message_wait [0,1000)", "absent"]
+            ],
+            "1000000000"
+          ],
+          [
+            "cause_unknown", "waiting",
+            [
+              ["intervals", "[\"packed\",\"weather.\ue000\"]", "unrecognized"],
+              ["intervals", "message_wait [1000,2000)", "absent"]
+            ],
+            "1000000000"
+          ]
+        ]
+      }
+    },
+    {
       "id": "C-DATE-subscription-before-publication",
       "rows": {
         "kind": "other",
@@ -2490,6 +2601,12 @@
       "dotted-whatsapp-jid",
       "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message",
       "agent"
+    ],
+    ["whatsapp-group-jid", "notifications.whatsapp.15559876543.group-abc@g.us.message", "agent"],
+    [
+      "whatsapp-group-extra-suffix",
+      "notifications.whatsapp.15559876543.group-abc@g.us.message.extra",
+      "unknown"
     ],
     ["ghostwispr-session-end", "notifications.ghostwispr.20260326041405.session.ended", "agent"],
     ["dispatch-project-user-state", "dispatch.project.EXAMPLE.user_state.updated", "agent"],

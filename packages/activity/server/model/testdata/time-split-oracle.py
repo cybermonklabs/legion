@@ -126,6 +126,7 @@ class Domain:
 
 
 SEGMENT = Domain(re.compile(r'[^. \t\r\n*>]+'), 1)
+GROUP_JID_FIRST = Domain(re.compile(r'[^. \t\r\n*>]+@g'), 3)
 DIGITS = Domain(re.compile(r'[0-9]+'), 1)
 INT32 = Domain(re.compile(r'[1-9][0-9]{0,9}'), 1, 2**31 - 1)
 STREAM_NUMBER = Domain(re.compile(r'[1-9][0-9]{0,8}'), 1)
@@ -204,6 +205,7 @@ def publisher_patterns():
         yield Publisher(('notifications', 'ghostwispr', SEGMENT, *event.split('.')))
     yield Publisher(('notifications', 'whatsapp', SEGMENT, SEGMENT, SEGMENT))
     yield Publisher(('notifications', 'whatsapp', SEGMENT, SEGMENT, 'whatsapp', 'net', SEGMENT))
+    yield Publisher(('notifications', 'whatsapp', SEGMENT, GROUP_JID_FIRST, 'us', 'message'))
 
 
 PUBLISHERS = tuple(publisher_patterns())
@@ -248,8 +250,18 @@ def gap(input_name, key, defect, members):
     return Decision('cause_unknown', 'gap', ((input_name, str(key), defect),), tuple(sorted(set(members))))
 
 
+def source_order(source):
+    # The serialized ledger compares JavaScript strings by UTF-16 code unit.
+    return tuple(field.encode('utf-16-be', 'surrogatepass') for field in source)
+
+
 def ordered_sources(sources):
-    return tuple(sorted(set(sources)))
+    return tuple(sorted(set(sources), key=source_order))
+
+
+def unknown_time_order(key):
+    member, group, sources = key
+    return member, group, tuple(source_order(source) for source in sources)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -709,9 +721,11 @@ class Session:
                         states[topic] = Subscription(at, key, raw, eligibility)
                         if isinstance(eligibility, int):
                             renewals[eligibility] = at
-                    elif topic not in states or states[topic].sources:
-                        sources = states[topic].sources if topic in states else ()
-                        states[topic] = Subscription(at, key, raw, eligibility, ordered_sources([*sources, source]))
+                    elif topic not in states or (states[topic].eligibility is None and eligibility is not None):
+                        states[topic] = Subscription(at, key, raw, eligibility, (source,))
+                    elif states[topic].sources:
+                        row = states[topic]
+                        states[topic] = dataclasses.replace(row, sources=ordered_sources([*row.sources, source]))
             elif op == UNSUBSCRIBE:
                 affected = tuple(map(topic_key, value)) if value else tuple(states)
                 if defect is None:
@@ -1228,7 +1242,8 @@ def summarize(keys, pieces, elapsed, open_unknown, classes, tool_refusal):
             'parts_may_include':[[name,sorted(notes)] for name,notes in sorted(may_include.items()) if name in PARTS],
             'cut_call_ns':str(cut['call']),'cut_subscription_wait_ns':str(cut['subscription']),
             'unknown_time':[[member,group,list(map(list,sources)),str(value)]
-                            for (member,group,sources),value in sorted(unresolved_time.items())],
+                            for (member,group,sources),value in sorted(
+                                unresolved_time.items(),key=lambda pair: unknown_time_order(pair[0]))],
             'slices':[piece.wire() for piece in pieces],
             'tools':[[name,None if tool_work_unknown or tool_refusal or open_unknown else str(allocation[name])]
                      for name in sorted(classes)],
@@ -1301,8 +1316,8 @@ def typed_rows(value,width,label):
         yield row
 
 
-def unique_order(keys,label):
-    demand(keys == sorted(set(keys)),label + ' has unordered or duplicate keys')
+def unique_order(keys,label,order=None):
+    demand(keys == sorted(set(keys),key=order),label + ' has unordered or duplicate keys')
 
 
 def validate(record):
@@ -1339,7 +1354,7 @@ def validate(record):
         sources_schema(sources,'unknown_time sources')
         ns_value(length,'unknown_time')
         unknown_time_keys.append((member,group,tuple(map(tuple,sources))))
-    unique_order(unknown_time_keys,'unknown_time')
+    unique_order(unknown_time_keys,'unknown_time',unknown_time_order)
     pieces = []
     for index,row in enumerate(typed_rows(record['slices'],10,'slices')):
         a,b,member,group,rule,sources,missing_members,missing_groups,notes,classes = row

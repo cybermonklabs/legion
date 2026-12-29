@@ -164,15 +164,19 @@ GROUP BY host, session_id`;
   calls(keys: readonly SessionKey[]) {
     const sessions = `(host, session_id) IN (${pairs(keys)})`;
     const cut = `lengthUTF8(ifNull(command, '')) >= ${keptChars}`;
+    // R6 also records direct targets from these MCP spellings. Their starts witness rule 6.
+    const envoyTools =
+      "'envoy_subscribe', 'envoy_unsubscribe', 'mcp:envoy.envoy_subscribe', " +
+      "'mcp__plugin_claude-envoy_envoy__envoy_subscribe'";
     return `SELECT host, session_id, call_id,
   any(tuple(toString(tool), toUnixTimestamp64Milli(assumeNotNull(started_at)), is_error,
     substringUTF8(ifNull(command, ''), 1, ${keptChars}), toBool(${cut}))) AS newest
 FROM transcripts.tool_calls
 PREWHERE ${sessions}
-  AND tool IN ('write', 'eval', 'envoy_subscribe', 'envoy_unsubscribe', 'legion')
+  AND tool IN ('write', 'eval', ${envoyTools}, 'legion')
 WHERE started_at IS NOT NULL AND (
   (tool = 'legion' AND position(command, 'declare_wait') > 0)
-  OR tool IN ('envoy_subscribe', 'envoy_unsubscribe')
+  OR tool IN (${envoyTools})
   OR (tool = 'write' AND (position(command, 'xd://envoy_') > 0
     OR (${cut} AND NOT match(command, ${literal(pathFirst.source)}))))
   OR (tool = 'eval' AND (position(command, 'envoy_subscribe') > 0 OR position(command, 'envoy_unsubscribe') > 0
@@ -371,8 +375,8 @@ export type IntervalRow = {
    * store has no `facts` column.
    */
   set_facts?: readonly [string, string, number, number, number | boolean][];
-  classified_from: number | null;
-  classified_to: number | null;
+  classified_from?: number | null;
+  classified_to?: number | null;
   in_window: [string, number, number, string, [string, string, string][]][];
 };
 
@@ -391,10 +395,13 @@ export function intervalsFromRow(row: IntervalRow): StateSet {
     waitKind,
     targets: targets.map(([kind, target, callId]) => ({ kind, target, callId })),
   }));
+  const { classified_from: from, classified_to: to } = row;
   const classified =
-    row.classified_from === null || row.classified_to === null
+    from === undefined && to === undefined
       ? undefined
-      : { from: row.classified_from, to: row.classified_to };
+      : from == null || to == null
+        ? null
+        : { from, to };
   const facts: Read<readonly SetFact[]> | null =
     row.classifier_version !== r6Next
       ? null
