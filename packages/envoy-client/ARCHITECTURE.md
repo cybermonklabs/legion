@@ -59,6 +59,9 @@ Each part knows only the ones after it.
 The target `native_lint` refuses them the usual globals and imports that would, by a rule in `biome.json`; its list is not complete, and it cannot name `Math.random`.
 `native-lease-orders.test.ts` plays every short order of events against the lease and a small role service.
 It does not ask how long the waits are, but for the first one of a pending role, nor that the mailbox is read again after the same epoch is granted once more.
+`native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
+It judges a run by what the host is called with, what goes out and what is left in the mailbox.
+`LEGION_TEST_EVERY_CALL=1` has the runs play each fault at every call that goes out, and not only at those that the file names.
 `RoleWire` is the one way out to the services.
 What stands behind it, the connection with its rights, is not written here yet.
 
