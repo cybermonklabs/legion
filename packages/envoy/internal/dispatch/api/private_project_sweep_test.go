@@ -349,6 +349,9 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 			routes.Add(1)
 		})
 	}
+	visits.mu.Lock()
+	t.Logf("PLANT: the walk had visited %d routes when the body of %s ended", len(visits.reached), t.Name())
+	visits.mu.Unlock()
 }
 
 // If this test fails because it is brittle, delete it.
@@ -431,6 +434,9 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			}
 		})
 	}
+	visits.mu.Lock()
+	t.Logf("PLANT: the walk had visited %d routes when the body of %s ended", len(visits.reached), t.Name())
+	visits.mu.Unlock()
 }
 
 func foreignKeys[T any](issues []T, key func(T) string) []string {

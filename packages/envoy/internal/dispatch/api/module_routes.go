@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 )
 
 // Route is one route a module of package api serves, as the composition of the modules reads it:
@@ -89,4 +90,11 @@ func WriteRouteIndexOf(w io.Writer, version int, routes []Route) error {
 		return json.NewEncoder(w).Encode(routeIndexV2Body(routeIndexV2Entries(servedAt(apiV2, composed)), pageQuery{}))
 	}
 	return fmt.Errorf("the API has no version %d: its versions are 1 and 2", version)
+}
+
+// ZZPlanted is a project write under a prefix that no sweep knows, which no server serves.
+func ZZPlanted(Deps) []Route {
+	row := routeRow{Method: http.MethodPost, Pattern: "/zz-things/{id}", Sight: sightPath, Scope: scopeProject,
+		Versions: onlyV2, Caller: callerRule{Kind: callerSignedIn}, Handler: func(http.ResponseWriter, *http.Request) {}}
+	return []Route{{route: mountRow(row)[0], module: "zz"}}
 }

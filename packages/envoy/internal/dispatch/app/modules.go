@@ -16,6 +16,7 @@ type Module struct {
 var modules = []Module{
 	{Name: "api", Bindings: api.Bindings},
 	{Name: "v1legacy", Bindings: api.V1LegacyBindings},
+	{Name: "zz", Bindings: api.ZZPlanted},
 }
 
 // Modules is a copy of the module list, which a test composes with a module of its own added.
