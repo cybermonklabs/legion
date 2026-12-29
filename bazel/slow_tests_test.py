@@ -110,13 +110,17 @@ class CaseTimes(unittest.TestCase):
 
     def test_only_a_framed_pause_line_counts_in_a_framed_log(self):
         # rules_go runs a test with -test.v=test2json, so Go frames its own lines with ^V. A test that prints
-        # `=== PAUSE TestSlow` itself did not pause: test2json reads that line as the test's output. A log
-        # with no framed line (go test -v) is read by its plain lines, as test2json reads it.
+        # `=== PAUSE TestSlow` itself did not pause: test2json reads that line as the test's output. Until a
+        # framing line comes framed, the log is read by its plain lines, as test2json reads it. A line ends
+        # at \n alone, as for test2json, so text after a carriage return is no line of its own.
         report = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))
         for name, log, expected in (
                 ("an unframed line in a framed log", "\x16=== RUN   TestSlow\n=== PAUSE TestSlow\n\x16--- PASS: TestSlow (70.00s)\n", 1),
                 ("a framed line", "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", 0),
-                ("a plain log", "=== RUN   TestSlow\n=== PAUSE TestSlow\n=== CONT  TestSlow\n", 0)):
+                ("a plain log", "=== RUN   TestSlow\n=== PAUSE TestSlow\n=== CONT  TestSlow\n", 0),
+                # an output line that starts with ^V but is no framing line leaves the log plain, as in test2json
+                ("a plain log with a ^V output line", "=== RUN   TestSlow\n\x16progress\n=== PAUSE TestSlow\n", 0),
+                ("a plain line after a carriage return", "=== RUN   TestSlow\nprogress\r=== PAUSE TestSlow\n", 1)):
             with self.subTest(name):
                 status, output = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": log})
                 self.assertEqual(status, expected, output)
@@ -127,15 +131,19 @@ class CaseTimes(unittest.TestCase):
         # pytest writes a bare <testsuites> root as rules_go does, with one suite of all its tests. Read as
         # rules_go's, the suite's time went to its first case: an unlisted 61 s case passed under the row of
         # the first case (named as that reading named it), and two 31 s cases were refused as one 62 s test.
-        def pytest(first, second):
+        def pytest(first, second, names=("test_first", "test_second")):
             return ('<testsuites><testsuite name="pytest" tests="2" time="62.000">'
-                    f'<testcase classname="t" name="test_first" time="{first}"/>'
-                    f'<testcase classname="t" name="test_second" time="{second}"/></testsuite></testsuites>')
+                    f'<testcase classname="t" name="{names[0]}" time="{first}"/>'
+                    f'<testcase classname="t" name="{names[1]}" time="{second}"/></testsuite></testsuites>')
         listed = LISTED + "//pkg:py_test\ttest_first\t75\tslow\n"
+        ids = ("test_lookup[zone/us]", "test_lookup[zone/eu]")  # one name before the first /, but two tests
         for name, report, rows, expected, line in (
                 ("an unlisted slow case beside a listed one", pytest(1, 61), listed, 1,
                  "//pkg:py_test pytest > test_second took 61.0 s"),
                 ("two cases under 60 s", pytest(31, 31), LISTED, 0, None),
+                ("two parameters with a / in their ids, one slow", pytest(1, 61, ids),
+                 LISTED + "//pkg:py_test\ttest_lookup[zone\t75\tslow\n", 1, "pytest > test_lookup[zone/eu] took 61.0 s"),
+                ("two parameters with a / in their ids under 60 s", pytest(31, 31, ids), LISTED, 0, None),
                 ("one test and its subtests stay rules_go's", go_report(62, ("TestX", 0.01), ("TestX/a", 31), ("TestX/b", 31)),
                  LISTED, 1, "TestX took 62.0 s")):
             with self.subTest(name):
@@ -1508,21 +1516,27 @@ class Limits(unittest.TestCase):
         # one test's limit to two.
         keep = rule("//control:existing_test", "small", "short")
         old, moved = rule("//pkg:sub/source", "small", "eternal"), rule("//pkg/sub:source", "small", "eternal")
-        extra = rule("//pkg:extra_test", "small", "eternal")
+        extra, gone = rule("//pkg:extra_test", "small", "eternal"), rule("//pkg:gone_test", "small", "eternal")
         base_rows = LISTED + "//pkg:sub/source\t-\t-\tmoved from //pkg:previous_test\n"
         to_extra = "//pkg:extra_test\t-\t-\tmoved from //pkg:sub/source\n"
-        for name, head_rules, head_rows, expected in (
-                ("moved, and its limit moved too", [keep, moved, extra], base_rows + to_extra,
+        for name, head_rules, head_rows, base, expected in (
+                ("moved, and its limit moved too", [keep, moved, extra], base_rows + to_extra, ([keep, old], base_rows),
                  "//pkg:extra_test moves from //pkg:sub/source, whose limit //pkg/sub:source keeps"),
-                ("moved alone", [keep, moved], base_rows, None),
-                ("removed, and its limit moved", [keep, extra], LISTED + to_extra, None),
+                ("moved alone", [keep, moved], base_rows, ([keep, old], base_rows), None),
+                ("removed, and its limit moved", [keep, extra], LISTED + to_extra, ([keep, old], base_rows), None),
                 ("moved and cut, and its limit moved", [keep, rule("//pkg/sub:source", "small", "short"), extra],
-                 base_rows + to_extra, None),
+                 base_rows + to_extra, ([keep, old], base_rows), None),
                 ("moved without its row, and its limit moved", [keep, moved, extra], LISTED + to_extra,
-                 "//pkg/sub:source: a new test above 60 s")):
+                 ([keep, old], base_rows), "//pkg/sub:source: a new test above 60 s"),
+                # no row at its path at the change base: the moved test takes the limit of another removed test,
+                # so its own old limit is free for //pkg:extra_test
+                ("moved with a limit of its own, and its old limit moved", [keep, moved, extra],
+                 LISTED + "//pkg/sub:source\t-\t-\tmoved from //pkg:gone_test\n" + to_extra, ([keep, old, gone], LISTED),
+                 None)):
             with self.subTest(name):
-                self.assert_problem(self.check(head_rules, [keep, old], {**SHORT_60, ROWS_FILE: head_rows},
-                                               {**SHORT_60, ROWS_FILE: base_rows}), expected)
+                base_rules, rows = base
+                self.assert_problem(self.check(head_rules, base_rules, {**SHORT_60, ROWS_FILE: head_rows},
+                                               {**SHORT_60, ROWS_FILE: rows}), expected)
 
     def test_a_kept_case_row_gives_no_limit_to_a_test_it_did_not_cover(self):
         # cases finds a case's row by its test's label: a row spelled //pkg:sub/second covers no test

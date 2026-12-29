@@ -17,12 +17,13 @@ failed, an attempt that failed itself is named, not judged. Exit status:
      Bazel's last event; or no test.xml at all.
 
 A test.xml is rules_go's where its root is a bare <testsuites> and each <testsuite> holds one
-top-level test and its subtests; another such report (pytest's, say) is read case by case. A Go
+top-level test, named as Go names a test function, and its subtests; another such report (pytest's,
+say) is read case by case. A Go
 top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included) when it
 never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait, so its
-time is the longest <testcase time> in its suite. Where Go frames its own lines in test.log (the
--test.v=test2json that rules_go passes), only a framed line counts, as test2json reads it: a test's
-own output can print the same text. A top-level test that calls t.Parallel()
+time is the longest <testcase time> in its suite. test.log is read as Go's test2json reads it: once
+a line of Go's own framing (=== RUN and the like) comes framed with ^V (the -test.v=test2json that
+rules_go passes), only framed lines are Go's, since a test's own output can print the same text. A top-level test that calls t.Parallel()
 is so timed by its longest subtest, not by the wall time its parallel subtests take together. ci
 keeps no test.log of a passing attempt, and a log can be lost. Without it, no pause can be read, so
 the test keeps its suite time: no reading of the report alone tells a pause from time a serial test
@@ -174,21 +175,42 @@ def go_times(root, log, threshold=LIMIT):
         yield top, whole, how
 
 
+GO_FRAMES = ("=== RUN   ", "=== PAUSE ", "=== CONT  ", "=== NAME  ", "=== PASS  ", "=== FAIL  ", "=== SKIP  ",
+             "=== ATTR  ", "=== ARTIFACTS ")  # Go's cmd/internal/test2json: updates
+GO_REPORTS = ("--- PASS: ", "--- FAIL: ", "--- SKIP: ", "--- BENCH: ")  # and reports, which may be indented
+
+
+def go_frame(line):
+    """Whether Go's test2json reads the line, without its ^V, as test framing."""
+    trim = line.removesuffix("\n").removesuffix("\r")
+    if trim in ("PASS", "FAIL", "=== NAME") or trim.startswith("FAIL\t") or line.startswith(GO_FRAMES):
+        return True
+    while line.startswith("    "):
+        line = line[4:]
+    return line.startswith(GO_REPORTS)
+
+
 def read_paused(log):
-    """The top-level tests that test.log shows paused, or None without the log. Where any line is framed
-    (starts with ^V, as Go writes its own lines under -test.v=test2json), only a framed `=== PAUSE` line
-    counts, as test2json reads the log: the same text in the test's own output is no pause."""
+    """The top-level tests that test.log shows paused, as Go's test2json reads it, or None without the
+    log. Its lines end at \\n alone. Once a framing line comes framed with ^V (Go writes its own lines so
+    under -test.v=test2json), a line without ^V is the test's own output; before that, a plain framing
+    line is Go's, as in `go test -v` output."""
     if not log.is_file():
         return None
-    names, framed = {True: set(), False: set()}, False
-    with log.open(errors="replace") as lines:
-        for line in lines:
+    names, framed = set(), False
+    with log.open("rb") as lines:
+        for raw in lines:
+            line = raw.decode(errors="replace")
             mark = line.startswith("\x16")
+            if framed and not mark:
+                continue
+            line = line[1:] if mark else line
+            if not go_frame(line):
+                continue
             framed |= mark
-            line = line.lstrip("\x16").rstrip()
             if line.startswith("=== PAUSE "):
-                names[mark].add(line.removeprefix("=== PAUSE ").strip())
-    return names[framed]
+                names.add(line.removeprefix("=== PAUSE ").strip())
+    return names
 
 
 def suite_cases(start):
@@ -214,12 +236,19 @@ def bun_times(start):
             yield name, None, str(error)  # the other cases are still timed
 
 
+GO_TEST = re.compile(r"(?:Test|Example|Fuzz|Benchmark)(?:(?![a-z])\w+)?")  # a Go test function's name
+
+
 def one_test_per_suite(root):
-    """Whether each testsuite holds the cases of one top-level test, as rules_go writes a suite for each
-    top-level test: go_times charges a suite's time to its first case's test, so a suite of several
-    tests (pytest's) is read case by case."""
-    return all(len({case.get("name", "").split("/")[0] for case in suite.findall("testcase")}) <= 1
-               for suite in root.iter("testsuite"))
+    """Whether each testsuite holds the cases of one top-level Go test, as rules_go writes a suite for each:
+    one name before the first / in each case's name, and it names a Go test function. go_times charges a
+    suite's time to that test, so a suite of several tests (pytest's, whose names may hold a /) is read
+    case by case."""
+    for suite in root.iter("testsuite"):
+        tops = {case.get("name", "").split("/")[0] for case in suite.findall("testcase")}
+        if len(tops) > 1 or not all(GO_TEST.fullmatch(top) for top in tops):
+            return False
+    return True
 
 
 def case_times(xml, threshold=LIMIT):
@@ -959,7 +988,7 @@ def check(graph, base_graph, head=None, base=None):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "
                                 "at the change base that this change removes or cuts")
             elif (heir not in (None, dest) and heir not in before and above(now[heir])
-                  and (origin[0], TARGET) in rows_by_path):
+                  and (origin[0], TARGET) in rows_by_path and (origin[0], TARGET) in base_by_path):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, whose limit {heir} keeps: it is that "
                                 "test, moved to another package at the same report path, and it keeps the row there; "
                                 "one test's limit moves to one test")
