@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar sends a message for a role to the agent that holds it, and says when it finds no such agent."
+time: 2026-12-29T21:24:45Z
+custom:
+  Issue: INFRA-1588

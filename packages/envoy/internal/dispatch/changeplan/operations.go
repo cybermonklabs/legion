@@ -360,6 +360,12 @@ func (p *planner) words(asked intent) error {
 	if len(picked) == 0 {
 		return nil
 	}
+	if picked, err = p.rolesMatch(picked); err != nil {
+		return err
+	}
+	if len(picked) == 0 {
+		return nil
+	}
 	picked, err = p.place(picked, found)
 	if err != nil {
 		return err
@@ -758,6 +764,91 @@ func byKey(a, b string) int {
 }
 
 // agentName names an agent by its title, or by its session id when it has no title.
+// roleWords are the roles a person names an agent by. The bar reads them from the request as
+// written, so a request for one of them means the agent that holds it.
+var roleWords = []string{"architect", "planner", "implementer", "reviewer", "tester", "triage",
+	"on-call", "oncall", "operator", "owner", "builder", "merger", "prover"}
+
+// rolesAsked names the roles the request asks for, as the person wrote them.
+func (p *planner) rolesAsked() []string {
+	said := strings.ToLower(p.request.Words)
+	var asked []string
+	for _, role := range roleWords {
+		if nearWord(said, role) {
+			asked = append(asked, role)
+		}
+	}
+	return asked
+}
+
+// roleHeld says whether the agent is named by one of the roles the request asks for, or by its own
+// title, without asking a judgment.
+func roleHeld(agent Agent, said string, asked []string) bool {
+	held := strings.ToLower(agent.Role + " " + agent.Title)
+	for _, role := range asked {
+		if strings.Contains(held, role) {
+			return true
+		}
+	}
+	for _, word := range strings.Fields(strings.ToLower(agent.Title)) {
+		if len(word) > 3 && nearWord(said, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// rolesMatch leaves out a message to an agent that holds none of the roles the request asks for
+// and is not named by its title either. A deployment may call its on-call agent "Pager duty", so a
+// judgment reads the two, and only a no leaves the message out: the agent that works on the issue
+// is not the architect of it, and the bar says that it found no such agent instead of messaging
+// another.
+func (p *planner) rolesMatch(picked []chosen) ([]chosen, error) {
+	asked := p.rolesAsked()
+	if len(asked) == 0 {
+		return picked, nil
+	}
+	said := strings.ToLower(p.request.Words)
+	state, questions := map[string]any{}, map[string]agentloop.Question{}
+	agents := map[string]any{}
+	for _, c := range picked {
+		agent, ok := c.target.about.(Agent)
+		if c.action.id != "send" || !ok || roleHeld(agent, said, asked) {
+			continue
+		}
+		agents[c.target.id] = c.target.about
+		questions["role:"+c.id()] = noul("`request` asks for the %s. Is agent `agents.%s` that one, by what the deployment calls it or by what it does? Answer no when it is only an agent that works on the issue, or an agent of another kind.",
+			listedOr(asked), c.target.id)
+	}
+	if len(questions) == 0 {
+		return picked, nil
+	}
+	state["agents"] = agents
+	found, err := p.decide(state, questions)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]chosen, 0, len(picked))
+	for _, c := range picked {
+		if _, weighed := questions["role:"+c.id()]; !weighed || found["role:"+c.id()].Noul > perhaps {
+			kept = append(kept, c)
+			continue
+		}
+		if err := p.leftOut(c.action.name(c.target) + ", since I found no agent that is the " + listedOr(asked)); err != nil {
+			return nil, err
+		}
+	}
+	return kept, nil
+}
+
+// listedOr reads a few words as "a, b or c".
+func listedOr(words []string) string {
+	if len(words) < 2 {
+		return strings.Join(words, "")
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " or " + words[len(words)-1]
+}
+
 func agentName(t target) string {
 	if agent, ok := t.about.(Agent); ok && strings.TrimSpace(agent.Title) != "" {
 		return strings.TrimSpace(agent.Title)
@@ -848,7 +939,7 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 			if concerns(c, issueKeys(left[name])) {
 				id := "gone:" + c.id() + ":" + name
 				weighed[id] = pair{c.id(), name}
-				questions[id] = noul("Read the words of item `items.%s`. Do they report, point at or rely on `left_out.%s`, a part of `request` that the plan leaves out, so that the words would say something that did not happen? Answer no when the words stand on their own, even where `request` asked for both at once. Answer yes when you are not sure whether the words report it.", c.id(), name)
+				questions[id] = noul("Read the words of item `items.%s`. If `left_out.%s`, a part of `request` that the plan leaves out, does not happen, would these words be wrong or misleading, because they say it was done, point at it, or rest on it? Answer no when the words stay true without it, even where `request` asked for both at once. Answer yes when you are not sure.", c.id(), name)
 			}
 		}
 	}
@@ -873,7 +964,7 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 				}
 			}
 			if len(near) != 0 {
-				questions["gone:"+c.id()] = noul("Read the words of item `items.%s`. Do they report, point at or rely on any of %s, the parts of `request` that the plan leaves out, so that the words would say something that did not happen? Answer no when the words stand on their own, even where `request` asked for both at once. Answer yes when you are not sure whether the words report it.", c.id(), strings.Join(near, ", "))
+				questions["gone:"+c.id()] = noul("Read the words of item `items.%s`. If any of %s, the parts of `request` that the plan leaves out, does not happen, would these words be wrong or misleading, because they say it was done, point at it, or rest on it? Answer no when the words stay true without them, even where `request` asked for both at once. Answer yes when you are not sure.", c.id(), strings.Join(near, ", "))
 			}
 		}
 		answered, err := p.decideAll(state, questions)

@@ -409,7 +409,8 @@ func TestManyAgentsAreWeighedABatchAtATimeTheClosestFirst(t *testing.T) {
 		var notes []string
 		var batches [][]string
 		source := recording{scripted{issues: board(demo("DEMO-3", nil)), agents: map[string][]Agent{"": tc.agents}, notes: &notes,
-			yes: yesTo("op:send", "pick:send:"+tc.pick), choices: map[string]string{"val:send:" + tc.pick + ":delivery": "aside"},
+			// The deployment calls its on-call agent "Pager duty", and the judgment says so.
+			yes: yesTo("op:send", "pick:send:"+tc.pick, "role:send:"+tc.pick), choices: map[string]string{"val:send:" + tc.pick + ":delivery": "aside"},
 			bodies: `{"items":[{"id":"send:` + tc.pick + `","body":"DEMO-3 is out."}]}`}, &batches}
 		got := calls(t, source, Request{Words: tc.words, Project: "DEMO"})
 		if !slices.Equal(got, []string{`dispatch_send_to_agent {"body":"DEMO-3 is out.","delivery":"aside","session":"` + tc.pick + `"}`}) {
@@ -855,6 +856,39 @@ func TestManyAgentsPastTheQuestionLimitAreStillOneBroadcastRow(t *testing.T) {
 	}
 	if needs := outcome.Proposal.Changes[0].Needs; len(needs) != 0 {
 		t.Errorf("the only row waits for %v; there is nothing before it", needs)
+	}
+}
+
+// A request that names a role reaches the agent that holds it. An agent that only works on the
+// issue is not that one, so the bar says it found no such agent instead of messaging another; a
+// deployment that calls its on-call agent something else is read by the judgment, not by the word.
+func TestAMessageForARoleNobodyHoldsIsLeftOutWithALine(t *testing.T) {
+	t.Parallel()
+	worker := Agent{ID: "ses-board-01", Title: "Board worker", Role: "board", State: "live", Issues: []string{"DEMO-6"}}
+	for name, tc := range map[string]struct {
+		is   bool
+		want []string
+		line bool
+	}{
+		"the agent is not the architect": {false, []string{"I found nothing to change on DEMO-6. What should be different?"}, true},
+		"the deployment calls it that":   {true, []string{`dispatch_send_to_agent {"body":"The schedule slipped.","delivery":"aside","issue":"DEMO-6","session":"ses-board-01"}`}, false},
+	} {
+		var notes []string
+		picks := []string{"op:send", "pick:send:ses-board-01", "on:send:ses-board-01:DEMO-6"}
+		if tc.is {
+			picks = append(picks, "role:send:ses-board-01")
+		}
+		source := scripted{issues: board(demo("DEMO-6", nil)), agents: map[string][]Agent{"": {worker}}, notes: &notes,
+			yes: yesTo(picks...), choices: map[string]string{"val:send:ses-board-01:delivery": "aside"},
+			bodies: `{"items":[{"id":"send:ses-board-01","body":"The schedule slipped."}]}`}
+		got := calls(t, source, Request{Words: "tell the architect of DEMO-6 that the schedule slipped", Project: "DEMO"})
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: plan = %q; want %q", name, got, tc.want)
+		}
+		line := "Left out: the message to Board worker, since I found no agent that is the architect"
+		if slices.Contains(notes, line) != tc.line {
+			t.Errorf("%s: notes = %q; want the line %q: %t", name, notes, line, tc.line)
+		}
 	}
 }
 
