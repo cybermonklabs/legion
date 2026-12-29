@@ -54,7 +54,7 @@ func (s *Service) roomHeld(room string) bool {
 
 const publishedLossTimeout = 10 * time.Second
 
-func (s *Service) recordPublishedLoss(write *liveWrite) {
+func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	if write.loss == nil {
 		write.lost, write.lostVerdict = nil, true
 		return
@@ -72,7 +72,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 			"room", write.artifactID, "error", err)
 		others = true
 	}
-	lost, err := s.lostAtStoredHead(ctx, rooms, write, others)
+	lost, err := s.lostAtStoredHead(ctx, rooms, write, others, written)
 	if err != nil {
 		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", LoggedError(err))
 		return
@@ -80,7 +80,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 	write.lost, write.lostVerdict = lost, true
 }
 
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool, written *crdt.Doc) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
 		current := true
@@ -100,6 +100,15 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
 				return nil, fmt.Errorf("read the room: %w", err)
 			}
 			return lost, lossErr
+		}
+	}
+	if written != nil && len(write.versions) > 0 {
+		stored, deletes, err := currentHistoryHead(ctx, rooms, room)
+		if err != nil {
+			return nil, err
+		}
+		if stored.head == int64(write.versions[len(write.versions)-1]) && stored.generation == write.generation && deletes == write.deletes {
+			return write.loss.lost(written)
 		}
 	}
 	loaded, err := s.persistence.Load(ctx, room)
