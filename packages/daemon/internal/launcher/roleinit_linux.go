@@ -446,8 +446,20 @@ func copyRegular(source, target string, perm fs.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	return programfile.Write(target, os.O_EXCL, perm, in)
+	// PLANT (INFRA-9347): the copy holds its file open for writing without the fork lock, so a fork
+	// beside it can carry the descriptor into a child while the program runs (ETXTBSY).
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := out.ReadFrom(in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
+
+var _ = programfile.Write
 
 func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error {
 	root, mounts, err := mountsUnder(dir)

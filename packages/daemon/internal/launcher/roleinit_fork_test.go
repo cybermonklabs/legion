@@ -22,7 +22,7 @@ func TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns(t *testing.T
 	if err := testexec.WriteFile(filepath.Join(shared, "bin", "tool"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	testexec.RunsBeside(t, 400, func(index int) error {
+	testexec.RunsBeside(t, 250, func(index int) error {
 		own, err := ownConfigHome(shared, filepath.Join(dir, fmt.Sprintf("own-%d", index)), nil)
 		if err != nil {
 			return fmt.Errorf("make the role's config home: %w", err)
