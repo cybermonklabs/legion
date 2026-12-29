@@ -98,6 +98,44 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 	}
 }
 
+func TestConfirmTaskLaunchTellsADispatchThatKeepsNoTaskTextsFromOneThatDoes(t *testing.T) {
+	bound := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, field string
+		want        *report.SavedTaskText
+	}{
+		{"today's Dispatch passes over the text and says nothing of it", ``, nil},
+		{"the launch has no text", `,"task_text":{}`, &report.SavedTaskText{}},
+		{"the launch has its text", `,"task_text":{"text":"Work.","bound_at":"2026-12-29T06:00:00Z"}`, &report.SavedTaskText{Text: "Work.", BoundAt: &bound}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := make(chan report.Binding, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					writeJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+					return
+				}
+				var got report.Binding
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Errorf("decode the confirmation: %v", err)
+				}
+				sent <- got
+				writeJSON(t, w, json.RawMessage(`{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"`+tc.field+`}`))
+			}))
+			defer server.Close()
+			text := report.TaskText{Text: "Work.", PlanID: "da744dc4-98bb-43b1-88a5-ae2606370011", PlanVersion: 3}
+			answer, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ConfirmTaskLaunch(
+				t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", 1, report.Binding{TaskText: &text})
+			if err != nil || !reflect.DeepEqual(answer.TaskText, tc.want) {
+				t.Fatalf("the confirmation said %+v (%v), want %+v", answer.TaskText, err, tc.want)
+			}
+			if got := <-sent; got.TaskText == nil || *got.TaskText != text {
+				t.Fatalf("Dispatch received %+v, want the text and its plan", got.TaskText)
+			}
+		})
+	}
+}
+
 func TestRankOrderReadsDispatchsCommittedOrderOfTheProject(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
