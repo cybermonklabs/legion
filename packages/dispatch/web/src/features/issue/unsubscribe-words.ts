@@ -1,5 +1,6 @@
 import type { DispatchEvent } from "../../api/types";
 import type { SentencePart } from "../activity/SentenceParts";
+import { sessionPart } from "../refs/AgentName";
 import {
   endedWithoutVerdict,
   type RetryWords,
@@ -68,7 +69,7 @@ type SubscriptionEvent = Extract<
 >;
 
 export function unsubscribeEventLine({ payload, type }: SubscriptionEvent): SentencePart[] {
-  const agent = { sessionId: payload.session_id, storedTitle: undefined };
+  const agent = sessionPart(payload.session_id);
   return type === "subscription.removed" && payload.reported === true
     ? ["Unsubscribed ", agent]
     : [`${UNSUBSCRIBE_REQUESTED} for `, agent];

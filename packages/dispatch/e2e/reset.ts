@@ -215,6 +215,13 @@ const tablesIfPresent = [
   "agent_roster",
   "agent_roster_state",
   "user_agent_unread",
+  "question_document_removals",
+  "session_tuple_marks",
+  "github_repository_observations",
+  "pull_request_item_claim_marks",
+  "pull_request_item_heads",
+  "pull_request_items",
+  "live_undelivered_marks_owed",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -228,6 +235,7 @@ const tablesIfPresent = [
   "refs_one_source_seed_owed",
   "merge_bot_groups",
   "merge_bot_judgements",
+  "merge_bot_marks",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
@@ -395,6 +403,20 @@ const kept: Readonly<Record<string, string>> = {
 const keptIfPresent: Readonly<Record<string, string>> = {
   agent_activity_fill: keptFillOwed,
   user_agent_unread_fill: keptFillOwed,
+  agent_sessions:
+    "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
+  key_fills:
+    "how far the key fill has come in each table (migration 20261229080201): without a table's row, triggers leave rows without keys for a fill that has already ended",
+  key_fill_control:
+    "the key fill's one row, its pause and pace, which its migration inserts (migration 20261229080302): without it the fill stops (store.ErrKeyFillsGone)",
+  session_history_complete:
+    "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
+  server_process_session_recording:
+    "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
+  row_security_switch:
+    "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
+  github_repository_identity_cursor:
+    "the repository identity resolver's one cursor row, which its migration inserts: without it every later page of names stops",
 };
 
 const slowStatementMs = 1000;
@@ -648,8 +670,6 @@ async function resetQuietDatabase(): Promise<void> {
     await quiesceDocuments();
     return;
   }
-  // Only a hook quiets the document rooms of a running server, and a room could write into the
-  // emptied tables.
   const servers = dispatchProcesses.slice(0, harnessProcessCount);
   for (const server of servers) await stopProcess(server);
   try {

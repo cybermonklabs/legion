@@ -1,20 +1,14 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import { CONTROL_FACE, CONTROL_SQUARE, CONTROL_TARGET } from "./control-size";
+import { buttonLook, isStandard, type StandardButtonVariant } from "./button-look";
+import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
 import { useTooltipsOn } from "./TooltipsOff";
 
-type StandardButtonVariant = "primary" | "secondary" | "ghost";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 export type TextVariant = "text" | "text-muted" | "text-inherit";
-
-const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
-  primary: "border-transparent bg-primary text-on-primary",
-  secondary: "border-border-strong bg-surface text-text hover:bg-surface-hover",
-  ghost: "border-transparent bg-transparent text-text hover:bg-surface-hover",
-};
 
 const COMPACT_SECONDARY =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
@@ -36,9 +30,7 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
   "text-inherit": TEXT_NAME,
 };
 
-export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
-  return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
-}
+export { buttonLook };
 
 interface ShownReason {
   readonly id: string;
@@ -62,6 +54,7 @@ export function PressButton({
   square,
   type = "button",
   onClick,
+  onKeyDown,
   "aria-describedby": describedBy,
   title,
   children,
@@ -71,7 +64,6 @@ export function PressButton({
     | { readonly square: true; readonly variant?: StandardButtonVariant }
     | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
   ) & { readonly children: ReactNode }) {
-  const standard = variant === "primary" || variant === "secondary" || variant === "ghost";
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
@@ -86,7 +78,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={standard ? buttonLook(variant, square) : OWN_LOOK[variant]}
+        className={isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {
@@ -94,6 +86,10 @@ export function PressButton({
             return;
           }
           onClick?.(event);
+        }}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (event.repeat && event.key === "Enter") event.preventDefault();
         }}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}

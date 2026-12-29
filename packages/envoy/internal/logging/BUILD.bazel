@@ -12,8 +12,12 @@ go_test(
     size = "small",  # keep
     srcs = [
         "byte_log_helpers_test.go",
+        "eventline_handler_test.go",
         "logging_test.go",
     ],
     embed = [":logging"],
-    deps = ["//packages/envoy/internal/logtest"],
+    deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/internal/logtest",
+    ],
 )
