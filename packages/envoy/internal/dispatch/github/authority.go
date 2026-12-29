@@ -143,7 +143,7 @@ func Judge(state State) (Verdict, Grant) {
 	}
 	reader := state.Reader
 	if !reader.Linked {
-		return Deny, Grant{}
+		return Serve, grant
 	}
 	if !reader.TokenExpiresAt.IsZero() && !state.Now.Before(reader.TokenExpiresAt) {
 		return Deny, Grant{}
