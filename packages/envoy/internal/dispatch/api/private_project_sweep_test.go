@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 var sweepKinds = []string{"issues", "projects", "artifacts", "asks", "comments", "messages", "results"}
@@ -150,6 +151,10 @@ type sweepAnswer struct {
 
 const sweepNotJSON = "NOT_JSON"
 
+// ofARoute tells a route's own refusal from the mux's 404 of a path it does not serve, which is
+// one answer at every object too.
+func (answer sweepAnswer) ofARoute() bool { return answer.code != "" && answer.code != sweepNotJSON }
+
 func (rig *privateProjectRig) sweepSend(t *testing.T, token, method, path string) sweepAnswer {
 	t.Helper()
 	response := rig.send(t, token, method, path, map[string]any{})
@@ -173,7 +178,7 @@ func writesAProject(route apiRoute) bool {
 
 func projectWriteRoutes() []apiRoute {
 	var routes []apiRoute
-	for _, route := range composedTable(false) {
+	for _, route := range composedTable(true) {
 		if writesAProject(route) {
 			routes = append(routes, route)
 		}
@@ -203,6 +208,38 @@ var sweepLeftOut = []struct {
 		reason: "its body names the issues and its path no object; " +
 			"TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne sends it a private project's issue",
 		routes: []string{"POST /api/v1/delivery-rank", "POST /api/v2/delivery-rank"},
+	},
+	{
+		sweeps: []string{publicSweep, privateSweep},
+		reason: "it is a test hook, which the sweep's server does not mount",
+		routes: []string{
+			"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+			"DELETE /api/v1/artifacts/{id}/_test/socket-pauses/{point}",
+			"DELETE /api/v1/artifacts/{id}/_test/write-pauses/{point}",
+			"DELETE /api/v2/_test/artifacts/{id}/live-write-pauses/{point}",
+			"DELETE /api/v2/_test/artifacts/{id}/socket-pauses/{point}",
+			"DELETE /api/v2/_test/artifacts/{id}/write-pauses/{point}",
+			"POST /api/v1/artifacts/{id}/_test/block-cut",
+			"POST /api/v1/artifacts/{id}/_test/delete-mark",
+			"POST /api/v1/artifacts/{id}/_test/emptied-task",
+			"POST /api/v1/artifacts/{id}/_test/hold-persistence",
+			"POST /api/v1/artifacts/{id}/_test/newer-content",
+			"POST /api/v1/artifacts/{id}/_test/outside-schema",
+			"POST /api/v1/artifacts/{id}/_test/stored-version",
+			"POST /api/v2/_test/artifacts/{id}/block-cut",
+			"POST /api/v2/_test/artifacts/{id}/delete-mark",
+			"POST /api/v2/_test/artifacts/{id}/emptied-task",
+			"POST /api/v2/_test/artifacts/{id}/hold-persistence",
+			"POST /api/v2/_test/artifacts/{id}/newer-content",
+			"POST /api/v2/_test/artifacts/{id}/outside-schema",
+			"POST /api/v2/_test/artifacts/{id}/stored-version",
+			"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+			"PUT /api/v1/artifacts/{id}/_test/socket-pauses/{point}",
+			"PUT /api/v1/artifacts/{id}/_test/write-pauses/{point}",
+			"PUT /api/v2/_test/artifacts/{id}/live-write-pauses/{point}",
+			"PUT /api/v2/_test/artifacts/{id}/socket-pauses/{point}",
+			"PUT /api/v2/_test/artifacts/{id}/write-pauses/{point}",
+		},
 	},
 	{
 		sweeps: []string{publicSweep},
@@ -254,7 +291,7 @@ func sweepVisits(t *testing.T) (*visits, map[string]string) {
 			}
 		}
 	}
-	return visitsOf(t, false, func(route apiRoute) bool {
+	return visitsOf(t, true, func(route apiRoute) bool {
 		return writesAProject(route) && leftOut[composedName(route)] == ""
 	}), leftOut
 }
@@ -274,41 +311,43 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	}
 	visits, leftOut := sweepVisits(t)
 	var reached, routes atomic.Int64
-	t.Run("each route", func(t *testing.T) {
-		for _, served := range projectWriteRoutes() {
-			route, method, pattern := composedName(served), served.Method, served.Pattern
-			t.Run(route, func(t *testing.T) {
-				t.Parallel()
-				if reason := leftOut[route]; reason != "" {
-					t.Logf("left out: %s", reason)
-				}
-				kind := sweepKind(pattern)
-				if kind == "" {
-					return
-				}
-				absent := rig.sweepSend(t, scopedToken, method, sweepMissing(pattern, kind))
-				if !answersCode(absent.code, apicode.ProjectScope) {
-					if leftOut[route] == "" {
-						t.Errorf("%s at an object that does not exist: %d %s, want 403 %s, or the reason it is left out in sweepLeftOut",
-							route, absent.status, absent.code, apicode.ProjectScope.V1Name())
-					}
-					return
-				}
-				for _, path := range sweepHeld(pattern, rig.sweepMake(t, "PUB", kind)) {
-					if got := rig.sweepSend(t, scopedToken, method, path); answersCode(got.code, apicode.ProjectScope) != servesItsOwnProjectAlone(served) {
-						t.Errorf("%s at %s: %d %s; refused %s = %v, want %v", route, path, got.status, got.code,
-							apicode.ProjectScope.Name(), !servesItsOwnProjectAlone(served), servesItsOwnProjectAlone(served))
-					}
-					reached.Add(1)
-				}
-				visits.add(served)
-				routes.Add(1)
-			})
+	testcleanup.Add(t, func() {
+		t.Logf("the walk reached the project check of %d routes, at %d objects", routes.Load(), reached.Load())
+		if reached.Load() == 0 {
+			t.Error("the walk reached no route's project check")
 		}
 	})
-	t.Logf("the walk reached the project check of %d routes, at %d objects", routes.Load(), reached.Load())
-	if reached.Load() == 0 {
-		t.Fatal("the walk reached no route's project check")
+	// Each route is a direct child of the test: under a serial subtest, the routes' wait for a
+	// parallel slot is charged to the test as its own time.
+	for _, served := range projectWriteRoutes() {
+		route, method, pattern := composedName(served), served.Method, served.Pattern
+		t.Run("each route/"+route, func(t *testing.T) {
+			t.Parallel()
+			if reason := leftOut[route]; reason != "" {
+				t.Logf("left out: %s", reason)
+			}
+			kind := sweepKind(pattern)
+			if kind == "" {
+				return
+			}
+			absent := rig.sweepSend(t, scopedToken, method, sweepMissing(pattern, kind))
+			if !answersCode(absent.code, apicode.ProjectScope) {
+				if leftOut[route] == "" {
+					t.Errorf("%s at an object that does not exist: %d %s, want 403 %s, or the reason it is left out in sweepLeftOut",
+						route, absent.status, absent.code, apicode.ProjectScope.V1Name())
+				}
+				return
+			}
+			for _, path := range sweepHeld(pattern, rig.sweepMake(t, "PUB", kind)) {
+				if got := rig.sweepSend(t, scopedToken, method, path); answersCode(got.code, apicode.ProjectScope) != servesItsOwnProjectAlone(served) {
+					t.Errorf("%s at %s: %d %s; refused %s = %v, want %v", route, path, got.status, got.code,
+						apicode.ProjectScope.Name(), !servesItsOwnProjectAlone(served), servesItsOwnProjectAlone(served))
+				}
+				reached.Add(1)
+			}
+			visits.add(served)
+			routes.Add(1)
+		})
 	}
 }
 
@@ -322,69 +361,75 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		}
 	}
 	storetest.SkipWithoutDatabase(t)
-	visits, _ := sweepVisits(t)
+	visits, leftOut := sweepVisits(t)
 	var refused, routes atomic.Int64
-	t.Run("each kind", func(t *testing.T) {
-		for _, kind := range sweepKinds {
-			t.Run(kind, func(t *testing.T) {
-				t.Parallel()
-				rig := newPrivateProjectRig(t, testServerOptions{})
-				type objects struct {
-					route   apiRoute
-					held    []string
-					missing string
-				}
-				var filed []objects
-				for _, route := range byKind[kind] {
-					held := sweepHeld(route.Pattern, rig.sweepMake(t, privateTestProject, kind))
-					filed = append(filed, objects{route, held, sweepMissing(route.Pattern, kind)})
-				}
-				rig.makePrivate(t)
-				for _, set := range filed {
-					name, method := composedName(set.route), set.route.Method
-					before := rig.written(t)
-					absent := rig.sweepSend(t, scopedToken, method, set.missing)
-					reached := false
-					for _, path := range set.held {
-						got := rig.sweepSend(t, scopedToken, method, path)
-						if got.status < http.StatusBadRequest {
-							t.Errorf("%s at %s by a token that does not name the private project: %d, want a refusal", name, path, got.status)
-						}
-						if got != absent {
-							t.Errorf("%s at %s: %d %s, and at an object that does not exist %d %s, want one answer", name, path, got.status, got.code, absent.status, absent.code)
-						}
-						if answersCode(got.code, apicode.ProjectScope) {
-							refused.Add(1)
-							reached = true
-						}
-					}
-					if reached {
-						routes.Add(1)
-					}
-					// The mux answers a path it does not serve one 404 at both objects too, and names no code.
-					if absent.code != "" && absent.code != sweepNotJSON {
-						visits.add(set.route)
-					}
-					if after := rig.written(t); after != before {
-						t.Errorf("%s changed %s to %s for a token that does not name the private project", name, before, after)
-					}
-				}
-				for _, route := range byKind[kind] {
-					for _, path := range sweepHeld(route.Pattern, rig.sweepMake(t, privateTestProject, kind)) {
-						if got := rig.sweepSend(t, namingToken, route.Method, path); answersCode(got.code, apicode.ProjectScope) {
-							t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", composedName(route), path, got.status, got.code)
-						}
-					}
-				}
-			})
+	testcleanup.Add(t, func() {
+		if t.Failed() {
+			return
+		}
+		t.Logf("the walk reached the project check of %d routes: %d objects were refused %s", routes.Load(), refused.Load(), apicode.ProjectScope.V1Name())
+		if refused.Load() == 0 {
+			t.Error("the walk reached no route's project check")
 		}
 	})
-	if t.Failed() {
-		return
-	}
-	t.Logf("the walk reached the project check of %d routes: %d objects were refused %s", routes.Load(), refused.Load(), apicode.ProjectScope.V1Name())
-	if refused.Load() == 0 {
-		t.Fatal("the walk reached no route's project check")
+	for _, kind := range sweepKinds {
+		t.Run("each kind/"+kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			type objects struct {
+				route   apiRoute
+				held    []string
+				missing string
+			}
+			var filed []objects
+			for _, route := range byKind[kind] {
+				missing := sweepMissing(route.Pattern, kind)
+				if leftOut[composedName(route)] != "" {
+					if rig.sweepSend(t, scopedToken, route.Method, missing).ofARoute() {
+						visits.add(route)
+					}
+					continue
+				}
+				held := sweepHeld(route.Pattern, rig.sweepMake(t, privateTestProject, kind))
+				filed = append(filed, objects{route, held, missing})
+			}
+			rig.makePrivate(t)
+			for _, set := range filed {
+				name, method := composedName(set.route), set.route.Method
+				before := rig.written(t)
+				absent := rig.sweepSend(t, scopedToken, method, set.missing)
+				reached := false
+				for _, path := range set.held {
+					got := rig.sweepSend(t, scopedToken, method, path)
+					if got.status < http.StatusBadRequest {
+						t.Errorf("%s at %s by a token that does not name the private project: %d, want a refusal", name, path, got.status)
+					}
+					if got != absent {
+						t.Errorf("%s at %s: %d %s, and at an object that does not exist %d %s, want one answer", name, path, got.status, got.code, absent.status, absent.code)
+					}
+					if answersCode(got.code, apicode.ProjectScope) {
+						refused.Add(1)
+						reached = true
+					}
+				}
+				if reached {
+					routes.Add(1)
+				}
+				if absent.ofARoute() {
+					visits.add(set.route)
+				}
+				if after := rig.written(t); after != before {
+					t.Errorf("%s changed %s to %s for a token that does not name the private project", name, before, after)
+				}
+			}
+			for _, set := range filed {
+				for _, path := range sweepHeld(set.route.Pattern, rig.sweepMake(t, privateTestProject, kind)) {
+					if got := rig.sweepSend(t, namingToken, set.route.Method, path); answersCode(got.code, apicode.ProjectScope) {
+						t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", composedName(set.route), path, got.status, got.code)
+					}
+				}
+			}
+		})
 	}
 }
 
