@@ -289,3 +289,116 @@ func TestUndecodedUnsubscribeRequestGoesOutAsTheRemovalToItsOwnerAlone(t *testin
 		t.Fatalf("undecoded request went out on %q, want only %q", got, want)
 	}
 }
+
+func TestUndecodedTargetedMessageFrameStaysQuiet(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"message.created", "message.answered", "issue.updated"} {
+		for _, tc := range []struct {
+			raw   string
+			quiet bool
+		}{
+			{`{"target":"session:recipient","future":1e400}`, true},
+			{`{"target":"","future":1e400}`, false},
+			{`{"target":null,"future":1e400}`, false},
+			{`{"target":7,"future":1e400}`, false},
+			{`{"TARGET":"session:recipient","future":1e400}`, false},
+			{`{"future":1e400}`, false},
+		} {
+			item, err := envelope(model.Event{ID: 42, Type: kind, IssueKey: new("TEST-1"), Payload: model.UndecodedEventPayload(tc.raw)}, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var frame struct {
+				Quiet bool `json:"quiet"`
+			}
+			if err := json.Unmarshal([]byte(item.Payload), &frame); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.quiet && kind != "issue.updated"
+			if frame.Quiet != want {
+				t.Errorf("%s %s: quiet=%v, want %v", kind, tc.raw, frame.Quiet, want)
+			}
+		}
+	}
+}
+
+func TestControllerSourceWithholdingReadsExactStoredMember(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw     string
+		withhold bool
+	}{
+		{`{"event_type":"controller.feed"}`, true},
+		{`{"EVENT_TYPE":"controller.feed"}`, false},
+		{`{"event_type":"controller.feed","EVENT_TYPE":"issue.updated"}`, true},
+		{`{"event_type":"issue.updated","EVENT_TYPE":"controller.feed"}`, false},
+		{`{"event_type":7}`, false},
+	} {
+		stored, err := model.DecodeEventPayload("deploy.recorded", []byte(tc.raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var generic map[string]any
+		if err := json.Unmarshal([]byte(tc.raw), &generic); err != nil {
+			t.Fatal(err)
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(tc.raw), &members); err != nil {
+			t.Fatal(err)
+		}
+		for name, payload := range map[string]any{
+			"undecoded": model.UndecodedEventPayload(tc.raw),
+			"raw":       json.RawMessage(tc.raw),
+			"declared":  stored,
+			"generic":   generic,
+			"members":   members,
+		} {
+			event := model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: payload}
+			frame, topics, err := Envelope(event, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(topics) == 0) != tc.withhold {
+				t.Errorf("%s %s: owner subjects=%q, want withheld=%v", name, tc.raw, topics, tc.withhold)
+			}
+			item := &batchEvent{pendingEvent: pendingEvent{event: event}, item: frame}
+			destinations, err := eventDestinations(item, &lookups{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(destinations.list) == 0) != tc.withhold {
+				t.Errorf("%s %s: destinations=%+v, want withheld=%v", name, tc.raw, destinations.list, tc.withhold)
+			}
+		}
+	}
+	for _, payload := range []any{
+		model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType},
+		&model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType},
+	} {
+		if _, topics, err := Envelope(model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: payload}, ""); err != nil || len(topics) != 0 {
+			t.Errorf("%T: owner subjects=%q (%v), want none", payload, topics, err)
+		}
+	}
+}
+
+func TestUndecodedPayloadSummaryNamesNoMember(t *testing.T) {
+	t.Parallel()
+	for kind, want := range map[string]string{
+		"handoff.recorded": "TEST-1 handoff recorded",
+		"plan.recorded":    "TEST-1 plan recorded",
+		"step.recorded":    "TEST-1 step recorded",
+	} {
+		for _, raw := range []string{
+			`{"version":1e400}`,
+			`{"version":1e400,"thread_logins":["person@example.com"]}`,
+		} {
+			item, err := envelope(model.Event{ID: 42, Type: kind, IssueKey: new("TEST-1"), Project: "TEST", Payload: model.UndecodedEventPayload(raw)}, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if item.PayloadSummary != want {
+				t.Errorf("%s %s: summary=%q, want %q", kind, raw, item.PayloadSummary, want)
+			}
+		}
+	}
+}
