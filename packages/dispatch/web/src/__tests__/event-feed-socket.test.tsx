@@ -17,7 +17,7 @@ import {
 import type { ReactNode } from "react";
 
 import { api } from "../api/client";
-import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
+import { BATCH_WINDOW_MS, useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
@@ -501,11 +501,20 @@ test("check.state_changed refreshes the matching pull request and its current ch
   }
 });
 
-test.each([false, true])(
-  "the first checks for a head learned by a held pull read revalidate when the event batch has flushed: %s",
-  async (flushedBeforeReply) => {
+test.each([
+  { when: "before the event batch flushes", flushedBeforeReply: false, evictChecks: false },
+  { when: "after the event batch flushes", flushedBeforeReply: true, evictChecks: false },
+  { when: "after the checks cache entry is evicted", flushedBeforeReply: true, evictChecks: true },
+])(
+  "a held pull read refreshes its checks once $when",
+  async ({ flushedBeforeReply, evictChecks }) => {
     jest.useFakeTimers();
     const client = newClient({ staleTime: Infinity });
+    const checksKey = ["github-link-checks", PULL_URL, NEXT_PULL_HEAD];
+    if (evictChecks) {
+      client.setQueryDefaults(["github-link-checks"], { gcTime: 250 });
+      client.setQueryData(checksKey, "failure");
+    }
     const heldPull = Promise.withResolvers<Response>();
     const pullPath = "repos/Acme/Widgets/pulls/7";
     const checkPath = `repos/Acme/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`;
@@ -541,12 +550,24 @@ test.each([false, true])(
       expect(githubRest.mock.calls).toEqual([[pullPath]]);
       const { socket, sub } = openFeed();
       receive(socket, eventFrame(sub, checkChanged(1, "acme/widgets", NEXT_PULL_HEAD, 7)));
+      if (evictChecks) {
+        await advance(BATCH_WINDOW_MS);
+        expect(client.getQueryState(checksKey)).toBeDefined();
+      }
       if (flushedBeforeReply) await advance(1_200);
+      if (evictChecks) expect(client.getQueryState(checksKey)).toBeUndefined();
       expect(githubRest.mock.calls).toEqual([[pullPath]]);
 
       await act(async () => {
         heldPull.resolve(Response.json(pull));
       });
+      const checkListReads = () =>
+        githubRest.mock.calls.filter(([path]) => path === checkPath || path === workflowPath);
+      if (!flushedBeforeReply) {
+        await advance(BATCH_WINDOW_MS - 1);
+        expect(client.getQueryData(checksKey)).toBe("success");
+        expect(checkListReads()).toHaveLength(2);
+      }
       await advance(1_200);
       const firstReadHeader = (path: string) =>
         githubRest.mock.calls.find(([read]) => read === path)?.[1]?.headers?.["Cache-Control"];
@@ -554,6 +575,7 @@ test.each([false, true])(
         "no-cache",
         "no-cache",
       ]);
+      expect(checkListReads().map(([path]) => path)).toEqual([checkPath, workflowPath]);
       expect(within(view.container).getByText("checks: success")).toBeDefined();
     } finally {
       view.unmount();
