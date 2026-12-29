@@ -545,7 +545,16 @@ func (l *lease) callContext(within time.Duration) (context.Context, context.Canc
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithTimeout(ctx, within)
+	bounded, cancel := context.WithTimeout(ctx, within)
+	conn := l.bucket().Conn()
+	if conn == nil {
+		return bounded, cancel
+	}
+	call, stop := bus.EndsWithConnection(bounded, conn)
+	return call, func() {
+		stop()
+		cancel()
+	}
 }
 
 func (l *lease) step() time.Duration {
@@ -687,12 +696,16 @@ func (l *lease) write(ctx context.Context, record leaseRecord, rev uint64) (uint
 	} else {
 		next, err = l.bucket().UpdateWithin(ctx, l.key, value, rev)
 	}
-	if err == nil {
-		l.mu.Lock()
-		l.knownRev, l.lastRead = next, l.now()
-		l.mu.Unlock()
+	if err != nil {
+		if lost := context.Cause(ctx); errors.Is(lost, bus.ErrRequestLostWithConnection) {
+			return next, lost
+		}
+		return next, err
 	}
-	return next, err
+	l.mu.Lock()
+	l.knownRev, l.lastRead = next, l.now()
+	l.mu.Unlock()
+	return next, nil
 }
 
 func noStreamTook(err error) bool {

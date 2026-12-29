@@ -87,9 +87,11 @@ func TestALinkBackAfterTwoSecondsEndsNoTerm(t *testing.T) {
 // holder drops every message it receives, and no pod of the machine delivers. The lease's
 // connection detects a silent cut as every other connection of the listener does
 // (bus.WithSilentCutDetection): it declares the link stale two to three seconds in and reconnects,
-// and the holder renews its record again within seconds. Only the lease's own link is stalled here
-// (testnats.StallRelay), so the row measures the lease connection's detection alone. A renewal sent
-// just before the stall may still land, so the row waits for two renewals past the record it read.
+// and the holder renews its record again within seconds. The renewal that waits on the silent link
+// ends with that connection, not with the lease's validity, so a link that goes silent right after
+// a renewal ends no term. Only the lease's own link is stalled here (testnats.StallRelay), so the
+// row measures the lease connection's detection alone. A renewal sent just before the stall may
+// still land, so the row waits for two renewals past the record it read.
 func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -98,12 +100,21 @@ func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testin
 	l := startOwnLease(t, []string{relay.URL()}, "pod-silent", &logs)
 	kv := watchListenerState(t, uri)
 	_, before := readLease(t, kv)
+	awaitLeaseLogged(t, "pod-silent's next renewal", 5*time.Second, &logs, func() bool {
+		_, entry := readLease(t, kv)
+		renewed := entry.Revision() > before.Revision()
+		before = entry
+		return renewed
+	})
 
 	relay.Stall()
 	awaitLeaseLogged(t, "pod-silent's record renewed twice past its silent link", 10*time.Second, &logs, func() bool {
 		record, entry := readLease(t, kv)
 		return record.Holder == "pod-silent" && !record.Released && entry.Revision() >= before.Revision()+2
 	})
+	if strings.Contains(logs.String(), "listener lease lapsed") {
+		t.Fatalf("the lease lapsed though its link went silent right after a renewal; the lease logged:\n%s", logs.String())
+	}
 	awaitLeaseLogged(t, "pod-silent to hold the lease again", 5*time.Second, &logs, l.Holding)
 }
 

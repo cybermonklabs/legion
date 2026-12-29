@@ -114,7 +114,9 @@ The lease judges that signal once a round, for the holder's release and the stan
 The lease's own connection takes the rules of the listener's other connections: it declares a link that goes silent lost two to three seconds in and reconnects (`bus.WithSilentCutDetection`), so a holder whose lease link alone is cut renews again within seconds (`dialLease`).
 When the server ends its login, it redials at once, and it stays open however often the server refuses it (`bus.WithPromptReconnect`).
 On each of the listener's connections, the first 12 waits between two redials are at most 500 ms (`listenerRedialMax`), and later ones grow to 2 s.
-So a link that is back 2 s after its loss ends no term, at whatever moment between two renewals it was lost (`TestALinkBackAfterTwoSecondsEndsNoTerm`).
+So a loss of the link that closes the connections and is over after 2 s ends no term, at whatever moment between two renewals it comes (`TestALinkBackAfterTwoSecondsEndsNoTerm`).
+Where packets only vanish, the listener counts a connection as lost after two to three seconds, and a call of the lease on it ends then too (`bus.EndsWithConnection`).
+So a silent loss of 2 s ends the term only where it comes shortly before a renewal and the pings notice it late.
 When nats.go closes it for good, as it does on a server error that it does not know, or the bucket is gone, the lease opens the bucket again, on a connection dialled again when the old one closed, and logs `listener lease bucket reopened` at INFO (`lease.bucketLost`, `lease.reopenBucket`).
 A read answered with no responders, or a write with no stream, can mean a stream electing a leader as well as a gone one, so the lease first reads whether the stream is gone (`bus.KeyValue.StreamGone`) and opens nothing while it stands.
 A try that fails logs `listener lease bucket reopen failed; retrying` at WARN, at ERROR when the NATS grant refuses the bucket, and is tried again after 1 s, the wait doubling up to 30 s.
