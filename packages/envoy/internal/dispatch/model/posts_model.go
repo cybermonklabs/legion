@@ -390,9 +390,9 @@ func laterReleaseSendsAloneSQL(row string) string {
 // MentionLeftToLaterReleaseSQL is true of the pending comment_deliveries row named row that this
 // build sends nothing for until the later release settles an attempt: one only that release sends
 // (laterReleaseSendsAloneSQL), or one that waits behind such a newer attempt of its mention. The
-// outbox leaves it out where it decides a session's copy and a role's kept copy
-// (decidePostIntentCopy and decideKeptIntentCopy in internal/dispatch/outbox), so the copy goes out
-// as if the attempt were not there, and its session can be shown the comment twice.
+// outbox leaves it out where it decides a session's copy and a role's copy (decidePostIntentCopy
+// and decideRoleIntentCopy in internal/dispatch/outbox), so the copy goes out as if the attempt were
+// not there, and its session can be shown the comment twice.
 func MentionLeftToLaterReleaseSQL(row string) string {
 	return `(` + row + `.state = 'pending' and (` + laterReleaseSendsAloneSQL(row) + `
 		or ` + mentionLaterAttemptSQL(row, laterReleaseSendsAloneSQL("later")) + `))`

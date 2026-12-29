@@ -392,7 +392,7 @@ func laterHistoricalMentionKeys(t *testing.T) {
 			"s-sent":   contracts.AgentSendDedupeKey("s-sent", model.CommentMentionIdempotencyKey(post, "role:z-sent", "steer", 1)),
 			"s-failed": contracts.AgentSendDedupeKey("s-failed", model.CommentMentionIdempotencyKey(post, "role:z-failed", "steer", 1)),
 		}
-		skip, keptKeys, err := decideKeptIntentCopy(context.Background(), rig.deps(t), post, 0, "unrelated-route", []string{
+		skip, keptKeys, err := decideRoleIntentCopy(context.Background(), rig.deps(t), post, 0, "unrelated-route", "", []string{
 			"role:a-later-only", "role:b-later-only", "role:c-later-only", "role:" + laterHeldRole,
 			"role:z-sent", "role:y-failed", "role:z-failed",
 		})
