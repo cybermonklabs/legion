@@ -118,12 +118,13 @@ func TestEachBaselineChosenAloneRunsWithoutPgTextsearch(t *testing.T) {
 			t.Parallel()
 			store := openEmptyTestStore(t)
 			requireServerWithoutTextsearch(t, store)
+			runs := countBaselineRuns(store)
 			applied, err := store.MigrateVersions(context.Background(), nil, chosen)
 			if err != nil {
 				t.Fatalf("run the baseline and the versions it covers on a server without pg_textsearch: %v", err)
 			}
-			if !slices.Contains(applied, migration.Version) {
-				t.Errorf("the run applied %d versions, and not the baseline", len(applied))
+			if *runs != 1 || !slices.Contains(applied, migration.Version) {
+				t.Errorf("the run applied %d versions and ran a baseline %d times; want %s among them, and one run", len(applied), *runs, migration.Name)
 			}
 		})
 	}
