@@ -32,7 +32,7 @@ def judge(rows):
     if len(controls) != 1 or controls[0].get("side") != "candidate" or not positive(controls[0].get("sessions")) or controls[0].get("admitted") != controls[0].get("sessions") or controls[0].get("list_changed") != 0:
         failures.append("missing or failed no-update control")
     guards = [row for row in rows if row.get("kind") == "changed_guard"]
-    if len(guards) != 1 or guards[0].get("side") != "candidate" or guards[0].get("causes") != {"list_changed": 1} or guards[0].get("refused") != 1 or guards[0].get("list_changed") != 1 or not positive(guards[0].get("apply_ns")) or guards[0].get("retry_admitted") is not True:
+    if len(guards) != 1 or guards[0].get("side") != "candidate" or guards[0].get("causes") != {} or guards[0].get("refused") != 0 or guards[0].get("list_changed") != 1 or guards[0].get("admitted") != 1 or guards[0].get("attempts") != 1 or not positive(guards[0].get("apply_ns")):
         failures.append("missing or failed stale-verdict control")
     control = "pool1" if mode == "wave" else "pool8"
     expected = {(side, phase, index) for side in ("baseline", "candidate", control)
@@ -44,8 +44,10 @@ def judge(rows):
             causes = row.get("causes")
             if not isinstance(causes, dict) or any(type(n) is not int or n < 0 for n in causes.values()) or sum(causes.values()) != row.get("refused"):
                 failures.append("refusal causes do not equal program-side refusals")
-            elif row.get("list_changed", 0) != causes.get("list_changed", 0):
-                failures.append("list_changed observer and cause differ")
+            if type(row.get("list_changed")) is not int or row["list_changed"] < 0:
+                failures.append("missing or invalid changed-read count")
+            if isinstance(causes, dict) and causes.get("list_changed", 0) != 0:
+                failures.append("a changed read was reported as a refusal")
             if row.get("side") == "baseline" and row.get("list_changed", 0) != 0:
                 failures.append("baseline reported list_changed")
         if kind != "round":

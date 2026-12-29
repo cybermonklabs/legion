@@ -35,6 +35,7 @@ type PathSettings struct {
 	// Serves is Stored for a listener that is about to serve the login's session on
 	// sessionpath.Legacy: it first stores or renews that path (sessionpath.Store.Serves).
 	Serves func(context.Context, sessionpath.Login) (sessionpath.Standing, error)
+	Member sessionpath.MemberOf
 	// Hub is the reader as which the hub's auth service introspects a token. A session whose entry binds
 	// its tokens to other readers alone does not start on sessionpath.Native
 	// (sessionpath.TokenRequest.AwayFromHub).
@@ -166,6 +167,10 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 	}
 	_, notASession := ciphertoken.SessionCaller(answer)
 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
+	if p.paths.Member != nil {
+		right := sessionpath.RightOf(ctx, answer, p.paths.Member)
+		login.Judge = right.Check
+	}
 	if asks == servedPath && notASession == nil {
 		now := p.validityNow()
 		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, now), now.Sub(asked)) != nil

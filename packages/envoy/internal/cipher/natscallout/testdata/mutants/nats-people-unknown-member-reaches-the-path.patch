@@ -1,0 +1,15 @@
+# nats-people-unknown-member-reaches-the-path: unanswered membership proceeds to path storage and labels.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAnUnknownPersonKindStoresNothing
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -504,9 +504,6 @@
+ 		read, cancel := deps.clock().WithTimeout(ctx, memberLimit)
+ 		right := sessionpath.RightOf(read, answer, deps.Member)
+ 		cancel()
+-		if err := right.Known(); err != nil {
+-			return Decision{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+-		}
+ 		valid.right = &right
+ 		if refused := valid.refusal(deps.clock().Now()); refused != nil {
+ 			return Decision{}, refused

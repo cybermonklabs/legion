@@ -54,7 +54,7 @@ func TestSourceReopensTheRealSignedPacket(t *testing.T) {
 	if err != nil || source.Record.Hash() != verdict.Record.Hash() {
 		t.Fatalf("reopened source = %+v, %v", source, err)
 	}
-	ana := rights.Subject{Person: "ana@example.com", Colleague: true, Scope: rights.ScopePerson, Granted: []string{"KITE"}}
+	ana := rights.Subject{Person: "ana@example.com", Member: rights.MemberFull, Scope: rights.ScopePerson, Granted: []string{"KITE"}}
 	if err := source.Rights.Check(ana); err != nil {
 		t.Errorf("real packet's named private-project authority refused: %v", err)
 	}

@@ -12,4 +12,4 @@
 -			return Decision{}, refused
  		}
  	}
- 	labels, err := deps.sessionLabels(valid.answer, admission.Link)
+ 	if valid.right == nil && admission.Access != nil {

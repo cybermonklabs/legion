@@ -1,0 +1,14 @@
+# nats-people-held-store-has-no-source: the configured source does not guard native held authority.
+# package: ./cmd/cipherd/
+# must fail: TestTheConfiguredSourceJudgesBothLoginStoresAndCountsAChangedList
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -92,7 +92,7 @@
+ 		return
+ 	}
+ 	access := &people.Access{Keys: *cfg.NATS.AccessKeys, CutOn: cfg.NATS.ServerNames != nil}
+-	p.store.Access, p.lists.Access = access, access
++	p.store.Access, p.lists.Access = access, nil
+ 	domains := cfg.WorkspaceDomains()
+ 	p.member = func(ctx context.Context, person string) (rights.Member, error) {
+ 		kind, err := client.MemberKind(ctx, person)

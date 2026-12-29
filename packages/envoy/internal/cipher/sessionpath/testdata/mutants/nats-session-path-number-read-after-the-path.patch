@@ -5,9 +5,9 @@
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
 @@ -168,7 +168,12 @@
- 	if now.found && !now.row.path.Known() {
  		return rowAndNewestChange{}, ErrUnknownPath
  	}
+ 	now.access = reading.State()
 -	return now, nil
 +	now.newest = latestChange{}
 +	after, err := s.newestChange(ctx, s.Pool, session)

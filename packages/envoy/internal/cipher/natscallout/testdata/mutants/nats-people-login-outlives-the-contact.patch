@@ -1,0 +1,17 @@
+# nats-people-login-outlives-the-contact: a dependent login keeps ten minutes even when Dispatch's contact has only one left.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginThatDependsOnTheContactEndsWithIt/a_private_project_at_minute_nine/legacy
+# must fail: TestALoginThatDependsOnTheContactEndsWithIt/a_private_project_at_minute_nine/native
+# must fail: TestALoginThatDependsOnTheContactEndsWithIt/a_private_project_at_minute_nine/two-subscribes
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -104,9 +104,6 @@
+ 		if !last.After(deps.now()) {
+ 			return time.Time{}, accessRefusal(valid.answer.Session, people.ErrContact)
+ 		}
+-		if last.Before(ends) {
+-			ends = last
+-		}
+ 	}
+ 	return ends, nil
+ }

@@ -1,0 +1,15 @@
+# nats-people-hub-ignores-lost-authority: the hub stores a first path whose project authority the applied list refuses.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestFirstPathsCannotOutrunTheListThatJudgedThem/hub-kept-lost
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -417,9 +417,6 @@
+ 		if judged.refused != "" {
+ 			return Admission{}, &Refused{Code: judged.refused}, nil
+ 		}
+-		if cause := l.judgeAccess(access); cause != nil {
+-			return Admission{}, &Refused{Code: RefusedByAccessList, Cause: cause}, nil
+-		}
+ 		var kept bool
+ 		if found {
+ 			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, true)
