@@ -171,6 +171,8 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error, mode che
 		return time.Time{}, fmt.Errorf("%w: %s: Dispatch could not be asked (%w), and its last answer could not be read: %w", errUncheckable, person, cause, readErr)
 	case found && kept.Held:
 		return time.Time{}, fmt.Errorf("%w: %s, by Dispatch's last answer, as of %s", errHeld, person, kept.AsOf.UTC().Format(time.RFC3339Nano))
+	case !found:
+		return time.Time{}, fmt.Errorf("%w: %s: Dispatch could not be asked (%w), and the control refuses a person with no kept answer", errUncheckable, person, cause)
 	}
 	var until time.Time
 	if found && kept.NotHeldUntil != nil {
