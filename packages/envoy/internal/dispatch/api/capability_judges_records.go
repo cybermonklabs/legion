@@ -258,11 +258,7 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 	if err != nil {
 		return nil, err
 	}
-	if err := heldProjectKeyRefusal(ctx, q, input.Key); err != nil {
-		return nil, err
-	}
-	_, err = access.OwnerAllowedRead(ctx, q, candidate)
-	return nil, projectDefaultAssigneeRefusal(err)
+	return nil, projectCreateRefusal(access.ProjectRefusal(ctx, q, access.NewProject{Key: input.Key, DefaultAssignee: candidate}))
 }
 
 func (s *server) judgeArchitectureSync(ctx context.Context, q queryer, _ ruleCaller, step ruleStep) (*ruleAtCall, error) {

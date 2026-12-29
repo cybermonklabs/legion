@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -132,52 +131,18 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
-	if err := heldProjectKeyRefusal(r.Context(), tx, input.Key); err != nil {
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
-	}
-	projectDefault, err := access.OwnerAllowed(r.Context(), tx, candidate)
-	if err := projectDefaultAssigneeRefusal(err); err != nil {
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
-	}
-	var created createdProject
-	var visibility string
-	if err := tx.QueryRow(r.Context(), `
-		insert into projects (key, name, default_assignee) values ($1, $2, $3)
-		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at, visibility
-	`, input.Key, input.Name, projectDefault).Scan(
-		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility); err != nil {
-		if isUniqueViolation(err) {
-			writeError(w, r, apicode.ProjectExists, projectKeyHeldText)
-			return createdProject{}, false
-		}
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
-	}
-	if _, err := tx.Exec(r.Context(), `insert into project_rank_orders (project_key) values ($1)`, created.Key); err != nil {
-		if isUniqueViolation(err) {
-			writeError(w, r, apicode.ProjectExists, rankSettingHeldText)
-			return createdProject{}, false
-		}
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
-	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor,
-		model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
+	created, event, err := access.CreateProject(r.Context(), tx, s.deps.Events,
+		access.NewProject{Key: input.Key, Name: input.Name, DefaultAssignee: candidate}, actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, projectCreateRefusal(err))
 		return createdProject{}, false
-	}
-	if payload, ok := event.Payload.(model.ProjectCreatedPayload); ok {
-		created.RankRevision = payload.RankRevision
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
 	s.publish(r.Context(), event)
-	return created, true
+	return createdProject{Project: created.Project, DefaultAssignee: created.DefaultAssignee}, true
 }
 
 func projectKeyRefusal(key string) error {
@@ -212,27 +177,17 @@ func projectDefaultAssigneeCandidate(actor model.Actor, named string) (string, e
 			"the person a project's unowned work lands on")
 }
 
-func projectDefaultAssigneeRefusal(err error) error {
-	if errors.Is(err, access.ErrOwnerNotAllowed) {
+func projectCreateRefusal(err error) error {
+	switch {
+	case errors.Is(err, access.ErrProjectExists):
+		return errorf(apicode.ProjectExists, "%s", projectKeyHeldText)
+	case errors.Is(err, access.ErrRankOrderHeld):
+		return errorf(apicode.ProjectExists, "%s", rankSettingHeldText)
+	case errors.Is(err, access.ErrOwnerNotAllowed):
 		return errorf(apicode.AssigneeNotAllowed,
 			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
 	}
 	return err
-}
-
-func heldProjectKeyRefusal(ctx context.Context, q queryer, key string) error {
-	var project, setting bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from projects where key = $1),
-		exists (select 1 from project_rank_orders where project_key = $1)`, key).Scan(&project, &setting); err != nil {
-		return fmt.Errorf("read whether the project key %s is held: %w", key, err)
-	}
-	switch {
-	case project:
-		return errorf(apicode.ProjectExists, "%s", projectKeyHeldText)
-	case setting:
-		return errorf(apicode.ProjectExists, "%s", rankSettingHeldText)
-	}
-	return nil
 }
 
 func projectNameProblem(name string) string {
