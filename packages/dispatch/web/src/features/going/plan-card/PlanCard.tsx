@@ -223,7 +223,7 @@ function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
       <span className={textMutedOnSurfaceMuted}>{change.label}</span>
       {change.before.length === 0 ? null : (
         <span
-          className={`box-decoration-clone rounded-xs px-1 line-through ${partsText(change.before).length > 4 ? "decoration-2" : ""} ${diffRemovedBg} ${diffRemovedText}`}
+          className={`box-decoration-clone rounded-xs px-1 line-through ${diffRemovedBg} ${diffRemovedText}`}
         >
           <Parts parts={change.before} tone={diffRemovedText} />
         </span>
@@ -725,6 +725,13 @@ export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: Un
   }
 }
 
+function notMadeSentence(rows: readonly PlanRow[], plan: ChangePlan): string | undefined {
+  const failed = rows.filter((row) => row.state === "failed");
+  if (failed.length === 0) return undefined;
+  const named = failed.map((row) => partsText(rowView(row, plan, {}).sentence));
+  return `Not made: ${named.join("; ")}.`;
+}
+
 function undoSentence(rows: readonly PlanRow[]): string {
   const made = rows.filter((row) => row.state === "done").length;
   return `Undo reverses the ${made} ${made === 1 ? "change that was" : "changes that were"} made, newest first.`;
@@ -740,6 +747,7 @@ function PlanFoot({
   readonly rows: readonly PlanRow[];
 }): ReactNode {
   const busy = model.busy !== undefined;
+  const notMade = notMadeSentence(rows, plan);
   const words = approveWords(rows, model.ticks);
   const sent = rows.some((row) => row.class === "send" && row.state === "done");
   let body: ReactNode;
@@ -798,6 +806,11 @@ function PlanFoot({
                   ? `${resultWords(plan)}. You rejected the rest.`
                   : resultWords(plan)}
               </span>
+              {notMade === undefined ? null : (
+                <span className={`text-xs ${dangerText}`} data-plan-not-made="">
+                  {notMade}
+                </span>
+              )}
               {model.undoable ? (
                 <span className={`text-xs ${textMutedOnSurface}`}>
                   {undoSentence(rows)}
@@ -1078,10 +1091,12 @@ export function RunHead({
       className={`flex min-w-0 shrink-0 items-start gap-3 border-b px-3 py-2 md:items-center ${borderDefault}`}
       data-plan-head=""
     >
-      <h2 className={`min-w-0 flex-1 text-sm font-semibold ${textPrimaryOnSurface}`}>
-        <span className="line-clamp-2 md:truncate">{title}</span>
+      <h2
+        className={`min-w-0 flex-1 text-sm font-semibold md:flex md:items-baseline md:gap-2 ${textPrimaryOnSurface}`}
+      >
+        <span className="line-clamp-2 md:block md:min-w-0 md:truncate">{title}</span>
         {issue === undefined ? null : (
-          <span className={`block font-normal md:inline md:ml-2 ${textMutedOnSurface}`}>
+          <span className={`block font-normal md:shrink-0 ${textMutedOnSurface}`}>
             on the issue {issue}
           </span>
         )}

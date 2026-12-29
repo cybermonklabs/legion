@@ -255,6 +255,7 @@ test("the card has a head with the request and its issue, a You bubble, open ste
     if (head === null) throw new Error("the card has no head");
     expect(head.querySelector("h2")?.textContent).toBe(ASKED);
     expect(head.querySelector("h2 span")?.className).toContain("line-clamp-2");
+    expect(head.querySelector("h2")?.className).toContain("md:flex");
     const turn = runView().querySelector<HTMLElement>("[data-plan-turn]");
     expect(turn?.textContent).toContain(`You${ASKED}`);
     const steps = runView().querySelector<HTMLElement>("[data-plan-steps]");
@@ -269,7 +270,7 @@ test("the card has a head with the request and its issue, a You bubble, open ste
   }
 });
 
-test("a short old value keeps the thin strike, and a long one the thick strike", async () => {
+test("every struck old value keeps one thin line, at any length", async () => {
   const bar = openBar();
   try {
     await planSeen(
@@ -287,7 +288,7 @@ test("a short old value keeps the thin strike, and a long one the thick strike",
     const long = planRowElement(1).querySelector(".line-through");
     expect(short?.textContent).toBe("P3");
     expect(short?.className).not.toContain("decoration-2");
-    expect(long?.className).toContain("decoration-2");
+    expect(long?.className).not.toContain("decoration-2");
   } finally {
     bar.restore();
   }
@@ -355,16 +356,49 @@ test("the promise that nothing changes until an approval stands where there is n
   }
 });
 
-test("the old value is struck through with a line that carries on a dark card", async () => {
+test("the old value is struck through in the removed colours", async () => {
   const bar = openBar();
   try {
     await planSeen(bar);
     const struck = planRowElement(0).querySelector(".line-through");
     if (struck === null) throw new Error("no old value is struck through");
     expect(struck.textContent).toBe("No priority");
-    expect(struck.className).toContain("decoration-2");
+    expect(struck.className).not.toContain("decoration-2");
     expect(struck.className).toContain("bg-badge-danger-raised");
     expect(struck.className).toContain("text-diff-removed-ink");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the done card names the change that was not made", async () => {
+  const bar = openBar();
+  const approved = threeRows.map((row) => ({ ...row, state: "approved" as const }));
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
+    changePlan(approved, { state: "approved" })
+  );
+  try {
+    await planSeen(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    const landed = approved.map((row, at) =>
+      at === 2
+        ? { ...row, reason: "The issue is closed", state: "failed" as const }
+        : { ...row, state: "done" as const }
+    );
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(landed as PlanRow[], { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    const foot = planFoot();
+    expect(foot.textContent).toContain("Made 2 of 3 changes");
+    const notMade = foot.querySelector("[data-plan-not-made]");
+    expect(notMade?.textContent).toBe(
+      "Not made: Move “Export the board as CSV” DEMO-15."
+    );
   } finally {
     bar.restore();
   }
