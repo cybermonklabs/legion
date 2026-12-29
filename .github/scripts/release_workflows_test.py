@@ -18,11 +18,16 @@ from unittest.mock import patch
 
 import yaml
 
-from changelog_publication import PLAN_WORKFLOW, PUBLISHER_WORKFLOWS, changelog_inventory, publisher_artifacts
+from changelog_publication import check_artifacts, publication_inventory
 
 
 SCRIPTS = Path(__file__).resolve().parent
 WORKFLOWS = SCRIPTS.parent / "workflows"
+PLAN_WORKFLOW = "dispatch-grant-backfill.yaml"
+PUBLISHER_WORKFLOWS = ("worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml")
+PLAN_HELPER = "release-plan-publications.sh"
+RESERVE_HELPER = "release-reserve-plan.sh"
+PRIVATE_NAME_TERM = "fixture-sensitive-term"
 FAMILIES = {
     "legion": ("legion-v", "11.2.3", "10.1.2", True, False),
     "legion_envoy": ("legion-envoy-v", "22.3.4", "21.2.3", True, False),
@@ -201,7 +206,7 @@ def parsed_expression(text):
 
 
 def expression_text(value):
-    text = str(value).strip()
+    text = string(value).strip()
     return text[3:-2].strip() if text.startswith("${{") and text.endswith("}}") else text
 
 
@@ -304,7 +309,17 @@ case $program in
       notes=false
       if [ "$skip$unnoted" = falsefalse ]; then
         notes=true
-        printf 'Frozen %s notes: %s\n' "$prefix" "$version" > "$3"
+        if [ -n "${FIXTURE_NOTES_DIR:-}" ] && [ -f "$FIXTURE_NOTES_DIR/$prefix.md" ]; then
+          cp -- "$FIXTURE_NOTES_DIR/$prefix.md" "$3"
+        elif [ "${FIXTURE_MULTILINE_NOTES:-false}" = true ]; then
+          case $prefix in
+            legion-v) printf '## %s%s\n\nA fixture change.' "$prefix" "$version" > "$3" ;;
+            envoy-infra-v) printf '## %s%s\n\nA fixture change.\n\n\n' "$prefix" "$version" > "$3" ;;
+            *) printf '## %s%s\n\nA fixture change.\n' "$prefix" "$version" > "$3" ;;
+          esac
+        else
+          printf 'Frozen %s notes: %s\n' "$prefix" "$version" > "$3"
+        fi
         cp -- "$3" "$EVENTS.planned.$prefix.md"
       fi
       printf 'skip=%s\nsuperseded=%s\nversion=%s\nprevious=%s\nnotes=%s\n' "$skip" "$superseded" "$version" "$previous" "$notes"
@@ -315,6 +330,7 @@ case $program in
     exit 1 ;;
   release-create.sh)
     if [ "$1" = --reserve ]; then
+      [ "$#" -eq 2 ]
       event reserve "$2"
       while IFS='|' read -r tag status answer; do
         [ "$tag" = "$2" ] || continue
@@ -328,19 +344,27 @@ case $program in
     if [ "${FIXTURE_REAL_NOTES:-false}" = true ]; then
       exec "${0%/*}/real-release/release-create.sh" "$@"
     fi
-    if [ "$1" = --notes-digest ]; then shift 3; fi
-    [[ $1 != -* && $# -gt 2 ]]
-    [ "$(<"$ORIGIN_GIT/refs/tags/$1")" = "$GITHUB_SHA" ]
-    for asset in "${@:3}"; do [ -f "$asset" ]; done
-    cp -- "$2" "$EVENTS.$1.md"
-    : > "$RELEASES/$1"
-    event assets "$1" "${@:3}"
-    event release "$1" ;;
+    if [ "$1" = --notes-digest ]; then
+      [[ $3 =~ ^[0-9a-f]{64}$ && ( $4 = true || $4 = false ) ]]
+      shift 4
+    fi
+    [[ $1 != -* && $# -ge 2 ]]
+    tag=$1 notes=$2
+    shift 2
+    before=() after=()
+    if [ "${1:-}" = --prepend-notes ]; then before=("$2"); shift 2; fi
+    if [ "${1:-}" = --append-notes ]; then after=("$2"); shift 2; fi
+    [ "$(<"$ORIGIN_GIT/refs/tags/$tag")" = "$GITHUB_SHA" ]
+    for asset in "$@"; do [ -f "$asset" ]; done
+    cat -- "${before[@]}" "$notes" "${after[@]}" > "$EVENTS.$tag.md"
+    : > "$RELEASES/$tag"
+    event assets "$tag" "$@"
+    event release "$tag" ;;
   release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json)" ;;
   release-npm-package-exists.sh) [ "$1" = @sjawhar/pi-dispatch ]; echo true ;;
   release-push.sh)
     case $1 in
-      push-pin) [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
+      push-pin) event pin-attempt "$2"; [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
       aws-provider-decision) printf 'action=%s\n' "$FIXTURE_ACTION" ;;
       scan-release) [ -f "$3" ] ;;
       legion-targets) jq -er '.legion[]' "$(dirname "$0")/../go-release-targets.json" ;;
@@ -433,16 +457,28 @@ case $program in
     fi ;;
   docker)
     case "$1 $2 $3 $4" in
-      'buildx imagetools create --tag') event image "$5" ;;
+      'buildx imagetools create --tag')
+        if [[ $5 == *:latest ]]; then
+          event listener-latest "$5" "$6"
+          printf '%s\n' "${6##*@}" > "$EVENTS.latest"
+        fi
+        event image "$5" ;;
       'image save --output '*)
         grep -Fxq -- "$5" "$RUNNER_TEMP/loaded-images"
         printf receiver > "$4" ;;
       'run --rm '*)
         grep -Fxq -- "$3" "$RUNNER_TEMP/loaded-images"
         event judge receiver "$3" ;;
-      'buildx imagetools inspect --raw') printf '{"annotations":{"org.opencontainers.image.revision":"%s"}}\n' "$GITHUB_SHA" ;;
+      'buildx imagetools inspect --raw')
+        if [[ $5 == *:latest && ${FIXTURE_LISTENER_LATEST:-} == missing ]]; then
+          printf 'ERROR: %s: not found\n' "$5" >&2
+          exit 1
+        fi
+        printf '{"annotations":{"org.opencontainers.image.revision":"%s"}}\n' "$GITHUB_SHA" ;;
       'buildx imagetools inspect --format')
-        if [[ ${6:-} == *:nats-hub-sha-* && -n ${FIXTURE_NATS_READBACK_DIGEST:-} ]]; then
+        if [[ ${6:-} == *:latest ]]; then
+          cat "$EVENTS.latest"
+        elif [[ ${6:-} == *:nats-hub-sha-* && -n ${FIXTURE_NATS_READBACK_DIGEST:-} ]]; then
           printf '%s\n' "$FIXTURE_NATS_READBACK_DIGEST"
         else
           cat "$EVENTS.pushed"
@@ -485,6 +521,7 @@ case $program in
             fi ;;
         esac ;;
       'release create')
+        event gh-release-create-attempt "${3:-}"
         tag=$3
         shift 3
         [[ $# -ge 7 && $1 == --repo && $2 == "$GITHUB_REPOSITORY" &&
@@ -535,10 +572,11 @@ case $program in
       [ "${FIXTURE_JUDGE_FAILURE:-}" != intake ]
       exit
     fi
-    case " $* " in
-      *' -deps '*) printf '%s/fixture-dependency/%s-%s\n' "$PWD" "$GOOS" "$GOARCH" ;;
-      *' -m '*) printf '%s/packages/envoy/infra/go.mod\n' "$PWD" ;;
-      *' env GOWORK '*) printf '%s/go.work\n' "$PWD" ;;
+    case "$*" in
+      '-C packages/envoy/infra list -deps -f {{with .Module}}{{if .Main}}{{$.Dir}}{{end}}{{end}} ./cmd/...')
+        printf '%s/fixture-dependency/%s-%s\n' "$PWD" "$GOOS" "$GOARCH" ;;
+      '-C packages/envoy/infra list -m -f {{.GoMod}}') printf '%s/packages/envoy/infra/go.mod\n' "$PWD" ;;
+      '-C packages/envoy/infra env GOWORK') printf '%s/go.work\n' "$PWD" ;;
       *) exit 2 ;;
     esac ;;
   build.sh)
@@ -604,7 +642,8 @@ class ReleaseFixtures:
         real_release.mkdir()
         shutil.copy(SCRIPTS / "release-create.sh", real_release)
         shutil.copy(scripts / "release-push.sh", real_release)
-        for name in ("changelog-families.jq", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
+        for name in (PLAN_HELPER, RESERVE_HELPER, "changelog-families.jq", "check-private-names.sh",
+                     "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
@@ -653,6 +692,8 @@ class ReleaseFixtures:
                 action = repo / ".github/actions" / name
                 action.mkdir(parents=True, exist_ok=True)
                 (action / "action.yml").write_text("{}\n")
+        scan_action = Path(".github/actions/private-names-release-notes/action.yml")
+        shutil.copy(SCRIPTS.parents[1] / scan_action, repo / scan_action)
         self.files = tuple(sorted(str(path.relative_to(repo)) for path in repo.rglob("*") if path.is_file()))
         self.jobs = {}
         self.guards = {}
@@ -770,7 +811,8 @@ class WorkflowRun:
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
                  on_before_job=None, on_after_job=None, source_commit="", judge_failure="", unnoted=(),
-                 workflow_ref="", inputs=None, real_notes_jobs=()):
+                 workflow_ref="", inputs=None, real_notes_jobs=(), plan_helper=None, reserve_helper=None,
+                 notes=None, real_notes_scan_steps=()):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -778,6 +820,9 @@ class WorkflowRun:
         self.event, self.ref, self.cancel_after, self.cancelled = event, ref, cancel_after, False
         self.on_before_job, self.on_after_job = on_before_job or {}, on_after_job or {}
         self.real_notes_jobs = set(real_notes_jobs)
+        self.real_notes_scan_steps = set(real_notes_scan_steps)
+        self.helpers = {PLAN_HELPER: plan_helper or SCRIPTS / PLAN_HELPER,
+                        RESERVE_HELPER: reserve_helper or SCRIPTS / RESERVE_HELPER}
         self.inputs = {"source_commit": source_commit, "request_id": ""} if event == "workflow_dispatch" else {}
         if inputs is not None:
             self.inputs = inputs
@@ -789,6 +834,14 @@ class WorkflowRun:
         self.artifacts, self.saved_calls, self.job_results = {}, {}, {}
         self.step_results = {}
         rows = []
+        notes_dir = self.root / "fixture-notes"
+        self.notes_digests = {}
+        if notes:
+            notes_dir.mkdir()
+            for family, content in notes.items():
+                prefix = FAMILIES[family][0]
+                (notes_dir / f"{prefix}.md").write_bytes(content)
+                self.notes_digests[family] = hashlib.sha256(content).hexdigest()
         for family, (prefix, version, previous, _, has_npm) in FAMILIES.items():
             if family in unplanned:
                 continue
@@ -798,10 +851,11 @@ class WorkflowRun:
                                   "" if is_sup else previous if is_skip else version if has_npm else "", string(family in unnoted))))
         replies = {FAMILIES[family][0] + FAMILIES[family][1]: (0, "state=deferred") for family in deferred} | (answers or {})
         self.base = {key: value for key, value in os.environ.items()
-                     if not re.match(r"(GIT|GH|GITHUB|OMP|PI|JJ|LEGION|SSH|ACTIONS|DEPLOY)_", key)} | {
+                     if not re.match(r"(GIT|GH|GITHUB|OMP|PI|JJ|LEGION|SSH|ACTIONS|DEPLOY|PRIVATE_NAME)_", key)} | {
             "PATH": f"{world.seed / 'bin'}:{os.environ['PATH']}", "EVENTS": str(self.events),
             "ORIGIN_GIT": str(world.origin), "RELEASES": str(world.releases), "FIXTURE_PLANS": "\n".join(rows),
             "FIXTURE_ANSWERS": "\n".join(f"{tag}|{status}|{answer}" for tag, (status, answer) in replies.items()),
+            "FIXTURE_NOTES_DIR": str(notes_dir) if notes else "",
             "FIXTURE_DIGEST": IMAGE_DIGEST, "FIXTURE_ACTION": action, "FIXTURE_SCHEMA": schema,
             "FIXTURE_POSTGRES_INDEX": POSTGRES_INDEX, "FIXTURE_POSTGRES_DIGEST": POSTGRES_DIGEST,
             "FIXTURE_RECORDED": recorded, "FIXTURE_IDENTITY": PROVIDER_IDENTITY,
@@ -831,7 +885,7 @@ class WorkflowRun:
                           "repository": "example/project", "actor": "fixture",
                           "workflow_ref": self.base["GITHUB_WORKFLOW_REF"], "workflow_sha": self.sha},
                "matrix": {"arch": "amd64", "target": "linux/amd64", "name": "linux-amd64"},
-               "secrets": {"PRIVATE_NAME_TERMS": "fixture-term", "DEPLOY_KEY": "fixture-key"}}
+               "secrets": {"PRIVATE_NAME_TERMS": PRIVATE_NAME_TERM, "DEPLOY_KEY": "fixture-key"}}
         for key, value in document.get("env", {}).items():
             ctx["env"][key] = rendered(value, ctx)
         return ctx
@@ -931,7 +985,8 @@ class WorkflowRun:
         if scoped in self.real_notes_jobs:
             base = base | {"FIXTURE_REAL_NOTES": "true"}
         job_text = json.dumps(job)
-        readers = {"FIXTURE_PLANS": ("release-plan",), "FIXTURE_ANSWERS": ("--reserve",),
+        readers = {"FIXTURE_PLANS": ("release-plan",), "FIXTURE_ANSWERS": ("--reserve", RESERVE_HELPER),
+                   "FIXTURE_MULTILINE_NOTES": (PLAN_HELPER,), "FIXTURE_NOTES_DIR": (PLAN_HELPER,),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",),
                    "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
@@ -950,10 +1005,22 @@ class WorkflowRun:
                         downloads[name] = self.plant.get(name, dict)(files)
         state = self.world.relevant_state(job_text + json.dumps(ctx)) if kind == "publisher" else {}
         stateful_plan = self.base["REAL_PLAN"] == "true" and job_id in ("plan_releases", "reserve_releases")
+        helper_inputs = {}
+        if job_id in ("plan_releases", "reserve_releases"):
+            seeded = self.world.seed / "repo/.github"
+            files = self.helpers if job_id == "reserve_releases" else self.helpers | {
+                name: seeded / name for name in ("release-version-args.json", "go-release-targets.json", "envoy-infra-targets.json")
+            }
+            helper_inputs = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
+            helper_inputs["workflow_ref"] = base["GITHUB_WORKFLOW_REF"]
+            if job_id == "plan_releases":
+                helper_inputs["notes"] = self.notes_digests
         step_keys = [step.get("id", step.get("name", f"#{index}")) for index, step in enumerate(job["steps"])]
         targeted_failure = any(f"{name}:{key}" in self.failures for name in (scoped, job_id) for key in step_keys)
-        cacheable = not stateful_plan and not targeted_failure
-        cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values, state, self.world.missing, {
+        scans = [key for key in step_keys if f"{scoped}:{key}" in self.real_notes_scan_steps]
+        cacheable = not stateful_plan and not targeted_failure and not scans
+        cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values,
+                                     helper_inputs, state, self.world.missing, {
             name: {path: hashlib.sha256(data).hexdigest() for path, data in files.items()} for name, files in downloads.items()
         }))
         if cacheable and cache_key in self.world.fixtures.jobs:
@@ -1029,7 +1096,10 @@ class WorkflowRun:
             if path not in self.world.missing.get(revision, ()) and sparse_match(path, patterns, cone):
                 destination = target / path
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(self.world.seed / "repo" / path, destination)
+                source = self.helpers.get(path.removeprefix(".github/scripts/"), self.world.seed / "repo" / path)
+                shutil.copy(source, destination)
+                if path in (f".github/scripts/{PLAN_HELPER}", f".github/scripts/{RESERVE_HELPER}"):
+                    destination.chmod(0o755)
         (target / ".fixture-revision").write_text(revision)
         if kind != "build" and options.get("fetch-depth", 1) == 1:
             (target / ".git/shallow").write_text(revision + "\n")
@@ -1055,6 +1125,22 @@ class WorkflowRun:
             if not files:
                 raise AssertionError((self.name, scoped, "uploads no file", options))
             self.artifacts[options["name"]] = files
+        elif action == "./.github/actions/private-names-release-notes" and f"{scoped}:{key}" in self.real_notes_scan_steps:
+            composite = yaml.safe_load((repo / action / "action.yml").read_text())
+            inputs = {name: spec.get("default", "") for name, spec in composite["inputs"].items()} | options
+            action_ctx = ctx | {"inputs": inputs, "steps": {}, "github": ctx["github"] | {"workspace": str(repo)},
+                                "notes_scan": key}
+            for index, child in enumerate(composite["runs"]["steps"]):
+                child_key = child.get("id", f"#{index}")
+                outcome, outputs = "skipped", {}
+                if self.met(child, action_ctx, True):
+                    succeeded, outputs = self.run_step(scoped, job_id, child_key, child, {},
+                                                       action_ctx, kind, repo, temp, base)
+                    if not succeeded:
+                        return False, {}
+                    outcome = "success"
+                action_ctx["steps"][child_key] = {"outcome": outcome, "outputs": outputs}
+            return True, {}
         elif action in ("actions/download-artifact", "./.github/actions/private-names-release-notes"):
             pattern = options.get("name", options.get("pattern", options.get("artifact")))
             found = [name for name in self.artifacts if fnmatch.fnmatchcase(name, pattern)]
@@ -1063,9 +1149,9 @@ class WorkflowRun:
                 if not destination.is_absolute():
                     destination = repo / destination
                 for name in found:
-                    base = destination if "name" in options or options.get("merge-multiple") else destination / name
+                    artifact_dir = destination if "name" in options or options.get("merge-multiple") else destination / name
                     for relative, content in self.plant.get(name, dict)(self.artifacts[name]).items():
-                        target = base / relative
+                        target = artifact_dir / relative
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(content)
             return bool(found), {}
@@ -1134,6 +1220,9 @@ class WorkflowRun:
                                   env=base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
                                               "GITHUB_ENV": str(environment),
                                               "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary")} | values)
+            if "notes_scan" in ctx:
+                self.record("notes-scan", scoped, ctx["notes_scan"], str(proc.returncode),
+                            repr(proc.stdout), repr(proc.stderr))
             if proc.returncode:
                 self.record("failure", scoped, key, repr(proc.stderr))
             ctx["env"].update(line.split("=", 1) for line in environment.read_text().splitlines() if "=" in line)
@@ -1835,25 +1924,35 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
     def assert_plan_trace(self, calls, inventory):
         expected = [(item["prefix"], item["package"]) for item in inventory.values()]
-        self.assertEqual([tuple(call[:2]) for call in calls[:-1]], expected, "changelog plan calls")
-        self.assertEqual(calls[-1][:2], ["envoy-infra-v", "packages/envoy/infra"])
+        self.assertEqual([tuple(call[:2]) for call in calls], expected, "release plan calls")
 
     def assert_publisher_wiring(self, workflow, inventory):
         try:
-            return publisher_artifacts(workflow, inventory, map(load_workflow, PUBLISHER_WORKFLOWS))
+            return check_artifacts(workflow, inventory, load_workflow("release.yaml"),
+                                   [load_workflow(name) for name in PUBLISHER_WORKFLOWS])
         except ValueError as error:
             self.fail(str(error))
 
-    def omit_release_family(self, document, family):
-        step = release_plan_step(document)
-        call = '  plan_family "$family" "$prefix" "$package"\n'
-        self.assertEqual(step["run"].count(call), 1)
-        step["run"] = step["run"].replace(call, f'  [ "$family" != {shlex.quote(family)} ] || continue\n' + call)
+    def edit_plan_helper(self, name, original, replacement):
+        script = (SCRIPTS / PLAN_HELPER).read_text()
+        self.assertEqual(script.count(original), 1)
+        helper = self.work / name
+        helper.write_text(script.replace(original, replacement))
+        return helper
 
-    def run_plan_step(self, name, step, registry=None):
+    def omit_release_family(self, family):
+        call = '  file="$notes/$family/release-notes.md"\n'
+        return self.edit_plan_helper("omit-family.sh", call,
+                                     f'  [ "$family" != {shlex.quote(family)} ] || continue\n' + call)
+
+    def run_plan_step(self, name, step, registry=None, *, helper=None):
         root = self.work / name
         checkout = root / "repo"
         shutil.copytree(self.fixtures.seed / "repo", checkout)
+        if helper is not None:
+            staged = checkout / ".github/scripts" / PLAN_HELPER
+            shutil.copyfile(helper, staged)
+            staged.chmod(0o755)
         if registry is not None:
             (checkout / ".github/release-version-args.json").write_text(json.dumps(registry))
         events = root / "events"
@@ -1877,33 +1976,29 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         return result, planned_calls(trace), output.read_text()
 
     def test_executed_plan_follows_inventory_order(self):
-        workflow = load_workflow(PLAN_WORKFLOW)
-        inventory = changelog_inventory(load_version_args())
+        step = release_plan_step(load_workflow(PLAN_WORKFLOW))
+        inventory = publication_inventory(load_version_args())
         self.assertGreater(len(inventory), 1)
-        first = next(iter(inventory))
-        omitted = copy.deepcopy(workflow)
-        self.omit_release_family(omitted, first)
-        reversed_workflow = copy.deepcopy(workflow)
-        step = release_plan_step(reversed_workflow)
-        loop = 'while IFS=$\'\\t\' read -r family prefix package; do'
-        self.assertEqual(step["run"].count(loop), 1)
-        step["run"] = step["run"].replace(loop, """reversed=
+        omitted = self.omit_release_family(next(iter(inventory)))
+        loop = 'while IFS=$\'\\t\' read -r family prefix package artifact; do'
+        reversed_helper = self.edit_plan_helper("reverse-families.sh", loop, """reversed=
 while IFS= read -r row; do
   reversed=$row${reversed:+$'\\n'$reversed}
 done <<< "$families"
 families=$reversed
 """ + loop)
-        for name, mutated in (("omitted", omitted), ("reversed", reversed_workflow)):
+        for name, mutated in (("omitted", omitted), ("reversed", reversed_helper)):
             with self.subTest(control=name):
-                result, calls, outputs = self.run_plan_step(name, release_plan_step(mutated))
+                result, calls, outputs = self.run_plan_step(name, step, helper=mutated)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("\nplan=", outputs)
-                with self.assertRaisesRegex(AssertionError, "changelog plan calls"):
+                with self.assertRaisesRegex(AssertionError, "release plan calls"):
                     self.assert_plan_trace(calls, inventory)
-        result, calls, outputs = self.run_plan_step("unchanged", release_plan_step(workflow))
+        result, calls, outputs = self.run_plan_step("unchanged", step)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_plan_trace(calls, inventory)
         self.assertIn("\nplan=", outputs)
+        self.assertEqual(json.loads(outputs.split("\nplan=", 1)[1])["families"], list(inventory))
 
     def test_unreadable_inventory_stops_the_plan_before_any_calls(self):
         step = release_plan_step(load_workflow(PLAN_WORKFLOW))
@@ -1922,6 +2017,7 @@ families=$reversed
         registry = {
             "pi_envoy": {
                 "changelog": {"prefix": "pi-envoy-v", "package": "packages/pi-envoy"},
+                "notes_artifact": "pi-envoy-notes",
                 "npm": ["@example/widget"],
                 "patch_paths": [patch_path],
                 "paths": [patch_path, changed_path, "--flag-like-path"],
@@ -1980,28 +2076,54 @@ families=$reversed
                     self.assertEqual((run.root / receipt).read_bytes(), expected)
 
     def test_missing_planned_family_stops_reservation_and_publish(self):
-        workflow_name = PLAN_WORKFLOW
-        load = load_workflow
-        omitted = copy.deepcopy(load(workflow_name))
-        family = next(iter(changelog_inventory(load_version_args())))
-        self.omit_release_family(omitted, family)
-        with patch(f"{__name__}.load_workflow", side_effect=lambda name: omitted if name == workflow_name else load(name)):
-            run = WorkflowRun("omitted-family", self.world("omitted-family"))
+        family = next(iter(publication_inventory(load_version_args())))
+        run = WorkflowRun("omitted-family", self.world("omitted-family"), plan_helper=self.omit_release_family(family))
         self.assertEqual(run.job_results["plan_and_reserve/plan_releases"]["result"], "success")
+        plan = json.loads(run.job_results["plan_and_reserve/plan_releases"]["outputs"]["plan"])
+        self.assertIn(family, plan["families"])
+        self.assertNotIn(family, plan)
         reserve = run.job_results["plan_and_reserve/reserve_releases"]
         self.assertEqual((reserve["result"], reserve["outputs"]["plan"]), ("failure", ""))
         self.assertEqual(run.results["plan_and_reserve"]["outputs"]["plan"], "")
+        self.assertEqual(run.ledger("reserve"), [])
+        [failure] = run.ledger("failure")
+        self.assertEqual(failure[1:3], ("plan_and_reserve/reserve_releases", "reserve"))
+        self.assertIn("invalid reservation family list", failure[3])
         self.assertTrue(all(value["result"] == "skipped" for job, value in run.results.items()
                             if job != "plan_and_reserve"), run.results)
         run.assert_published()
 
+    def test_reservation_cache_reads_changed_reply(self):
+        world = self.world("reserve-reply")
+        initial_state = world.state()
+        family, tag = "legion_envoy", "legion-envoy-v22.3.4"
+        options = {"skipped": set(FAMILIES) - {family}, "cancel_after": "plan_and_reserve"}
+        first = WorkflowRun("reserved", world, answers={tag: (0, "state=reserved")}, **options)
+        repeat = WorkflowRun("reserved-replay", world, answers={tag: (0, "state=reserved")}, **options)
+        changed = WorkflowRun("deferred", world, answers={tag: (0, "state=deferred")}, **options)
+        planner = "plan_and_reserve/plan_releases"
+        reserve = "plan_and_reserve__reserve_releases"
+        self.assertTrue((first.root / reserve / "repo/.github/scripts" / RESERVE_HELPER).is_file())
+        self.assertFalse((repeat.root / reserve / "repo").exists())
+        self.assertTrue((changed.root / reserve / "repo/.github/scripts" / RESERVE_HELPER).is_file())
+        for run, expected in ((first, "reserved"), (repeat, "reserved"), (changed, "deferred")):
+            self.assertEqual(run.job_results[planner]["outputs"], first.job_results[planner]["outputs"])
+            self.assertEqual(run.ledger("reserve"), [("reserve", tag)])
+            outputs = run.results["plan_and_reserve"]["outputs"]
+            self.assertEqual(outputs[family + "_state"], expected)
+            self.assertEqual(json.loads(outputs["plan"])[family]["state"], expected)
+            run.assert_published()
+        self.assertEqual(world.state(), initial_state)
+
     def test_publisher_covers_release_inventory(self):
         workflow = load_workflow(PLAN_WORKFLOW)
-        inventory = changelog_inventory(load_version_args())
+        inventory = publication_inventory(load_version_args())
         family = next(iter(inventory))
         other = next(name for name in inventory if name != family)
         with self.assertRaisesRegex(AssertionError, "synthetic"):
-            self.assert_publisher_wiring(workflow, inventory | {"synthetic": {"prefix": "synthetic-v", "package": "tools/synthetic"}})
+            self.assert_publisher_wiring(workflow, inventory | {
+                "synthetic": {"prefix": "synthetic-v", "package": "tools/synthetic", "notes_artifact": "synthetic-notes"},
+            })
         with self.assertRaisesRegex(AssertionError, f"(?s){family}.*plan notes family coverage"):
             self.assert_publisher_wiring(workflow, {key: value for key, value in inventory.items() if key != family})
 
@@ -2009,7 +2131,8 @@ families=$reversed
             with self.subTest(control=control):
                 changed = copy.deepcopy(workflow)
                 steps = changed["jobs"]["plan_releases"]["steps"]
-                [upload] = [step for step in steps if step.get("if") == f"steps.plan.outputs.{family}_notes == 'true'"]
+                [upload] = [step for step in steps
+                            if step.get("with", {}).get("path") == "${{ runner.temp }}/release-notes/" + family + "/release-notes.md"]
                 if control == "remove-upload":
                     steps.remove(upload)
                 elif control == "wrong-path":
@@ -2025,7 +2148,7 @@ families=$reversed
         self.assert_publisher_wiring(workflow, inventory)
 
     def test_frozen_plan_order_and_artifact_isolation(self):
-        inventory = changelog_inventory(load_version_args())
+        inventory = publication_inventory(load_version_args())
         notes_artifacts = self.assert_publisher_wiring(load_workflow(PLAN_WORKFLOW), inventory)
         world = self.world("frozen")
         replaced = b'#!/bin/sh\nprintf "replaced\\t%s\\n" "$1" >> "$EVENTS"\n'
@@ -2037,8 +2160,9 @@ families=$reversed
         self.assert_plan_trace(calls, inventory)
         outputs = run.results["plan_and_reserve"]["outputs"]
         frozen = json.loads(outputs["plan"])
-        by_prefix = {item["prefix"]: family for family, item in inventory.items()} | {"envoy-infra-v": "envoy_infra"}
+        by_prefix = {item["prefix"]: family for family, item in inventory.items()}
         in_plan_order = [by_prefix[call[0]] for call in calls]
+        self.assertEqual(frozen["families"], list(inventory))
         self.assertEqual(run.ledger("reserve"), [("reserve", frozen[family]["tag"]) for family in in_plan_order])
         planned = {}
         for family in in_plan_order:
@@ -2047,15 +2171,20 @@ families=$reversed
             self.assertEqual((frozen[family]["state"], outputs[f"{family}_state"]), ("reserved", "reserved"), family)
             planned[family] = (run.root / f"events.planned.{prefix}.md").read_bytes()
             self.assertEqual(run.artifacts[notes_artifacts[family]]["release-notes.md"], planned[family], family)
+            self.assertEqual(
+                {key: frozen[family][key] for key in ("family", "notes_artifact", "notes_sha256", "notes", "tag_prefix", "version")},
+                {"family": family, "notes_artifact": notes_artifacts[family], "notes_sha256": hashlib.sha256(planned[family]).hexdigest(),
+                 "notes": "true", "tag_prefix": prefix, "version": version},
+            )
         self.assertEqual(len(set(planned.values())), len(in_plan_order))
         run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
         self.assertCountEqual(run.ledger("gh-release-create"),
                               [("gh-release-create", frozen[family]["tag"]) for family in in_plan_order])
-        self.assert_publish_steps(run, "publish/publish", "pi_envoy", "pi_legion", "pi_dispatch",
-                                  "Publish the Claude and Codex Envoy release")
+        self.assert_publish_steps(run, "publish/publish", "pi_envoy_npm", "pi_envoy_release", "pi_legion_npm",
+                                  "pi_legion_release", "pi_dispatch_npm", "pi_dispatch_release", "claude_release")
         self.assert_publish_steps(run, "publish/publish_worker", "legion_release")
-        self.assert_publish_steps(run, "envoy_publish/publish", "Publish the Listener archives and Dispatch grant")
-        self.assert_publish_steps(run, "infra_publish/publish", "Publish the Pulumi component")
+        self.assert_publish_steps(run, "envoy_publish/publish", "listener_release")
+        self.assert_publish_steps(run, "infra_publish/publish", "infra_release")
         image = "ghcr.io/cybermonklabs/legion/ci"
         self.assertEqual(run.ledger("inspect"), [("inspect", f"docker://{image}:postgres-fixture-sha-{run.sha}"),
                                                   ("inspect", f"docker://{image}@{POSTGRES_DIGEST}")])
@@ -2077,6 +2206,8 @@ families=$reversed
         for workflow_name in ("release.yaml", PLAN_WORKFLOW):
             self.assertEqual([key for key in (load_workflow(workflow_name).get("env") or {}) if key.endswith("_VERSION_ARGS")], [])
         for family, entry in inventory.items():
+            if family == "envoy_infra":
+                continue
             self.assertEqual(inputs[entry["prefix"]], version_args(family), family)
         self.assertTrue({f"fixture-dependency/{target}/" for target in ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")} <= set(inputs["envoy-infra-v"]))
         targets = json.loads((WORKFLOWS.parent / "go-release-targets.json").read_text())["legion"]
@@ -2175,8 +2306,8 @@ families=$reversed
         original = load_workflow
         tag = "pi-envoy-v33.4.5"
         overwrite = r'''
-          notes="$RUNNER_TEMP/notes/pi-envoy-notes/release-notes.md"
-          cp -- "$RUNNER_TEMP/notes/pi-legion-notes/release-notes.md" "$notes"
+          notes="$RUNNER_TEMP/notes/pi_envoy/release-notes.md"
+          cp -- "$RUNNER_TEMP/notes/pi_legion/release-notes.md" "$notes"
         '''
         override = r'''
           digest=$(sha256sum < "$notes")
@@ -2186,12 +2317,12 @@ families=$reversed
             with self.subTest(control=name):
                 workflow = copy.deepcopy(original("worker-image.yaml"))
                 steps = workflow["jobs"]["publish"]["steps"]
-                index = next(i for i, step in enumerate(steps) if step.get("id") == "pi_envoy")
+                index = next(i for i, step in enumerate(steps) if step.get("id") == "pi_envoy_release")
                 if command:
                     steps.insert(index, {"name": "Replace downloaded notes in the fixture", "run": command})
                 if name == "overwrite-and-env":
                     steps.insert(index + 1, {"name": "Observe the inherited environment override", "run": r'''
-                      digest=$(sha256sum < "$RUNNER_TEMP/notes/pi-envoy-notes/release-notes.md")
+                      digest=$(sha256sum < "$RUNNER_TEMP/notes/pi_envoy/release-notes.md")
                       test "$RELEASE_NOTES_SHA256" = "${digest%% *}"
                       printf 'fixture-env\t%s\n' "$RELEASE_NOTES_SHA256" >> "$EVENTS"
                     '''})
@@ -2207,9 +2338,12 @@ families=$reversed
                 if not command:
                     self.assertEqual(published.read_bytes(), planned)
                     self.assertIn(("release", tag), run.ledger("release"))
-                    self.assert_publish_steps(run, "publish/publish", "pi_envoy", "pi_legion")
+                    self.assert_publish_steps(run, "publish/publish", "pi_envoy_release", "pi_legion_release")
                     self.assertCountEqual(run.ledger("gh-release-create"), [
                         ("gh-release-create", tag), ("gh-release-create", "pi-legion-v44.5.6"),
+                    ])
+                    self.assertCountEqual(run.ledger("gh-release-create-attempt"), [
+                        ("gh-release-create-attempt", tag), ("gh-release-create-attempt", "pi-legion-v44.5.6"),
                     ])
                     continue
                 actual = hashlib.sha256(substituted).hexdigest()
@@ -2221,12 +2355,13 @@ families=$reversed
                 self.assertFalse(published.exists())
                 self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
                 steps = run.step_results["publish/publish"]
-                self.assertEqual(steps["pi_envoy"]["outcome"], "failure")
-                self.assertEqual(steps["pi_legion"]["outcome"], "success")
+                self.assertEqual(steps["pi_envoy_release"]["outcome"], "failure")
+                self.assertEqual(steps["pi_legion_release"]["outcome"], "success")
                 self.assertEqual(run.ledger("gh-release-create"), [("gh-release-create", "pi-legion-v44.5.6")])
+                self.assertEqual(run.ledger("gh-release-create-attempt"), [("gh-release-create-attempt", "pi-legion-v44.5.6")])
                 failures = run.ledger("failure")
                 self.assertEqual(len(failures), 1, failures)
-                self.assertEqual(failures[0][1:3], ("publish/publish", "pi_envoy"))
+                self.assertEqual(failures[0][1:3], ("publish/publish", "pi_envoy_release"))
                 for text in ("pi_envoy", expected, actual):
                     self.assertIn(text, failures[0][3])
 
@@ -2250,6 +2385,11 @@ families=$reversed
                 run.assert_published()
                 self.assertEqual(run.ledger("consume", "worker-input"), [])
                 self.assertNotIn("postgres-fixture-oci", run.artifacts)
+                if name.startswith("reserve-"):
+                    self.assertIn(("reserve", tag), run.ledger("reserve"))
+                    reserve = run.job_results["plan_and_reserve/reserve_releases"]
+                    self.assertEqual((reserve["result"], reserve["outputs"]["plan"]), ("failure", ""))
+                    self.assertEqual(reserve["outputs"]["pi_envoy_state"], "")
         world = self.world("targets-unread")
         world.missing = {world.source_sha: (".github/go-release-targets.json",)}
         run = WorkflowRun("targets-unread", world)
@@ -2280,11 +2420,15 @@ families=$reversed
             ("1.0.3", "1.0.2", 0, shas[5:8]),
         ):
             source, pushed = waiting[0], []
-            run = WorkflowRun(version, world, sha=source, real_plan=True, skipped=skip, on_before_job={
-                stage: lambda _run: pushed.append(world.commit()) for stage in stages[:arrivals]})
+            run = WorkflowRun(version, world, sha=source, real_plan=True, skipped=skip, real_notes_jobs=("publish/publish",),
+                              on_before_job={stage: lambda _run: pushed.append(world.commit()) for stage in stages[:arrivals]})
             self.assertEqual(run.ledger("unanswered"), [], version)
             self.assertEqual(run.ledger("release"), [("release", f"pi-envoy-v{version}")], run.ledger("failure"))
-            self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])["pi_envoy"]["previous"], previous)
+            plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])["pi_envoy"]
+            self.assertEqual(plan["previous"], previous)
+            self.assertEqual((plan["notes"], plan["notes_sha256"]), ("false", hashlib.sha256(b"").hexdigest()))
+            self.assertEqual(run.artifacts["pi-envoy-notes"], {"release-notes.md": b""})
+            self.assertEqual((run.root / f"events.pi-envoy-v{version}.md").read_bytes(), b"")
             before, after = (world.tag_commit(f"pi-envoy-v{name}") for name in (previous, version))
             self.assertEqual(self.fixtures.git("rev-list", "--reverse", f"{before}..{after}").split(), released, version)
             (running, *waiting), _ = release_runs([(sha, "push") for sha in (source, *pushed)])["release-packages-main"]
@@ -2307,8 +2451,11 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         })
         placed = {
             "worker-image.yaml": {
-                "Publish Pi Envoy": "publish", "Publish Pi Legion": "publish", "Publish Claude Envoy to npm": "publish",
-                "Publish Codex Envoy to npm": "publish", "Publish the Claude and Codex Envoy release": "publish",
+                "Publish Pi Envoy to npm": "publish", "Publish Pi Legion to npm": "publish",
+                "Publish the Pi Envoy release": "publish", "Publish the Pi Legion release": "publish",
+                "Publish Pi Dispatch to npm": "publish", "Publish the Pi Dispatch release": "publish",
+                "Publish Claude Envoy to npm": "publish", "Publish Codex Envoy to npm": "publish",
+                "Publish the Claude and Codex Envoy release": "publish",
                 "Publish the attested worker commit tag": "publish_worker",
                 "Tag the verified worker image with the Legion version": "publish_worker", "Publish Legion": "publish_worker",
             },
@@ -2481,6 +2628,8 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, world, "aws-provider.yaml", **options)
                 run.assert_published(*groups)
                 if "publish/publish_postgres" in run.job_results:
+                    _, inputs = run.saved_calls["publish"]
+                    self.assertEqual((inputs["release_plan"], inputs["infra_version"]), ("{}", ""))
                     self.assertEqual(run.job_results["publish/publish_postgres"]["result"], "skipped")
                 self.assertEqual(run.ledger("reserve"), [("reserve", PROVIDER_TAG)] * reserved)
                 self.assertEqual([stage for _, stage in run.ledger("provider")], stages[:reached])
@@ -2497,8 +2646,10 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
 
     def test_pi_dispatch_first_version_publishes_nothing_until_npm_has_the_package(self):
-        [step] = [step for step in load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"]
-                  if step.get("name") == "Publish Pi Dispatch"]
+        steps = load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"]
+        selected = [step for step in steps if step.get("id") in
+                    ("pi_dispatch_exists", "pi_dispatch_npm", "pi_dispatch_release")]
+        self.assertEqual([step["id"] for step in selected], ["pi_dispatch_exists", "pi_dispatch_npm", "pi_dispatch_release"])
         workspace = self.work / "workspace"
         scripts = workspace / ".github/scripts"
         scripts.mkdir(parents=True)
@@ -2522,32 +2673,62 @@ esac
         tarball = temp / "packages/pi-dispatch-tarball/sjawhar-pi-dispatch-1.2.3.tgz"
         tarball.parent.mkdir(parents=True)
         tarball.write_text("packed")
-        notes = temp / "notes/pi-dispatch-notes/release-notes.md"
+        notes = temp / "notes/pi_dispatch/release-notes.md"
         notes.parent.mkdir(parents=True)
         notes.touch()
         digest = hashlib.sha256(b"").hexdigest()
+        plan = json.dumps({"pi_dispatch": {
+            "family": "pi_dispatch", "tag": "pi-dispatch-v1.2.3", "notes": "false", "notes_sha256": digest,
+        }})
+        builds = json.dumps({"plan_and_reserve": {"outputs": {"plan": plan}}})
+        output = self.work / "output"
         view = "view --json --prefer-online @sjawhar/pi-dispatch name"
         for state in ("missing", "published", "offline"):
             with self.subTest(state=state):
                 calls.write_text("")
-                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_WORKSPACE=str(workspace),
-                           RUNNER_TEMP=str(temp), PI_DISPATCH="1.2.3", STATE=state, CALLS=str(calls),
-                           RELEASE_NOTES_FAMILY="pi_dispatch", RELEASE_NOTES_SHA256=digest)
-                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], env=env,
-                                        capture_output=True, text=True)
+                base = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_WORKSPACE=str(workspace),
+                            RUNNER_TEMP=str(temp), PI_DISPATCH="1.2.3", STATE=state, CALLS=str(calls),
+                            GITHUB_OUTPUT=str(output))
+                ctx = {"inputs": {"builds": builds}, "github": {"token": "fixture-token"}, "runner": {"temp": str(temp)},
+                       "steps": {"source": {"outcome": "success", "outputs": {"pi_dispatch": "true"}},
+                                 **{step: {"outcome": "success"} for step in ("npm", "pi_dispatch_names", "download_pi_dispatch_notes")}}}
+                results = {}
+                successful = True
+                for step in selected:
+                    explicit, admitted = eval_expr(step["if"], ctx, successful)
+                    if not truthy(admitted) or not (explicit or successful):
+                        ctx["steps"][step["id"]] = {"outcome": "skipped", "outputs": {}}
+                        continue
+                    env = base | {key: string(rendered(value, ctx)) for key, value in (step.get("env") or {}).items()}
+                    output.write_text("")
+                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=workspace, env=env,
+                                            capture_output=True, text=True)
+                    results[step["id"]] = result
+                    ctx["steps"][step["id"]] = {
+                        "outcome": "success" if result.returncode == 0 else "failure",
+                        "outputs": dict(line.split("=", 1) for line in output.read_text().splitlines()),
+                    }
+                    successful &= result.returncode == 0
+                result = results["pi_dispatch_exists"]
                 written = calls.read_text().splitlines()
                 if state == "missing":
                     self.assertEqual((result.returncode, written), (0, [view]), result)
                     self.assertIn("::notice::", result.stdout)
                     self.assertIn("published by hand", result.stdout)
                     self.assertIn("1.2.3", result.stdout)
+                    self.assertEqual(ctx["steps"]["pi_dispatch_exists"]["outputs"], {})
                 elif state == "published":
-                    self.assertEqual(result.returncode, 0, result)
+                    self.assertEqual([proc.returncode for proc in results.values()], [0, 0, 0], results)
+                    self.assertEqual(ctx["steps"]["pi_dispatch_exists"]["outputs"], {"eligible": "true"})
                     self.assertEqual(written, [view, f"release-publish-npm.sh @sjawhar/pi-dispatch 1.2.3 {tarball}",
-                                               f"release-create.sh --notes-digest pi_dispatch {digest} pi-dispatch-v1.2.3 {notes} {tarball}"])
+                                               f"release-create.sh --notes-digest pi_dispatch {digest} false pi-dispatch-v1.2.3 {notes} {tarball}"])
                 else:
                     self.assertNotEqual(result.returncode, 0, result)
                     self.assertEqual(written, [view])
+                    self.assertIn("whether it exists is unknown", result.stderr)
+                if state != "published":
+                    self.assertEqual([ctx["steps"][step]["outcome"] for step in ("pi_dispatch_npm", "pi_dispatch_release")],
+                                     ["skipped", "skipped"])
 
 
 if __name__ == "__main__":

@@ -35,14 +35,33 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, self.world(name), **options)
                 run.assert_published(*groups, "postgres")
                 plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
+                self.assertEqual(set(plan["families"]), set(FAMILIES))
                 for family in FAMILIES:
                     state = "superseded" if family in options.get("superseded", ()) else "skipped" if family in options.get("skipped", ()) else "deferred" if family in options.get("deferred", ()) else "reserved"
-                    self.assertEqual(plan[family]["state"], state)
+                    row = plan[family]
+                    self.assertEqual(row["state"], state)
                     self.assertEqual(run.results["plan_and_reserve"]["outputs"][family + "_state"], state)
+                    if state in ("skipped", "superseded"):
+                        self.assertEqual((row["tag"], row["notes"], row["notes_sha256"]), ("", "false", ""))
+                        self.assertNotIn(row["notes_artifact"], run.artifacts)
+                if "infra" not in groups:
+                    _, inputs = run.saved_calls["infra_publish"]
+                    self.assertEqual((inputs["infra_version"], inputs["release_plan"]), ("", "{}"))
+                if name == "all-skipped":
+                    _, inputs = run.saved_calls["envoy_publish"]
+                    self.assertEqual(inputs["version"], "")
+                    self.assertEqual(json.loads(inputs["release_plan"]), plan["legion_envoy"])
+                    self.assertEqual(run.job_results["envoy_publish/publish_indexes"]["result"], "success")
+                    self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "skipped")
                 if name == "pi-envoy-skipped":
                     self.assertIn(("consume", "legion", "linux/amd64", "11.2.3", "32.3.4", "44.5.6"), run.ledger("consume"))
                     [worker] = run.ledger("worker-input")
                     self.assertIn("PI_ENVOY_VERSION=32.3.4", worker)
+                    _, inputs = run.saved_calls["infra_publish"]
+                    row = json.loads(inputs["release_plan"])
+                    self.assertEqual(row, plan["envoy_infra"])
+                    self.assertEqual((inputs["infra_version"], row["notes"]), ("66.7.8", "false"))
+                    self.assertEqual(run.artifacts[row["notes_artifact"]], {"release-notes.md": b""})
                     self.assert_infra_notes(run, b"")
                 if options.get("superseded") and name != "all-superseded":
                     self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
@@ -91,7 +110,8 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("postgres-digest", dict(plant={"postgres-fixture-oci": wrong_index}), (*without_infra, "infra", "nats")),
             ("postgres-missing", dict(plant={"postgres-fixture-oci": lambda _: {}}), (*without_infra, "infra", "nats")),
             ("postgres-attest", dict(failures=["publish_postgres:postgres_attest"]), (*without_infra, "infra", "nats", "postgres")),
-            ("infra-notes", dict(plant={"envoy-infra-notes": lambda _: {"other.md": b"unplanned"}}), (*without_infra, "nats", "postgres")),
+            ("infra-notes", dict(plant={"envoy-infra-notes": lambda _: {"other.md": b"unplanned"}},
+                                 real_notes_jobs=("infra_publish/publish",)), (*without_infra, "nats", "postgres")),
         ):
             with self.subTest(name=name):
                 run = WorkflowRun(name, self.world(name), **options)
@@ -99,6 +119,16 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                 self.assertEqual(("attest", "assets/*.tar.gz") in run.ledger("attest"), "legion_release" in groups)
                 if name == "nats-readback":
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
+                if name == "infra-notes":
+                    self.assertEqual(run.step_results["infra_publish/publish"]["infra_release"]["outcome"], "failure")
+                    self.assertEqual(run.ledger("gh-release-create-attempt"), [])
+                    [failure] = [row for row in run.ledger("failure") if row[2] == "infra_release"]
+                    self.assertIn("Reading release notes for envoy_infra failed.", failure[3])
+                if name in ("infra-build", "postgres-only"):
+                    plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
+                    self.assertEqual(plan["envoy_infra"]["state"], "reserved")
+                    _, inputs = run.saved_calls["infra_publish"]
+                    self.assertEqual((inputs["infra_version"], inputs["release_plan"]), ("", "{}"))
                 if name in ("postgres-digest", "postgres-missing", "postgres-attest"):
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "success")
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "failure")

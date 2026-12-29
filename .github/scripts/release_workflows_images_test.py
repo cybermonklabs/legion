@@ -1,8 +1,11 @@
+from ast import literal_eval
+import copy
 import hashlib
 import json
 import os
 import subprocess
 import tarfile
+from unittest.mock import patch
 
 from release_workflows_test import (
     CLAUDE_GROUPS,
@@ -12,6 +15,7 @@ from release_workflows_test import (
     LEGION_GROUPS,
     LISTENER_IMAGE,
     PLUGIN_GROUPS,
+    PRIVATE_NAME_TERM,
     WORKER_IMAGE,
     WORKFLOWS,
     ReleaseWorkflowTestCase,
@@ -159,18 +163,18 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
                 run.assert_published(*(group for group in all_groups if group not in stopped))
 
     def test_checksums_and_local_worker_tags(self):
-        for filename, job, step_name, directory, assets in (
-            ("worker-image.yaml", "publish_worker", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and Dispatch grant", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
-            ("release-envoy-infra.yaml", "publish", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
+        for filename, job, step_id, directory, assets in (
+            ("worker-image.yaml", "publish_worker", "legion_release_files", "assets", {"legion-linux-amd64.tar.gz"}),
+            ("release-envoy-listener.yaml", "publish", "listener_checksums", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+            ("release-envoy-infra.yaml", "publish", "infra_release_files", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
         ):
             root = self.work / filename
             target = root / directory
             target.mkdir(parents=True)
             for asset in assets:
                 (target / asset).write_text(asset)
-            [publish] = [step["run"] for step in load_workflow(filename)["jobs"][job]["steps"] if step.get("name") == step_name]
-            [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
+            [prepare] = [step["run"] for step in load_workflow(filename)["jobs"][job]["steps"] if step.get("id") == step_id]
+            [checksum] = [line for line in prepare.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
             subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
             self.assertEqual({line.split(maxsplit=1)[1] for line in (target / "SHA256SUMS").read_text().splitlines()}, assets)
             subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
@@ -203,7 +207,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
         self.assertEqual(calls.read_text().splitlines(), [f"copy docker://{WORKER_IMAGE}@{IMAGE_DIGEST} docker://{WORKER_IMAGE}:{version}"])
 
     def test_listener_latest_never_moves_backwards(self):
-        [step] = [step for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"] if step.get("name") == "Advance the latest Listener image"]
+        [step] = [step for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"] if step.get("id") == "listener_latest"]
         world = self.world("latest")
         newer = world.commit()
         repo = self.work / "latest-repo"
@@ -252,6 +256,70 @@ esac
         for held in ("missing", manifest(world.source_sha)):
             self.assertEqual(latest(newer, held).returncode, 0)
             self.assertEqual(len(writes.read_text().splitlines()), 1)
+
+    def test_listener_release_and_deployment_scan_gate_latest_and_pin(self):
+        filename = "release-envoy-listener.yaml"
+        job = "envoy_publish/publish"
+        tag = "legion-envoy-v22.3.4"
+        clean_notes = b"## Listener fixture\n\nA public release note.\n"
+        private_notes = b"## Listener fixture\n\n" + PRIVATE_NAME_TERM.encode() + b"\n"
+        sibling_notes = b"## Pi Envoy fixture\n\nA different public release note.\n"
+        for case, notes in (("term-match", private_notes), ("skip-release", clean_notes), ("clean", clean_notes)):
+            with self.subTest(case=case):
+                listener = copy.deepcopy(load_workflow(filename))
+                if case == "skip-release":
+                    [release] = [step for step in listener["jobs"]["publish"]["steps"] if step.get("id") == "listener_release"]
+                    release["if"] = False
+                with patch("release_workflows_test.load_workflow", side_effect=lambda name: (
+                    listener if name == filename else load_workflow(name)
+                )):
+                    run = WorkflowRun(
+                        case, self.world(case), skipped=set(FAMILIES) - {"legion_envoy", "pi_envoy"}, deferred=["pi_envoy"],
+                        notes={"legion_envoy": notes, "pi_envoy": sibling_notes},
+                        real_notes_jobs=(job,), real_notes_scan_steps=(f"{job}:listener_notes",),
+                        on_before_job={job: lambda run: run.base.update(FIXTURE_LISTENER_LATEST="missing")},
+                    )
+                _, inputs = run.saved_calls["envoy_publish"]
+                row = json.loads(inputs["release_plan"])
+                self.assertEqual((row["tag"], row["notes"], row["notes_sha256"]),
+                                 (tag, "true", hashlib.sha256(notes).hexdigest()))
+                self.assertEqual(run.artifacts["envoy-release-notes"], {"release-notes.md": notes})
+                self.assertEqual(run.artifacts["pi-envoy-notes"], {"release-notes.md": sibling_notes})
+                scanned = run.root / "envoy_publish__publish/temp/private-names-release-notes/release-notes.md"
+                self.assertEqual(scanned.read_bytes(), notes)
+                [(_, scope, step_id, exit_code, out, err)] = run.ledger("notes-scan")
+                stdout, stderr = literal_eval(out), literal_eval(err)
+                self.assertEqual((scope, step_id), (job, "listener_notes"))
+                self.assertIn("PRIVATE_NAME_TERMS: 1 term read", stdout)
+                self.assertNotIn(PRIVATE_NAME_TERM, stdout + stderr)
+                steps = run.step_results[job]
+                self.assertEqual(run.job_results["envoy_publish/publish_indexes"]["result"], "success")
+                self.assertEqual(steps["Tag the verified Listener image"]["outcome"], "success")
+                self.assertEqual(run.ledger("exposed"), [])
+                attempts = run.ledger("gh-release-create-attempt", "gh-release-create", "listener-latest", "pin-attempt", "pin")
+                receipt = run.root / f"events.{tag}.md"
+                if case == "clean":
+                    self.assertEqual(exit_code, "0")
+                    self.assert_publish_steps(run, job, "listener_notes", "listener_checksums", "listener_release", "listener_latest", "listener_pin")
+                    self.assertEqual(attempts, [
+                        ("gh-release-create-attempt", tag), ("gh-release-create", tag),
+                        ("listener-latest", f"{LISTENER_IMAGE}:latest", f"{LISTENER_IMAGE}@{IMAGE_DIGEST}"),
+                        ("pin-attempt", tag), ("pin", tag),
+                    ])
+                    self.assertEqual(receipt.read_bytes(), notes)
+                else:
+                    self.assertEqual(attempts, [])
+                    self.assertFalse(receipt.exists())
+                    self.assertEqual([steps[name]["outcome"] for name in ("listener_release", "listener_latest", "listener_pin")],
+                                     ["skipped", "skipped", "skipped"])
+                    if case == "term-match":
+                        self.assertEqual((exit_code, steps["listener_notes"]["outcome"]), ("1", "failure"))
+                        self.assertIn("1 finding(s)", stdout)
+                        self.assertRegex(stdout, r"::error file=[^,]+/private-names-release-notes/release-notes\.md,line=3::")
+                        self.assertIn("names a term of the deployment's own list (PRIVATE_NAME_TERMS)", stdout)
+                    else:
+                        self.assertEqual(exit_code, "0")
+                        self.assert_publish_steps(run, job, "listener_notes", "download_legion_envoy_notes", "listener_checksums")
 
     def test_merge_bot_check_archives_execute_both_arches_and_publish_checked_bytes(self):
         job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
@@ -353,11 +421,16 @@ esac
 
         version = "1.2.3"
         tag = f"legion-envoy-v{version}"
+        release_plan = json.dumps({
+            "family": "legion_envoy", "version": version, "tag": tag, "tag_prefix": "legion-envoy-v",
+            "notes": "true", "notes_artifact": "envoy-release-notes", "notes_sha256": hashlib.sha256(notes).hexdigest(),
+            "skip": "false", "superseded": "false", "state": "reserved",
+        })
         world.tag(tag, world.source_sha)
         run = WorkflowRun(
             "archive-publication", world, "release-envoy-listener.yaml",
             workflow_ref="example/project/.github/workflows/release.yaml@refs/heads/main",
-            inputs={"version": version, "notes": True}, real_notes_jobs=("publish",),
+            inputs={"version": version, "release_plan": release_plan}, real_notes_jobs=("publish",),
             on_before_job={
                 "publish_indexes": lambda run: run.artifacts.update(artifacts),
                 "publish": lambda run: run.base.update(FIXTURE_CAPTURE_RELEASE_ASSETS="true"),
@@ -367,7 +440,7 @@ esac
         self.assertEqual((run.ledger("gh-release-create"), receipt.is_file()),
                          ([("gh-release-create", tag)], True), run.ledger("failure"))
         self.assertEqual(receipt.read_bytes(), notes)
-        self.assert_publish_steps(run, "publish", "Publish the Listener archives and Dispatch grant")
+        self.assert_publish_steps(run, "publish", "listener_checksums", "listener_release")
         [uploaded] = [row[2:] for row in run.ledger("assets") if row[1] == tag]
         self.assertCountEqual(uploaded, [f"assets/{name}" for name in (*expected_assets, "SHA256SUMS")])
         assets = run.root / f"events.{tag}.assets"

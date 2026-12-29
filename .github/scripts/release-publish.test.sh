@@ -211,7 +211,7 @@ publish() {
   else
     local family=${1%-v*} digest
     digest=$(sha256sum < "$2")
-    attempt release-create.sh --notes-digest "${family//-/_}" "${digest%% *}" "$@"
+    attempt release-create.sh --notes-digest "${family//-/_}" "${digest%% *}" true "$@"
   fi
 }
 publish_npm() { attempt release-publish-npm.sh example 1.2.3 "$work/example.tgz"; }
@@ -434,7 +434,7 @@ if [[ $part =~ ^(all|publication)$ ]]; then
   cmp "$work/example.tgz" "$work/releases/$tag/example.tgz"
   bad_digest=$(sha256sum < /dev/null)
   family=${tag%-v*}
-  attempt release-create.sh --notes-digest "${family//-/_}" "${bad_digest%% *}" "$tag" "$work/notes" "$work/example.tgz"
+  attempt release-create.sh --notes-digest "${family//-/_}" "${bad_digest%% *}" true "$tag" "$work/notes" "$work/example.tgz"
   refused
   said 'Release notes SHA-256 mismatch'
   calls 0

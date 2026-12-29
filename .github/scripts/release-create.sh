@@ -18,6 +18,7 @@ reserve=false
 classify_only=false
 notes_family=
 expected_notes_digest=
+notes_present=
 if [ "${1:-}" = --classify-automatic-tag ]; then
   [ "$#" -eq 2 ] || refuse 'Supply exactly one tag to classify.'
   classify_only=true
@@ -26,10 +27,11 @@ elif [ "${1:-}" = --reserve ]; then
   reserve=true
   shift
 elif [ "${1:-}" = --notes-digest ]; then
-  [ "$#" -ge 5 ] || refuse 'Supply a release family, notes digest, tag and notes file.'
+  [ "$#" -ge 6 ] || refuse 'Supply a release family, planned notes digest and flag, tag and notes file.'
   notes_family=$2
   expected_notes_digest=$3
-  shift 3
+  notes_present=$4
+  shift 4
 fi
 [[ ${1:-} != -* ]] || refuse "Unknown option: $1"
 tag=${1:?release tag}
@@ -141,13 +143,39 @@ if $provider; then
 else
   [[ $notes_family == "$tag_family" && $expected_notes_digest =~ ^[0-9a-f]{64}$ ]] ||
     refuse "Release family $tag_family needs its expected release notes SHA-256."
+  case $notes_present in
+    true | false) ;;
+    *) refuse "Release family $tag_family needs its planned notes flag." ;;
+  esac
   cp -- "$notes" "$work/release-notes.md" ||
     refuse "Reading release notes for $tag_family failed."
   notes=$work/release-notes.md
+  if [ "$notes_present" = true ] && [ ! -s "$notes" ]; then
+    refuse "Planned release notes for $tag_family are empty."
+  fi
   actual_notes_digest=$(sha256sum < "$notes")
   actual_notes_digest=${actual_notes_digest%% *}
   [ "$actual_notes_digest" = "$expected_notes_digest" ] ||
     refuse "Release notes SHA-256 mismatch for $tag_family: expected $expected_notes_digest, got $actual_notes_digest."
+  before=() after=()
+  if [ "${1:-}" = --prepend-notes ]; then
+    [ "$#" -ge 2 ] || refuse "Release family $tag_family needs a notes prefix file."
+    before=("$2")
+    shift 2
+  fi
+  if [ "${1:-}" = --append-notes ]; then
+    [ "$#" -ge 2 ] || refuse "Release family $tag_family needs a notes suffix file."
+    after=("$2")
+    shift 2
+  fi
+  for asset in "$@"; do
+    [[ $asset != -* ]] || refuse "Release family $tag_family received an option in its asset arguments."
+  done
+  if [ "${#before[@]}" -gt 0 ] || [ "${#after[@]}" -gt 0 ]; then
+    cat -- "${before[@]}" "$notes" "${after[@]}" > "$work/final-notes.md" ||
+      refuse "Assembling release notes for $tag_family failed."
+    notes=$work/final-notes.md
+  fi
 fi
 read_tag
 [ -n "$commit" ] || refuse "Tag $tag is missing from origin. Publication needs the tag reserved before the build."

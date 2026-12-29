@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-infra=packages/envoy/infra
+prefix=${1:?tag prefix}
+infra=${2:?infrastructure package}
+notes=${3:?absolute path to release notes}
 paths=(scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum .github/envoy-infra-targets.json "$infra/aws-provider/pins.json")
 add() {
   paths+=("${1#"$PWD"/}")
@@ -30,7 +32,7 @@ sorted=$(printf '%s\n' "${paths[@]}" | sort -u)
 mapfile -t paths <<< "$sorted"
 echo 'A version is cut from commits to:' >&2
 printf '  %s\n' "${paths[@]}" >&2
-exec .github/scripts/release-plan.sh envoy-infra-v "$infra" "$RUNNER_TEMP/release-notes.md" \
+exec .github/scripts/release-plan.sh "$prefix" "$infra" "$notes" \
   --patch-path scripts/go-third-party-notices.sh --patch-path tools/pinned/go-licenses/go.mod \
   --patch-path tools/pinned/go-licenses/go.sum --patch-path .github/envoy-infra-targets.json \
   --patch-path "$infra/aws-provider/pins.json" -- "${paths[@]}"

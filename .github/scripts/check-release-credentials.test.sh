@@ -2592,4 +2592,66 @@ refuses "$LISTENER" listener-unqueued-latest-input \
   $'        uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          push: true\n          tags: ghcr.io/example/listener:latest' \
   "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
 
+echo "case: split publishers and reservation helper retain their production credential boundaries"
+production=$(fixture production-publication)
+for workflow in "$RELEASE" "$WORKER" "$LISTENER" "$INFRA" "$PROVIDER" "$BACKFILL" .github/workflows/dispatch-ci-inputs.yaml; do
+  cp -- "$script_dir/../../$workflow" "$production/$workflow"
+done
+for action in private-names-packed-plugin private-names-release-notes; do
+  mkdir -p "$production/.github/actions/$action"
+  cp -- "$script_dir/../actions/$action/action.yml" "$production/.github/actions/$action/action.yml"
+done
+run_check "$production"
+check "the checked-in publication workflows satisfy the credential policy" "$(is "$status" 0)"
+
+production_fault() {
+  local workflow=$1 job=$2 step=$3 fault=$4
+  cp -- "$script_dir/../../$workflow" "$production/$workflow"
+  python3 - "$production/$workflow" "$job" "$step" "$fault" <<'PY'
+from pathlib import Path
+import re
+import sys
+import yaml
+
+path, job, step_id, fault = sys.argv[1:]
+file = Path(path)
+workflow = yaml.safe_load(file.read_text())
+job = workflow["jobs"][job]
+[step] = [step for step in job["steps"] if step.get("id") == step_id]
+if fault == "helper":
+    assert "release-reserve-plan.sh" in step["run"]
+    step["run"] = step["run"].replace("release-reserve-plan.sh", "release-plan-publications.sh")
+elif fault == "early-key":
+    [source] = [candidate for candidate in job["steps"] if candidate.get("id") == "source"]
+    source["env"]["DEPLOY_KEY"] = step["env"].pop("DEPLOY_KEY")
+elif fault == "wide-key":
+    job["env"]["DEPLOY_KEY"] = step["env"].pop("DEPLOY_KEY")
+else:
+    pattern = r"steps\.source\.outputs\.\w+ == 'true' && "
+    replacement = "" if fault == "absent" else "steps.source.outputs.current == 'true' && "
+    step["if"], substitutions = re.subn(pattern, replacement, step["if"])
+    assert substitutions == 1
+file.write_text(yaml.safe_dump(workflow, sort_keys=False))
+PY
+  run_check "$production"
+  cp -- "$script_dir/../../$workflow" "$production/$workflow"
+}
+
+production_fault "$BACKFILL" reserve_releases reserve helper
+check "a different script cannot run under the reservation credential" "$(is "$status" 1)"
+check "the reservation check names its required helper" "$(contains "$out" "must run only the checkout's release-reserve-plan.sh after checkout")"
+for family in pi_envoy pi_legion pi_dispatch claude; do
+  for fault in absent wrong; do
+    production_fault "$WORKER" publish "${family}_release" "$fault"
+    check "$family publication refuses the $fault source gate" "$(is "$status" 1)"
+    check "the source check requires the $family outcome" "$(contains "$out" "and $family=true before a public write")"
+  done
+done
+for fault in early-key wide-key; do
+  production_fault "$LISTENER" publish listener_pin "$fault"
+  check "Listener publication refuses the $fault site for the deployment key" "$(is "$status" 1)"
+  check "the Listener reports the out-of-scope deployment key" "$(contains "$out" "job 'publish' names secrets.DEPLOY_KEY")"
+done
+
+
 summary "check-release-credentials.sh"

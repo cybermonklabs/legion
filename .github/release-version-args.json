@@ -1,6 +1,7 @@
 {
   "legion": {
     "changelog": {"prefix": "legion-v", "package": "packages/daemon"},
+    "notes_artifact": "legion-notes",
     "npm": [],
     "patch_paths": [
       "packages/daemon/internal/prompts/roles/",
@@ -119,6 +120,7 @@
   },
   "legion_envoy": {
     "changelog": {"prefix": "legion-envoy-v", "package": "packages/envoy"},
+    "notes_artifact": "envoy-release-notes",
     "npm": [],
     "patch_paths": [
       "scripts/third-party-notices.ts",
@@ -144,6 +146,7 @@
   },
   "pi_envoy": {
     "changelog": {"prefix": "pi-envoy-v", "package": "packages/pi-envoy"},
+    "notes_artifact": "pi-envoy-notes",
     "npm": ["@sjawhar/pi-envoy"],
     "patch_paths": [
       "skills/agent-secrets/",
@@ -191,6 +194,7 @@
   },
   "pi_legion": {
     "changelog": {"prefix": "pi-legion-v", "package": "packages/pi-legion"},
+    "notes_artifact": "pi-legion-notes",
     "npm": ["@sjawhar/pi-legion"],
     "patch_paths": [
       "skills/legion-fast-feedback/",
@@ -230,6 +234,7 @@
   },
   "pi_dispatch": {
     "changelog": {"prefix": "pi-dispatch-v", "package": "plugins/pi-dispatch"},
+    "notes_artifact": "pi-dispatch-notes",
     "npm": ["@sjawhar/pi-dispatch"],
     "patch_paths": [
       "skills/asd-ste100/",
@@ -269,6 +274,7 @@
   },
   "claude_envoy": {
     "changelog": {"prefix": "claude-envoy-v", "package": "packages/claude-envoy"},
+    "notes_artifact": "claude-envoy-notes",
     "npm": ["@sjawhar/claude-envoy", "@sjawhar/codex-envoy"],
     "patch_paths": [
       "packages/pi-shared/",
@@ -293,5 +299,9 @@
       "scripts/plugin-skills.ts",
       "patches/"
     ]
+  },
+  "envoy_infra": {
+    "publication": {"prefix": "envoy-infra-v", "package": "packages/envoy/infra"},
+    "notes_artifact": "envoy-infra-notes"
   }
 }

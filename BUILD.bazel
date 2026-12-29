@@ -35,10 +35,18 @@ tool_harness_test(
     size = "medium",
     src = ".github/scripts/check-release-credentials.test.sh",
     data = [
+        ".github/actions/private-names-packed-plugin/action.yml",
+        ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/check-release-credentials.sh",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
+        ".github/workflows/aws-provider.yaml",
+        ".github/workflows/dispatch-grant-backfill.yaml",
         ".github/workflows/dispatch-ci-inputs.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/worker-image.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["pyyaml"],
@@ -683,16 +691,23 @@ tool_harness_test(
     src = ".github/scripts/changelog-orphans.test.sh",
     data = [
         ".github/changelog-packages",
+        ".github/envoy-infra-targets.json",
+        ".github/go-release-targets.json",
         ".github/release-version-args.json",
         ".github/scripts/changelog-families.jq",
         ".github/scripts/changelog_publication.py",
+        ".github/scripts/changelog_publication_probe.py",
         ".github/scripts/release-create.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        ".github/scripts/release-plan-publications.sh",
         ".github/scripts/release-push.sh",
+        ".github/scripts/release-reserve-plan.sh",
         ".github/scripts/release-version-args.jq",
         ".github/scripts/workflow_conditions.py",
         ".github/workflows/dispatch-grant-backfill.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release.yaml",
         ".github/workflows/worker-image.yaml",
     ],
     tools = [
@@ -818,6 +833,7 @@ tool_harness_test(
 
 # keep
 _RELEASE_WORKFLOW_DATA = [
+    ".github/actions/private-names-release-notes/action.yml",
     ".github/actions/setup-bazel/action.yml",
     ".github/actions/setup-bazel/downloader.cfg",
     ".github/actions/setup-bazel/home-rc.sh",
@@ -828,6 +844,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/release-version-args.json",
     ".github/scripts/changelog-families.jq",
     ".github/scripts/changelog_publication.py",
+    ".github/scripts/changelog_publication_probe.py",
     ".github/scripts/check-private-names.sh",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/release-bump.sh",
@@ -836,7 +853,9 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/release-npm-package-exists.sh",
     ".github/scripts/release-plan.sh",
     ".github/scripts/release-plan-envoy-infra.sh",
+    ".github/scripts/release-plan-publications.sh",
     ".github/scripts/release-push.sh",
+    ".github/scripts/release-reserve-plan.sh",
     ".github/scripts/release-version-args.jq",
     ".github/scripts/release_workflows_test.py",
     ".github/scripts/workflow_conditions.py",
@@ -867,7 +886,7 @@ _RELEASE_WORKFLOW_DATA = [
             "jq",
             "pyyaml",
             "tar",
-        ],
+        ] + (["yq"] if case == "ReleaseReservationWiringTest" else []),
     )
     for name, module, case in [
         ("release_publish_test", "release_workflows_test", "ReleaseWorkflowsTest"),
@@ -876,6 +895,9 @@ _RELEASE_WORKFLOW_DATA = [
         ("release_publish_failures_test", "release_workflows_states_test", "ReleaseWorkflowFailuresTest"),
         ("release_publish_images_test", "release_workflows_images_test", "ReleaseWorkflowImagesTest"),
         ("release_publish_image_tags_test", "release_workflows_images_test", "ReleaseWorkflowImageTagsTest"),
+        ("release_publication_wiring_test", "release_publication_test", "ReleasePublicationWiringTest"),
+        ("release_reservation_wiring_test", "release_publication_test", "ReleaseReservationWiringTest"),
+        ("release_planned_notes_test", "release_publication_test", "ReleasePlannedNotesTest"),
     ]
 ]
 

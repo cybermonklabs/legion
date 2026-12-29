@@ -205,6 +205,8 @@ DEPLOY_KEY_REF = re.compile(
 )
 DEPLOY_KEY_VALUE = re.compile(r"\$\{\{\s*secrets\.DEPLOY_KEY\s*\}\}", re.IGNORECASE)
 RELEASE_PUSH = ".github/scripts/release-push.sh"
+RESERVE_PLAN = ".github/scripts/release-reserve-plan.sh"
+RESERVE_PLAN_RUN = f'"$GITHUB_WORKSPACE/{RESERVE_PLAN}"'
 PRIVATE_NAMES_CHECK = ".github/scripts/check-private-names.sh"
 NOT_DEPENDENCY_SCRIPTS = (
     RELEASE_PUSH,
@@ -223,6 +225,9 @@ NOT_DEPENDENCY_SCRIPTS = (
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 KEY_STEP = "only the checkout's release-push.sh push-pin"
+LISTENER_PIN_RUN = f'"$GITHUB_WORKSPACE/{RELEASE_PUSH}" push-pin "$RELEASE_TAG"'
+REUSABLE_RELEASE_ROW = "fromJSON(inputs.release_plan)"
+WORKER_RELEASE_PLAN = "fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan)"
 WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, PROVIDER, BACKFILL, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
@@ -336,6 +341,8 @@ def dependency_command(words: list[str]) -> str | None:
     path = PATH_PREFIX.sub("", command)
     if path.rsplit("/", 1)[-1] == "release-plan.sh":
         return f"'{command}' (it runs changie)"
+    if path.rsplit("/", 1)[-1] == "release-reserve-plan.sh":
+        return f"'{command}' (allowed only in the checkout's reservation step)"
     # The exemptions are the checkout's own scripts, run from the checkout (from_checkout), not a
     # name counted at any path or under any directory: release-push.sh's other commands and
     # check-private-names.sh are no dependency code, and a script elsewhere is not one of them,
@@ -518,13 +525,35 @@ def deploy_key_step(run: str) -> bool:
     )
 
 
-def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
+def deploy_key_allowed(
+    workflow_path: Path, workflow: Mapping, job_name: str, steps: list, path: tuple, text: str,
+) -> bool:
     """Allow the key only in the env of the step that advances the release pin."""
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
-    run = steps[path[1]].get("run")
+    index = path[1]
+    step = steps[index]
+    run = step.get("run")
+    if workflow_path == LISTENER:
+        on = workflow.get("on", workflow.get(True))
+        call = on.get("workflow_call") if isinstance(on, Mapping) else None
+        inputs = call.get("inputs") if isinstance(call, Mapping) else None
+        if isinstance(inputs, Mapping) and "release_plan" in inputs:
+            env = step["env"]
+            try:
+                pin_condition = top_level_conjuncts(step.get("if")) or ()
+            except ConditionError:
+                return False
+            return (
+                job_name == "publish" and step.get("id") == "listener_pin"
+                and run == LISTENER_PIN_RUN and set(env) == {"DEPLOY_KEY", "RELEASE_TAG"}
+                and env["RELEASE_TAG"] == f"${{{{ {REUSABLE_RELEASE_ROW}.tag }}}}"
+                and "continue-on-error" not in step
+                and "steps.listener_release.outcome == 'success'" in pin_condition
+                and any(prior.get("id") == "listener_release" for prior in steps[:index])
+            )
     return isinstance(run, str) and deploy_key_step(run)
 
 
@@ -582,11 +611,18 @@ def check_job(
         workflow.get("env"), WORKFLOW_ENV, workflow.lines.get("env", 1)
     )
     key_sites = [(site, line, text) for site, line, text in texts if DEPLOY_KEY_REF.search(text)]
-    dependency = [
-        (index, step, found)
-        for index, step in enumerate(steps)
-        if (found := dependency_code(step, job, workflow, set()))
-    ]
+    dependency = []
+    for index, step in enumerate(steps):
+        if (path, name, step.get("id")) == (BACKFILL, "reserve_releases", "reserve"):
+            if (step.get("run") == RESERVE_PLAN_RUN and "uses" not in step
+                    and "if" not in step and "continue-on-error" not in step
+                    and shell_of(step, job, workflow)[0] in SHELLS
+                    and any(is_checkout(prior) for prior in steps[:index])):
+                continue
+            problem(path, line_of(step, job_line),
+                    "job 'reserve_releases' step 'reserve' must run only the checkout's release-reserve-plan.sh after checkout")
+        if found := dependency_code(step, job, workflow, set()):
+            dependency.append((index, step, found))
     if release_build and not dependency:
         dependency = [(0, steps[0], "is a release build")] if steps else []
         if not steps:
@@ -668,7 +704,7 @@ def check_job(
                 f"no cache ({found})",
             )
         for key_path, line, text in key_sites:
-            if not deploy_key_allowed(steps, key_path, text):
+            if not deploy_key_allowed(path, workflow, name, steps, key_path, text):
                 problem(
                     path, line,
                     f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; "
@@ -1152,6 +1188,12 @@ SIGNER_PREFIXES = {
     WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "legion-v"),
     LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
 }
+WORKER_PLUGIN_RELEASE_SOURCE = {
+    "pi_envoy_release": "pi_envoy",
+    "pi_legion_release": "pi_legion",
+    "pi_dispatch_release": "pi_dispatch",
+    "claude_release": "claude",
+}
 # A signer's job that publishes outside its queue: its name, the release families its own guard
 # reads, and its exact scopes. It writes only names its commit or version fixes, so two runs never
 # write one name with different bytes.
@@ -1249,6 +1291,17 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
     calls = [words for words in commands if words[0].endswith("/release-current-source.sh")]
     checked = {words[1] for words in calls if len(words) > 1}
     checked.update(words[2] for words in commands if len(words) == 4 and words[0] == "check")
+    guard_env = guard.get("env") or {}
+    if path == WORKER and any(words[1:] == ["$prefix", "--tag", "$tag"] for words in calls):
+        for words in commands:
+            if len(words) == 4 and words[0] == "check" and words[2].startswith("$"):
+                family, variable = words[1], words[2][1:]
+                if guard_env.get(variable) == f"${{{{ {WORKER_RELEASE_PLAN}.{family}.tag_prefix }}}}":
+                    checked.add(family.replace("_", "-") + "-v")
+    if path in {LISTENER, INFRA} and any(words[1:] == ["$RELEASE_TAG_PREFIX", "--tag", "$RELEASE_TAG"] for words in calls):
+        if (guard_env.get("RELEASE_TAG_PREFIX") == f"${{{{ {REUSABLE_RELEASE_ROW}.tag_prefix }}}}"
+                and guard_env.get("RELEASE_TAG") == f"${{{{ {REUSABLE_RELEASE_ROW}.tag }}}}"):
+            checked.add(prefixes[0])
     if (not calls or any(not from_checkout(words[0]) or "--tag" not in words for words in calls)
             or any(prefix not in checked for prefix in prefixes)
             or "continue-on-error" in guard or "uses" in guard or public_write(guard)
@@ -1271,8 +1324,8 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
         cond = str(step.get("if", ""))
         if path == INFRA and index < guard_index and commit_image_write(job, step):
             continue
-        output = "current"
-        if path == WORKER:
+        output = WORKER_PLUGIN_RELEASE_SOURCE.get(step.get("id")) if path == WORKER and name == "publish" else None
+        if output is None and path == WORKER:
             run = str(step.get("run", ""))
             for markers, family in (
                 (("@sjawhar/pi-envoy", "pi-envoy-v"), "pi_envoy"),
@@ -1283,6 +1336,8 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
                 if any(marker in run for marker in markers):
                     output = family
                     break
+        if output is None:
+            output = "current"
         if index <= guard_index or not requires_source(cond, output, commit_only=path == LISTENER):
             problem(
                 path, step.lines.get("if", line_of(step, line)),

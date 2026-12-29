@@ -1189,7 +1189,7 @@ jobs:
       id-token: write
     with:
       version: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.version }}
-      notes: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.notes == 'true' }}
+      release_plan: ${{ toJSON(fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy) }}
 
 
   infra_publish:
@@ -1208,7 +1208,7 @@ jobs:
       id-token: write
     with:
       infra_version: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
-      infra_notes: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
+      release_plan: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success' && toJSON(fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra) || '{}' }}
       provider_version: ${{ needs.infra_build.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
       postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}

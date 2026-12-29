@@ -5,9 +5,9 @@ on:
       infra_version:
         type: string
         default: ''
-      infra_notes:
-        type: boolean
-        default: false
+      release_plan:
+        type: string
+        default: '{}'
       provider_version:
         type: string
         default: ''
@@ -122,9 +122,11 @@ jobs:
         if: inputs.infra_version != '' || inputs.provider_identity != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_PREFIX: ${{ fromJSON(inputs.release_plan).tag_prefix }}
+          RELEASE_TAG: ${{ fromJSON(inputs.release_plan).tag }}
         run: |
           if [ -n "$VERSION" ]; then
-            result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-v --tag "envoy-infra-v$VERSION")
+            result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" "$RELEASE_TAG_PREFIX" --tag "$RELEASE_TAG")
           else
             result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-aws-v --tag "envoy-infra-aws-v$AWS_VERSION")
           fi
@@ -151,17 +153,23 @@ jobs:
         if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
           subject-path: infra-assets/*.tar.gz
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.infra_version != '' && inputs.infra_notes
-        with:
-          name: envoy-infra-notes
-          path: ${{ runner.temp }}/infra-notes
-      - id: notes_digest
+      - id: download_envoy_infra_notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        with:
+          name: ${{ fromJSON(inputs.release_plan).notes_artifact }}
+          path: ${{ runner.temp }}/notes/envoy_infra
+      - name: Prepare Pulumi component release sections and checksums
+        id: infra_release_files
+        if: >-
+          inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          steps.download_envoy_infra_notes.outcome == 'success'
         env:
-          HAS_NOTES: ${{ inputs.infra_notes }}
+          RELEASE_NOTES_PRESENT: ${{ fromJSON(inputs.release_plan).notes }}
+          RELEASE_NOTES_BEFORE: ${{ runner.temp }}/envoy-infra-release-before.md
+          RELEASE_NOTES_AFTER: ${{ runner.temp }}/envoy-infra-release-after.md
         run: |
-          notes="$RUNNER_TEMP/envoy-infra-release-notes.md"
+          (cd infra-assets && sha256sum -- *.tar.gz > SHA256SUMS)
           {
             printf '## Before you apply\n\n'
             printf 'Run `pulumi preview`: it shows whether the apply replaces the instance of the AWS event store. '
@@ -170,25 +178,32 @@ jobs:
               "$GITHUB_REPOSITORY" "$GITHUB_SHA"
             printf 'The notes of the `legion-envoy-v` releases say what else changes for an operator. [This search](https://github.com/%s/releases?q=legion-envoy) lists the newest ones among those of other packages.\n\n' \
               "$GITHUB_REPOSITORY"
-            if [ "$HAS_NOTES" = true ]; then
-              cat "$RUNNER_TEMP/infra-notes/release-notes.md"
+          } > "$RELEASE_NOTES_BEFORE"
+          {
+            if [ "$RELEASE_NOTES_PRESENT" = true ]; then
               printf '\n'
             fi
             printf '## AWS provider\n\nUse the [AWS provider version %s](https://github.com/%s/releases/tag/envoy-infra-aws-v%s).\n' \
               "$AWS_VERSION" "$GITHUB_REPOSITORY" "$AWS_VERSION"
-          } > "$notes"
-          digest=$(sha256sum < "$notes")
-          printf 'family=envoy_infra\nsha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+          } > "$RELEASE_NOTES_AFTER"
       - name: Publish the Pulumi component
-        if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.notes_digest.outcome == 'success'
+        id: infra_release
+        if: >-
+          inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          steps.download_envoy_infra_notes.outcome == 'success' && steps.infra_release_files.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES_FAMILY: ${{ steps.notes_digest.outputs.family }}
-          RELEASE_NOTES_SHA256: ${{ steps.notes_digest.outputs.sha256 }}
-        run: |
-          (cd infra-assets && sha256sum -- *.tar.gz > SHA256SUMS)
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --notes-digest "$RELEASE_NOTES_FAMILY" "$RELEASE_NOTES_SHA256" \
-            "envoy-infra-v$VERSION" "$RUNNER_TEMP/envoy-infra-release-notes.md" infra-assets/*
+          RELEASE_NOTES_FAMILY: ${{ fromJSON(inputs.release_plan).family }}
+          RELEASE_NOTES_SHA256: ${{ fromJSON(inputs.release_plan).notes_sha256 }}
+          RELEASE_NOTES_PRESENT: ${{ fromJSON(inputs.release_plan).notes }}
+          RELEASE_TAG: ${{ fromJSON(inputs.release_plan).tag }}
+          RELEASE_NOTES_FILE: ${{ runner.temp }}/notes/envoy_infra/release-notes.md
+          RELEASE_NOTES_BEFORE: ${{ runner.temp }}/envoy-infra-release-before.md
+          RELEASE_NOTES_AFTER: ${{ runner.temp }}/envoy-infra-release-after.md
+        run: >-
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --notes-digest "$RELEASE_NOTES_FAMILY" "$RELEASE_NOTES_SHA256"
+          "$RELEASE_NOTES_PRESENT" "$RELEASE_TAG" "$RELEASE_NOTES_FILE"
+          --prepend-notes "$RELEASE_NOTES_BEFORE" --append-notes "$RELEASE_NOTES_AFTER" infra-assets/*
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.provider_identity != ''
         with:

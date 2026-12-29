@@ -8,9 +8,9 @@ on:
       version:
         required: true
         type: string
-      notes:
-        required: true
-        type: boolean
+      release_plan:
+        type: string
+        default: '{}'
     secrets:
       PRIVATE_NAME_TERMS:
         required: true
@@ -40,8 +40,6 @@ jobs:
       packages: write
       attestations: write
       id-token: write
-    env:
-      VERSION: ${{ inputs.version }}
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.listener.outputs.digest }}
@@ -63,8 +61,10 @@ jobs:
         if: inputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_PREFIX: ${{ fromJSON(inputs.release_plan).tag_prefix }}
+          RELEASE_TAG: ${{ fromJSON(inputs.release_plan).tag }}
         run: |
-          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v --tag "legion-envoy-v$VERSION")
+          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" "$RELEASE_TAG_PREFIX" --tag "$RELEASE_TAG")
           case "$result" in
             current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
@@ -176,8 +176,10 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_PREFIX: ${{ fromJSON(inputs.release_plan).tag_prefix }}
+          RELEASE_TAG: ${{ fromJSON(inputs.release_plan).tag }}
         run: |
-          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v --tag "legion-envoy-v$VERSION")
+          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" "$RELEASE_TAG_PREFIX" --tag "$RELEASE_TAG")
           case "$result" in
             current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
@@ -198,10 +200,13 @@ jobs:
           if [ -z "$held" ]; then
             docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           fi
-      - uses: ./.github/actions/private-names-release-notes
-        if: inputs.notes
+      - id: listener_notes
+        uses: ./.github/actions/private-names-release-notes
+        if: >-
+          inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          fromJSON(inputs.release_plan).notes == 'true'
         with:
-          artifact: envoy-release-notes
+          artifact: ${{ fromJSON(inputs.release_plan).notes_artifact }}
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.version != ''
@@ -214,39 +219,44 @@ jobs:
         with:
           name: agent-secrets-assets
           path: assets
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.notes
-        with:
-          name: envoy-release-notes
-          path: notes
-      - id: notes_digest
+      - id: download_legion_envoy_notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
-        env:
-          HAS_NOTES: ${{ inputs.notes }}
-        run: |
-          if [ "$HAS_NOTES" = false ]; then
-            mkdir -p notes
-            : > notes/release-notes.md
-          fi
-          digest=$(sha256sum < notes/release-notes.md)
-          printf 'family=legion_envoy\nsha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+        with:
+          name: ${{ fromJSON(inputs.release_plan).notes_artifact }}
+          path: ${{ runner.temp }}/notes/legion_envoy
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
           subject-path: assets/agent-secrets-*.tar.gz
+      - name: Prepare Listener asset checksums
+        id: listener_checksums
+        if: >-
+          inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          steps.download_legion_envoy_notes.outcome == 'success'
+        run: (cd assets && sha256sum -- *.tar.gz dispatch-grant.json > SHA256SUMS)
       - name: Publish the Listener archives and Dispatch grant
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.notes_digest.outcome == 'success'
+        id: listener_release
+        if: >-
+          inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          steps.download_legion_envoy_notes.outcome == 'success' && steps.listener_checksums.outcome == 'success' &&
+          (fromJSON(inputs.release_plan).notes == 'false' || steps.listener_notes.outcome == 'success')
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES_FAMILY: ${{ steps.notes_digest.outputs.family }}
-          RELEASE_NOTES_SHA256: ${{ steps.notes_digest.outputs.sha256 }}
-        run: |
-          (cd assets && sha256sum -- *.tar.gz dispatch-grant.json > SHA256SUMS)
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --notes-digest "$RELEASE_NOTES_FAMILY" "$RELEASE_NOTES_SHA256" \
-            "legion-envoy-v$VERSION" "$GITHUB_WORKSPACE/notes/release-notes.md" assets/*
+          RELEASE_NOTES_FAMILY: ${{ fromJSON(inputs.release_plan).family }}
+          RELEASE_NOTES_SHA256: ${{ fromJSON(inputs.release_plan).notes_sha256 }}
+          RELEASE_NOTES_PRESENT: ${{ fromJSON(inputs.release_plan).notes }}
+          RELEASE_TAG: ${{ fromJSON(inputs.release_plan).tag }}
+          RELEASE_NOTES_FILE: ${{ runner.temp }}/notes/legion_envoy/release-notes.md
+        run: >-
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --notes-digest "$RELEASE_NOTES_FAMILY" "$RELEASE_NOTES_SHA256"
+          "$RELEASE_NOTES_PRESENT" "$RELEASE_TAG" "$RELEASE_NOTES_FILE" assets/*
 
       - name: Advance the latest Listener image
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        id: listener_latest
+        if: >-
+          inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          steps.listener_release.outcome == 'success'
         env:
           IMAGE: ${{ needs.publish_indexes.outputs.image }}
           DIGEST: ${{ needs.publish_indexes.outputs.digest }}
@@ -291,10 +301,14 @@ jobs:
             exit 1
           fi
       - name: Advance the previous-release test pin
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
+        id: listener_pin
+        if: >-
+          inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' &&
+          steps.listener_release.outcome == 'success'
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "legion-envoy-v$VERSION"'
+          RELEASE_TAG: ${{ fromJSON(inputs.release_plan).tag }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$RELEASE_TAG"'
 
   # GitHub loads workflow_run receivers from the default branch.
   publish_test_images:

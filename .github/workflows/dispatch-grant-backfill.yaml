@@ -316,79 +316,61 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$GITHUB_EVENT_NAME" = push
-          test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
-          notes="$RUNNER_TEMP/release-notes"
-          targets=$(.github/scripts/release-push.sh legion-targets)
-          plans=$(jq -cn --arg targets "$targets" '{legion_targets: ($targets | split("\n"))}')
-          record_plan() {
-            local family=$1 result entry
-            shift
-            mkdir -p "$notes/$family"
-            result=$("$@")
-            entry=$(jq -Rn '[inputs | select(length > 0) | split("=") | {key: .[0], value: .[1]}] | from_entries | .tag //= ""' <<< "$result")
-            jq -e '.skip == "true" or .skip == "false"' <<< "$entry" >/dev/null
-            jq -e '.superseded == "true" or .superseded == "false"' <<< "$entry" >/dev/null
-            plans=$(jq -c --arg family "$family" --argjson entry "$entry" '. + {($family): $entry}' <<< "$plans")
-            printf '%s_notes=%s\n' "$family" "$(jq -r .notes <<< "$entry")" >> "$GITHUB_OUTPUT"
-          }
-          plan_family() {
-            local family=$1 prefix=$2 package=$3 raw
-            local -a args=()
-            raw=$(jq -er --arg family "$family" -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json")
-            mapfile -t args <<< "$raw"
-            record_plan "$family" .github/scripts/release-plan.sh "$prefix" "$package" "$notes/$family/release-notes.md" "${args[@]}"
-          }
-          families=$(jq -er -f "$GITHUB_WORKSPACE/.github/scripts/changelog-families.jq" \
-            "$GITHUB_WORKSPACE/.github/release-version-args.json")
-          [ -n "$families" ]
-          while IFS=$'\t' read -r family prefix package; do
-            plan_family "$family" "$prefix" "$package"
-          done <<< "$families"
-          record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
-          printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-plan-publications.sh"'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.legion_notes == 'true'
+        if: >-
+          fromJSON(steps.plan.outputs.plan).legion.skip == 'false' &&
+          fromJSON(steps.plan.outputs.plan).legion.superseded == 'false'
         with:
-          name: legion-notes
+          name: ${{ fromJSON(steps.plan.outputs.plan).legion.notes_artifact }}
           path: ${{ runner.temp }}/release-notes/legion/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.legion_envoy_notes == 'true'
+        if: >-
+          fromJSON(steps.plan.outputs.plan).legion_envoy.skip == 'false' &&
+          fromJSON(steps.plan.outputs.plan).legion_envoy.superseded == 'false'
         with:
-          name: envoy-release-notes
+          name: ${{ fromJSON(steps.plan.outputs.plan).legion_envoy.notes_artifact }}
           path: ${{ runner.temp }}/release-notes/legion_envoy/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.pi_envoy_notes == 'true'
+        if: >-
+          fromJSON(steps.plan.outputs.plan).pi_envoy.skip == 'false' &&
+          fromJSON(steps.plan.outputs.plan).pi_envoy.superseded == 'false'
         with:
-          name: pi-envoy-notes
+          name: ${{ fromJSON(steps.plan.outputs.plan).pi_envoy.notes_artifact }}
           path: ${{ runner.temp }}/release-notes/pi_envoy/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.pi_legion_notes == 'true'
+        if: >-
+          fromJSON(steps.plan.outputs.plan).pi_legion.skip == 'false' &&
+          fromJSON(steps.plan.outputs.plan).pi_legion.superseded == 'false'
         with:
-          name: pi-legion-notes
+          name: ${{ fromJSON(steps.plan.outputs.plan).pi_legion.notes_artifact }}
           path: ${{ runner.temp }}/release-notes/pi_legion/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.pi_dispatch_notes == 'true'
+        if: >-
+          fromJSON(steps.plan.outputs.plan).pi_dispatch.skip == 'false' &&
+          fromJSON(steps.plan.outputs.plan).pi_dispatch.superseded == 'false'
         with:
-          name: pi-dispatch-notes
+          name: ${{ fromJSON(steps.plan.outputs.plan).pi_dispatch.notes_artifact }}
           path: ${{ runner.temp }}/release-notes/pi_dispatch/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.claude_envoy_notes == 'true'
+        if: >-
+          fromJSON(steps.plan.outputs.plan).claude_envoy.skip == 'false' &&
+          fromJSON(steps.plan.outputs.plan).claude_envoy.superseded == 'false'
         with:
-          name: claude-envoy-notes
+          name: ${{ fromJSON(steps.plan.outputs.plan).claude_envoy.notes_artifact }}
           path: ${{ runner.temp }}/release-notes/claude_envoy/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.envoy_infra_notes == 'true'
+        if: >-
+          fromJSON(steps.plan.outputs.plan).envoy_infra.skip == 'false' &&
+          fromJSON(steps.plan.outputs.plan).envoy_infra.superseded == 'false'
         with:
-          name: envoy-infra-notes
+          name: ${{ fromJSON(steps.plan.outputs.plan).envoy_infra.notes_artifact }}
           path: ${{ runner.temp }}/release-notes/envoy_infra/release-notes.md
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
@@ -424,42 +406,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.plan_releases.outputs.plan }}
-        run: |
-          test "$GITHUB_EVENT_NAME" = push
-          test "$GITHUB_REF" = refs/heads/main
-          plan=$PLAN
-          families=$(jq -er -f "$GITHUB_WORKSPACE/.github/scripts/changelog-families.jq" \
-            "$GITHUB_WORKSPACE/.github/release-version-args.json")
-          [ -n "$families" ]
-          while IFS=$'\t' read -r family _; do
-            superseded=$(jq -er --arg family "$family" '.[$family].superseded' <<< "$plan")
-            skip=$(jq -er --arg family "$family" '.[$family].skip' <<< "$plan")
-            tag=$(jq -r --arg family "$family" '.[$family].tag' <<< "$plan")
-            if [ "$superseded" = true ] && [ "$skip" = true ] && [ -z "$tag" ]; then
-              state=superseded
-            elif [ "$superseded" = false ] && [ "$skip" = true ] && [ -z "$tag" ]; then
-              state=skipped
-            elif [ "$superseded" = false ] && [ "$skip" = false ] && [ -n "$tag" ]; then
-              reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$tag" < /dev/null)
-              case "$reservation" in
-                state=reserved|state=deferred) state=${reservation#state=} ;;
-                *) printf '::error::%s has no recognized reservation state.\n' "$family" >&2; exit 1 ;;
-              esac
-            else
-              printf '::error::%s has an invalid frozen plan.\n' "$family" >&2
-              exit 1
-            fi
-            plan=$(jq -c --arg family "$family" --arg state "$state" '.[$family].state = $state' <<< "$plan")
-            printf '%s_state=%s\n' "$family" "$state" >> "$GITHUB_OUTPUT"
-            if [ "$state" = deferred ]; then
-              printf '### %s\n\n%s\n\n' "${tag%-v*}" 'Release deferred: workflow files on main changed before tag reservation. No package or version image was published for this family. Its changes remain unreleased for the next eligible main push.' >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done <<< "$families"$'\n'envoy_infra
-          plan=$(jq -c '
-            .legion_embed_ready = ([.pi_envoy, .pi_legion, .claude_envoy] |
-              all((.state == "reserved" or .state == "skipped") and
-                (.resolved_version | type == "string" and length > 0))) |
-            .worker_any_reserved = ((.legion.state == "reserved" and .legion_embed_ready) or
-              ([.pi_envoy.state, .pi_legion.state, .pi_dispatch.state, .claude_envoy.state] | any(. == "reserved")))
-          ' <<< "$plan")
-          printf 'plan=%s\nworker_any_reserved=%s\n' "$plan" "$(jq -r .worker_any_reserved <<< "$plan")" >> "$GITHUB_OUTPUT"
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-reserve-plan.sh"'

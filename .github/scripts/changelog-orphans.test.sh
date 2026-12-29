@@ -98,11 +98,12 @@ inventory=.github/release-version-args.json
 args_filter=.github/scripts/release-version-args.jq
 extra_config=packages/unlisted/.changie.yaml
 mkdir -p .github/scripts .github/workflows "${extra_config%/*}"
-cp "${release_push%/*}/changelog-families.jq" "${release_push%/*}/release-version-args.jq" .github/scripts/
+cp "${release_push%/*}/"{changelog-families.jq,release-version-args.jq,release-create.sh,release-plan-publications.sh,release-reserve-plan.sh,release-plan-envoy-infra.sh,release-push.sh} .github/scripts/
+cp "${release_push%/*}/../"{envoy-infra-targets.json,go-release-targets.json} .github/
 registry=${release_push%/*}/../release-version-args.json
 package_file=${release_push%/*}/../changelog-packages
 workflow=.github/workflows/dispatch-grant-backfill.yaml
-for file in dispatch-grant-backfill.yaml worker-image.yaml release-envoy-listener.yaml release-envoy-infra.yaml; do
+for file in dispatch-grant-backfill.yaml release.yaml worker-image.yaml release-envoy-listener.yaml release-envoy-infra.yaml; do
   cp "${release_push%/*}/../workflows/$file" ".github/workflows/$file"
 done
 config_blob=$(git hash-object -w --stdin <<'EOF'
@@ -247,6 +248,44 @@ for missing in plan reserve upload; do
   fold_orphans
   check "a lost $missing connection for a known release fails the same early guard" \
     "$([ "$rc" = 1 ] && names legion "$workflow" && echo true)"
+done
+mv "$workflow.original" "$workflow"
+
+worker=.github/workflows/worker-image.yaml
+cp "$worker" "$worker.original"
+for fault in download file shorter longer; do
+  case "$fault" in
+    download) yq 'del(.jobs.publish.steps[] | select(.id == "download_pi_envoy_notes"))' "$worker.original" > "$worker" ;;
+    file) yq '(.jobs.publish.steps[] | select(.id == "pi_envoy_release").env.RELEASE_NOTES_FILE) = "/dev/null"' "$worker.original" > "$worker" ;;
+    shorter) yq '(.jobs.publish.steps[] | select(.id == "pi_envoy_release").run) |= sub("\\$RELEASE_TAG", "pi-envoy-1.2.3")' "$worker.original" > "$worker" ;;
+    longer) yq '(.jobs.publish.steps[] | select(.id == "pi_envoy_release").run) |= sub("\\$RELEASE_TAG", "pi-envoy-v11.2.3")' "$worker.original" > "$worker" ;;
+  esac
+  fold_orphans
+  case "$fault" in
+    download) diagnostic='needs one notes download from the plan' ;;
+    file) diagnostic='publisher must pass the downloaded notes file' ;;
+    *) diagnostic='publisher must pass the planned tag' ;;
+  esac
+  check "the full early guard rejects the Pi Envoy $fault connection" \
+    "$([ "$rc" = 1 ] && names "release family pi_envoy $diagnostic" && echo true)"
+done
+mv "$worker.original" "$worker"
+
+reserve=.github/scripts/release-reserve-plan.sh
+cp "$reserve" "$reserve.original"
+sed '/reservation=.* --reserve "\$tag"/s/^\( *\)\(.*\)$/\1if [ "$family" = pi_envoy ]; then reservation=state=reserved; else \2; fi/' \
+  "$reserve.original" > "$reserve"
+fold_orphans
+check 'the full early guard detects an omitted reservation with unchanged state' \
+  "$([ "$rc" = 1 ] && names 'release family pi_envoy needs one reservation from the plan' && echo true)"
+mv "$reserve.original" "$reserve"
+
+cp "$workflow" "$workflow.original"
+for disabled in plan reserve; do
+  STAGE=$disabled yq '(.jobs[].steps[] | select(.id == strenv(STAGE)).if) = false' "$workflow.original" > "$workflow"
+  fold_orphans
+  check "the full early guard refuses the disabled $disabled helper step" \
+    "$([ "$rc" = 1 ] && names "release $disabled helper step" && echo true)"
 done
 mv "$workflow.original" "$workflow"
 
