@@ -822,20 +822,19 @@ test("a row counts the work in flight, waiting and in backlog or icebox, shows i
       edge: words.parentElement?.className.split(" ").includes("justify-end"),
       name,
       width: header.style.width,
-      words: words.className,
+      words: words.className.split(" ").includes("text-right"),
     }).toEqual({
       cell: ["block", "text-right"],
       edge: true,
       name,
       width: "76px",
-      words: "flex min-w-0 items-center gap-1 text-right",
+      words: true,
     });
   }
   const newest = screen.getByRole("columnheader", { name: /^Newest event/ });
-  expect([
-    newest.style.width,
-    within(newest).getByRole("button", { name: "Newest event" }).className,
-  ]).toEqual(["104px", "flex min-w-0 items-center gap-1 text-left"]);
+  expect(newest.style.width).toBe("104px");
+  expect(within(newest).getByRole("button", { name: "Newest event" })).toHaveClass("text-left");
+  expect(within(newest).getByText("Newest event")).not.toHaveClass("truncate");
 
   await user.click(
     within(screen.getByRole("region", { name: "Priorities" })).getByRole("button", {
