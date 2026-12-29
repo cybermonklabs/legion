@@ -1,6 +1,7 @@
 """Fetches a pinned tar.gz, with a transfer deadline in Legion CI."""
 
 load("@bazel_tools//tools/build_defs/repo:cache.bzl", "DEFAULT_CANONICAL_ID_ENV", "get_default_canonical_id")
+load("@bazel_tools//tools/build_defs/repo:utils.bzl", "get_auth")
 
 def _bounded_http_archive_impl(ctx):
     url = ctx.attr.url
@@ -18,6 +19,7 @@ def _bounded_http_archive_impl(ctx):
             sha256 = ctx.attr.sha256,
             canonical_id = canonical_id,
             strip_prefix = ctx.attr.strip_prefix,
+            auth = get_auth(ctx, [url]),
         )
     ctx.file("BUILD.bazel", ctx.attr.build_file_content, executable = False)
     return ctx.repo_metadata(reproducible = True)
