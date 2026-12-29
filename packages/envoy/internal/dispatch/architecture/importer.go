@@ -478,7 +478,8 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 func answered(failure error) bool {
 	var refused *contentFailure
 	_, held := errors.AsType[heldComponentsError](failure)
-	return errors.As(failure, &refused) || held || isAuthorityFailure(failure) || IsAccessFailure(failure)
+	return errors.As(failure, &refused) || held || isAuthorityFailure(failure) || IsAccessFailure(failure) ||
+		errors.Is(failure, refs.ErrNotGitHubRepo) // MUTANT f
 }
 
 func (i *Importer) project(
