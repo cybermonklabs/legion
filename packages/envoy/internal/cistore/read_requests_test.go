@@ -519,3 +519,36 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 		t.Fatalf("the read listing after the delete answered %+v (%v), want none", reads, err)
 	}
 }
+
+func TestAnAnsweredReadRequestIsDeletedThoughItsAskCarriesTheTimeItWasAskedAt(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	h := head{"example-org", "example-repo", "56", "5e1d000000000000000000000000000000000056"}
+	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	ctx := context.Background()
+	askedAt := time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC).UnixMilli()
+	if written, at, err := s.requestRead(ctx, ciHead, 0, askedAt); err != nil || !written || at != askedAt {
+		t.Fatalf("write the read request asked at %d: %t, %d, %v", askedAt, written, at, err)
+	}
+	entry, held := readRequestOf(t, s, h)
+	if !held {
+		t.Fatal("the bucket holds no read request after the ask")
+	}
+	var asked readRequest
+	if err := json.Unmarshal(entry.Value(), &asked); err != nil || asked.AskedAt != askedAt {
+		t.Fatalf("the stored request is %+v (%v), want asked_at %d: this test is about a value that carries it", asked, err, askedAt)
+	}
+	writer := &Writer{store: s, requests: newVerifyWatch(t)}
+	reads, err := writer.ReadRequests(ctx)
+	if err != nil || len(reads) != 1 {
+		t.Fatalf("the read listing answered %+v (%v), want the one request of %s", reads, err, h.key())
+	}
+	if err := writer.DoneReading(ctx, reads[0]); err != nil {
+		t.Fatalf("answer the read request: %v", err)
+	}
+	if _, held := readRequestOf(t, s, h); held {
+		t.Fatalf("the answered request of %s is still in the bucket; a reader that answers it again reads the head for ever", h.key())
+	}
+}
