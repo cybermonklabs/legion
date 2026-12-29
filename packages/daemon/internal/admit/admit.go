@@ -40,6 +40,7 @@ type Admission struct {
 	project           string
 	log               *slog.Logger
 	now               func() time.Time
+	stalledTreeNotice time.Duration
 	rank              rankReads
 	experiments       []config.Experiment
 	taskReader        func(string)
@@ -92,6 +93,10 @@ type operation struct {
 	pendingRank       intake.Fact
 	rankedStarting    []string
 	rankNeedsTaskRead bool
+}
+
+func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
+	a.stalledTreeNotice = bound
 }
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
@@ -304,7 +309,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 		log = slog.Default()
 	}
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
-		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
+		stalledTreeNotice: config.DefaultStalledTreeNotice,
+		pending:           make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
 		waitsLogged: make(map[string][]string), answeredReadAfter: afterFunc}
 }
 
@@ -2444,6 +2450,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
+		return 0, released, err
+	}
+	if err := a.tellStalledTrees(ctx, tx, judgement, gate); err != nil {
 		return 0, released, err
 	}
 	if !facts.RankCurrent {

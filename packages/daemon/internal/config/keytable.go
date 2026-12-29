@@ -386,6 +386,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.GoalCheckInterval = v }),
 		},
 		{
+			Name: "stalled_tree_notice_hours", Default: "`6`", RequiredBy: "no",
+			Description: "How many hours without movement a running tree waits before the daemon tells the controller; decimals allowed.",
+			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.StalledTreeNotice = v }),
+		},
+		{
 			Name: "pod_update_max_open_rounds", Default: "no limit at all: the daemon opens a round for any number of issues at once", RequiredBy: "no",
 			Description: "How many issues may hold an open pod-update round at once, a round being the ask, to each role of its issue that it waits for, to push its work, let its subagents and background jobs finish or stop them, push what they made and wait.",
 			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.PodUpdateMaxOpenRounds = v }),
