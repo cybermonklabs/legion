@@ -18,35 +18,42 @@ import (
 // puts each other name under metrics.Other.
 var BackgroundStepNames = []string{
 	"deploy-fan-out", "deployed-event", "merge-bot-tell", "pull-request-close",
-	"pull-request-heads", "role-copies", "stored-attribution",
+	"pull-request-heads", "role-copies", "settlement", "stored-attribution",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
+//
+// Name is the step in the counts, one of BackgroundStepNames. Subject is what it works on, such as a
+// document's id: it goes in the log alone, and tells which ends at the limit are in a row. GiveWay is
+// how long the step lets each write go before it, and Hold is how long it may keep its locks, from
+// the first of them to the end of its commit. Its work is stopped a tenth of Hold before that, at
+// most half a second, so that the commit fits. Zero is the time in TurnLimits, and less than zero is
+// no time to give way, and no limit to hold. OutsidePlaces takes the step's wait at a lock in
+// Postgres out of TurnLimits.Places: it is for a loop that runs one step at a time, and for a pass
+// that runs once.
+//
+// Admit lets the step go on, where it is set. InBackground asks it before each try, and with keep
+// before the step takes its place in the order. It may wait, since the step holds nothing then, and
+// its error ends the step. Until it has answered with keep, the step lets each write go before it.
+// GiveBack takes back what Admit gave, after a try that did not get its locks and while the step has
+// no place in the order.
+//
+// Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is as
+// many as it wants. It shrinks each time the step does not get all its locks, so a step that can
+// leave owners to its next run does so, and one that cannot ignores it. Work does the rest. It may
+// end tx itself. InBackground commits a transaction that Work leaves open without an error, and
+// rolls each other one back.
 type BackgroundStep struct {
-	// Name is the step in the counts, one of BackgroundStepNames.
-	Name string
-	// Subject is what the step works on, such as a document's id. It goes in the log alone, and tells
-	// which ends at the limit are in a row: those of one subject, or of the step where it is empty.
-	Subject string
-	// GiveWay is how long the step lets each write go before it. Zero is TurnLimits.GiveWay, and
-	// less than zero is no time.
-	GiveWay time.Duration
-	// Hold is how long the step may keep its locks, from the first of them to the end of its commit.
-	// Its work is stopped a tenth of this time before, at most half a second, so that the commit fits.
-	// Zero is TurnLimits.Hold, and less than zero is no limit. A step that locks nothing has none.
-	Hold time.Duration
-	// OutsidePlaces takes the step's wait at a lock in Postgres out of TurnLimits.Places. It is for
-	// a loop that runs one step at a time, and for a pass that runs once.
+	Name          string
+	Subject       string
+	GiveWay       time.Duration
+	Hold          time.Duration
 	OutsidePlaces bool
-	// Options open the transaction.
-	Options pgx.TxOptions
-	// Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is
-	// as many as it wants. It shrinks each time the step does not get all its locks, so a step that
-	// can leave owners to its next run does so. One that cannot ignores it.
-	Opening func(ctx context.Context, tx pgx.Tx, most int) error
-	// Work does the rest. It may end tx itself. InBackground commits a transaction that Work leaves
-	// open without an error, and rolls each other one back.
-	Work func(ctx context.Context, tx pgx.Tx) error
+	Admit         func(ctx context.Context, keep bool) error
+	GiveBack      func()
+	Options       pgx.TxOptions
+	Opening       func(ctx context.Context, tx pgx.Tx, most int) error
+	Work          func(ctx context.Context, tx pgx.Tx) error
 }
 
 // HoldEndedError is the end of a step that kept its locks for as long as it may
@@ -197,10 +204,17 @@ func (w *turnWriter) joinStep() *turn {
 	w.step.began = time.Now()
 	t := w.queue.join(nil)
 	t.outside = w.step.step.OutsidePlaces
-	if w.giveWay() > 0 {
+	if w.giveWay() > 0 || w.step.step.Admit != nil {
 		w.queue.withoutNumber(t)
 	}
 	return t
+}
+
+func (w *turnWriter) admit(ctx context.Context, keep bool) error {
+	if w.step == nil || w.step.step.Admit == nil {
+		return nil
+	}
+	return w.step.step.Admit(ctx, keep)
 }
 
 func (w *turnWriter) keepsPlace(known int) bool { return known < 2 || w.step.most == 1 }
@@ -218,6 +232,9 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	} else if busy := w.queue.busiest(w.turn); busy != (turnLock{}) {
 		w.step.busy = busy
 	}
+	if giveBack := w.step.step.GiveBack; giveBack != nil && w.queue.hasNoNumber(w.turn) {
+		giveBack()
+	}
 	if left, ends := w.roundLeft(); ends && left <= 0 {
 		w.nextRound()
 		return false, nil
@@ -226,6 +243,9 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 		left := w.giveWay() - time.Since(w.step.began)
 		if left > 0 {
 			return false, w.pauseStep(ctx, elsewhere, left)
+		}
+		if err := w.admit(ctx, true); err != nil {
+			return false, err
 		}
 		w.queue.takeNumber(w.turn)
 	}
@@ -245,7 +265,7 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	if elsewhere == (turnLock{}) {
 		return false, nil
 	}
-	if w.queue.claimKnown(w.turn, true) {
+	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
 		return true, nil
 	}
 	return false, w.pauseStep(ctx, elsewhere, time.Hour)

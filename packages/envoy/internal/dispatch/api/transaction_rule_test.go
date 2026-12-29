@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -606,6 +607,25 @@ func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
 	defer cancel()
 	if err := limitToTransactionBound(context.WithoutCancel(bounded), nil); err != nil {
 		t.Fatalf("limits under a context with the bound's mark and no deadline: %v, want none set", err)
+	}
+}
+
+func TestAWriteInItsTurnHasTheTransactionsBound(t *testing.T) {
+	t.Parallel()
+	bounded, cancel := boundedTransaction(testwait.Context(t))
+	defer cancel()
+	var limit string
+	tx, err := (&server{deps: Deps{Store: storetest.Open(t)}}).beginInTurn(bounded, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `show transaction_timeout`).Scan(&limit)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(bounded); err != nil {
+		t.Fatal(err)
+	}
+	if limit == "0" {
+		t.Error("the opening of a bounded write has no transaction_timeout, want the time that is left of its bound")
 	}
 }
 
