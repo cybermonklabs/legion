@@ -27,6 +27,7 @@ type intakeTuning struct {
 	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
+	envelopeParkAge         time.Duration // red stub: read by nothing here
 	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
 	fallbackRetry           time.Duration
 	callWait                atomic.Int64
