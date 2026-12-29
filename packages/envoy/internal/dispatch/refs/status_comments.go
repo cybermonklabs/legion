@@ -65,7 +65,8 @@ func StatusCommentProjectedSQL(body, viewer string) string {
 	repairKey := `substring(substr(line.text, ` + strconv.Itoa(len(repair)+1) + `) collate "C" from ` + introKeyPattern + `)`
 	var intro strings.Builder
 	intro.WriteString("with intro0 as materialized (select line.text)")
-	for index, phrase := range contracts.DispatchStatusCommentIntroPhrases() {
+	phrases := contracts.DispatchStatusCommentIntroPhrases()
+	for index, phrase := range phrases {
 		fmt.Fprintf(&intro, `,
     intro%[1]d as materialized (
       select case when %[6]s
@@ -78,7 +79,7 @@ func StatusCommentProjectedSQL(body, viewer string) string {
     )`, index+1, index, literal(phrase), len(phrase), introKeyPattern,
 			hidden("m.name"), literal(contracts.DispatchStatusCommentHiddenIssue))
 	}
-	fmt.Fprintf(&intro, " select text from intro%d", len(contracts.DispatchStatusCommentIntroPhrases()))
+	fmt.Fprintf(&intro, " select text from intro%d", len(phrases))
 	return `(select coalesce(string_agg(case
     when ` + repairLine + ` then case when ` + hidden("b.key") + `
       then ` + literal(contracts.DispatchStatusCommentHiddenRepair) + ` else line.text end
