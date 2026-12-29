@@ -605,7 +605,7 @@ func (r *roomRendering) take(note *commitNote, before, rendering *layoutRenderin
 	case before.schema == rendering.schema:
 		note.contentChanged = before.markdown != rendering.markdown
 	default:
-		note.contentChanged = touched == nil || r.touchedChanged(view, touched, before)
+		note.contentChanged = before.markdown != rendering.markdown && (touched == nil || r.touchedChanged(view, touched, before))
 	}
 	note.asks, note.verdict = r.asks, verdictInsideSchema
 	r.rendering = rendering

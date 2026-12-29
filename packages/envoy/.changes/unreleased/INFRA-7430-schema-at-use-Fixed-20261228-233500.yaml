@@ -14,6 +14,9 @@ body: |-
   the write the loss check of the text it wrote, so an edit's `lost_ops` and a later version's
   refusal of lost text answer as they did before. Footnote reads return the retryable refusal
   instead of omitting definitions.
+  A browser commit that inserts, deletes or replaces blocks without changing the rendered
+  Markdown still changes no content after an install, even when the stored version uses
+  another equivalent spelling.
   Overtaken index and excerpt work stays owed
   without failure backoff. A settlement that has stamped ids but written no repairs stores the
   stamp alone and schedules its next pass without closing the room or counting a failure.

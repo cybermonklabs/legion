@@ -318,6 +318,8 @@ const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
 const keptAskCounts =
   "the kept ask counts and the marks and pending rows that say which of them no longer hold (migration 20261221015400_backlink_counts): the reset empties each of the twelve tables the count reads by DELETE, never TRUNCATE (the closure's deletes, and storeDeletes for graph_nodes and graph_tuples), and each DELETE fires that table's statement or row marking trigger (ENABLE ALWAYS), which marks each ask the deleted rows name or leaves a pending row that reaches it, so each count the reset changes is marked, a read answers it live, and the server's worker counts it again; a delete here would take the marks the reset wrote and leave a count of the rows it removed standing as exact, and the guards refuse any delete but the worker's (internal/dispatch/refs/kept_counts.go)";
+const keptWorkflowStepOrder =
+  "the projection of step runs and their counts: the reset deletes the workflow nodes and tuples, and their triggers empty the projection. Deleting it in that same statement would interfere with those triggers";
 const kept: Readonly<Record<string, string>> = {
   dashboard_builds: keptBuildAssets,
   dashboard_assets: keptBuildAssets,
@@ -354,6 +356,11 @@ const kept: Readonly<Record<string, string>> = {
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   search_items_bm25_terms_fill: keptFillRecord,
+  workflow_step_order: keptWorkflowStepOrder,
+  workflow_step_groups: keptWorkflowStepOrder,
+  workflow_step_counts: keptWorkflowStepOrder,
+  workflow_step_fill:
+    "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
   search_builtin_ranking:
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   meaning_vectors_fill:
@@ -362,6 +369,8 @@ const kept: Readonly<Record<string, string>> = {
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
+  block_schema_baseline:
+    "the deployment's block schema, the one row that its migration inserts and no process writes (migration 20261229070415_render_schema_identity): it names the schema of each display tree and version text stored without a schema digest. Emptied, a server that starts cannot install the block schema and exits, and a running one keeps the schema it has (internal/dispatch/pmdoc/schemanodes/baseline.go)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
   release_pass_receipts:
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
@@ -670,8 +679,6 @@ async function resetQuietDatabase(): Promise<void> {
     await quiesceDocuments();
     return;
   }
-  // Only a hook quiets the document rooms of a running server, and a room could write into the
-  // emptied tables.
   const servers = dispatchProcesses.slice(0, harnessProcessCount);
   for (const server of servers) await stopProcess(server);
   try {
