@@ -24,6 +24,7 @@ import (
 
 const (
 	goingEarlierTurns = 8
+	goingWordsHidden  = "You can no longer see something this answer was made from."
 
 	sourceProject  = "project"
 	sourceDocument = "artifact"
@@ -358,6 +359,11 @@ func (w *changeWork) earlierTurns(ctx context.Context, login string) ([]goingTur
 type goingRunSight struct {
 	madeFrom       goingSources
 	listed, hidden bool
+}
+
+func (s *server) hidesRunWords(ctx context.Context, reader model.Actor, run string) (bool, error) {
+	sights, err := s.goingRunSights(ctx, reader, []string{run})
+	return sights[run].hidden, err
 }
 
 func (s *server) goingRunSights(ctx context.Context, reader model.Actor, runs []string) (map[string]goingRunSight, error) {

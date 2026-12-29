@@ -352,6 +352,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := time.NewTicker(goingRunStreamCheck)
 	defer check.Stop()
+	told := false
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
@@ -359,11 +360,26 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false
 		}
+		hidden := false
+		if len(frames) > 0 {
+			if hidden, err = s.hidesRunWords(r.Context(), caller, id); err != nil {
+				return false
+			}
+		}
+		if hidden && !told {
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: {\"text\":%q}\n\n", goingReplyFrame, goingWordsHidden); err != nil {
+				return false
+			}
+			told = true
+		}
 		for _, frame := range frames {
+			after = frame.Sequence
+			if hidden && !goingFrameHoldsNoWords(frame.Name) {
+				continue
+			}
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
 				return false
 			}
-			after = frame.Sequence
 		}
 		if len(frames) > 0 {
 			if err := stream.Flush(); err != nil {
@@ -393,4 +409,8 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	for pass() {
 	}
+}
+
+func goingFrameHoldsNoWords(name string) bool {
+	return name == "plan" || name == "row" || name == "end"
 }
