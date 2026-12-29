@@ -4,7 +4,7 @@
 It counts the requests that reach the model while a session's records are silent for more than a minute and a message waits for them.
 Each count is compared with the same turn or the same message without an outage, in the same session.
 
-The proof's control holds each read of the records without an answer, so the schedule needs a build with the control patch.
+The proof's control holds each read of the records without an answer, so the schedule needs [a plugin whose steps can be held](../host-records-relay.md#a-plugin-whose-steps-can-be-held).
 Oh My Pi's current build confirms no save, so its store can only be silent through the control patch that puts the test hook back.
 The run shows that real Oh My Pi with the real line, but the outage itself is made by that hook.
 

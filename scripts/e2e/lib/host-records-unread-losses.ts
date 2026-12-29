@@ -9,14 +9,17 @@ export interface UnreadLossesOptions {
   readonly leave: () => Promise<void>;
   readonly comeBack: () => Promise<void>;
   readonly handle: (label: string) => Promise<void>;
-  readonly told: () => Promise<readonly string[]>;
+  /** The text of each row of the conversation that holds the words. */
+  readonly rows: (words: string) => Promise<readonly string[]>;
 }
 
+const LOSS = "messages may be missing";
 const FURTHER_LOSSES =
   "More messages can be lost in the same way until this session takes its next one or starts again after a stop.";
 
 export async function unreadLosses(options: UnreadLossesOptions): Promise<void> {
-  const { relay, session, stackCommand, leave, comeBack, handle, told } = options;
+  const { relay, session, stackCommand, leave, comeBack, handle, rows } = options;
+  const told = (): Promise<readonly string[]> => rows(LOSS);
   const lose = async (label: string): Promise<void> => {
     await leave();
     await stackCommand("listeners-pause");
