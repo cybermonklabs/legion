@@ -92,6 +92,7 @@ func TestAHolderGetsOnlyADeliveryModeThatItTakes(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	sender, holder := r.agent("ses_sender").by, r.agent("ses_a")
+	const unreadable = "{}"
 	payload := func(by *caller, id, mode string) string {
 		text := map[string]json.RawMessage{}
 		if by == r.dispatch {
@@ -99,7 +100,11 @@ func TestAHolderGetsOnlyADeliveryModeThatItTakes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if mode != "" {
+		switch mode {
+		case "":
+		case unreadable:
+			text["delivery"] = json.RawMessage(unreadable)
+		default:
 			text["delivery"] = json.RawMessage(`{"mode":"` + mode + `"}`)
 		}
 		raw, err := json.Marshal(text)
@@ -130,6 +135,8 @@ func TestAHolderGetsOnlyADeliveryModeThatItTakes(t *testing.T) {
 			{sender, "from a session", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
 			{r.daemon, "from a daemon", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
 			{r.dispatch, "from Dispatch", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
+			{r.operator, "from an operator", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
+			{sender, "in no form that anybody can read", unreadable, rolelease.SendRefused, rolelease.SendForbiddenMode},
 			{sender, "aside", "aside", rolelease.SendDelivered, ""},
 			{sender, "plain", "", rolelease.SendDelivered, ""},
 			{r.dispatch, "plain from Dispatch", "", rolelease.SendDelivered, ""},
