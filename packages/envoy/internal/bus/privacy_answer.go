@@ -50,7 +50,7 @@ func readPrivacyAnswer(ctx context.Context, client *Client, replies replyPrefix)
 	case errors.Is(err, nats.ErrStreamNotFound):
 		return LeaderEntry{Kind: LeaderAbsent}, nil
 	case errors.Is(err, nats.ErrMsgNotFound):
-		listed, listErr := ReadSubject(ctx, JetStreamAPI{Requests: ownReplyRequests{client: client, replies: replies}}, privacyAnswerStream, privacyAnswerSubject, "")
+		listed, listErr := ReadSubject(ctx, JetStreamAPI{Requests: wholeListRequests{ownReplyRequests{client: client, replies: replies}}}, privacyAnswerStream, privacyAnswerSubject, "")
 		switch {
 		case listErr != nil:
 			err = listErr
@@ -98,6 +98,25 @@ type ownReplyRequests struct {
 
 func (r ownReplyRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	return askOnOwnReply(ctx, r.client, r.replies, &nats.Msg{Subject: subject, Data: data})
+}
+
+// wholeListRequests refuses a leader's list of subjects that holds fewer than the leader counts. ReadSubject would take
+// such a list for one without the answer.
+type wholeListRequests struct{ ownReplyRequests }
+
+func (r wholeListRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	answer, err := r.ownReplyRequests.RequestWithContext(ctx, subject, data)
+	if err != nil || subject != jsAPI("STREAM.INFO", privacyAnswerStream) {
+		return answer, err
+	}
+	page, err := decodeSubjectsPage(answer.Data)
+	if err != nil {
+		return nil, err
+	}
+	if len(page.State.Subjects) != page.Total {
+		return nil, fmt.Errorf("the stream's leader lists %d of the %d subjects it counts", len(page.State.Subjects), page.Total)
+	}
+	return answer, nil
 }
 
 // WritePrivacyAnswer puts an answer unconditionally when previous is nil, otherwise at exactly that revision.

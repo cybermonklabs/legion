@@ -33,6 +33,12 @@ const DispatchSessionAccessReplyPrefix = "_INBOX_envoy._session_access."
 // (EdgeSessionAccessReplyPrefix). An answer there holds no content of an item.
 const DispatchSessionAccessEdgeReplyPrefix = "_INBOX_envoy._session_access_edge."
 
+// UnseenSessionSubject is the kept lane's subject for a copy of a message to a session that the
+// message's writer may not see. On the session's own subject the copy would reach the session or wake it. No
+// reader of the kept lane takes this subject, since it names no role's lane, cursor or expiry
+// notice, and the stream still answers a second copy under one message id as a duplicate.
+const UnseenSessionSubject = KeptTopicPrefix + "unseen"
+
 const (
 	edgeSessionAccessPrefix = "dispatch.session-access.edge."
 	edgeSessionAccessSuffix = ".v1"
@@ -222,4 +228,22 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		_ = client.UnsubscribeCore(sub)
 		running.Wait()
 	}, nil
+}
+
+// UnsubscribeCore ends the core subscription that SubscribeCore returned as sub, and no reconnect restores it.
+func (c *Client) UnsubscribeCore(sub *nats.Subscription) error {
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[coreSubscription]
+	c.awaitBindLocked(subscription)
+	if sub == nil || subscription.subscribed != sub {
+		c.subscriptionsMu.Unlock()
+		return nil
+	}
+	active := subscription.active
+	*subscription = recoverableSubscription{transport: coreSubscription}
+	c.subscriptionsMu.Unlock()
+	if !active.IsValid() {
+		return nil
+	}
+	return active.Unsubscribe()
 }

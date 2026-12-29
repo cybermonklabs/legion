@@ -160,9 +160,6 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 	}) {
 		return false, errors.New("the copy of the stream that answered is not its leader")
 	}
-	if len(page.State.Subjects) != page.Total {
-		return false, fmt.Errorf("the stream's leader lists %d of the %d subjects it counts", len(page.State.Subjects), page.Total)
-	}
 	return page.State.Subjects[subject] > 0, nil
 }
 

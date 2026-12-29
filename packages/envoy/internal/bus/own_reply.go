@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 type replyPrefix func(conn *nats.Conn) string
@@ -55,4 +57,11 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 			return message, nil
 		}
 	}
+}
+
+func (c *Client) withinBucketRead(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, bounded := ctx.Deadline(); bounded {
+		return ctx, func() {}
+	}
+	return clock.WithShownTimeout(c.ownClock(), ctx, c.ownBucketReadTimeout())
 }
