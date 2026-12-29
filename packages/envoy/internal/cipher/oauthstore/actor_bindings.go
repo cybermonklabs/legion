@@ -62,7 +62,7 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 		stored.Thumbprint != b.Thumbprint || stored.Person != b.Person || stored.ProjectScope != b.ProjectScope || !slices.Equal(stored.Projects, b.Projects) {
 		return ActorBinding{}, "", ErrActorBindingUnavailable
 	}
-	take, err := s.bindSession(ctx, ExchangeClaim{Session: b.Session, Principal: holder, Fixed: true})
+	take, err := s.bindSession(ctx, ExchangeClaim{Session: b.Session, Principal: holder, Fixed: b.Generation < 2})
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: hold the session name: %w", err)
 	}
