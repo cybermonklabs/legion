@@ -452,8 +452,8 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				name, age string
 				sends     int
 			}{
-				{"it ends before a send", "25 hours", 2},
-				{"it ends after a send", "23 hours 56 minutes", 3},
+				{"it ends before a send", "73 hours", 2},
+				{"it ends after a send", "71 hours 56 minutes", 3},
 			} {
 				t.Run(kind+", "+row.name, func(t *testing.T) {
 					post := rig.seed(t, kind)
@@ -462,9 +462,9 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					requireRelayed(t, rig.server, post.ID)
 					requireRelayed(t, rig.server, post.ID)
 					if _, err := rig.database.Pool.Exec(t.Context(), `
-						update delivery_intents set created_at = now() - $2::text::interval, attempt_count = 20 where post_id = $1
+						update delivery_intents set first_tried_at = now() - $2::text::interval, attempt_count = 20 where post_id = $1
 					`, post.ID, row.age); err != nil {
-						t.Fatalf("put the message's commit back by %s: %v", row.age, err)
+						t.Fatalf("put the message's first try back by %s: %v", row.age, err)
 					}
 					requireRelayed(t, rig.server, post.ID)
 					want := recordedAttempt{state: "failed", session: holder, failure: unconfirmedSend}

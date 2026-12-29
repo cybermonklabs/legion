@@ -45,9 +45,11 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   An owner's topic send must precede its later session sends, other than the controller feed's, because a session following both subjects receives them in stream order.
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
-  Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
+  Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, before their `model.DeliveryIntent.RetryDeadline`.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
+  A tried intent for a role ends 72 hours after its first try (`model.RolePostMaxTryAge`), and other intents, including one for a role that was never tried, end 24 hours after their commit (`model.IntentMaxRetryAge`).
+  The listener's shorter waits stay: one hour for a role that nobody holds (`roleHolderWait`), and 12 seconds for no live session (`listenerTakeoverWindow`).
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
@@ -292,6 +294,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **An event's static recipients.**
   This build's outbox sends an event to the recipients that its write recorded, and the build before ignores those rows: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
   This build looks up the recipients of an event only where the build before wrote it, and [the recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what that build published.
+  A role's row holds when the event's copy was first tried and why its last try failed; `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.
+  Dispatch stops trying a role's copy 72 hours after its first try, but a build before these columns ignores them and tries the copy without a limit.
+  The comment about a copy that an older build may have tried says that the first try's time is not known.
   Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
   A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
   An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.

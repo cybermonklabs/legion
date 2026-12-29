@@ -162,13 +162,6 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // read (D4). An attempt that names sessionID, or whose target is session:<sessionID>, is the
 // mention on its way to it, and the copy waits for its outcome.
 //
-// An attempt of a role target that names no session yet is on its way to that role's holder
-// alone, which the batch resolves here (resolveRole, the claim store the outbox reads, not the
-// listener the relay resolves through): only the holder's copy waits for it. Were every session's
-// copy to wait, each comment that mentions a role would cost one extra batch, and a relay whose
-// role lookup keeps failing would hold every session's copy - and the owner's later events to
-// those sessions - for as long as the intent retries (model.IntentMaxRetryAge, a day).
-//
 // A role whose holder cannot be read may be held by sessionID, so the copy waits, until the
 // attempt reads abandoned (model.MentionAbandonedSQL): no send is coming for the attempt while it
 // reads so, and the copy goes out rather than waiting on a holder nothing can name.
