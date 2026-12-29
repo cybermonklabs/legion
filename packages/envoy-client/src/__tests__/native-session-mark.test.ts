@@ -196,7 +196,8 @@ test("FO5: a page of exactly 32 own gaps without more and without a wait has pas
     rig.event({ kind: "word", call: call ?? 0, word: "handled" }).run();
   }
   expect(slept(rig)).toEqual(gaps.map(() => true));
-  expect(host.save(rig).listAskIsOver).toBe(true);
+  host.saveAll(rig);
+  expect(ends(host)).toBe(1);
   expect(host.options.listWasAsked).toBe(false);
 });
 

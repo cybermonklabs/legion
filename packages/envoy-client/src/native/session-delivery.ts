@@ -9,17 +9,7 @@ import { signIn } from "./follows";
 import type { HostWord } from "./host";
 import { complete, cut, isComplete, isNext, otherMailbox, reread, saveGap } from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
-import {
-  type Entry,
-  forget,
-  forgetFrom,
-  giveNext,
-  PUT_OFF_MS,
-  put,
-  putNext,
-  reached,
-  takeWord,
-} from "./row";
+import { forget, forgetFrom, giveNext, PUT_OFF_MS, put, putNext, reached, takeWord } from "./row";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
@@ -127,6 +117,10 @@ function turnAway(
   reason: SessionRefuseReason
 ): void {
   refuse(turn, mail, store, reason);
+  const { row } = turn.state;
+  update(turn, {
+    row: { ...row, entries: row.entries.filter(({ key }) => key !== mail.message_id) },
+  });
   turn.acts.push({
     kind: "line",
     what: reason.kind === "agent_input_refused" ? `${reason.kind}:${reason.case}` : reason.kind,
@@ -137,9 +131,7 @@ function turnAway(
 export function takeCapabilities(turn: Turn, capabilities: readonly string[]): void {
   update(turn, { capabilities });
   const { name, row } = turn.state;
-  const entries: Entry<Queued>[] = [];
-  for (const entry of row.entries) {
-    const { item, place } = entry;
+  for (const { item, place } of row.entries) {
     const isDue = place.kind === "waiting" || place.kind === "put-off";
     const reading =
       isDue && "mail" in item && item.mail.kind !== "project_removed"
@@ -147,9 +139,7 @@ export function takeCapabilities(turn: Turn, capabilities: readonly string[]): v
         : undefined;
     if (reading?.kind === "refused" && "mail" in item)
       turnAway(turn, item.mail, item.store, reading.reason);
-    else entries.push(entry);
   }
-  update(turn, { row: { ...row, entries } });
 }
 export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: string): void {
   const items: Queued[] = [];
@@ -231,7 +221,7 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
   );
   update(turn, { row: result.row });
   if (result.taken === undefined) return;
-  const { item, goes, index } = result.taken;
+  const { item, goes } = result.taken;
   if (goes === "ended") {
     if ("gap" in item) update(turn, { mailbox: saveGap(turn.state.mailbox, item.gap) });
     else if (item.item.kind === "unreadable")
@@ -251,7 +241,7 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
     update(turn, {
       mailbox: reread(turn.state.mailbox),
       hostPause: turn.now + PUT_OFF_MS,
-      row: forgetFrom(turn.state.row, index, (entry) => "mail" in entry),
+      row: forgetFrom(turn.state.row, 0, (entry) => "mail" in entry),
     });
     later(turn, turn.now + PUT_OFF_MS);
   }

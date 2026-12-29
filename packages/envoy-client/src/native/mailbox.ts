@@ -197,6 +197,15 @@ function hear(
   return { identities };
 }
 
+function numbersOf(state: Mailbox, { mailbox_id, copies }: SessionMailPage): Mailbox {
+  const higherOnes = copies.filter(
+    ({ message_id, seq }) => seq > (state.identities.get(message_id)?.highest ?? seq)
+  );
+  return mailbox_id !== state.store || higherOnes.length === 0
+    ? state
+    : { ...state, ...hear(state, higherOnes) };
+}
+
 export function readWanted(
   state: Mailbox,
   options: {
@@ -250,7 +259,12 @@ export function takePage(
     after.version !== state.version ||
     (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id)
   )
-    return { kind: "stale", state: heldBack(state, page, now, random), gaps: [], copies: [] };
+    return {
+      kind: "stale",
+      state: heldBack(numbersOf(state, page), page, now, random),
+      gaps: [],
+      copies: [],
+    };
   if (after.isFirst && state.store !== undefined && state.store !== page.mailbox_id)
     return {
       kind: "stale",

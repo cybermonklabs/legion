@@ -14,7 +14,14 @@ import {
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import { change, heartbeat, isHostAsked, newFollows, nextList } from "../native/follows";
+import {
+  change,
+  type Follows,
+  heartbeat,
+  isHostAsked,
+  newFollows,
+  nextList,
+} from "../native/follows";
 import { takeAnswer } from "../native/list-answer";
 
 const elsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" as const });
@@ -74,3 +81,14 @@ test.each([
     expect(nextList(state, 0) !== undefined).toBe(isAskedAgain);
   }
 );
+
+test("rule 10: the answer to the agent's own follow says its refusal, though the whole list was refused it too", () => {
+  const refused = [{ topic: "T", reason: "private_project" }];
+  const isRefused = (state: Follows, seq: number): Follows =>
+    answer(state, { status: "stored", list: list(seq), added: [], refused });
+  let state = forgotten(change(remembered(hostList(["T"])), [follow("t", "T")]));
+  state = isRefused(isRefused(state, 11), 12);
+  expect(
+    state.news.filter(({ news }) => news.answered.includes("t")).map(({ news }) => news.refused)
+  ).toEqual([refused]);
+});

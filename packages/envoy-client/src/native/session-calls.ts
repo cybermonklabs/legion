@@ -136,6 +136,8 @@ export function restLanes(turn: Turn): void {
     if (wants[kind]) continue;
     const pace = idle(lanes[kind], turn.now);
     if (pace !== lanes[kind]) lane(turn, kind, pace);
+    if (kind === "mail" && pace.wait === undefined && pace.blockedAt === undefined)
+      update(turn, { attempts: turn.state.attempts.filter((attempt) => attempt.kind !== kind) });
     later(turn, pace.wait?.until);
   }
 }

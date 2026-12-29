@@ -1,0 +1,93 @@
+import { expect, test } from "bun:test";
+import { envelopeText } from "../../test/native/envelope-text";
+import {
+  ack,
+  copy,
+  currentReceipt,
+  known,
+  messages,
+  page,
+  Rig,
+  reconnect,
+  session,
+} from "../../test/native/session-bench";
+import { heartbeatFence } from "../native/session";
+
+const btw = (seq: number) =>
+  copy(seq, {
+    body: JSON.stringify({
+      ...JSON.parse(envelopeText("mode")),
+      payload: JSON.stringify({ delivery: { mode: "btw" } }),
+    }),
+  });
+
+test("NF6: a copy that was given once and is refused when it is read again holds up no later mail", () => {
+  const rig = new Rig().start();
+  rig.event({ kind: "capabilities", capabilities: ["btw"] });
+  rig.answer("mail", page([btw(1)]));
+  rig.word("m1", "not-now");
+  reconnect(rig);
+  rig.event({ kind: "capabilities", capabilities: [] });
+  rig.answer("mail", page([btw(1), copy(2)], 2n));
+  rig.advance(5_000);
+  expect(messages(rig)).toEqual(["m1", "m2"]);
+  rig.answer("refuse", { status: "refused" });
+  ack(rig);
+  rig.word("m2", "handled");
+  expect(currentReceipt(rig).places.get(session)?.seq).toBe(2n);
+});
+
+test("rule 2: a handled message is known again by the number that a discarded page showed", () => {
+  const both = page([copy(1), copy(2)], 2n);
+  const rig = new Rig().start().answer("mail", both);
+  reconnect(rig).answer("mail", both);
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(4n) }).run();
+  rig.word("m2", "not-now");
+  rig.answer("mail", page([copy(4, { message_id: "m1" })], 4n));
+  rig.word("m1", "handled");
+  rig.answer("receipt", {
+    mailbox_id: "m1",
+    log_id: "l1",
+    places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+  });
+  rig.advance(5_000);
+  rig.answer("mail", page([copy(2), copy(4, { message_id: "m1" })], 4n));
+  rig.advance(10_000);
+  expect(messages(rig)).toEqual(["m1", "m2", "m2"]);
+});
+
+test("rule 3: a copy that is put off again does not come from memory while the mailbox is read anew", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2)], 2n));
+  reconnect(rig).answer("mail", page([copy(1), copy(2)], 2n));
+  rig.word("m1", "not-now");
+  rig.advance(5_000);
+  rig.answer("mail", page([copy(1), copy(2)], 2n));
+  const given = messages(rig).length;
+  rig.word("m1", "not-now");
+  rig.word("m2", "not-now");
+  rig.advance(10_000);
+  expect(messages(rig)).toHaveLength(given);
+  rig.answer("mail", page([copy(1), copy(2)], 2n));
+  expect(messages(rig).slice(given)).toEqual(["m1", "m2"]);
+});
+
+test("section 2: a read whose answer is lost keeps no finished message in memory once nothing asks for it", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)], 1n));
+  rig.word("m1", "handled");
+  rig.answer("receipt", {
+    mailbox_id: "m1",
+    log_id: "l1",
+    places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+  });
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) }).run();
+  rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(2) } }).run();
+  rig.word("m2", "handled");
+  rig.advance(20_000);
+  rig.answer("receipt", {
+    mailbox_id: "m1",
+    log_id: "l1",
+    places: new Map([[session, { seq: 2n, log_seq: 20n, log_id: "l1" }]]),
+  });
+  expect(rig.state.mailbox.identities.size).toBe(0);
+  expect(rig.state.mailbox.passed).toEqual([]);
+});

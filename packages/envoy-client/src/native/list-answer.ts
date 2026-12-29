@@ -252,7 +252,7 @@ function newRefusals(
       )
     );
   return refused.filter(
-    (refusal) => (own.has(refusal.topic) || isNewList) && !isBeingSaved(refusal)
+    (refusal) => own.has(refusal.topic) || (isNewList && !isBeingSaved(refusal))
   );
 }
 
