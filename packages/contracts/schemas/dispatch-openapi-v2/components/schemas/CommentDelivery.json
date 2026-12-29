@@ -89,7 +89,9 @@
     "write_receipt": {
       "enum": [
         "pending",
-        "written"
+        "unconfirmed",
+        "written",
+        "not_written"
       ],
       "type": "string"
     },

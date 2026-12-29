@@ -1443,7 +1443,9 @@ func PersonWordsEvent(actorKind, eventType string) bool {
 // WriteReceipt is the accepting session's own word on whether the post is saved in its
 // conversation, and WriteReceiptAt when the database stored its present value. Nil where no
 // receipt was promised, which says nothing either way: WriteReceiptPending once the take promised
-// one, WriteReceiptWritten once the session reported the post saved.
+// one, WriteReceiptWritten once the session reported the post saved, WriteReceiptNotWritten once
+// it reported the post not in its conversation, and WriteReceiptUnconfirmed once Dispatch found
+// the session gone with the promise still open, which says nothing either way.
 type CommentDelivery struct {
 	CommentID    string    `json:"comment_id"`
 	Target       string    `json:"target"`
@@ -1475,7 +1477,7 @@ type CommentDelivery struct {
 	// CommandOutcome is what the attempt's session reported of the command line the post held:
 	// ran, refused or not_sent (SessionAnswerCommandOutcome).
 	CommandOutcome *SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
-	WriteReceipt   *string                      `json:"write_receipt,omitempty" enum:"pending,written"`
+	WriteReceipt   *string                      `json:"write_receipt,omitempty" enum:"pending,unconfirmed,written,not_written"`
 	WriteReceiptAt *time.Time                   `json:"write_receipt_at,omitempty"`
 
 	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`

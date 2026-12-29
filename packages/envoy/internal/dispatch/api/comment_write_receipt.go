@@ -19,6 +19,11 @@ type commentWrittenInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
+type commentNotWrittenInput struct {
+	State string       `json:"state"`
+	Actor *model.Actor `json:"actor"`
+}
+
 const writeReceiptRequired = "required"
 
 func writeReceiptPromise(w http.ResponseWriter, r *http.Request, member *string) (promise, ok bool) {
@@ -44,8 +49,8 @@ func missingCommentAttempt(w http.ResponseWriter, r *http.Request) func() {
 	}
 }
 
-func (s *server) recordCommentWritten(w http.ResponseWriter, r *http.Request, input commentWrittenInput) {
-	actor, ok := s.requireActor(w, r, input.Actor)
+func (s *server) recordCommentWritten(w http.ResponseWriter, r *http.Request, named *model.Actor, receipt string) {
+	actor, ok := s.requireActor(w, r, named)
 	if !ok {
 		return
 	}
@@ -94,26 +99,26 @@ func (s *server) recordCommentWritten(w http.ResponseWriter, r *http.Request, in
 	switch {
 	case attempt.AcceptedAt == nil:
 		writeError(w, r, apicode.WriteReceiptUnaccepted,
-			fmt.Sprintf("no session took attempt %d, so none has the post to report saved", number))
+			fmt.Sprintf("no session took attempt %d, so none has the post to report saved or not", number))
 		return
 	case !attemptIsFor(deref(attempt.SessionID), actor.ID):
-		writeError(w, r, apicode.AcceptForbidden, "only the session that took the attempt reports the post saved")
+		writeError(w, r, apicode.AcceptForbidden, "only the session that took the attempt reports whether the post is saved")
 		return
 	}
 	var appended []model.Event
-	if deref(attempt.WriteReceipt) != model.WriteReceiptWritten {
+	if stored := deref(attempt.WriteReceipt); stored != model.WriteReceiptWritten && stored != model.WriteReceiptNotWritten {
 		if attempt, err = scanCommentDelivery(tx.QueryRow(ctx, `
 			update comment_deliveries set `+model.WriteReceiptStepSQL("$4::text")+`
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, number, model.WriteReceiptWritten,
+			comment.ID, attempt.Target, number, receipt,
 		)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		event, err := s.appendEvent(ctx, tx, commentOwner(comment).event("comment.written", actor, model.CommentWrittenEventPayload{
 			CommentID: comment.ID, Attempt: number, SessionID: actor.ID, Target: attempt.Target,
-			DirectSessionID: deref(comment.DirectSessionID), WriteReceipt: model.WriteReceiptWritten, WriteReceiptAt: *attempt.WriteReceiptAt,
+			DirectSessionID: deref(comment.DirectSessionID), WriteReceipt: receipt, WriteReceiptAt: *attempt.WriteReceiptAt,
 		}))
 		if err != nil {
 			s.writeHandlerError(w, r, err)

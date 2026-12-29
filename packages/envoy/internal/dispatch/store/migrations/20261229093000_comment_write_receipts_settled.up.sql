@@ -1,10 +1,10 @@
 -- 20261229093000_comment_write_receipts_settled.up.sql: two more values of a Send's write receipt.
 --
--- not_written says the post's row is not in the taking session's conversation, on evidence: the
--- session's own report, or the post released by its plugin before any take. unconfirmed is
--- Dispatch's: the session is gone and its promise was never answered, so nothing says whether the
--- row was saved. A later written or not_written replaces unconfirmed; nothing replaces written or
--- not_written (model.WriteReceiptStepSQL).
+-- not_written is the taking session's own report that the post's row is not in its conversation,
+-- the one evidence of that Dispatch can have. unconfirmed is Dispatch's: the session is gone and
+-- its promise was never answered, so nothing says whether the row was saved. A later written or
+-- not_written replaces unconfirmed; nothing replaces written or not_written
+-- (model.WriteReceiptStepSQL).
 --
 -- The check is replaced in one statement, as 20261227192552_ci_event_parked_lock_conflict.up.sql
 -- replaces its: drop without cascade and add check not valid are catalog-only, and the check it

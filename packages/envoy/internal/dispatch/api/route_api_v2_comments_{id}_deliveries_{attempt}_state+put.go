@@ -37,17 +37,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"writes nothing. {state: written}, from the session that took the attempt, is its write receipt: the post's " +
 			"row is saved in the session's conversation, never only that its host took it. It stores write_receipt " +
 			"written at write_receipt_at, whether or not the take promised it, appends comment.written, and answers as the " +
-			"take does; again once written, 200 the same and writes nothing. A receipt for an attempt no session took is " +
-			"409 WRITE_RECEIPT_UNACCEPTED, and one from another session 403 ACCEPT_FORBIDDEN; a build that predates " +
-			"receipts answers it 400 STATE_INVALID. An attempt the post does not have is 404 COMMENT_NOT_FOUND at " +
-			"/api/v1 and 404 DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such route answers it as no " +
-			"route.",
+			"take does. {state: not_written}, from that session too, is its word that the post's row is not in its " +
+			"conversation, as it ends or as it starts again: write_receipt not_written, the same way. A receipt only goes " +
+			"forward: written and not_written replace pending, or unconfirmed, and nothing replaces either of them. " +
+			"Dispatch sets unconfirmed on a promise still pending five minutes after the take once the listener answers " +
+			"that the session is gone or holds no entry of it: the session may have saved the row and ended before its " +
+			"receipt was stored, so unconfirmed never says the post is not in its conversation. A receipt that does not " +
+			"move the attempt answers 200 the attempt as stored and writes nothing. A receipt for an attempt no session " +
+			"took is 409 WRITE_RECEIPT_UNACCEPTED, and one from another session 403 ACCEPT_FORBIDDEN; a build that " +
+			"predates a receipt's state answers it 400 STATE_INVALID. An attempt the post does not have is 404 " +
+			"COMMENT_NOT_FOUND at /api/v1 and 404 DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such " +
+			"route answers it as no route.",
 		Handler:     s.takeCommentDelivery,
 		GoingExempt: goingWriteNoToolYet,
 		Resource:    "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
-			"accepted": commentTakeInput{},
-			"written":  commentWrittenInput{},
+			"accepted":    commentTakeInput{},
+			"written":     commentWrittenInput{},
+			"not_written": commentNotWrittenInput{},
 		}},
 		Shape:          routeShape{Status: http.StatusOK, Response: acceptedCommentDelivery{}},
 		Scope:          scopeSession,

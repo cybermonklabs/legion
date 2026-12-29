@@ -96,11 +96,14 @@ const acceptCommentByAuthor = `coalesce(
 // DELIVERY_NOT_FOUND at /api/v2. It writes accepted_at as the transaction's now(), the time its
 // comment.accepted event takes, so a read at a cut dates both alike.
 func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
-	if written, ok := v2BodyArm(r).(commentWrittenInput); ok {
-		s.recordCommentWritten(w, r, written)
-		return
+	switch arm := v2BodyArm(r).(type) {
+	case commentWrittenInput:
+		s.recordCommentWritten(w, r, arm.Actor, model.WriteReceiptWritten)
+	case commentNotWrittenInput:
+		s.recordCommentWritten(w, r, arm.Actor, model.WriteReceiptNotWritten)
+	default:
+		s.takeCommentDeliveryOf(w, r, v2Body[commentTakeInput](r))
 	}
-	s.takeCommentDeliveryOf(w, r, v2Body[commentTakeInput](r))
 }
 
 // takeCommentDeliveryOf is the take input asks of the attempt the path names, by a caller already
