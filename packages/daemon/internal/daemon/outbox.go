@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -78,6 +79,7 @@ type outbox struct {
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
+	taskWaitProcess       func(context.Context, report.TaskWait, store.SavedTaskLaunch) (bool, error)
 	reportSender          func(context.Context, notify.Message) error
 	queueWorkerEvent      workerEventQueue
 	owedMu                sync.Mutex
