@@ -107,7 +107,8 @@ func TestRootStopRecordsTheReleaseRowOfEachClaimItHolds(t *testing.T) {
 			}
 			rig.apply("root-move", intake.DispatchIssue{Key: stopRoot, ResolvedRepo: "sjawhar/legion",
 				Seq: 2, Type: "issue.updated", Status: tc.status, Title: "root", Rank: "U",
-				HandedOver: tc.labelled, PersonActor: tc.person})
+				HandedOver: tc.labelled, PersonActor: tc.person, StatusChanged: tc.status == "backlog",
+				TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 2}})
 
 			for _, issue := range []string{stopRoot, stopChild, stopGrandchild} {
 				var stop, saved int64
@@ -149,7 +150,8 @@ func TestOnlyAPersonsOrTheControllersParkHoldsTheMembersBeneathIt(t *testing.T) 
 			rig := newStopRig(t, phase.Implementing, "in_progress", true)
 			rig.claimOf(stopChild, claim.RoleImplementer)
 			fact := intake.DispatchIssue{Key: stopRoot, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U", HandedOver: true}
+				Status: "backlog", Title: "root", Rank: "U", HandedOver: true, StatusChanged: true,
+				TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 2}}
 			tc.names(&fact)
 			rig.apply("root-backlog", fact)
 			recordTheStatusAMoveShows(t, rig.pool, stopRoot, "backlog")
@@ -300,7 +302,8 @@ func TestOnlyAnAttributedControllerLabelRemovalStopsTheTree(t *testing.T) {
 			if gotFact.ActorSession != "ses-controller" || gotFact.DaemonActor || gotFact.StatusChanged {
 				t.Fatalf("label-only patch decoded with status authority or lost the writer: %+v", gotFact)
 			}
-			rig.apply("patch", fact)
+			gotFact.TaskRootHistory = &intake.TaskRootHistoryRead{After: 1, Through: 2}
+			rig.apply("patch", gotFact)
 			want := ""
 			if attributed {
 				want = stopRoot
