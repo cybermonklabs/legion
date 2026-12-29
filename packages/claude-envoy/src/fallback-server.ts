@@ -204,7 +204,7 @@ export function createFallbackReader(
         }
 
         for (;;) {
-          const liveConversation = reader.conversation
+          const liveConversation: string | undefined = reader.conversation
           if (liveConversation === undefined)
             throw new Error("the conversation closed while waiting")
 
@@ -374,7 +374,8 @@ export async function executeFallbackTool(
 ): Promise<unknown> {
   const spec = envoyToolSpecs.find((candidate) => candidate.name === name)
   if (spec === undefined) throw new Error(`unsupported Envoy tool: ${name}`)
-  switch (spec.operation) {
+  const op = spec.operation
+  switch (op) {
     case EnvoyToolOperation.send: {
       const args = parseArguments(spec, input)
       const result = await client.send({
@@ -477,7 +478,7 @@ export async function executeFallbackTool(
     case EnvoyToolOperation.slackPost:
       throw new Error("slack_post is not supported by the fallback server")
     default:
-      throw new Error(`unsupported Envoy tool operation: ${spec.operation}`)
+      throw new Error(`unsupported Envoy tool operation: ${op}`)
   }
 }
 export type { EnvoyClient, EnvoyClientConfig }

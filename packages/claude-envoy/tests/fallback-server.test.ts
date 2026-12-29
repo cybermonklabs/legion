@@ -47,7 +47,7 @@ interface LauncherRequest {
   readonly blocks?: readonly unknown[]
   readonly turn?: string
   readonly after?: string
-  readonly existing?: { readonly turn: string; readonly row?: string }
+  readonly existing?: { readonly turn?: string; readonly row?: string }
 }
 
 interface SyntheticLauncher {
@@ -913,7 +913,7 @@ describe("FallbackReader", () => {
       "conv-1",
       "msg-existing",
       [{ type: "text", text: "existing test" }],
-      { row: "row-42" } as { turn?: string; row?: string },
+      { row: "row-42" },
     )
     const turnReq = await launcher.nextRequest("turn")
     expect(turnReq.existing).toEqual({ row: "row-42" })
@@ -1266,8 +1266,8 @@ describe("relay delivery", () => {
     const blocks = turnReq.blocks as Array<Record<string, unknown>>
     expect(blocks).toBeDefined()
     expect(blocks).toHaveLength(1)
-    expect(blocks[0].type).toBe("text")
-    expect(blocks[0].text).toContain("a real relay event")
+    expect(blocks[0]?.["type"]).toBe("text")
+    expect(blocks[0]?.["text"]).toContain("a real relay event")
 
     launcher.answer(turnReq.id, { state: "started", turn: "turn-event", proof: "turn" })
 
@@ -1886,17 +1886,17 @@ describe("relay delivery", () => {
     expect(turnReq.blocks).toBeDefined()
     expect(turnReq.blocks?.length).toBeGreaterThanOrEqual(2)
 
-    const textBlock = turnReq.blocks?.find((b: Record<string, unknown>) => b.type === "text") as
-      | Record<string, unknown>
-      | undefined
+    const textBlock = turnReq.blocks?.find(
+      (b) => (b as Record<string, unknown>)["type"] === "text",
+    ) as Record<string, unknown> | undefined
     expect(textBlock).toBeDefined()
-    expect(textBlock?.text).toContain("screenshot")
+    expect(textBlock?.["text"]).toContain("screenshot")
 
     const linkBlock = turnReq.blocks?.find(
-      (b: Record<string, unknown>) => b.type === "resource_link",
+      (b) => (b as Record<string, unknown>)["type"] === "resource_link",
     ) as Record<string, unknown> | undefined
     expect(linkBlock).toBeDefined()
-    expect(linkBlock?.uri).toBe(pictureUri)
+    expect(linkBlock?.["uri"]).toBe(pictureUri)
 
     launcher.answer(turnReq.id, { state: "started", turn: "turn-img", proof: "turn" })
 
@@ -2133,7 +2133,7 @@ describe("binary with Envoy integration", () => {
       const result = await client.callTool({ name: "envoy_whoami", arguments: {} })
       const content = result.content as Array<{ type: string; text: string }>
       expect(content).toHaveLength(1)
-      const parsed = JSON.parse(content[0]?.text)
+      const parsed = JSON.parse((content[0] ?? { text: "" }).text)
       expect(parsed["session_id"]).toBe(sessionId)
       expect(parsed["dir"]).toBe(process.cwd())
     } finally {
@@ -2187,7 +2187,7 @@ describe("binary with Envoy integration", () => {
       })
       const content = result.content as Array<{ type: string; text: string }>
       expect(content).toHaveLength(1)
-      const parsed = JSON.parse(content[0]?.text)
+      const parsed = JSON.parse((content[0] ?? { text: "" }).text)
       expect(parsed["recipient"]).toBe("target-peer-session")
       expect(parsed["confirmed"]).toBe(true)
 
@@ -2866,8 +2866,8 @@ describe("built entrypoint (source tree unavailable)", () => {
     const builtBlocks = turnReq.blocks as Array<Record<string, unknown>>
     expect(builtBlocks).toBeDefined()
     expect(builtBlocks).toHaveLength(1)
-    expect(builtBlocks[0].type).toBe("text")
-    expect(builtBlocks[0].text).toContain("built bundle event")
+    expect(builtBlocks[0]?.["type"]).toBe("text")
+    expect(builtBlocks[0]?.["text"]).toContain("built bundle event")
 
     launcher.answer(turnReq.id, { state: "started", turn: "turn-built", proof: "turn" })
 
