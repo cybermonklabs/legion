@@ -44,7 +44,7 @@ import {
   useSettledOnDocument,
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ApprovalLines, openPagePath } from "./ReadingPaneHead";
+import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 
@@ -76,12 +76,12 @@ interface PaneFlowProps {
   viewer: string | undefined;
 }
 
-function columnHead({ ask, viewer }: PaneFlowProps, sectionBlockId?: string) {
+function columnHead({ ask, viewer }: PaneFlowProps) {
   return {
     issue: { elementTiming: "inbox-content" },
     actions: {
       assigns: true,
-      openPage: openPagePath(ask, sectionBlockId),
+      openPage: askPagePath(ask),
       snoozes: true,
       unassigned: isUnassigned({ ask, kind: "ask" }),
       viewer,
@@ -408,7 +408,7 @@ function DecisionBody({
     <DocumentPane
       anchoredThread={undefined}
       around={(document, at) => {
-        const head = columnHead({ ask, onAnswered, viewer }, at.sectionBlockId);
+        const head = columnHead({ ask, onAnswered, viewer });
         return (
           <AskCard
             approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}

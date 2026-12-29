@@ -26,6 +26,13 @@ import {
 import { useDraftUpload } from "../artifacts/ArtifactUpload";
 import { AskAvatar } from "../ask-body/ask-agent";
 import {
+  HeldFoot,
+  ReplySent,
+  useInHeldFoot,
+  usePaneHoldsFoot,
+  useReplySent,
+} from "../ask-body/held-foot";
+import {
   MentionField,
   type MentionFieldHandle,
   sharedDraftKey,
@@ -49,7 +56,7 @@ import {
   useQuotePlacement,
 } from "../threads/quote-reply";
 import { RepliesHead } from "../threads/RepliesHead";
-import { threadLayout } from "../threads/thread-layout";
+import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -370,6 +377,11 @@ export function AskReplyComposer({
   const replyHeld = () => held || sendingNow();
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const refusal = emptyDraftRefusal(draft.text);
+  const replySent = useReplySent(
+    draft.text,
+    submit.isSuccess ? submit.submittedAt : 0,
+    useInHeldFoot()
+  );
 
   const sendReply = () => {
     if (refusal !== null || replyHeld() || uploading) return;
@@ -394,18 +406,21 @@ export function AskReplyComposer({
       {question.reads}
       <AskAnswerArea
         actions={({ reasonId, refusedPress }) => (
-          <RefusableButton
-            busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
-            className="self-start"
-            held={held}
-            look="secondary-compact"
-            onRefusedPress={refusedPress.reply}
-            refusal={refusal}
-            refusalShownBy={reasonId.reply}
-            type="submit"
-          >
-            Reply
-          </RefusableButton>
+          <>
+            <RefusableButton
+              busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
+              className="self-start"
+              held={held}
+              look="secondary-compact"
+              onRefusedPress={refusedPress.reply}
+              refusal={refusal}
+              refusalShownBy={reasonId.reply}
+              type="submit"
+            >
+              Reply
+            </RefusableButton>
+            {replySent ? <ReplySent className={textSecondaryOnCanvas} /> : null}
+          </>
         )}
         draft={draft.text}
         field={(props) => (
@@ -501,11 +516,12 @@ export function AskThread({
   replyIds,
 }: AskThreadProps): ReactNode {
   const [, setOrder] = useThreadOrder();
+  const held = usePaneHoldsFoot() && framed;
   const replies = (thread.data?.replies ?? []).filter(
     (reply) => replyIds === undefined || replyIds.has(reply.id)
   );
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
-  const { composerFirst, folded, shown } = threadLayout({
+  const { composerFirst, folded, shown } = useSteadyThreadLayout(held, ask.id, {
     collapse: true,
     order,
     replies,
@@ -574,9 +590,10 @@ export function AskThread({
       {framed ? (
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
       ) : null}
-      {composerFirst ? composer : fold}
+      {composerFirst ? (held ? null : composer) : fold}
       {replyList}
-      {composerFirst ? fold : composer}
+      {composerFirst ? fold : held ? null : composer}
+      {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
     </section>
   );
 }

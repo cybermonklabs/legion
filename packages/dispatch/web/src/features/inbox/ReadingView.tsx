@@ -34,7 +34,7 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
   switch (target.kind) {
     case "answer": {
       const field = view.querySelector<HTMLElement>(
-        `[data-ask-card="${CSS.escape(askId)}"] [data-ask-answer]`
+        `[data-ask-answer-form="${CSS.escape(askId)}"] [data-ask-answer]`
       );
       return field === null ? null : { focus: field };
     }
@@ -88,7 +88,7 @@ export function useAnswerFocusAcrossInboxSplit(
       const card = source.closest("[data-ask-card]")?.getAttribute("data-ask-card");
       const selector =
         card !== undefined && card !== null && source.matches("[data-ask-answer]")
-          ? `[data-ask-card="${CSS.escape(card)}"] [data-ask-answer]`
+          ? `[data-ask-answer-form="${CSS.escape(card)}"] [data-ask-answer]`
           : source.matches(INBOX_REPLY_BOX)
             ? INBOX_REPLY_BOX
             : undefined;

@@ -18,6 +18,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { PaneHoldsFoot } from "../ask-body/held-foot";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
@@ -158,7 +159,7 @@ export function PaneFrame({
             data-inbox-pane-content=""
             ref={content}
           >
-            {children}
+            <PaneHoldsFoot value={true}>{children}</PaneHoldsFoot>
           </div>
         </div>
       </section>

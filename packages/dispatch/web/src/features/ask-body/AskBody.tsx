@@ -10,6 +10,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -58,6 +59,7 @@ import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
+import { useAnswerDraft } from "../inbox/answer-drafts";
 import { clarificationFailure } from "../inbox/answer-failure";
 import { focusAnswerField } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
@@ -97,6 +99,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
+import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
@@ -137,7 +140,6 @@ function AnswerBox({
   return children(text);
 }
 
-const HELD_FOOT_FIELD = "max-h-24 touch-floor:max-h-[calc(2lh+1rem+2px)]";
 const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
 
 function BylineWriteStatus({ status }: { status: AskBodyStatusLine }): ReactNode {
@@ -413,6 +415,12 @@ export function AskBody({
     upload,
     words,
   } = form;
+  const answerWords = useAnswerDraft(displayedAsk.id);
+  const replySent = useReplySent(
+    useSyncExternalStore(answerWords.subscribe, answerWords.read),
+    clarification.isSuccess ? clarification.submittedAt : 0,
+    framed && holdsFoot
+  );
   const boxPlaceholder =
     approvalFoot !== undefined && !reasonRequired
       ? ASK_FORM_WORDS.placeholder.note
@@ -645,6 +653,9 @@ export function AskBody({
             <span className="max-md:hidden">{ASK_MENU_WORDS.decline}</span>
           </button>
         )}
+        {replySent ? (
+          <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
+        ) : null}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {approvalFoot !== undefined && reasonRequired ? (
             <>
@@ -757,7 +768,7 @@ export function AskBody({
             <MentionField
               {...props}
               askAnswer={true}
-              className={`font-normal ${framed && holdsFoot ? HELD_FOOT_FIELD : growingField}`}
+              className={`font-normal ${framed && holdsFoot ? "" : growingField}`}
               fieldRef={answerFieldRef}
               held={refusing}
               inline={framed && holdsFoot}
@@ -1085,17 +1096,9 @@ export function AskBody({
     </form>
   );
   const heldForm = framed ? (
-    <div
-      className={
-        holdsFoot
-          ? "sticky bottom-0 z-10 mt-3 py-3 before:absolute before:inset-y-0 before:right-[calc(var(--ask-card-pad,16px)*-1)] before:left-[calc(var(--ask-card-pad,16px)*-1)] before:-z-10 before:border-page-hair before:border-t before:bg-page-pane before:content-['']"
-          : undefined
-      }
-      data-ask-pinned-answer={holdsFoot ? "" : undefined}
-      key="answer"
-    >
+    <HeldFoot held={holdsFoot} key="answer">
       {answerForm}
-    </div>
+    </HeldFoot>
   ) : (
     answerForm
   );
@@ -1248,7 +1251,7 @@ export function AskBody({
             </div>,
             heldForm,
           ]
-        : answerFirst
+        : answerFirst && !(framed && holdsFoot)
           ? [heldForm, threadBlock]
           : [threadBlock, heldForm]}
       {menu.overlays}

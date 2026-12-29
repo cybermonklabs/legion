@@ -2,12 +2,9 @@ import type { ReactNode } from "react";
 
 import type { ApprovalGateLine, AskBlockArtifact, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
-import { issueProject } from "../../lib/issue-key";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
-import { blockFragment } from "../refs/block-reference";
-import { buildIssuePath } from "../refs/page-routes";
-import { buildReferencePath, documentRoute } from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { askIssueKey } from "./ask-name";
 import { gateLineState, gateLineWords } from "./RowMarks";
 
@@ -18,7 +15,9 @@ export function ApprovalLines({
   after?: ReactNode;
   gate: readonly ApprovalGateLine[] | undefined;
 }): ReactNode {
-  if (gate === undefined || gate.length === 0) return null;
+  if (gate === undefined || gate.length === 0) {
+    return after == null ? null : <div className="flex w-full min-w-0">{after}</div>;
+  }
   return (
     <ul
       aria-label="Approvals"
@@ -59,58 +58,11 @@ export interface QuestionDocument {
   issueKey: string;
 }
 
-function issueDocumentPath(issueKey: string, document: IssueDocument): string {
-  return buildReferencePath(
-    documentRoute({
-      issue_key: issueKey,
-      kind: "doc",
-      primary: document.primary,
-      project: issueProject(issueKey),
-      session_id: null,
-      slug: document.slug,
-    })
-  );
-}
-
-function atBlock(path: string, blockId: string | null | undefined): string {
-  return blockId === undefined || blockId === null ? path : `${path}${blockFragment(blockId)}`;
-}
-
-function issueDocumentOf(ask: InboxRow): IssueDocument | undefined {
-  if (ask.kind === "approval" && ask.approval !== undefined) {
-    return ask.approval_artifact;
+export function askPagePath(ask: InboxRow): string | undefined {
+  if (ask.document !== undefined) {
+    const { project, slug } = ask.document;
+    return buildProjectPath({ item: { id: ask.id, kind: "ask" }, kind: "document", project, slug });
   }
-  if (ask.block_id !== undefined && ask.block_id !== null) {
-    return ask.block_artifact;
-  }
-  if (ask.anchor !== null) {
-    return ask.anchor_artifact;
-  }
-  return undefined;
-}
-
-export function openPagePath(
-  ask: InboxRow,
-  sectionBlockId: string | undefined
-): string | undefined {
-  const issueKey = askIssueKey(ask);
-  const blockId = sectionBlockId ?? ask.block_id ?? ask.anchor?.block_id;
-  if (issueKey !== null) {
-    const document = issueDocumentOf(ask);
-    return document === undefined
-      ? buildIssuePath({ key: issueKey, kind: "issue" })
-      : atBlock(issueDocumentPath(issueKey, document), blockId);
-  }
-  if (ask.document === undefined) {
-    return undefined;
-  }
-  const route = documentRoute({
-    issue_key: null,
-    kind: "doc",
-    primary: false,
-    project: ask.document.project,
-    session_id: null,
-    slug: ask.document.slug,
-  });
-  return atBlock(buildReferencePath(route), blockId);
+  const key = askIssueKey(ask);
+  return key === null ? undefined : buildIssuePath({ id: ask.id, key, kind: "ask" });
 }

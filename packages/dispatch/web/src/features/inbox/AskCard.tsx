@@ -30,6 +30,7 @@ import {
   type TextMarks,
 } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
+import { usePaneHoldsFoot } from "../ask-body/held-foot";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
@@ -164,7 +165,9 @@ export const AskCard = memo(function AskCard({
   const [article, setArticle] = useState<HTMLElement | null>(null);
   const [roomAbove, setRoomAbove] = useState<HTMLDivElement | null>(null);
   const [roomBelow, setRoomBelow] = useState<HTMLDivElement | null>(null);
-  const keepsAnswer = !inBlock && article?.closest(PANE_SCROLLER_SELECTOR) != null;
+  const paneHoldsFoot = usePaneHoldsFoot();
+  const keepsAnswer =
+    !inBlock && !paneHoldsFoot && article?.closest(PANE_SCROLLER_SELECTOR) != null;
   useEffect(() => {
     if (!article || !roomAbove || !roomBelow) return;
     return keepAnswerPlace(article, { above: roomAbove, below: roomBelow });
@@ -287,7 +290,9 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
-      holdsFoot={documents !== undefined || documentPanel !== undefined}
+      holdsFoot={
+        paneHoldsFoot && head !== undefined && completed === null && displayedAsk.state === "open"
+      }
       documentLink={documentLink}
       form={form}
       frame={frame}
@@ -413,7 +418,7 @@ export const AskCard = memo(function AskCard({
               snoozeState={snoozeState}
             />
             <div
-              className={`px-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] ${
+              className={`px-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] has-[[data-held-foot]]:pb-0 ${
                 dense
                   ? "pt-2 pb-3"
                   : variant === "compact"

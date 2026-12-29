@@ -63,7 +63,7 @@ function ThreadPaneCard({
   return (
     <article className={ASK_CARD_FRAME} data-inbox-thread-card={thread.thread_id}>
       <ThreadPaneHead thread={thread} />
-      <div className="px-4 pt-3 pb-4 max-md:px-3">
+      <div className="px-4 pt-3 pb-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] has-[[data-held-foot]]:pb-0">
         <FramedThread value={true}>{children}</FramedThread>
       </div>
     </article>

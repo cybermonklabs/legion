@@ -1,15 +1,18 @@
 /** @stack real the card draws the server's ask, its thread, its issue and its approval request */
+import { setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
   createProject,
+  getInbox,
   patchIssue,
   requestApproval,
   withOpenedAsk,
 } from "./api";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
+import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -29,6 +32,13 @@ interface Box {
   readonly left: number;
   readonly right: number;
   readonly top: number;
+}
+
+function twoFrames(page: Page): Promise<unknown> {
+  return page.evaluate(
+    () =>
+      new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null))))
+  );
 }
 
 async function boxOf(locator: Locator, what: string): Promise<Box> {
@@ -247,27 +257,19 @@ for (const width of [1440, 1024, 390]) {
   });
 }
 
-// SLOW(>=2s): one approval request with a short document seeded, then read at 1440.
-test("an approval card with a short document ends where its answer area ends", async ({ page }) => {
+// SLOW(>=2s): one approval request seeded, its card read at 1440 in a tall window.
+test("an approval card with a short document holds its answer area at the reading column's bottom", async ({
+  page,
+}) => {
   const { id } = await seedApproval();
   const card = await openCard(page, 1440, id);
   await page.setViewportSize({ height: 1400, width: 1440 });
   await expect(
     card.locator("[data-ask-documents]").getByRole("heading", { name: SPEC_HEADING })
   ).toBeVisible();
-  const foot = card.locator("[data-ask-pinned-answer]");
   await expect
-    .poll(
-      async () =>
-        (await boxOf(card, "the card")).bottom - (await boxOf(foot, "the answer area")).bottom,
-      { message: "the card ends at its answer area and its own padding" }
-    )
-    .toBeLessThanOrEqual(24);
-  const column = await boxOf(page.getByTestId("inbox-pane-scroller"), "the reading column");
-  expect(
-    (await boxOf(card, "the card")).bottom,
-    "the card leaves the rest of the column empty"
-  ).toBeLessThan(column.bottom - 40);
+    .poll(async () => footGap(page, card), { message: "the foot stands at the column's bottom" })
+    .toBeLessThanOrEqual(2);
 });
 
 // SLOW(>=2s): one approval request seeded, then read at 1280, 1024 and 1023.
@@ -279,7 +281,7 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
     await expect(card.locator("[data-approval-request-approve]")).toBeVisible();
     named[width] = (
       await card
-        .locator("[data-ask-card-head] button, [data-ask-pinned-answer] button")
+        .locator("[data-ask-card-head] button, [data-held-foot] button")
         .evaluateAll((all) =>
           all.map((one) => one.getAttribute("aria-label") ?? one.textContent?.trim() ?? "")
         )
@@ -328,7 +330,8 @@ test("the note box of a held answer area starts at one line and grows upward fro
   const empty = await boxOf(box, "the note box");
   const button = await boxOf(approve, "Approve");
   expect(empty.height, "one line").toBeLessThanOrEqual(46);
-  await box.click();
+  await page.mouse.click((empty.left + empty.right) / 2, (empty.top + empty.bottom) / 2);
+  await expect(box).toBeFocused();
   await page.keyboard.type("The rollback step names no owner.");
   for (const line of ["Step 4 says 25 minutes.", "Approve once both are in."]) {
     await page.keyboard.press("Shift+Enter");
@@ -336,8 +339,8 @@ test("the note box of a held answer area starts at one line and grows upward fro
   }
   const typed = await boxOf(box, "the note box");
   expect(typed.height, "three lines").toBeGreaterThan(empty.height + 20);
-  expect(typed.bottom, "the box grows upward").toBeCloseTo(empty.bottom, 0);
-  expect((await boxOf(approve, "Approve")).top).toBeCloseTo(button.top, 0);
+  expect(Math.abs(typed.bottom - empty.bottom), "the box grows upward").toBeLessThanOrEqual(1);
+  expect(Math.abs((await boxOf(approve, "Approve")).top - button.top)).toBeLessThanOrEqual(0.5);
   for (let line = 0; line < 4; line++) {
     await page.keyboard.press("Shift+Enter");
     await page.keyboard.type(`More line ${line + 1}.`);
@@ -345,7 +348,7 @@ test("the note box of a held answer area starts at one line and grows upward fro
   const full = await boxOf(box, "the note box");
   expect(full.height, "the box stops at its old height and scrolls").toBeLessThanOrEqual(96);
   expect(await box.evaluate((field) => field.scrollHeight > field.clientHeight)).toBe(true);
-  expect((await boxOf(approve, "Approve")).top).toBeCloseTo(button.top, 0);
+  expect(Math.abs((await boxOf(approve, "Approve")).top - button.top)).toBeLessThanOrEqual(0.5);
 });
 
 for (const width of [1440, 390]) {
@@ -392,4 +395,238 @@ for (const width of [1440, 390]) {
       await expect(card.locator("[data-request-document]")).toHaveCount(2);
     }
   });
+}
+
+const REPLY_WORDS =
+  "The mirror keeps the lease while it retries, and the ledger reads the lease before each write, so a refused lease never reaches the ledger twice.";
+const LONG_SPEC = Array.from({ length: 24 }, (_, n) => `Step ${n + 1}: ${REPLY_WORDS}`).join(
+  "\n\n"
+);
+const BLOCK = "lease-window";
+const LONG_REPLY = Array.from({ length: 5 }, () => REPLY_WORDS).join(" ");
+
+type CardType = "question" | "decision" | "approval" | "thread";
+const CARD_TYPES: readonly CardType[] = ["question", "decision", "approval", "thread"];
+
+interface Seeded {
+  readonly card: string;
+  readonly row: string;
+}
+
+async function seedReplies(key: string, ask: string): Promise<void> {
+  for (let n = 1; n <= 6; n++) {
+    await createComment(
+      key,
+      { ask_id: ask, body: `${n}. ${LONG_REPLY}` },
+      n % 2 === 1 ? { login: "alice" } : agent
+    );
+  }
+}
+
+async function seedType(type: CardType): Promise<Seeded> {
+  await createProject({ key: "HOLD", name: "Hold" });
+  if (type === "thread") {
+    await setLiveSessions([THREAD_SESSION]);
+    const issue = await createIssue({ project: "HOLD", title: "Lease handover" });
+    const root = await createComment(issue.key, { body: `Root. ${LONG_REPLY}` });
+    for (let n = 1; n <= 6; n++) {
+      await createComment(
+        issue.key,
+        { body: `${n}. ${LONG_REPLY}`, reply_to: root.id },
+        n % 2 === 1 ? asSession() : {}
+      );
+    }
+    return { card: "article[data-inbox-thread-card]", row: replyRowId(root.id) };
+  }
+  if (type === "decision") {
+    const issue = await createIssue({
+      project: "HOLD",
+      spec: [
+        "# Lease handover",
+        "",
+        LONG_SPEC,
+        "",
+        `:::ask{#${BLOCK} urgency="med" multiple="false" state="open"}`,
+        "Which window does the mirror hold the lease for?",
+        "",
+        "- One minute",
+        "- One hour",
+        ":::",
+        "",
+        LONG_SPEC,
+        "",
+      ].join("\n"),
+      title: "Lease handover",
+    });
+    let ask = "";
+    await expect
+      .poll(async () => {
+        ask = (await getInbox()).find((row) => row.block_id === BLOCK)?.id ?? "";
+        return ask;
+      })
+      .not.toBe("");
+    await seedReplies(issue.key, ask);
+    return { card: "article[data-ask-card]", row: ask };
+  }
+  if (type === "approval") {
+    const issue = await createIssue({
+      project: "HOLD",
+      spec: `# ${SPEC_HEADING}\n\n${LONG_SPEC}\n`,
+      title: "Ledger cluster move",
+    });
+    const { ask } = withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, { summary: "The mirror-first plan." }, agent)
+    );
+    await seedReplies(issue.key, ask.id);
+    return { card: "article[data-ask-card]", row: ask.id };
+  }
+  const issue = await createIssue({ project: "HOLD", title: "Lease mirror" });
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  await seedReplies(issue.key, ask.id);
+  return { card: "article[data-ask-card]", row: ask.id };
+}
+
+function scroller(page: Page): Locator {
+  return page.getByTestId("inbox-pane-scroller");
+}
+
+function heldFoot(card: Locator): Locator {
+  return card.locator("[data-held-foot]").last();
+}
+
+async function footGap(page: Page, card: Locator): Promise<number> {
+  const column = await boxOf(scroller(page), "the reading column");
+  return Math.abs(
+    Math.round(column.bottom - (await boxOf(heldFoot(card), "the held foot")).bottom)
+  );
+}
+
+async function openType(page: Page, width: number, seeded: Seeded): Promise<Locator> {
+  await page.setViewportSize({ height: 900, width });
+  await page.goto(INBOX);
+  await selectRow(page, seeded.row);
+  const card = scroller(page).locator(seeded.card).first();
+  await expect(card, "the open card").toBeVisible();
+  await expect(heldFoot(card).getByRole("textbox"), "the box in the held foot").toBeVisible();
+  return card;
+}
+
+async function setOrder(card: Locator, order: "oldest" | "newest"): Promise<void> {
+  if (order === "oldest") return;
+  const toggle = card.getByRole("button", { name: /^Thread order/ }).first();
+  await toggle.click();
+  await expect(toggle).toHaveAccessibleName("Thread order: Newest first");
+}
+
+async function scrollTo(page: Page, part: number): Promise<number> {
+  return scroller(page).evaluate((column, at) => {
+    column.scrollTop = Math.round((column.scrollHeight - column.clientHeight) * at);
+    return column.scrollTop;
+  }, part);
+}
+
+for (const type of CARD_TYPES) {
+  for (const width of [1440, 1024, 390]) {
+    for (const order of ["oldest", "newest"] as const) {
+      // SLOW(>=2s): one card with six replies seeded, then read at three scroll places.
+      test(`a ${type} at ${width} px, ${order} first, holds its box and buttons at the pane's bottom at the start, the middle and the end`, async ({
+        page,
+      }) => {
+        const seeded = await seedType(type);
+        const card = await openType(page, width, seeded);
+        await setOrder(card, order);
+        const overflow = await scroller(page).evaluate(
+          (column) => column.scrollHeight - column.clientHeight
+        );
+        expect(overflow, "the card is longer than the column").toBeGreaterThan(200);
+        for (const [where, part] of [
+          ["start", 0],
+          ["middle", 0.5],
+          ["end", 1],
+        ] as const) {
+          await scrollTo(page, part);
+          await expect
+            .poll(async () => footGap(page, card), {
+              message: `${where}: the foot stands at the column's bottom`,
+            })
+            .toBeLessThanOrEqual(2);
+        }
+        await expect
+          .poll(
+            async () => {
+              await scrollTo(page, 1);
+              return heldFoot(card).evaluate((foot) => {
+                const above = foot.previousElementSibling;
+                return above === null
+                  ? Number.NaN
+                  : above.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+              });
+            },
+            { message: "at the end the text stands above the foot" }
+          )
+          .toBeLessThanOrEqual(1);
+      });
+    }
+  }
+}
+
+for (const type of CARD_TYPES) {
+  for (const [width, order] of [
+    [1440, "oldest"],
+    [1440, "newest"],
+    [390, "oldest"],
+    [390, "newest"],
+  ] as const) {
+    // SLOW(>=2s): one card with six replies seeded, then a reply sent from the middle of its scroll.
+    test(`a reply sent from a ${type} at ${width} px, ${order} first, keeps the reader's place to the pixel and says Reply sent in the foot`, async ({
+      page,
+    }) => {
+      const seeded = await seedType(type);
+      const card = await openType(page, width, seeded);
+      await setOrder(card, order);
+      const foot = heldFoot(card);
+      const box = foot.getByRole("textbox").first();
+      await scrollTo(page, 0.5);
+      const read = async () => {
+        await twoFrames(page);
+        return scroller(page).evaluate((column) => {
+          const box = column.getBoundingClientRect();
+          const at = document.elementFromPoint(box.left + box.width / 2, box.top + 120);
+          if (at === null || at.closest("[data-held-foot]") !== null) return null;
+          return {
+            text: (at.textContent ?? "").trim().slice(0, 120),
+            top: at.getBoundingClientRect().top,
+          };
+        });
+      };
+      const place = await read();
+      expect(place?.text, "a line of text in view").toBeTruthy();
+      const field = await boxOf(box, "the box");
+      await page.mouse.click((field.left + field.right) / 2, (field.top + field.bottom) / 2);
+      await expect(box).toBeFocused();
+      await page.keyboard.type("Noted: the mirror keeps the lease.");
+      expect(await read(), "the reader's place while they type in the box").toEqual(place);
+      await box.evaluate((node) => (node as HTMLElement).blur());
+      await box.evaluate((node) => (node as HTMLElement).focus());
+      expect(await read(), "the reader's place once the box takes the focus").toEqual(place);
+      const boxBefore = await boxOf(box, "the box");
+      const send = await boxOf(
+        foot.getByRole("button", { name: /^(Ask back|Reply|Send)$/ }).first(),
+        "the send button"
+      );
+      await page.mouse.click((send.left + send.right) / 2, (send.top + send.bottom) / 2);
+      await expect(foot.getByRole("status").filter({ hasText: "Reply sent" })).toBeVisible();
+      expect(await read(), "the reader's place right after the send").toEqual(place);
+      await page.waitForLoadState("networkidle");
+      await expect(foot.getByRole("status").filter({ hasText: "Reply sent" })).toBeVisible();
+      expect(await read(), "the reader's place once the reads land").toEqual(place);
+      expect((await boxOf(box, "the box")).top, "the box stays where it was").toBeCloseTo(
+        boxBefore.top,
+        0
+      );
+      await box.click();
+      await page.keyboard.type("A");
+      await expect(foot.getByText("Reply sent")).toHaveCount(0);
+    });
+  }
 }

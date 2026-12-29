@@ -27,7 +27,7 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
-import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
@@ -98,6 +98,7 @@ import type {
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
+import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -9880,11 +9881,19 @@ test("the answer keys act on the selected decision block, not the first one in t
     version: null,
     unsettled: true,
   });
+  const getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
+    new Error("no document seeded")
+  );
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
     rows.map((row) => ({ ...row, last_reply: null }))
   );
-  const { unmount } = renderInbox("/?item=ask-b", { runtime: fake.runtime });
+  const { unmount } = renderInbox("/?item=ask-b", {
+    runtime: withAskBlocksDrawn(fake.runtime, [
+      ["block-a", first.question],
+      ["block-b", second.question],
+    ]),
+  });
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -9894,16 +9903,6 @@ test("the answer keys act on the selected decision block, not the first one in t
     await waitFor(() => expect(fake.editors).toHaveLength(1));
     const editor = fake.editors[0];
     if (editor === undefined) throw new Error("the column mounted no editor");
-    const nodeViews = editor.viewProps.nodeViews as Record<
-      string,
-      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-    >;
-    const construct = nodeViews.ask;
-    if (construct === undefined) throw new Error("the ask node view was not installed");
-    act(() => {
-      editor.root.append(construct(askBlockNode("block-a", first.question)).dom);
-      editor.root.append(construct(askBlockNode("block-b", second.question)).dom);
-    });
     const selectedCard = await within(pane).findByTestId("ask-ask-b");
     const firstCard = within(pane).getByTestId("ask-ask-a");
 
@@ -9928,6 +9927,7 @@ test("the answer keys act on the selected decision block, not the first one in t
     getArtifact.mockRestore();
     getArtifactBlocks.mockRestore();
     getArtifactText.mockRestore();
+    getArtifactTextWithBlocks.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -9935,16 +9935,26 @@ test("the answer keys act on the selected decision block, not the first one in t
   }
 });
 
-function drawAskBlock(editor: FakeEditor, blockId: string, question: string): void {
-  const nodeViews = editor.viewProps.nodeViews as Record<
-    string,
-    (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-  >;
-  const construct = nodeViews.ask;
-  if (construct === undefined) throw new Error("the ask node view was not installed");
-  act(() => {
-    editor.root.append(construct(askBlockNode(blockId, question)).dom);
-  });
+function withAskBlocksDrawn(
+  runtime: DocumentRuntimeValue,
+  blocks: readonly (readonly [blockId: string, question: string])[]
+): DocumentRuntimeValue {
+  return {
+    ...runtime,
+    createEditor: async (root, options) => {
+      const handle = await runtime.createEditor(root, options);
+      const nodeViews = handle.view.props.nodeViews as Record<
+        string,
+        (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+      >;
+      const construct = nodeViews.ask;
+      if (construct === undefined) throw new Error("the ask node view was not installed");
+      for (const [blockId, question] of blocks) {
+        root.append(construct(askBlockNode(blockId, question)).dom);
+      }
+      return handle;
+    },
+  };
 }
 
 function decisionRow(id: string, blockId: string, question: string): InboxRow {
@@ -9989,19 +9999,21 @@ test("the first draw of a question's document puts the column at the start of it
   const rows = [ask];
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
-  const { unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
+  const { unmount } = renderInbox("/?item=ask-a", {
+    runtime: withAskBlocksDrawn(fake.runtime, [["block-a", ask.question]]),
+  });
 
   try {
     await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(fake.connections).toHaveLength(1));
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    scroller.scrollTop = 240;
     act(() => fake.sync());
     await waitFor(() => expect(fake.editors).toHaveLength(1));
     const editor = fake.editors[0];
     if (editor === undefined) throw new Error("the column mounted no editor");
-    const scroller = screen.getByTestId("inbox-pane-scroller");
-    scroller.scrollTop = 240;
-    drawAskBlock(editor, "block-a", ask.question);
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
+    expect(scroller.contains(editor.root)).toBe(true);
   } finally {
     unmount();
     narrow();
@@ -10015,18 +10027,21 @@ test("a question's document lost and read again leaves the column where the read
   const rows = [ask];
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
-  const { queryClient, unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
+  const { queryClient, unmount } = renderInbox("/?item=ask-a", {
+    runtime: withAskBlocksDrawn(fake.runtime, [["block-a", ask.question]]),
+  });
 
   try {
     await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(fake.connections).toHaveLength(1));
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    scroller.scrollTop = 240;
     act(() => fake.sync());
     await waitFor(() => expect(fake.editors).toHaveLength(1));
     const editor = fake.editors[0];
     if (editor === undefined) throw new Error("the column mounted no editor");
-    const scroller = screen.getByTestId("inbox-pane-scroller");
-    drawAskBlock(editor, "block-a", ask.question);
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
+    expect(scroller.contains(editor.root)).toBe(true);
     // the offset it leaves (user-event has no wheel).
     fireEvent.wheel(editor.root);
     scroller.scrollTop = 240;
@@ -10048,9 +10063,10 @@ test("a question's document lost and read again leaves the column where the read
       if (live === undefined) throw new Error("the column mounted no editor of its own");
       return live;
     });
-    drawAskBlock(reopened, "block-a", ask.question);
     await within(screen.getByTestId("inbox-pane")).findByTestId("ask-ask-a");
+    await afterFrameAndTasks();
 
+    expect(scroller.contains(reopened.root)).toBe(true);
     expect(scroller.scrollTop).toBe(240);
   } finally {
     unmount();
@@ -10067,20 +10083,25 @@ test("opening another question arms a placement of its own", async () => {
   const rows = [first, second];
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
-  const { unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
+  const { unmount } = renderInbox("/?item=ask-a", {
+    runtime: withAskBlocksDrawn(fake.runtime, [
+      ["block-a", first.question],
+      ["block-b", second.question],
+    ]),
+  });
 
   try {
     await screen.findByTestId("inbox-pane");
     expect(selectedIds()).toEqual(["ask-a"]);
     await waitFor(() => expect(fake.connections).toHaveLength(1));
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    scroller.scrollTop = 240;
     act(() => fake.sync());
     await waitFor(() => expect(fake.editors).toHaveLength(1));
     const editor = fake.editors[0];
     if (editor === undefined) throw new Error("the column mounted no editor");
-    const scroller = screen.getByTestId("inbox-pane-scroller");
-    drawAskBlock(editor, "block-a", first.question);
-    drawAskBlock(editor, "block-b", second.question);
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
+    expect(scroller.contains(editor.root)).toBe(true);
     // the offset it leaves (user-event has no wheel).
     fireEvent.wheel(editor.root);
     scroller.scrollTop = 240;
@@ -10088,6 +10109,7 @@ test("opening another question arms a placement of its own", async () => {
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
+    expect(fake.editors.some((each) => scroller.contains(each.root))).toBe(true);
   } finally {
     unmount();
     narrow();
@@ -12783,10 +12805,11 @@ describe("the approval mark", () => {
     };
   }
 
+  // A short row draws the gate as one mark; a card draws it as its approval lines, one state each.
   function marksOf(id: string): string[] {
-    return [...shortRow(id).querySelectorAll("[data-inbox-approval]")].map(
-      (mark) => mark.textContent ?? ""
-    );
+    return [
+      ...shortRow(id).querySelectorAll("[data-inbox-approval], [data-inbox-approval-state]"),
+    ].map((mark) => mark.textContent ?? "");
   }
 
   test("each of the four row renderers draws one approval mark", async () => {
@@ -12852,12 +12875,31 @@ describe("the approval mark", () => {
       },
       approved,
     ]);
-    const { unmount } = renderInbox("/", { pane: false });
+    const width = movableReadingPaneWidth(1440);
     try {
-      await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
-      expect(rows.map(marksOf)).toEqual([["Awaiting approval"], ["Awaiting approval"]]);
+      const short = renderInbox("/", { pane: true });
+      try {
+        await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
+        expect(rows.map(marksOf)).toEqual([["Awaiting approval"], ["Awaiting approval"]]);
+      } finally {
+        short.unmount();
+      }
+      const cards = renderInbox("/", { pane: false });
+      try {
+        await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
+        expect(rows.map(marksOf)).toEqual([
+          ["Awaiting approval", "Approved v1"],
+          ["Awaiting approval", "Approved v1"],
+        ]);
+        for (const id of rows) {
+          const line = shortRow(id).querySelector('[data-inbox-approval-line="thresholds"]');
+          expect(line?.textContent, id).toBe("Awaiting approval");
+        }
+      } finally {
+        cards.unmount();
+      }
     } finally {
-      unmount();
+      width.restore();
       restore();
     }
   });

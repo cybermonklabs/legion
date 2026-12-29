@@ -24,6 +24,7 @@ import { usePageWords, useTooltips } from "../../components/tooltips";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { dsCardHead, pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import { ReviewsDialog } from "../doc/ApprovalChip";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { issuePriority } from "../issue/issue-priority";
 import { askResolutionBadge } from "../refs/actor";
@@ -294,8 +295,9 @@ function HeadAssign({
   return (
     <span className="relative inline-flex shrink-0">
       <button
-        aria-label={`Assign ${issueKey} to me`}
+        aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
         className={dsGhostControl}
+        data-inbox-assign=""
         {...heldPress(held, () => write.submit(viewer))}
         role={inMenu ? "menuitem" : undefined}
         type="button"
@@ -325,6 +327,7 @@ export function AskMoreMenu({
   onSkipToAnswer,
   openPage,
   reference,
+  reviews,
   sessionAuthor,
 }: {
   assign?: AssignFacts;
@@ -334,9 +337,11 @@ export function AskMoreMenu({
   onSkipToAnswer?: () => void;
   openPage: string | undefined;
   reference: DispatchReferenceRoute | undefined;
+  reviews?: { readonly artifactId: string; readonly issueKey: string | null } | undefined;
   sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const [reviewsOpen, setReviewsOpen] = useState(false);
   const panelId = useId();
   const panel = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -356,6 +361,7 @@ export function AskMoreMenu({
     onSkipToAnswer === undefined &&
     openPage === undefined &&
     reference === undefined &&
+    reviews === undefined &&
     sessionAuthor === undefined
   )
     return null;
@@ -427,6 +433,21 @@ export function AskMoreMenu({
             Open page
           </WorkspaceLink>
         )}
+        {reviews === undefined ? null : (
+          <button
+            aria-haspopup="dialog"
+            className="rounded-md px-2 py-1 text-left hover:underline"
+            data-ask-reviews=""
+            onClick={() => {
+              setOpen(false);
+              setReviewsOpen(true);
+            }}
+            role="menuitem"
+            type="button"
+          >
+            Reviews
+          </button>
+        )}
         {reference === undefined ? null : (
           <>
             <span className="flex items-center justify-between gap-2 px-2">
@@ -474,6 +495,16 @@ export function AskMoreMenu({
         data-ask-copy-status=""
         ref={setStatusHost}
       />
+      {reviews === undefined || !reviewsOpen ? null : (
+        <ReviewsDialog
+          artifactId={reviews.artifactId}
+          issueKey={reviews.issueKey}
+          onClose={() => {
+            setReviewsOpen(false);
+            trigger.current?.focus();
+          }}
+        />
+      )}
     </span>
   );
 }
@@ -776,6 +807,11 @@ export function AskFrameHead({
               onSkipToAnswer={actions?.onSkipToAnswer}
               openPage={actions?.openPage}
               reference={reference}
+              reviews={
+                ask.kind === "approval" && ask.approval != null
+                  ? { artifactId: ask.approval.artifact_id, issueKey }
+                  : undefined
+              }
               sessionAuthor={sessionHandles(head.who?.author ?? ask.author)}
             />
             {head.hostTrail === undefined ? null : (

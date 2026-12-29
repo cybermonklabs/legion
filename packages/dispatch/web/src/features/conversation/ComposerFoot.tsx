@@ -17,6 +17,7 @@ export function ComposerFoot(props: {
   readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
   readonly sendBusy: string | undefined;
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
+  readonly sent?: ReactNode;
   readonly submitReason: string | undefined;
   readonly title: string;
 }): ReactNode {
@@ -40,6 +41,7 @@ function renderComposerFoot(
     pillsHold,
     sendBusy,
     sendMark,
+    sent,
     submitReason,
     title,
   }: ComponentProps<typeof ComposerFoot>,
@@ -60,6 +62,7 @@ function renderComposerFoot(
       >
         {title}
       </RefusableButton>
+      {sent}
       {hint}
       {pillsBeforeSend ? null : draftPills}
     </>

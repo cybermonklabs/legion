@@ -65,6 +65,7 @@ import {
   DraftUploadStatus,
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
+import { ReplySent, useInHeldFoot, useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
@@ -620,9 +621,13 @@ export function MentionComposer({
     () => (hosted ? { anchor, edit, kind, owner, replyTo, statement } : undefined),
     [anchor, edit, hosted, kind, owner, replyTo, statement]
   );
+  const [repliedAt, setRepliedAt] = useState(0);
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
-    landed: (sent, answer, press) => landed(sent, answer, press),
+    landed: (sent, answer, press) => {
+      setRepliedAt(Date.now());
+      landed(sent, answer, press);
+    },
     refused: (held) =>
       edit !== undefined &&
       held.status === "refused" &&
@@ -674,6 +679,8 @@ export function MentionComposer({
   const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
   const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds);
   const [body, setBody] = useState(initial.body);
+  const inHeldFoot = useInHeldFoot();
+  const replySent = useReplySent(body, repliedAt, inHeldFoot);
   const reportBody = useRef(hostDraft?.onChange);
   reportBody.current = hostDraft?.onChange;
   useEffect(() => reportBody.current?.(withoutOpeningSeeds(body, hostSeeds.current)), [body]);
@@ -1179,7 +1186,7 @@ export function MentionComposer({
   );
   const inboxReadBack = inInbox ? (
     <>
-      {inboxReadHeld && !outgoing.sending ? (
+      {inboxReadHeld && !outgoing.sending && !inHeldFoot ? (
         <p className={`text-sm ${quietTone}`} role="status">
           Your message is sent.
         </p>
@@ -1259,6 +1266,7 @@ export function MentionComposer({
     onBodyChange,
     pickerIssue,
     pickerProject,
+    replySent,
     sendBusy,
     sendMark: commentAction,
     sending,
@@ -1568,6 +1576,7 @@ interface SharedControls {
   readonly pickerIssue: string | undefined;
   readonly pickerProject: string | undefined;
   readonly sendBusy: string | undefined;
+  readonly replySent: boolean;
   readonly sendMark: typeof ISSUE_COMMENT_ACTION | undefined;
   readonly sending: boolean;
   readonly sendState: ReactNode;
@@ -2005,6 +2014,7 @@ function ComposerControls({
         pills={pills}
         pillsHold={pillsHold}
         sendBusy={controls.sendBusy}
+        sent={controls.replySent ? <ReplySent className={tones.foot} /> : null}
         sendMark={controls.sendMark}
         submitReason={submitReason}
         title={title}

@@ -218,7 +218,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { ASK_OPTION_KEYS, askOptionForKey } from "./option-digits";
+import { ASK_OPTION_KEYS, askOptionForKey, inOwnCard } from "./option-digits";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -242,7 +242,7 @@ import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
-import { ApprovalLines, openPagePath } from "./ReadingPaneHead";
+import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
 import {
   INBOX_REPLY_BOX,
   PANE_SCROLLER_SELECTOR,
@@ -953,7 +953,7 @@ const InboxCardRow = memo(function InboxCardRow({
         head={{
           actions: {
             assigns: true,
-            openPage: openPagePath(ask, undefined),
+            openPage: askPagePath(ask),
             snoozes: true,
             unassigned: isUnassigned(row),
             viewer,
@@ -3035,8 +3035,7 @@ function InboxBody({
       paneRef.current?.querySelector<HTMLElement>(`[data-ask-card="${CSS.escape(id)}"]`) ?? null
     );
   };
-  const inAnswerHand = (selector: string) =>
-    answerHand()?.querySelector<HTMLElement>(selector) ?? null;
+  const inAnswerHand = (selector: string) => inOwnCard(answerHand(), selector);
   // The bar is reached through its own ref, which holds wherever the header draws it.
   const bulkPicker = () => bulkBarRef.current?.querySelector<HTMLElement>(BULK_PICKER_SELECTOR);
   // Which row `h` was pressed on, so Escape from the bulk picker - which sits above the bands and
@@ -3133,7 +3132,7 @@ function InboxBody({
       },
       when: () =>
         mode !== "list" &&
-        (cardHand()?.querySelector("[data-ask-option]") != null || pendingOptionAsk() !== undefined),
+        (inOwnCard(cardHand(), "[data-ask-option]") !== null || pendingOptionAsk() !== undefined),
     },
     {
       effect: "moves the reader",

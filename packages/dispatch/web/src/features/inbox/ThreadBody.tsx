@@ -53,6 +53,7 @@ import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { AskAvatar, BYLINE_NAME } from "../ask-body/ask-agent";
+import { HeldFoot, usePaneHoldsFoot } from "../ask-body/held-foot";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
@@ -79,7 +80,7 @@ import { EarlierReplies } from "../threads/EarlierReplies";
 import { quoteInto } from "../threads/quote-reply";
 import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
-import { threadLayout, unreadWrites } from "../threads/thread-layout";
+import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard, type AskCardHead } from "./AskCard";
@@ -277,9 +278,10 @@ function ThreadTurns({
   unread: ReadonlySet<string>;
 }): ReactNode {
   const framed = useContext(FramedThread);
+  const held = usePaneHoldsFoot() && framed;
   const [order, setOrder] = useThreadOrder();
   const firstUnread = useRef<HTMLDivElement>(null);
-  const { composerFirst, folded, shown } = threadLayout({
+  const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
     collapse: true,
     order,
     replies,
@@ -322,11 +324,12 @@ function ThreadTurns({
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
       ) : null}
       {root === undefined ? null : turnView(root)}
-      {composerFirst ? composer : fold}
+      {composerFirst ? (held ? null : composer) : fold}
       {shown.length === 0 ? null : (
         <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
       )}
-      {composerFirst ? fold : composer}
+      {composerFirst ? fold : held ? null : composer}
+      {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
     </div>
   );
 }
