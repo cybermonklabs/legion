@@ -58,6 +58,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/duty",
@@ -164,6 +165,7 @@ go_test(
         "role_keep_next_test.go",
         "role_keep_test.go",
         "role_kept_again_test.go",
+        "role_send_lines_test.go",
         "role_service_ends_test.go",
         "role_test.go",
         "role_undelivered_comment_test.go",
@@ -211,6 +213,8 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",  # keep
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",  # keep
         "//packages/envoy/internal/bus/bustest",  # keep
         "//packages/envoy/internal/contracts",
