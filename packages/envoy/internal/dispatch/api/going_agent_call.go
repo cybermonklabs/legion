@@ -58,6 +58,21 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller)
+	case agentwire.KindReadType:
+		var err error
+		answer, err = a.s.goingReadType(ctx, caller.actor, request.Arguments)
+		if err != nil {
+			var invalid GoingArgumentError
+			if errors.As(err, &invalid) {
+				refusal = goingAgentRefusal(agentwire.CodeBadRequest, "%s", invalid.Error())
+			} else {
+				refusal = goingAgentFailed(agentwire.CallCall, err)
+			}
+		}
+	case agentwire.KindGitHub:
+		answer, refusal = a.githubRead(ctx, request, caller)
+	case agentwire.KindWeb:
+		answer, refusal = a.webRead(ctx, request)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
@@ -179,7 +194,7 @@ func goingAgentReadRoute(pattern string) bool {
 	switch pattern {
 	case "/api/v1/whoami", "/api/v1/limits", "/api/v2/priorities", "/api/v1/agents",
 		"/api/v2/issues", "/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
-		"/api/v2/projects/{key}/architecture",
+		"/api/v2/projects/{key}/architecture", "/api/v2/projects/{key}/architecture-sources",
 		"/api/v1/people", "/api/v2/projects", "/api/v2/projects/{key}/labels",
 		"/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}", "/api/v2/search-results",
 		"/api/v2/agents", "/api/v2/issues/{key}/collaborators":

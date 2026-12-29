@@ -28,7 +28,10 @@ const (
 )
 
 const (
-	KindRoute    = "route"
+	KindRoute = "route"
+	// KindReadType describes an installed kind of record, not its records. CallRequest.Arguments
+	// names one type as {"type":"…"}; a type the server does not hold answers the names it holds.
+	KindReadType = "read_type"
 	KindGitHub   = "github"
 	KindWeb      = "web"
 	KindPlan     = "plan"

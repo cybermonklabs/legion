@@ -52,6 +52,9 @@ type AgentListener struct {
 	rowTime      time.Duration
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
+	// web is the reader a web read of this listener's runs uses: it admits only a public address
+	// (goingPublicAddress) and bounds the whole read by goingWebReadTime.
+	web goingWebReader
 }
 
 func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, error) {
@@ -71,7 +74,8 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 	_, _ = rand.Read(secret)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.lifetime))
 	a := &AgentListener{s: s, dir: dir, listener: listener, secret: secret, ctx: ctx,
-		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots)}
+		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots),
+		web: goingWebReader{admit: goingPublicAddress, limit: goingWebReadTime}}
 	go a.accept()
 	return a, nil
 }
