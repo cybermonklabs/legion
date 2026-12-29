@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -71,6 +72,35 @@ func (p *pressTime) wait(ctx context.Context) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("read stop press time: %w", p.err)
 	}
 	return p.at, nil
+}
+
+type interruptRecovery struct {
+	SessionID string    `json:"session_id"`
+	TurnID    string    `json:"turn_id"`
+	Withdrawn []string  `json:"withdrawn"`
+	PressedAt time.Time `json:"pressed_at"`
+}
+
+func agentInterruptReplay(s *server) keyedReplay {
+	return replayKeptOrRecovered(s, s.replayAgentInterrupt)
+}
+
+func (s *server) replayAgentInterrupt(w http.ResponseWriter, r *http.Request, point interruptRecovery, _ []byte) {
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	partialWriteRecipients(r.Context())
+	press := &pressTime{done: make(chan struct{}), at: point.PressedAt}
+	close(press.done)
+	ctx, cancel := s.clock().WithTimeout(outlivingTheClient(r), s.keyedRunLimit())
+	defer cancel()
+	withdrawn, _, err := s.recordWithdrawals(ctx, actor, point.SessionID, point.TurnID, point.Withdrawn, press)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, agentInterruptResponse{TurnID: point.TurnID, Outcome: agentstream.Stopped, Withdrawn: &withdrawn})
 }
 
 func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +170,29 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	if answer.Outcome == agentstream.Stopped {
 		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
 		defer cancelWrite()
+		if _, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim); keyed && len(validWithdrawalIDs(answer.Withdrawn)) > 0 {
+			pressedAt, err := press.wait(write)
+			if err != nil {
+				recordError = true
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			args, _, err := requestKeyRecoveryArgs(ctx, interruptRecovery{
+				SessionID: sessionID, TurnID: input.TurnID, Withdrawn: answer.Withdrawn, PressedAt: pressedAt,
+			})
+			if err == nil {
+				var tag pgconn.CommandTag
+				tag, err = s.deps.Store.Pool.Exec(write, requestKeyRecoveryUpdate, args...)
+				if err == nil && tag.RowsAffected() != 1 {
+					err = errRequestKeyTakenOver
+				}
+			}
+			if err != nil {
+				recordError = true
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 		var withdrawn []string
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
 		if err != nil {
@@ -273,12 +326,7 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 	s.log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }
 
-func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
-	withdrawn := make([]string, 0, len(ids))
-	counts := withdrawalCounts{skipped: len(ids)}
-	if len(ids) == 0 {
-		return withdrawn, counts, nil
-	}
+func validWithdrawalIDs(ids []string) []string {
 	valid := make([]string, 0, len(ids))
 	seen := make(map[uuid.UUID]struct{}, len(ids))
 	for _, id := range ids {
@@ -295,6 +343,13 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		seen[parsed] = struct{}{}
 		valid = append(valid, parsed.String())
 	}
+	return valid
+}
+
+func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
+	withdrawn := make([]string, 0, len(ids))
+	counts := withdrawalCounts{skipped: len(ids)}
+	valid := validWithdrawalIDs(ids)
 	if len(valid) == 0 {
 		return withdrawn, counts, nil
 	}
