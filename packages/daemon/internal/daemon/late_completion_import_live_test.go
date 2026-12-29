@@ -326,34 +326,22 @@ func (r *lateCompletionLive) retainedClaimStanding(token claim.Token) string {
 		state, given, served, deliveries, launches)
 }
 
-func (r *lateCompletionLive) deliverTheEntrysWork(token claim.Token) {
-	t := r.t
-	t.Helper()
-	r.await("the retained implementer's pane to hold no work", time.Minute, func() bool {
-		held := r.claim(token)
-		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
-	})
-	r.note("the claim the upgrade imported stands: %s", r.retainedClaimStanding(token))
-	task := lateRepeatTask(lateImplementerEntry)
-	r.await(fmt.Sprintf("the delivery the engine owes %s to be taken", token), time.Minute, func() bool {
-		return r.pendingDeliveries(token) == 0
-	})
-	out, err := r.legionClaimsTry("deliver", "--claim", string(token), "--task", task)
-	if err != nil {
-		t.Fatalf("legion claims deliver --claim %s --task %q: %v\n%s\nthe claim stands %s",
-			token, task, err, out, r.retainedClaimStanding(token))
-	}
-	r.note("legion claims deliver --claim %s --task %q:\n%s", token, task, indentOutput(out))
-}
+const (
+	lateOperatorRequest = "api: operator request"
+	lateDeliverRoute    = "/deliver"
+)
 
-func (r *lateCompletionLive) pendingDeliveries(token claim.Token) int {
+func (r *lateCompletionLive) noOperatorDeliveryReached(token claim.Token) {
 	r.t.Helper()
-	var queued int
-	if err := r.st.Pool().QueryRow(context.Background(),
-		`select count(*)::int from pending_task_deliveries where claim_token = $1`, string(token)).Scan(&queued); err != nil {
-		r.t.Fatalf("read the deliveries %s owes: %v", token, err)
+	delivered := r.logs(func(l loggedRecord) bool {
+		return l.Message == lateOperatorRequest && l.Attrs["claim"] == string(token) &&
+			strings.Contains(fmt.Sprint(l.Attrs["route"]), lateDeliverRoute)
+	})
+	if len(delivered) != 0 {
+		r.t.Fatalf("the proof sent %d operator deliveries to %s, the first of them %v at %s; want the work the engine itself gave the claim the upgrade imported",
+			len(delivered), token, delivered[0].Attrs["route"], delivered[0].at.Format(time.RFC3339Nano))
 	}
-	return queued
+	r.note("the proof delivered nothing to %s: the completion was made in the turn the engine's own task began", token)
 }
 
 func (r *lateCompletionLive) turnReaches(token claim.Token, call *paneCall, bound time.Duration) {

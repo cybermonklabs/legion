@@ -91,7 +91,7 @@ type lateCompletionLive struct {
 	spareOverlays                                  []string
 	workspace, testerCommit                        string
 	run                                            fixturegit.Runner
-	implementerCall                                *paneCall
+	implementerCall, implementerRepeatCall         *paneCall
 	testerCall, testerReportCall, testerRepeatCall *paneCall
 	testerChangedCall                              *paneCall
 	taskClient                                     *dispatch.HTTPClient
@@ -340,7 +340,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 
 	implementerMarker := "Phase: implementing."
 	if inputs == nil {
-		implementerMarker = lateImplementerEntry
+		implementerMarker = handoffReportMarker
 	}
 	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm(implementerMarker, r.implementation(), true)
 	testerMarker := handoffReportMarker
@@ -349,6 +349,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	r.testerCall = r.panes[r.token(claim.RoleTester)].arm(testerMarker, r.testing(), true)
 	if inputs == nil {
+		r.implementerRepeatCall = r.implementerCall.then(map[string]any{"op": "handoff_complete",
+			"summary": "Implementing is done; reporting it again.", "report": r.report("implement")}, true)
 		r.testerReportCall = r.testerCall.then(r.testing(), true)
 		r.testerRepeatCall = r.testerReportCall.then(map[string]any{"op": "handoff_complete",
 			"summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")}, true)
@@ -557,7 +559,6 @@ func (r *lateCompletionLive) implementerCompletes() {
 	implementer := r.token(claim.RoleImplementer)
 	call := r.implementerCall
 	if r.twoTreeInputs == nil {
-		r.deliverTheEntrysWork(implementer)
 		r.turnReaches(implementer, call, 35*time.Second)
 	}
 	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, call)
@@ -569,6 +570,10 @@ func (r *lateCompletionLive) implementerCompletes() {
 	result := call.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
 	line := r.settledAnswer("the implementer's completion", mark, implementer)
+	if r.twoTreeInputs == nil {
+		r.noOperatorDeliveryReached(implementer)
+		line = r.oneAnsweredInTheTurn("the implementer's completion", mark, implementer)
+	}
 	r.note("daemon: %s", answeredLine(line))
 	if result.isError || line.Attrs["status"] != float64(http.StatusOK) || line.Attrs["commit"] != r.head {
 		t.Fatalf("the implementer's completion of implementing was answered %v %v at commit %v, and its tool answered %q; want 200 at its pushed head %s",
@@ -590,9 +595,20 @@ func (r *lateCompletionLive) finishedImplementerRepeats() {
 	t := r.t
 	r.testerCommit = r.commitAsTester()
 	stood := r.issue(r.key).Phase
-	result, mark := r.repeatCompletion(claim.RoleImplementer, lateImplementerRepeat,
-		map[string]any{"op": "handoff_complete", "summary": "Implementing is done; reporting it again.", "report": r.report("implement")})
 	implementer := r.token(claim.RoleImplementer)
+	var result toolResult
+	var mark time.Time
+	if r.twoTreeInputs != nil {
+		result, mark = r.repeatCompletion(claim.RoleImplementer, lateImplementerRepeat,
+			map[string]any{"op": "handoff_complete", "summary": "Implementing is done; reporting it again.", "report": r.report("implement")})
+	} else {
+		call := r.implementerRepeatCall
+		r.note("the implementer's pane went on, in the turn the engine's own task began, to its second legion call: %q", call.awaitReached(t, 2*time.Minute))
+		mark = time.Now()
+		call.release()
+		result = call.awaitResult(t, 2*time.Minute)
+		r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
+	}
 	lines := r.answersAfterTurn(mark, implementer)
 	for _, line := range lines {
 		r.note("daemon: %s", answeredLine(line))
@@ -1006,6 +1022,20 @@ func (r *lateCompletionLive) answersAfterTurn(mark time.Time, token claim.Token)
 		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
 	})
 	return r.answersSince(mark, token)
+}
+
+func (r *lateCompletionLive) oneAnsweredInTheTurn(what string, mark time.Time, token claim.Token) loggedRecord {
+	r.t.Helper()
+	r.await("the daemon's line for "+what, time.Minute, func() bool { return len(r.answersSince(mark, token)) > 0 })
+	if testwait.Holds(lateQuietWatch, 100*time.Millisecond, func() bool { return len(r.answersSince(mark, token)) > 1 }) {
+		described := make([]string, 0, len(r.answersSince(mark, token)))
+		for _, line := range r.answersSince(mark, token) {
+			described = append(described, answeredLine(line))
+		}
+		r.t.Fatalf("the daemon answered %d requests for %s in the %s the proof watched, want one:\n%s",
+			len(described), what, lateQuietWatch, strings.Join(described, "\n"))
+	}
+	return r.answersSince(mark, token)[0]
 }
 
 func (r *lateCompletionLive) settledAnswer(what string, mark time.Time, token claim.Token) loggedRecord {
