@@ -251,7 +251,7 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return err
 	}
-	if owe && claim.IsTreeRoot(root.Key, root.Tree) && generation >= root.TreeRun() && keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
+	if owe && generation >= root.TreeRun() && keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
 		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, named.KeptApproval); err != nil {
 			return err
 		}
