@@ -427,18 +427,22 @@ test("check.state_changed refreshes the matching pull request and its current ch
   const client = newClient({ staleTime: Infinity });
   let head = PULL_HEAD;
   let conclusion: string | null = null;
-  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
     if (path === "repos/Acme/Widgets/pulls/7") {
       return Response.json({ head: { sha: head }, state: "open", title: "Ship the header" });
     }
     if (path.startsWith("repos/Acme/Widgets/commits/")) {
+      const answer =
+        path.includes(NEXT_PULL_HEAD) && init?.headers?.["Cache-Control"] !== "no-cache"
+          ? "failure"
+          : conclusion;
       return Response.json({
         check_runs: [
           {
             id: 1,
             name: "build",
-            status: conclusion === null ? "in_progress" : "completed",
-            conclusion,
+            status: answer === null ? "in_progress" : "completed",
+            conclusion: answer,
           },
         ],
       });
@@ -486,6 +490,9 @@ test("check.state_changed refreshes the matching pull request and its current ch
       `repos/Acme/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`,
       `repos/Acme/Widgets/actions/runs?head_sha=${NEXT_PULL_HEAD}&per_page=100&page=1`,
     ]);
+    expect(
+      githubRest.mock.calls.slice(1).map(([, init]) => init?.headers?.["Cache-Control"])
+    ).toEqual(["no-cache", "no-cache"]);
     expect(card.getByText("checks: success")).toBeDefined();
   } finally {
     view.unmount();
@@ -637,11 +644,16 @@ for (const event of pullRequestEvents) {
     const merged = event.type === "pull_request.finalized";
     const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
       if (path === pullPath) {
-        return Response.json({
-          title: updated ? "Updated pull request link" : "Original pull request link",
-          state: updated && !attribution ? "closed" : "open",
-          merged: updated && merged,
-        });
+        return Response.json(
+          {
+            title: updated ? "Updated pull request link" : "Original pull request link",
+            state: updated && !attribution ? "closed" : "open",
+            merged: updated && merged,
+          },
+          !updated && event.type === "issue.pull_request_closed"
+            ? { headers: { "X-Dispatch-Source": "stored" } }
+            : undefined
+        );
       }
       if (path === unfurlPath) {
         return Response.json({
