@@ -22,7 +22,10 @@ export interface CommentActionFailure {
   id: string;
   message: string;
   retryable: boolean;
+  decided?: true;
 }
+
+const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
 
 const permanentRefusals = new Set([
   "CAP_EXCEEDED",
@@ -35,6 +38,14 @@ function actionFailure(
   id: string,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
+  if (apiErrorCodeIn(action.error, decidedRefusals)) {
+    return {
+      decided: true,
+      id,
+      message: "This suggestion was already decided.",
+      retryable: false,
+    };
+  }
   return {
     id,
     message:

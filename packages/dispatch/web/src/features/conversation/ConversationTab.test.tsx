@@ -29,7 +29,7 @@ import {
   stubLists,
   tab,
 } from "../../__tests__/draft-matrix-fixture";
-import { jump, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import {
@@ -46,10 +46,16 @@ import { ownReplies } from "../../__tests__/own-replies";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
-import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
+import {
+  heldDraftWords,
+  sentRequest,
+  stopReplySend,
+  stopTheLateWrite,
+} from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
-import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -1808,6 +1814,137 @@ test("Accept hands the focus on when an earlier read of the comments was paused 
     write.mockRestore();
     stub.restore();
     stopFocusFixup();
+  }
+});
+
+const DECIDED_WORDS = "This suggestion was already decided.";
+
+function suggested(id: string): Comment {
+  return {
+    ...comment(id, {
+      anchor: {
+        artifact_id: primaryDocument.id,
+        block_id: "root",
+        mark_id: `${id}-mark`,
+        orphaned: false,
+        quote: "Old words",
+        version: 1,
+      },
+      body: `Comment ${id}`,
+    }),
+    suggestion: { accepted: null, replace_with: "Replacement words" },
+  };
+}
+
+test("Accept refused because the suggestion was already decided reads the thread again and offers no retry", async () => {
+  const user = userEvent.setup();
+  const root = suggested("decided-comment");
+  const decided = {
+    ...root,
+    resolved: true,
+    suggestion: { accepted: false, replace_with: "Replacement words" },
+  };
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    const accept = screen.getByRole("button", { name: "Accept suggestion" });
+    stub.lists.comments = [decided];
+    const reads = list.mock.calls.length;
+    await user.click(accept);
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(screen.getByText(DECIDED_WORDS)).not.toBeNull());
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
+    );
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a decided suggestion whose thread could not be read again offers a retry of the read alone", async () => {
+  const user = userEvent.setup();
+  const root = suggested("unread-comment");
+  const decided = {
+    ...root,
+    resolved: true,
+    suggestion: { accepted: false, replace_with: "Replacement words" },
+  };
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const client = newQueryClient();
+  client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    list.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+    await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
+    await screen.findByText(`${DECIDED_WORDS} Could not load the comments.`);
+    list.mockResolvedValue(commentThreadPage([decided]));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+  }
+});
+
+test("Accept whose answer was lost and then stopped reads the thread again", async () => {
+  const root = suggested("stopped-comment");
+  const decided = {
+    ...root,
+    resolved: true,
+    suggestion: { accepted: true, replace_with: "Replacement words" },
+  };
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/stopped-comment/accept", new TypeError("Failed to fetch"))
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    let reads = 0;
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      await user.click(screen.getByRole("button", { name: "Expand thread" }));
+      await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
+      expect(write).toHaveBeenCalled();
+      stub.lists.comments = [decided];
+      reads = list.mock.calls.length;
+      await stopTheLateWrite(client);
+    });
+    expect(list.mock.calls.length).toBeGreaterThan(reads);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
+    );
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
   }
 });
 

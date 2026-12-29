@@ -105,6 +105,8 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
   { label: "Closed", value: "closed" },
 ];
 
+const COMMENTS_NOT_LOADED = "Could not load the comments.";
+
 export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
   focusItemId,
@@ -271,8 +273,11 @@ export const ConversationTab = memo(function ConversationTab({
     if (back !== null && !back.disabled) return back;
     return phoneThreadList.current;
   }, threadComposerClosed);
+  const rereadComments = () =>
+    void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
   const commentActions = useCommentActionQueue({
     issue: issueKey,
+    onError: rereadComments,
     onSuccess: ({ id, kind }) => {
       const read = queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
       if (
@@ -325,8 +330,17 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
+  const commentsFailed = comments.isError && !isFetchNextPageError;
+  const failed = commentActions.actionFailure;
+  const rereadsDecision = failed?.decided === true && commentsFailed;
+  const actionFailure = rereadsDecision
+    ? { ...failed, message: `${failed.message}\n${COMMENTS_NOT_LOADED}`, retryable: true }
+    : failed;
+  const retryCommentAction = rereadsDecision
+    ? () => void comments.refetch()
+    : commentActions.retryItem;
   const failures = [
-    comments.isError && !isFetchNextPageError ? "Could not load the comments." : undefined,
+    commentsFailed ? COMMENTS_NOT_LOADED : undefined,
     asks.isError ? "Could not load the questions." : undefined,
     messages.isError ? "Could not load the messages." : undefined,
     handoffs.isError ? "Could not load the handoffs." : undefined,
@@ -450,7 +464,7 @@ export const ConversationTab = memo(function ConversationTab({
     pin: pinConversation,
     quote: quoteMessage,
     reply: beginReply,
-    retryCommentAction: commentActions.retryItem,
+    retryCommentAction,
     setEditing,
     setThreadOpen,
   };
@@ -490,9 +504,7 @@ export const ConversationTab = memo(function ConversationTab({
     const comment = item.kind === "comment" ? item : undefined;
     return {
       actionFailure:
-        comment !== undefined && commentActions.actionFailure?.id === comment.root.id
-          ? commentActions.actionFailure
-          : undefined,
+        comment !== undefined && actionFailure?.id === comment.root.id ? actionFailure : undefined,
       current,
       currentReplyId: current ? focus?.replyId : undefined,
       editingCommentId: comment === undefined ? undefined : editingIn.get(comment.root.id),
@@ -645,9 +657,7 @@ export const ConversationTab = memo(function ConversationTab({
                 >
                   <CommentTurn
                     actionFailure={
-                      commentActions.actionFailure?.id === phoneThread.root.id
-                        ? commentActions.actionFailure
-                        : undefined
+                      actionFailure?.id === phoneThread.root.id ? actionFailure : undefined
                     }
                     issueArtifacts={issueArtifacts}
                     composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
@@ -667,7 +677,7 @@ export const ConversationTab = memo(function ConversationTab({
                     onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
                     onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
                     onPhoneThreadToggle={phone.leave}
-                    onRetryAction={commentActions.retryItem}
+                    onRetryAction={retryCommentAction}
                     pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
                     onPin={() => pinConversation(phoneThread.id)}
                     onReply={phone.beginReply}
