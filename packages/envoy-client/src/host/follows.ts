@@ -6,7 +6,7 @@ import {
   topicNamesGithubKind,
   underPerSessionFormPrefix,
 } from "@legion/contracts";
-import { subjectsOverlap } from "../stream-topics";
+import { interestMatchForms, subjectsOverlap } from "../stream-topics";
 
 export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
 
@@ -35,7 +35,7 @@ export function isFollowedMail(
   patternsOf: (topic: string) => readonly string[] = topicForms
 ): boolean {
   if (underPerSessionFormPrefix(mail.subject)) return false;
-  const forms = topicForms(mail.subject);
+  const forms = interestMatchForms(mail.subject);
   const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
   for (const [topic, { since, until }] of follows) {
     if (mail.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS) continue;

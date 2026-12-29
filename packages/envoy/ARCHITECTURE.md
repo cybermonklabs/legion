@@ -355,7 +355,14 @@ The three share one module, which pins their dependency versions, and one image;
 - The outbox sends a Legion plan or step record on exactly one record subject, chosen by the stored visibility of its issue's project: the public record subject for a public project, its private form for a private one.
   A record whose project has no stored visibility is an error that is tried again, never a public send.
   A record read before the visibility changed can finish on the earlier subject, and a subject already stored is not rewritten.
-  A plan record also sends the existing body-free task dependency wake, which carries no record payload.
+  Issue events use both owner subject forms within the stored project's private wrapper when that project is private, with no public copy.
+  Dependency wake subjects depend on target visibility alone.
+  A private source in a different project appends genuine target-owned reconciliation work with a durable internal association; its receipt and time come from that event.
+  The event advances the target issue's sequence, history and update time, can reorder lists and can invalidate a conditional write.
+  It carries no source metadata, but its time still reveals target reconciliation.
+  Source eligibility and each foreign pair's legacy or target send mode are committed before publication and survive restart.
+  Older publishers exclude pending target rows; activation must separately exclude old writers, publishers and their outstanding sends.
+  Both daemon intake modes, session filters and strict listener readers accept that private lane only for its authorized project.
 
 - The outbox sends a lane's consecutive publishes to its owner's topic family as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips, not one per event.
   The stream stores a batch in its order and never past a missing or refused message, and a lane has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the lane's next batch, so a failed send keeps the owner's order.

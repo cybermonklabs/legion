@@ -1343,7 +1343,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if event.failure != nil || event.owner == "" {
 			continue
 		}
-		item, err := envelope(event.event, event.slug, event.record)
+		item, err := scopedEnvelope(event.event, event.slug, event.record, event.visibility)
 		if err == nil {
 			if err = item.Validate(); err != nil {
 				err = fmt.Errorf("validate envelope: %w", err)
@@ -1402,33 +1402,24 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			if dependencyErr != nil {
 				err = errors.Join(err, dependencyErr)
 			} else {
+				var targets []taskDependentIssue
 				for _, target := range dependentIssues[source] {
-					// The source's own issue is among its targets only when a record about it is in
-					// the batch (readTaskDependentIssues); it is a target of that record alone.
-					if target.issue == source && !own {
-						continue
+					if target.issue != source || own {
+						targets = append(targets, target)
 					}
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
-					if buildErr != nil {
-						err = errors.Join(err, buildErr)
-						break
-					}
-					to.addDestination(dest)
 				}
 				if target, held := grantTargets[event.event.ID]; held {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
-					if buildErr != nil {
-						err = errors.Join(err, buildErr)
-					} else {
-						to.addDestination(dest)
-					}
+					targets = append(targets, target)
 				}
-				for _, target := range joinedTargets[event.event.ID] {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
-					if buildErr != nil {
-						err = errors.Join(err, buildErr)
-						break
-					}
+				targets = append(targets, joinedTargets[event.event.ID]...)
+				var destinations []destination
+				buildErr := deps.lanes.statement(func() error {
+					var err error
+					destinations, err = taskWakeDestinations(ctx, deps, event, targets)
+					return err
+				})
+				err = errors.Join(err, buildErr)
+				for _, dest := range destinations {
 					to.addDestination(dest)
 				}
 			}
@@ -1442,15 +1433,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	return nil
 }
 
-// taskDependencySource answers the issue whose dependents event wakes (readTaskDependentIssues,
-// taskDependentDestination), whether it wakes them at all, and whether it also wakes that issue
-// itself. An issue's own event is about the issue that owns it, and goes out on that issue's own
-// subjects, so it never wakes the issue itself here. A plan.recorded that no issue owns - the api
-// writes a plan's record so - is a record row (readBatchSQL), about the issue its payload names,
-// which record holds: it wakes that issue's dependents as a plan.recorded the issue owns does, and,
-// as it goes out on the record family alone (envelope), which the issue's own daemon does not
-// follow, it wakes that issue too. Each wake carries the record's own event id. A record of another
-// type, and any other event no issue owns, wakes nobody.
+// A plan record has no issue owner, so its issue also needs a canonical dependency wake.
 func taskDependencySource(event model.Event, record *recordIssue) (source string, wakes, own bool) {
 	if event.ArtifactID != nil {
 		return "", false, false
@@ -1476,15 +1459,17 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
 }
 
 type taskDependentIssue struct {
-	project string
-	issue   string
+	project          string
+	issue            string
+	visibility       string
+	sourceVisibility string
 }
 
 // A team can hold a task without depending on it. A delayed event asks the
 // currently executing issue to reread its grants.
 func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64]taskDependentIssue, error) {
 	rows, err := db.Query(ctx, `
-		select e.id, team.project_key, team.key
+		select e.id, team.project_key, team.key, coalesce(target.visibility, ''), coalesce(project.visibility, '')
 		from events e
 		join issues source on source.key = e.issue_key
 		join projects project on project.key = source.project_key
@@ -1495,8 +1480,9 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []
 		) slot
 		join workflow_task_attempts a on a.issue_key = e.issue_key and a.id = slot.attempt
 		join issues team on team.key = a.task->>'team_issue' and team.project_key = a.team_project
+		join projects target on target.key = team.project_key
 		where e.id = any($1::bigint[]) and slot.closed_at is null and not slot.cancelled
-		  and team.key <> source.key and (team.project_key = source.project_key or project.visibility <> 'private')
+		  and team.key <> source.key
 	`, eventIDs)
 	if err != nil {
 		return nil, fmt.Errorf("read task grant wake destinations: %w", err)
@@ -1506,7 +1492,7 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []
 	for rows.Next() {
 		var id int64
 		var target taskDependentIssue
-		if err := rows.Scan(&id, &target.project, &target.issue); err != nil {
+		if err := rows.Scan(&id, &target.project, &target.issue, &target.visibility, &target.sourceVisibility); err != nil {
 			return nil, err
 		}
 		targets[id] = target
@@ -1516,11 +1502,14 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []
 
 func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64][]taskDependentIssue, error) {
 	rows, err := db.Query(ctx, `
-		select distinct e.id, source.project_key, source.key
+		select distinct e.id, source.project_key, source.key, coalesce(target.visibility, ''), coalesce(origin.visibility, '')
 		from events e
 		join pull_request_heads h on lower(h.repo) = lower(e.payload->>'repository') and h.base_ref = e.payload->>'base'
 		`+store.AttributedPullRequestMergeTargetJoin+`
 		join issues source on source.key = h.issue_key
+		join projects target on target.key = source.project_key
+		join issues containing on containing.key = e.issue_key
+		join projects origin on origin.key = containing.project_key
 		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged'
 		  and landed.issue_key = e.issue_key and landed.issue_key <> source.key
 		  and lower(landed.repo) = lower(e.payload->>'repository')
@@ -1535,7 +1524,7 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
 	for rows.Next() {
 		var id int64
 		var target taskDependentIssue
-		if err := rows.Scan(&id, &target.project, &target.issue); err != nil {
+		if err := rows.Scan(&id, &target.project, &target.issue, &target.visibility, &target.sourceVisibility); err != nil {
 			return nil, err
 		}
 		targets[id] = append(targets[id], target)
@@ -1588,10 +1577,13 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 			union
 			select key, key from unnest($4::text[]) as own(key)
 		)
-		select a.source, i.project_key, i.key
+		select a.source, i.project_key, i.key, coalesce(target.visibility, ''), coalesce(origin.visibility, '')
 		from affected a cross join lateral (
 			select key, project_key from issues where key = a.issue_key limit 1
 		) i
+		join projects target on target.key = i.project_key
+		join issues waking on waking.key = a.source
+		join projects origin on origin.key = waking.project_key
 		where a.source <> i.key or a.source = any($4::text[])
 		order by a.source, i.key
 	`, sources, planSources, planIssues, own)
@@ -1603,7 +1595,7 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 	for rows.Next() {
 		var source string
 		var target taskDependentIssue
-		if err := rows.Scan(&source, &target.project, &target.issue); err != nil {
+		if err := rows.Scan(&source, &target.project, &target.issue, &target.visibility, &target.sourceVisibility); err != nil {
 			return nil, fmt.Errorf("read task dependency wake destination: %w", err)
 		}
 		targets[source] = append(targets[source], target)
@@ -1616,6 +1608,15 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 
 func taskDependentDestination(source contracts.Envelope, sourceID int64, target taskDependentIssue) (destination, error) {
 	typeName := report.TaskDependencyChangedEvent
+	topic := contracts.DispatchIssueSubject(target.project, target.issue, typeName)
+	for _, visibility := range []string{target.visibility, target.sourceVisibility} {
+		if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
+			return destination{}, fmt.Errorf("task dependency wake for %s requires stored project visibility, got %q", target.issue, visibility)
+		}
+	}
+	if target.visibility == model.ProjectPrivate {
+		topic = contracts.PrivateSubject(target.project, topic)
+	}
 	payload, err := json.Marshal(report.TaskDependencyWake{ID: sourceID, IssueKey: target.issue, Project: target.project, Type: typeName})
 	if err != nil {
 		return destination{}, fmt.Errorf("encode task dependency wake for %s: %w", target.issue, err)
@@ -1624,7 +1625,7 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 		EventID:        source.EventID,
 		Source:         source.Source,
 		SourceEventID:  source.SourceEventID,
-		Topic:          contracts.DispatchIssueSubject(target.project, target.issue, typeName),
+		Topic:          topic,
 		DedupeKey:      source.DedupeKey + ":dependency:" + target.issue,
 		IssuedAt:       source.IssuedAt,
 		Payload:        string(payload),
@@ -1720,6 +1721,12 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}}
+	if event.Type == report.TaskDependencyChangedEvent {
+		if _, collecting := look.(*wanted); !collecting {
+			d.add(item.item.Topic, "publish target reconciliation", item.item.Topic)
+		}
+		return d, nil
+	}
 	if event.Type == model.ControllerFeedEventType {
 		role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
 		d.addRole(role, "controller feed", role)
@@ -2324,22 +2331,21 @@ func commentedDocument(event model.Event) string {
 // the bus carries it: a Legion record (a type of model.RecordEventTypes) names the issue its
 // payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
 // Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
-// a row whose issue the join cannot find has none. recordVisibility is the stored visibility of a
-// record's project, which picks the record's subject and is in no event; Envelope reads it for a
-// record alone.
+// a row whose issue the join cannot find has none. visibility is the stored visibility of the
+// issue's project, which selects the public or private owner subjects for records and issue events.
 // An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
 // subscription.removed, the form in which a session's program takes it.
-func Envelope(event model.Event, slug, recordVisibility string) (contracts.Envelope, []string, error) {
+func Envelope(event model.Event, slug, visibility string) (contracts.Envelope, []string, error) {
 	event, _ = asPublished(event)
 	var record *recordIssue
 	if slices.Contains(model.RecordEventTypes, event.Type) {
 		if event.IssueKey == nil {
 			return contracts.Envelope{}, nil, fmt.Errorf("a %s names no issue, which its envelope carries", event.Type)
 		}
-		record = &recordIssue{key: *event.IssueKey, project: event.Project, visibility: recordVisibility}
+		record = &recordIssue{key: *event.IssueKey, project: event.Project, visibility: visibility}
 		event.IssueKey, event.Project = nil, ""
 	}
-	item, err := envelope(event, slug, record)
+	item, err := scopedEnvelope(event, slug, record, visibility)
 	if err != nil {
 		return contracts.Envelope{}, nil, err
 	}
@@ -2354,13 +2360,12 @@ func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
 	return event, true
 }
 
-// ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
-// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
-// names its project, the project's form of the issue's subject too. A row without a stored
-// project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
+	}
+	if event.Type == report.TaskDependencyChangedEvent {
+		return []string{item.Topic}
 	}
 	if event.Type == model.RoleUndeliveredEventType {
 		sourceType := payloadString(event.Payload, "event_type")
@@ -2372,7 +2377,11 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 		}
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
+		canonical := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+		if strings.HasPrefix(item.Topic, "private.") {
+			canonical = contracts.PrivateSubject(event.Project, canonical)
+		}
+		return []string{item.Topic, canonical}
 	}
 	return []string{item.Topic}
 }

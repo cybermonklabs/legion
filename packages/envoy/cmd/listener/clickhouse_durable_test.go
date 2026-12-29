@@ -26,6 +26,10 @@ func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 	return nil
 }
 
+func (c *countedCreates) MigrateClickHousePrivateIssueFilter(context.Context) error {
+	return nil
+}
+
 func (c *countedCreates) JS() natsgo.JetStreamContext {
 	return c.js
 }

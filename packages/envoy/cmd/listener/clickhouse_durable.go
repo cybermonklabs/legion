@@ -13,6 +13,7 @@ import (
 
 type clickHouseDurableCreator interface {
 	EnsureClickHouseDurable(ctx context.Context) error
+	MigrateClickHousePrivateIssueFilter(ctx context.Context) error
 	JS() natsgo.JetStreamContext
 }
 
@@ -57,6 +58,12 @@ func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edg
 		return false, false
 	}
 	grant = "held"
-	_ = client.EnsureClickHouseDurable(ctx)
+	if err := client.EnsureClickHouseDurable(ctx); err != nil {
+		return true, true
+	}
+	if err := client.MigrateClickHousePrivateIssueFilter(ctx); err != nil {
+		logger.Warn("ClickHouse's private issue filter could not be migrated; the next start tries again", "error", err)
+		return true, true
+	}
 	return true, false
 }

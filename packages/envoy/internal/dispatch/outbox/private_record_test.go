@@ -324,8 +324,12 @@ func privateRecordDependencyWake(t *testing.T, subject string, item contracts.En
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wake.ID == 0 || wake.IssueKey == "" || wake.Project == "" || item.Payload != string(want) ||
-		subject != "notifications.dispatch.issue."+wake.Project+"."+wake.IssueKey+"."+report.TaskDependencyChangedEvent ||
+	expected := "notifications.dispatch.issue." + wake.Project + "." + wake.IssueKey + "." + report.TaskDependencyChangedEvent
+	if strings.HasPrefix(subject, "private.") {
+		expected = "private." + wake.Project + "." + expected
+	}
+	if wake.ID == 0 || wake.IssueKey == "" || wake.Project == "" || item.Payload != string(want) || item.TraceID != item.EventID ||
+		subject != expected ||
 		item.Topic != subject || item.SourceEventID != strconv.FormatInt(wake.ID, 10) ||
 		item.EventID != "dispatch-"+strconv.FormatInt(wake.ID, 10) ||
 		item.DedupeKey != item.EventID+":dependency:"+wake.IssueKey {
@@ -334,13 +338,17 @@ func privateRecordDependencyWake(t *testing.T, subject string, item contracts.En
 	return true
 }
 
-func privateRecordStreamMessages(t *testing.T, conn *natsgo.Conn) []*natsgo.RawStreamMsg {
+func privateRecordStreamMessages(t *testing.T, conn *natsgo.Conn, allowedWakes ...string) []*natsgo.RawStreamMsg {
 	t.Helper()
 	var records []*natsgo.RawStreamMsg
 	for _, message := range streamMessages(t, conn) {
-		if !privateRecordDependencyWake(t, message.Subject, recordEnvelope(t, message.Data)) {
-			records = append(records, message)
+		if privateRecordDependencyWake(t, message.Subject, recordEnvelope(t, message.Data)) {
+			if !slices.Contains(allowedWakes, message.Subject) {
+				t.Fatalf("record stream received an unexpected dependency wake on %s", message.Subject)
+			}
+			continue
 		}
+		records = append(records, message)
 	}
 	return records
 }
@@ -348,7 +356,11 @@ func privateRecordStreamMessages(t *testing.T, conn *natsgo.Conn) []*natsgo.RawS
 func privateRecordDestinations(record recordRow, subject, project, issue string) []string {
 	destinations := []string{subject}
 	if record.typ == model.PlanRecordedEventType {
-		destinations = append(destinations, "notifications.dispatch.issue."+project+"."+issue+"."+report.TaskDependencyChangedEvent)
+		prefix := ""
+		if strings.HasPrefix(subject, "private.") || subject == "" {
+			prefix = "private." + project + "."
+		}
+		destinations = append(destinations, prefix+"notifications.dispatch.issue."+project+"."+issue+"."+report.TaskDependencyChangedEvent)
 	}
 	return destinations
 }
@@ -392,7 +404,16 @@ func assertReaderRecords(t *testing.T, messages []*natsgo.Msg, expected []record
 	seen := map[int64]int{}
 	for _, msg := range messages {
 		item := recordEnvelope(t, msg.Data)
+		if project == "AA" && (strings.Contains(msg.Subject, "BB") || strings.Contains(string(msg.Data), "BB")) {
+			t.Fatalf("public record reader received private project identity on %s: %s", msg.Subject, msg.Data)
+		}
 		if privateRecordDependencyWake(t, msg.Subject, item) {
+			id := sourceEventID(t, item)
+			row, found := want[id]
+			subject := prefix + "notifications.dispatch.issue." + project + "." + issue + "." + report.TaskDependencyChangedEvent
+			if !found || row.typ != model.PlanRecordedEventType || msg.Subject != subject {
+				t.Fatalf("reader of %s received an unexpected dependency wake on %s for %d", project, msg.Subject, id)
+			}
 			continue
 		}
 		id := sourceEventID(t, item)
@@ -488,25 +509,27 @@ func TestPrivateRecordSubjectsRespectProjectGrants(t *testing.T) {
 			wakes[message.Subject]++
 		}
 	}
-	for _, subject := range []string{
-		"notifications.dispatch.issue.AA.AA-1." + report.TaskDependencyChangedEvent,
-		"notifications.dispatch.issue.BB.BB-1." + report.TaskDependencyChangedEvent,
-	} {
-		if wakes[subject] != 1 {
-			t.Fatalf("the public reader received %d dependency wakes on %s, want the existing one", wakes[subject], subject)
+	const publicWake = "notifications.dispatch.issue.AA.AA-1.workflow.task.dependency_changed"
+	if len(wakes) != 1 || wakes[publicWake] != 1 {
+		t.Fatalf("the public reader received dependency wakes %v, want only %s", wakes, publicWake)
+	}
+	privateMessages := readPrivateRecordBarrier(t, b, bBarrier)
+	assertReaderRecords(t, privateMessages, recordRowsOf(t, database, "BB-1"), "BB", "BB-1", "private.BB.")
+	privateWakes := 0
+	for _, message := range privateMessages {
+		if privateRecordDependencyWake(t, message.Subject, recordEnvelope(t, message.Data)) {
+			if message.Subject != "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed" {
+				t.Fatalf("authorized reader received a wake on %s", message.Subject)
+			}
+			privateWakes++
 		}
-		delete(wakes, subject)
 	}
-	if len(wakes) != 0 {
-		t.Fatalf("the public reader received unexpected dependency wakes: %v", wakes)
+	if privateWakes != 1 {
+		t.Fatalf("authorized reader received %d private dependency wakes, want one", privateWakes)
 	}
-	assertReaderRecords(t, readPrivateRecordBarrier(t, b, bBarrier), recordRowsOf(t, database, "BB-1"), "BB", "BB-1", "private.BB.")
 	counts := map[string]int{}
 	for _, msg := range streamMessages(t, hub.admin) {
 		if msg.Subject == aBarrier || msg.Subject == bBarrier {
-			continue
-		}
-		if privateRecordDependencyWake(t, msg.Subject, recordEnvelope(t, msg.Data)) {
 			continue
 		}
 		counts[msg.Subject]++
@@ -516,6 +539,8 @@ func TestPrivateRecordSubjectsRespectProjectGrants(t *testing.T) {
 		"notifications.dispatch.record.AA.AA-1.step.recorded",
 		"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded",
 		"private.BB.notifications.dispatch.record.BB.BB-1.step.recorded",
+		"notifications.dispatch.issue.AA.AA-1.workflow.task.dependency_changed",
+		"private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed",
 	} {
 		if counts[subject] != 1 {
 			t.Fatalf("%s stores %d messages, want one", subject, counts[subject])
@@ -616,7 +641,9 @@ func TestPrivateRecordPublisherDeniedRetriesWithProductionGrant(t *testing.T) {
 				}
 			}
 			counts := map[int64]int{}
-			for _, msg := range privateRecordStreamMessages(t, hub.admin) {
+			for _, msg := range privateRecordStreamMessages(t, hub.admin,
+				"notifications.dispatch.issue.AA.AA-1.workflow.task.dependency_changed",
+				"private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed") {
 				item := recordEnvelope(t, msg.Data)
 				counts[sourceEventID(t, item)]++
 				if strings.Contains(msg.Subject, ".record.BB.") && !strings.HasPrefix(msg.Subject, "private.BB.") {
@@ -697,7 +724,6 @@ func TestPrivateRecordSubjectsJoinTheOwnersTopicFamily(t *testing.T) {
 		"private.AA.notifications.dispatch.record.BB.BB-1.plan.recorded",
 		"private.*.notifications.dispatch.record.BB.BB-1.plan.recorded",
 		"private.BB.notifications.dispatch.record.BB.BB-1.result.recorded",
-		"private.BB.notifications.dispatch.issue.BB.BB-1.comment.created",
 		"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded.extra",
 	} {
 		if got := destinationKey(subject); got == ownerTopicKey {
@@ -766,7 +792,11 @@ func TestPendingRecordRetriesSelectTheCurrentPrivateDestination(t *testing.T) {
 			}
 			scene.scan(t).await(t)
 			counts := map[string]int{}
-			for _, message := range privateRecordStreamMessages(t, scene.conn) {
+			allowedWakes := []string{"private.TT.notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed"}
+			if history == "retained public acknowledgement" {
+				allowedWakes = append(allowedWakes, "notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed")
+			}
+			for _, message := range privateRecordStreamMessages(t, scene.conn, allowedWakes...) {
 				item := recordEnvelope(t, message.Data)
 				id := sourceEventID(t, item)
 				counts[message.Subject]++
@@ -797,6 +827,11 @@ func TestPendingRecordRetriesSelectTheCurrentPrivateDestination(t *testing.T) {
 				wantDestinations := privateRecordDestinations(record, private, "TT", "TT-1")
 				if history == "retained public acknowledgement" {
 					wantDestinations = append(privateRecordDestinations(record, public, "TT", "TT-1"), private)
+					if record.typ == model.PlanRecordedEventType {
+						wantDestinations = slices.DeleteFunc(wantDestinations, func(subject string) bool {
+							return strings.HasPrefix(subject, "private.") && strings.HasSuffix(subject, "."+report.TaskDependencyChangedEvent)
+						})
+					}
 				}
 				if row.publishedAt == nil || !samePrivateRecordDestinations(row.destinations, wantDestinations) {
 					t.Fatalf("record %d accepted a stale acknowledgement or lost history: %+v", record.id, row)
@@ -812,8 +847,12 @@ func TestPendingRecordRetriesSelectTheCurrentPrivateDestination(t *testing.T) {
 					privateSends++
 				}
 			}
-			if privateSends != 2 {
-				t.Fatalf("retry sent %d private envelopes, want one per record", privateSends)
+			wantPrivateSends := 2
+			if history != "retained public acknowledgement" {
+				wantPrivateSends++
+			}
+			if privateSends != wantPrivateSends {
+				t.Fatalf("retry sent %d private envelopes, want %d records and outstanding wakes", privateSends, wantPrivateSends)
 			}
 		})
 	}
@@ -825,13 +864,15 @@ func TestNewRecordsAfterVisibilityChangeArePrivateWithoutRewritingHistory(t *tes
 	caller := newRecordAPICaller(t, scene.database, scene.broker, "TT")
 	writeRecordPair(t, caller, "TT-1")
 	scene.scan(t).await(t)
-	old := privateRecordStreamMessages(t, scene.conn)
+	old := privateRecordStreamMessages(t, scene.conn, "notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed")
 	if _, err := scene.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'TT'`); err != nil {
 		t.Fatal(err)
 	}
 	writeRecordPair(t, caller, "TT-1")
 	scene.scan(t).await(t)
-	messages := privateRecordStreamMessages(t, scene.conn)
+	messages := privateRecordStreamMessages(t, scene.conn,
+		"notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed",
+		"private.TT.notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed")
 	if len(old) != 2 || len(messages) != 4 {
 		t.Fatalf("history holds %d then %d messages, want two public followed by two private", len(old), len(messages))
 	}
@@ -891,7 +932,7 @@ func TestPrivateOversizedPlanGoesOutAsItsStandInOnItsPrivateSubjectAlone(t *test
 	})
 	rows := recordRowsOf(t, scene.database, "TT-1")
 	scene.scan(t).await(t)
-	messages := privateRecordStreamMessages(t, scene.conn)
+	messages := privateRecordStreamMessages(t, scene.conn, "private.TT.notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed")
 	if len(messages) != 1 {
 		t.Fatalf("oversized plan stored %d copies, want only its private stand-in", len(messages))
 	}
@@ -920,7 +961,7 @@ func TestPrivateOversizedPlanGoesOutAsItsStandInOnItsPrivateSubjectAlone(t *test
 	}
 	writeRecordStep(t, newRecordAPICaller(t, scene.database, scene.broker, "TT"), "TT-1")
 	scene.scan(t).await(t)
-	if messages := privateRecordStreamMessages(t, scene.conn); len(messages) != 2 || messages[1].Subject != "private.TT.notifications.dispatch.record.TT.TT-1.step.recorded" {
+	if messages := privateRecordStreamMessages(t, scene.conn, "private.TT.notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed"); len(messages) != 2 || messages[1].Subject != "private.TT.notifications.dispatch.record.TT.TT-1.step.recorded" {
 		t.Fatalf("stand-in held or leaked the later record: %+v", messages)
 	}
 }
@@ -939,7 +980,7 @@ func TestRecordBatchSelectedBeforeVisibilityChangeMayFinishOnItsPublicSubject(t 
 	if _, err := publishBatch(t.Context(), scene.outbox.deps, unfenced{}, scene.outbox.instance, pending, false); err != nil {
 		t.Fatal(err)
 	}
-	messages := privateRecordStreamMessages(t, scene.conn)
+	messages := privateRecordStreamMessages(t, scene.conn, "private.TT.notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed")
 	if len(messages) != 2 {
 		t.Fatalf("the already-selected batch stored %d messages, want its two public records", len(messages))
 	}
@@ -949,8 +990,12 @@ func TestRecordBatchSelectedBeforeVisibilityChangeMayFinishOnItsPublicSubject(t 
 		}
 		id := sourceEventID(t, recordEnvelope(t, message.Data))
 		record := recordRow{typ: strings.TrimPrefix(message.Subject, "notifications.dispatch.record.TT.TT-1.")}
+		want := []string{message.Subject}
+		if record.typ == model.PlanRecordedEventType {
+			want = append(want, "private.TT.notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed")
+		}
 		if row := readEventRow(t, scene.database, id); row.publishedAt == nil ||
-			!samePrivateRecordDestinations(row.destinations, privateRecordDestinations(record, message.Subject, "TT", "TT-1")) {
+			!samePrivateRecordDestinations(row.destinations, want) {
 			t.Fatalf("record %d was not completed on its selected subject: %+v", id, row)
 		}
 	}
@@ -964,7 +1009,7 @@ func TestNewPrivateRecordsAreStoredOnceUnderTheMessageIDOfTheirPrivateSubject(t 
 	}
 	writeRecordPair(t, newRecordAPICaller(t, scene.database, scene.broker, "TT"), "TT-1")
 	scene.scan(t).await(t)
-	messages := privateRecordStreamMessages(t, scene.conn)
+	messages := privateRecordStreamMessages(t, scene.conn, "private.TT.notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed")
 	if len(messages) != 2 {
 		t.Fatalf("new private records stored %d messages, want one each", len(messages))
 	}

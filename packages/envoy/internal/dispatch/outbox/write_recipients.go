@@ -21,9 +21,10 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, '')
+		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''), coalesce(ip.visibility, '')
 		from events e
 		left join issues i on i.key = e.issue_key
+		left join projects ip on ip.key = i.project_key
 		left join artifacts ar on ar.id = e.artifact_id
 		left join issues ai on ai.key = ar.issue_key
 		where e.id = any($1::bigint[])
@@ -37,7 +38,7 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		var actor, payload []byte
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant); err != nil {
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant, &item.visibility); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
@@ -64,7 +65,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
 		if owned && !item.reachesNobody {
 			item.owner = "owned"
-			if item.item, err = envelope(item.event, item.slug, nil); err != nil {
+			if item.item, err = scopedEnvelope(item.event, item.slug, nil, item.visibility); err != nil {
 				return nil, err
 			}
 		}

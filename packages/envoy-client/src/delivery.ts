@@ -30,6 +30,7 @@ import {
   type MessageRead,
   type MessageReplyInput,
   perSessionForm,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -56,6 +57,7 @@ import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
+import { privateDispatchMatches, privateIssueSubjectParts } from "./private-dispatch";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
@@ -1402,10 +1404,11 @@ export function dispatchCardContext(
   subject: string | undefined,
   { skipNothing = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
+  const physical = subject ?? envelope.topic;
   return {
     envelope,
     sessionID,
-    topic: subject ?? envelope.topic,
+    topic: physical === undefined ? undefined : publicForm(physical),
     toReader: topicNamesReader(envelope.topic, sessionID),
     skipNothing,
   };
@@ -1706,6 +1709,15 @@ export function renderInbound(
   const reading = readInboundEnvelope(raw, subject, { skipNothing });
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
+  const physical = subject ?? envelope.topic;
+  if (
+    physical?.startsWith("private.") === true &&
+    (privateIssueSubjectParts(physical) !== undefined ||
+      physical.includes(".notifications.dispatch.issue.")) &&
+    !privateDispatchMatches(physical, envelope)
+  ) {
+    return { skip: true, content: "", envelope };
+  }
   const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing });
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined

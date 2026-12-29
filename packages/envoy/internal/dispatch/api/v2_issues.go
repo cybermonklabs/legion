@@ -45,9 +45,9 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
-	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
-	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
-	"moves the issue's sequence. It is quiet and notifies nobody."
+	"field appends none. For a public project the event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded; " +
+	"for a private project it is published only on private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded. " +
+	"The event carries issue_key and project: no issue owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and notifies nobody."
 
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
 	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
@@ -55,9 +55,9 @@ const planEventText = "A closed issue takes a write too, and a write that sets a
 	"field, or one sent again, appends none. A task's fixes_defect names a defect report UUID recorded on the issue. " +
 	"An optional cancellations array gives each removed task's id and reason. Repeating the same cancellation write for a plan version answers its first plan record. " +
 	"A repeat with different input is 400 PLAN_INPUT. The event is published on " +
-	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
-	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
-	"notifies nobody."
+	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded for a public project, and only on " +
+	"private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded for a private project. " +
+	"The event carries issue_key and project: no issue owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and notifies nobody."
 
 var (
 	parentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}

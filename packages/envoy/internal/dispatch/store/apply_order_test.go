@@ -936,6 +936,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
+	"outbox_task_reconciliations": {
+		meets: "exactly one target event or legacy subject identifies each dependency pair",
+		rows: []map[string]string{
+			{"legacy_subject": "null"},
+			{"target_event_id": "null", "legacy_subject": "'notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed'"},
+		},
+	},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",
 		rows: []map[string]string{

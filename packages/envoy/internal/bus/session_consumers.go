@@ -1086,6 +1086,12 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 				fedBy = append(fedBy, index)
 			}
 		}
+		if private, valid := contracts.PrivateDispatchIssueFilter(subject); valid {
+			forms = append(forms, private)
+			if track {
+				fedBy = append(fedBy, index)
+			}
+		}
 	}
 	return forms, fedBy
 }

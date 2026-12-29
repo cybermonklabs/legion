@@ -29,6 +29,9 @@ const readOldestUnsentSQL = `
 		(select min(created_at) from events
 		 where published_at is null and next_attempt_at is not null
 		   and (payload ->> 'pending') is distinct from 'true'),
+		(select min(e.created_at) from events e
+		 where e.published_at is null and e.type = 'workflow.task.dependency_changed' and e.payload->>'pending' = 'true'
+		   and exists (select from outbox_task_reconciliations r where r.target_event_id = e.id and r.target_issue = e.issue_key)),
 		(select min(created_at) from delivery_intents where state = 'pending'),
 		(select min(received_at) from outbox_role_copy_expiries where settled_at is null))
 `

@@ -31,6 +31,7 @@ type pendingEvent struct {
 	failure      error
 	failureLog   string
 	record       *recordIssue
+	visibility   string
 	mayBeSent    bool
 	asksUnfollow bool
 }
@@ -77,10 +78,22 @@ const readBatchSQL = `
 		  and next_attempt_at <= now()
 		order by next_attempt_at, id
 		limit $1
+	), reconciliations as (
+		select e.id, e.issue_key as owner, e.next_attempt_at, false as feed
+		from events e
+		where (select mine from held) and e.published_at is null
+		  and e.type = 'workflow.task.dependency_changed' and e.payload->>'pending' = 'true'
+		  and (e.next_attempt_at is null or e.next_attempt_at <= now())
+		  and exists (select from outbox_task_reconciliations r where r.target_event_id = e.id and r.target_issue = e.issue_key)
+		  and e.issue_key <> all($2::text[])
+		order by e.next_attempt_at nulls first, e.id
+		limit $1
 	), due as (
 		select id, owner, next_attempt_at, feed from fresh
 		union all
 		select id, owner, next_attempt_at, feed from retried
+		union all
+		select id, owner, next_attempt_at, feed from reconciliations
 	), owners as (
 		select owner, feed, min(id) as first, array_agg(id order by id) as candidates
 		from due
@@ -92,13 +105,24 @@ const readBatchSQL = `
 		select o.first, o.candidates, w.id, w.next_attempt_at
 		from owners o
 		cross join lateral (
-			select e.id, e.next_attempt_at
-			from events e
-			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
-			  and (e.` + controllerFeedSQL + `) = o.feed
-			  and e.published_at is null
-			  and (e.payload ->> 'pending') is distinct from 'true'
-			order by e.id
+			select waiting.id, waiting.next_attempt_at
+			from (
+				(select e.id, e.next_attempt_at
+				 from events e
+				 where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
+				   and (e.` + controllerFeedSQL + `) = o.feed
+				   and e.published_at is null
+				   and (e.payload ->> 'pending') is distinct from 'true'
+				 order by e.id limit $1)
+				union all
+				(select e.id, e.next_attempt_at
+				 from events e
+				 where e.issue_key = o.owner and not o.feed and e.published_at is null
+				   and e.type = 'workflow.task.dependency_changed' and e.payload->>'pending' = 'true'
+				   and exists (select from outbox_task_reconciliations r where r.target_event_id = e.id and r.target_issue = e.issue_key)
+				 order by e.id limit $1)
+			) waiting
+			order by waiting.id
 			limit $1
 		) w
 		union all
@@ -119,10 +143,11 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, rp.visibility
+	       r.window_size, ri.key, ri.project_key, rp.visibility, coalesce(ip.visibility, '')
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
+	left join projects ip on ip.key = i.project_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
 	left join projects p on p.key = e.project_key
@@ -179,6 +204,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&recordKey,
 			&recordProject,
 			&recordVisibility,
+			&item.visibility,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"

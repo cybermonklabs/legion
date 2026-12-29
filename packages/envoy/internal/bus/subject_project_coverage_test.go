@@ -2,6 +2,7 @@ package bus
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -17,6 +18,7 @@ var subjectProjectCensus = map[string][]string{
 		"notifications.dispatch.server.>",
 		"notifications.dispatch.agent.>",
 	},
+	contracts.PrivateDispatchIssueSubjects:                  {contracts.PrivateDispatchIssueSubjects},
 	"notifications.github.>":                               {"notifications.github.>"},
 	"notifications.slack.>":                                {"notifications.slack.>"},
 	"notifications.legion.>":                               {"notifications.legion.>"},
@@ -66,7 +68,8 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 			if !SubjectContains(subject, family) {
 				t.Errorf("the census puts family %q under %q, which does not contain it", family, subject)
 			}
-			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, family) }) {
+			public := strings.TrimPrefix(family, "private.*.")
+			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, public) }) {
 				t.Errorf("family %q has no contracts.SubjectProject row, so every name of it reads as no project", family)
 			}
 		}
