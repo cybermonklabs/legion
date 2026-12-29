@@ -1,5 +1,6 @@
 """fixture.py <dsn> <port of a server of the database> <scale>: what the generated database lacks for the reads of the matrix, each once:
-an agent with many deliveries among many other agents, documents of no issue with asks, and one ask as production's slow ones, whose answer
+an agent with many deliveries among many other agents, documents of no issue with asks, three Verification documents with checks
+and results, the Inbox of one person, and one ask as production's slow ones, whose answer
 has 429,000 to 444,000 bytes on an issue with 329,061 events. All of it is older than the oldest past time that is read."""
 import datetime, json, re, subprocess, sys, urllib.parse as u, urllib.request as r
 dsn, port, scale = sys.argv[1], sys.argv[2], sys.argv[3]; small = scale != '1'; events = 9_000 if small else 329_061; LOW, HIGH = 429_000, 444_000; SPAN, OLDEST = 74 * 86_400, 2_462_568
@@ -11,6 +12,7 @@ newest, oldest = sql("select extract(epoch from max(created_at)), extract(epoch 
 cut = float(newest) - (float(newest) - float(oldest)) * OLDEST / SPAN; stamp = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 old = f'to_timestamp({cut})'; sql("create table if not exists corpus.thread_was (id uuid primary key, issue_key text)", "create table if not exists corpus.fixture (name text primary key, made timestamptz not null default now())")
 have = {n[0] for n in sql("select name from corpus.fixture")}; done = lambda name: sql(f"insert into corpus.fixture (name) values ('{name}')")
+quote = lambda s: "'" + s.replace("'", "''") + "'"
 many, others, issues = (300, 600, 10) if small else (3_000, 20_000, 60)
 if 'agents' not in have:
     for name, n in (("'fixture-agent'", many), ("'fixture-other-' || (g % 400)", others)):
@@ -35,6 +37,50 @@ if 'documents' not in have:
         select (select max(id) from public.events) + row_number() over (order by at, artifact_id, g), artifact_id, coalesce((select max(seq) from public.events x where x.artifact_id = ask.artifact_id), 0) + row_number() over (partition by artifact_id order by g), 'ask.opened', author,
             jsonb_build_object('id', id, 'artifact_id', artifact_id, 'author', author, 'question', 'Does this document say it right?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'), false, at, at from ask""", "commit")
     done('documents'); print('FIXTURE documents of no issue with asks:', *sql(f"select count(distinct artifact_id), count(*), max(n) from (select artifact_id, count(*) over (partition by artifact_id) as n from public.asks where artifact_id is not null) a")[0])
+times = {'an hour': stamp(float(newest) - 3600), 'the oldest of production': stamp(cut)}
+def fetched(path, at, who='alice'):
+    with r.urlopen(r.Request(f"http://127.0.0.1:{port}{path}{'&' if '?' in path else '?'}{u.urlencode({'as_of': at})}", headers={'Z-As': who}), timeout=900) as a: return a.read()
+words = lambda seed, n: "(select substr(string_agg(md5(" + seed + " || w::text), ' '), 1, " + str(n) + ") from generate_series(1, " + str(n // 33 + 1) + ") w)"
+if 'checks' not in have:
+    # production's answers of results: 6,526 bytes at the least, 51,648 at the median, 904,302 at the most; of blocks 30,773 and 240,311
+    for size_, (blocks, long, results, each) in {'small': (3, 700, 1, 500), 'median': (14, 1_600, 1, 700), 'largest': (45, 4_000, 9, 500)}.items():
+        found = sql(f"""select a.id::text, a.issue_key from public.artifacts a where a.kind = 'doc' and a.issue_key is not null and a.role is null and a.created_at < {old} and exists (select from public.artifact_versions v where v.artifact_id = a.id and v.created_at < {old} and v.markdown is not null)
+            and not exists (select from public.artifacts o where o.issue_key = a.issue_key and o.role is not null) order by md5(a.id::text) limit 1""")
+        if not found: sys.exit('PROVES NOTHING: no document of an issue to hold checks')
+        doc, issue = found[0]; text = ['# Verification', '']
+        for n in range(1, blocks + 1):
+            filler = lambda what, much: ' '.join(f'{what} {n} step {k} reads the server' for k in range(much // 30))
+            text += [f':::check{{#c-fixture-{n} surface="cli" run="{filler("run", long // 2)}" when="before_merge" negative_control="{filler("control", long // 4)}"}}', filler('claim', long // 4) + '.', ':::', '']
+        body = quote('\n'.join(text))
+        sql("begin", "set local session_replication_role = replica", f"update public.artifacts set role = 'verification' where id = '{doc}'", f"update public.artifact_versions set markdown = {body} where artifact_id = '{doc}' and markdown is not null",
+            f"""insert into public.check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control, verdict, session, actor, created_at)
+                select '{issue}', '{issue}', '{doc}', 'c-fixture-' || n, 1, repeat('0', 64), 'tester', 'cli', {words("'run' || n || '.' || k", each)}, {words("'seen' || n || '.' || k", each)}, md5(k::text) || '01234567', 'The control fails.', 'pass', 'fixture-agent', '{{"kind":"session","id":"fixture-agent"}}', {old} - interval '2 days' + (n * 100 + k) * interval '1 second'
+                from generate_series(1, {blocks}) n, generate_series(1, {results}) k""", "commit")
+        slug = sql(f"select slug from public.artifacts where id = '{doc}'")[0][0]; seen = {}
+        for name, at in times.items():
+            answer = fetched(f'/api/v1/issues/{issue}/results', at); checks = json.loads(answer)['checks']; seen[name] = (len(answer), len(checks), sum(len(c['results']) for c in checks), len(fetched(f'/api/v1/issues/{issue}/artifacts/{slug}/blocks', at)))
+        print(f'FIXTURE checks, {size_}: {issue}, bytes of its results, checks, results, bytes of its blocks: {seen}')
+        if any(v[1:3] != (blocks, blocks * results) or v[3] < 1_000 for v in seen.values()): sys.exit('PROVES NOTHING: the checks are not all read')
+    for table in ('artifact_versions', 'check_results', 'artifacts'): sql(f'vacuum analyze public.{table}')
+    done('checks')
+if 'inbox' not in have:
+    # production's one read of an Inbox at a past time had 60,588 bytes
+    who = 'fixture-inbox@example.test'; asker = '{"kind":"session","id":"fixture-agent"}'
+    sql("begin", "set local session_replication_role = replica", f"""with least as (select project_key from public.issues where created_at < {old} group by 1 order by count(*), 1 limit 1), place as (select array_agg(key order by created_at) as keys from (select key, created_at from public.issues where project_key = (select project_key from least) and created_at < {old} - interval '3 days' order by created_at limit 40) i),
+        ask as (select gen_random_uuid() as id, gen_random_uuid() as reply, g, place.keys[1 + g % cardinality(place.keys)] as issue, {old} - interval '1 day' + g * interval '1 minute' as at, '{asker}'::jsonb as author, {words("'question' || g", 600)} as question, {words("'reply' || g", 500)} as body from place, generate_series(1, 26) g),
+        opened as (insert into public.asks (id, issue_key, author, question, created_at, state, asked_of) select id, issue, author, question, at, 'open', '{who}' from ask),
+        replied as (insert into public.comments (id, issue_key, author, body, created_at, ask_id) select reply, issue, author, body, at + interval '1 second', id from ask)
+        insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, published_at)
+        select (select max(id) from public.events) + row_number() over (order by at, g, e.n), issue, coalesce((select max(seq) from public.events x where x.issue_key = issue), 0) + row_number() over (partition by issue order by at, g, e.n), e.type, author, e.payload, false, at + e.n * interval '1 second', at + e.n * interval '1 second'
+        from ask cross join lateral (values (0, 'ask.opened', jsonb_build_object('id', id, 'issue_key', issue, 'author', author, 'question', question, 'options', '[]'::jsonb, 'created_at', at, 'state', 'open', 'asked_of', '{who}')),
+            (1, 'comment.created', jsonb_build_object('id', reply, 'issue_key', issue, 'author', author, 'body', body, 'ask_id', id, 'created_at', at + interval '1 second'))) e(n, type, payload)""", "commit")
+    for table in ('asks', 'comments', 'events'): sql(f'vacuum analyze public.{table}')
+    seen = {}
+    for name, at in times.items():
+        answer = fetched('/api/v2/me/inbox', at, who); held = json.loads(answer).get('items', []); seen[name] = (len(answer), len(held), sum(len((i['ask'].get('thread') or {}).get('replies') or []) for i in held))
+    print(f'FIXTURE inbox of {who}: bytes, asks, replies {seen}')
+    if any(v[1:] != (26, 26) for v in seen.values()): sys.exit('PROVES NOTHING: the Inbox is not whole')
+    done('inbox')
 if 'slow ask' in have or int(sql('select count(*) from corpus.thread_was')[0][0]) > 100: print('FIXTURE the slow ask stands already'); sys.exit(0)
 asks = sql(f"""select a.issue_key, a.id::text, a.created_at::text from public.asks a where a.issue_key is not null and a.created_at < to_timestamp({cut})
     order by exists (select from public.comments c where c.ask_id = a.id), a.created_at limit 1""")
@@ -47,7 +93,6 @@ print('FREE', *sql(f"select count(*), percentile_disc(0.5) within group (order b
 def size(at):
     with r.urlopen(f"http://127.0.0.1:{port}/api/v1/asks/{ask}?{u.urlencode({'as_of': at})}", timeout=900) as a: return len(a.read())
 each, replies, last = (430_000 - 206 * 700) / 206, 206, None
-times = {'an hour': stamp(float(newest) - 3600), 'the oldest of production': stamp(cut)}
 for turn in range(12):
     sql("begin", "set local session_replication_role = replica", "update public.comments c set ask_id = null, issue_key = w.issue_key from corpus.thread_was w where w.id = c.id", "delete from corpus.thread_was",
         f"""insert into corpus.thread_was with sent as (select c.id, c.issue_key, length(c.body) as size, exists (select from public.comment_deliveries d where d.comment_id = c.id) as has {free}),

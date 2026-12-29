@@ -83,7 +83,8 @@ do_one() { local two=; [ -z "$P" ] || { two=par=$(ports 18202); twice par 18202 
 do_same() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 || return 1; }; serve main base 18201 && serve rank rank 18203 && serve exact exact 18204 || return 1
   AT="early,middle,recent,8 minutes" QUERIES=2 EXACT=exact python3 $L/turns3.py same $O/places-$N.json $O/$T-same.jsonl main=18201 $two rank=18203 exact=18204 2>&1 | tee $O/$T-same.txt | say $T-same; [ ${PIPESTATUS[0]} = 0 ] || rc=1; grep -q 'PROVES NOTHING' $O/$T-same.txt && rc=1; down; emit $O/$T-same.jsonl; }
 do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --no-tags $URL $p; git merge-base --is-ancestor $p $H || { t=$(git merge-tree --write-tree $H $p | head -1) && c=$(mc $t $H $p) && echo "NAMED final is $H with $p of $SMALL" || { c=$H; echo "NAMED final is $H alone: $p of $SMALL conflicts"; }; }; }
-  tree final $c && migrate final && serve main base 18201 Z_NO_QUERIES=1 && serve final final 18205 Z_NO_QUERIES=1 || return 1; python3 $L/matrix.py "$(dsn)" $O/$T-matrix.jsonl main=18201 final=18205 2>&1 | tee $O/$T-matrix.txt | say $T-matrix; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-matrix.jsonl; }
+  tree final $c && migrate final && serve main base 18201 Z_NO_QUERIES=1 && serve final final 18205 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18205 $SCALE 2>&1 | say $T-fixture; [ ${PIPESTATUS[0]} = 0 ] || rc=1  # adds what an earlier kit did not know, and nothing where all of it stands
+  python3 $L/matrix.py "$(dsn)" $O/$T-matrix.jsonl main=18201 final=18205 2>&1 | tee $O/$T-matrix.txt | say $T-matrix; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-matrix.jsonl; }
 do_lanes() { local k; twice $CAND $CPORT || return 1; for k in 2 4; do lane $k $T-$CAND-at$k ${PASSES:-3} $CAND=$(ports $CPORT); done; down; }
 do_slow() { decided $CAND $CPORT $T-$CAND-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }

@@ -28,6 +28,9 @@ issues = picked(by_issue('events'), by_issue('comments'), by_issue('artifacts'),
 of_issue = picked(f"select a.issue_key, a.slug, coalesce({latest}, 0) from artifacts a where {docs} and a.issue_key is not null", f"select a.issue_key, a.slug, count(*) from artifacts a join asks k on a.id in (k.artifact_id, k.block_artifact_id) where {docs} and a.issue_key is not null group by 1, 2")
 session = f"select session_id, count(*) from (select session_id from comment_deliveries where created_at <= {OLD} union all select session_id from message_deliveries where created_at <= {OLD}) d where session_id is not null and session_id <> '' group by 1"
 comment = picked(f"select c.id::text, length(c.body) from comments c where c.deleted_at is null and c.created_at <= {OLD}", f"select c.reply_to::text, count(*) from comments c join comments o on o.id = c.reply_to and o.created_at <= {OLD} and o.deleted_at is null group by 1")
+checked = picked(f"select a.issue_key, a.slug, {latest} from artifacts a where a.role = 'verification' and {docs}")
+inbox = picked(f"""select coalesce(a.asked_of, i.assignee, p.default_assignee), count(*) from asks a left join issues i on i.key = a.issue_key left join artifacts d on d.id = a.artifact_id join projects p on p.key = coalesce(i.project_key, d.project_key)
+    where a.state = 'open' and a.created_at <= {OLD} group by 1""", f"select asked_of, count(*) from asks where asked_of like 'fixture-inbox@%' and created_at <= {OLD} group by 1")
 ROUTES = [
     ('/api/v1/issues/{key}/events', 'as_of=set', issues, lambda k: f'/api/v1/issues/{q(k)}/events'),
     ('/api/v1/issues/{key}', 'as_of=set;referenced_by_count=none', issues, lambda k: f'/api/v1/issues/{q(k)}?referenced_by_count=none'),
@@ -40,7 +43,7 @@ ROUTES = [
     ('/api/v1/artifacts/{id}/versions/{number}', 'as_of=set', picked(f"select v.artifact_id::text, v.number::text, octet_length(v.markdown) from artifact_versions v join artifacts a on a.id = v.artifact_id where {docs} and v.created_at <= {OLD} and v.markdown is not null"), lambda i, n: f'/api/v1/artifacts/{i}/versions/{n}'),
     ('/api/v1/asks/open', 'as_of=set', picked(f"select i.project_key, count(*) from asks k join issues i on i.key = k.issue_key where k.created_at <= {OLD} group by 1"), lambda p: f'/api/v1/asks/open?project={q(p)}'),
     ('/api/v1/issues/{key}/results', 'as_of=set', picked(by_issue('check_results')), lambda k: f'/api/v1/issues/{q(k)}/results'),
-    ('/api/v1/issues/{key}/artifacts/{slug}/blocks', 'as_of=set', of_issue, lambda k, s: f'/api/v1/issues/{q(k)}/artifacts/{q(s)}/blocks'),
+    ('/api/v1/issues/{key}/artifacts/{slug}/blocks', 'as_of=set', checked, lambda k, s: f'/api/v1/issues/{q(k)}/artifacts/{q(s)}/blocks'),
     ('/api/v1/issues/{key}/artifacts/{slug}', 'as_of=set', of_issue, lambda k, s: f'/api/v1/issues/{q(k)}/artifacts/{q(s)}'),
     ('/api/v1/issues/{key}/asks', 'as_of=set', picked(by_issue('asks')), lambda k: f'/api/v1/issues/{q(k)}/asks'),
     ('/api/v1/agents/{session_id}/answers', 'as_of=set', picked(session), lambda s: f'/api/v1/agents/{q(s)}/answers'),
@@ -51,9 +54,8 @@ ROUTES = [
     ('/api/v1/artifacts/{id}/comments', 'as_of=set', picked(f"select c.artifact_id::text, count(*) from comments c join artifacts a on a.id = c.artifact_id and {docs} where c.created_at <= {OLD} group by 1"), lambda i: f'/api/v1/artifacts/{i}/comments'),
     ('/api/v1/artifacts/{id}/asks', 'as_of=set', picked(f"select k.artifact_id::text, count(*) from asks k join artifacts a on a.id = k.artifact_id and {docs} where k.created_at <= {OLD} group by 1"), lambda i: f'/api/v1/artifacts/{i}/asks'),
     ('/api/v1/issues/resolve', 'as_of=set', issues, lambda k: f'/api/v1/issues/resolve?ref={q(k)}'),
-    ('/api/v2/me/inbox', 'as_of=set', {'typical': [], 'worst': []}, lambda: '/api/v2/me/inbox'),
+    ('/api/v2/me/inbox', 'as_of=set', inbox, lambda who: '/api/v2/me/inbox'),
 ]
-people = [p[0] for p in sql("select author->>'id' from (select author from asks union all select author from comments union all select author from messages) p where author->>'kind' = 'user' group by 1 order by count(*) desc, 1 limit 1")]
 project, newest, oldest, early, label = (sql("""select (select project_key from issues group by 1 order by count(*) desc, 1 limit 1), to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'),
     to_char(min(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'), to_char((select created_at from events order by id offset (select count(*) / 4 from events) limit 1) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'),
     (select l from issues i, unnest(i.labels) l group by 1 order by count(*) desc, 1 limit 1) from events""") or [['', '', '', '', '']])[0]
@@ -61,7 +63,7 @@ children = picked("select parent_key, count(*) from issues where parent_key is n
 if dry:
     print('picks', picked("select * from (values ('a', 3), ('b', 9), ('c', 5), ('d', 4)) v", "select * from (values ('x', 1), ('y', 2)) v"), picked("select * from (values ('k', 's1', 3), ('k', 's2', 9), ('l', 's3', 5)) v"))
     for route, shape, chosen, target in ROUTES: print(route, shape, {k: target(*v) for k, v in chosen.items()})
-    print(people, project, newest, oldest, early, label, children); sys.exit(0)
+    print(project, newest, oldest, early, label, children); sys.exit(0)
 out, servers, counts = open(sys.argv[2], 'a'), [a.split('=') for a in sys.argv[3:]], {}
 newest, oldest, early = (datetime.datetime.fromisoformat(t) for t in (newest, oldest, early)); stamp = lambda t: t.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 CUTS = [('an hour', newest - datetime.timedelta(hours=1)), ('the oldest of production', newest - (newest - oldest) * (OLDEST / SPAN))]
@@ -89,7 +91,7 @@ def measure(kind, route, shape, size, at, cut, target, who='alice'):
 for route, shape, chosen, target in ROUTES:
     if not chosen: print(f'MATRIX {route} | {shape} | NONE in this database'); continue
     for size, values in chosen.items():
-        for at, cut in CUTS: measure('route', route, shape, size, at, cut, target(*values), people[0] if route == '/api/v2/me/inbox' and size == 'worst' and people else 'alice')
+        for at, cut in CUTS: measure('route', route, shape, size, at, cut, target(*values), values[0] if route == '/api/v2/me/inbox' else 'alice')
 P = 'project=' + q(project)
 for at, cut in LIST_CUTS:
     day = q(stamp(cut - datetime.timedelta(days=1)))
@@ -98,7 +100,7 @@ for at, cut in LIST_CUTS:
         'page of 50, priority 1, every project': 'priority=1&limit=50', 'page of 50, no priority, every project': 'priority=none&limit=50', 'page of 50, priority 1': P + '&priority=1&limit=50',
         'no priority, page of 50': P + '&priority=none&limit=50', 'priority 0 or 1, open': P + '&priority=0&priority=1&open=true', 'changed in a day': P + '&updated_since=' + day, 'changed in a day, page of 50, every project': 'limit=50&updated_since=' + day, 'closed in a day': P + '&closed_since=' + day,
         'closed in a day, every project': 'closed_since=' + day, 'closed before a day': P + '&closed_before=' + day + '&limit=50', 'advances nothing, at work': P + '&advances=none&status=in_progress&status=testing&status=needs_review&status=retro', 'advances something, own': P + '&advances=any&own=true&status=backlog&status=icebox',
-        'backlog with its moves': P + '&status=backlog&moved=true', 'backlog with its moves, page of 50': P + '&status=backlog&moved=true&limit=50', 'pinned': 'pinned=true', 'the whole project': P, 'every issue': 'order=rank'}
+        'backlog with its moves': P + '&status=backlog&moved=true', 'backlog with its moves, page of 50': P + '&status=backlog&moved=true&limit=50', 'the whole project': P, 'every issue': 'order=rank'}
     if label: kinds.update({'open, one label': P + '&open=true&label=' + q(label), 'one label, every project': 'label=' + q(label)})
     if children: kinds.update({'children, the most': 'parent=' + q(children['worst'][0]), 'children, a usual number': 'parent=' + q(children['typical'][0])})
     for shape, query in kinds.items(): measure('list', '/api/v1/issues', shape, 'typical' if shape == 'page of 50' else 'worst', at, cut, '/api/v1/issues?' + query)
