@@ -66,6 +66,9 @@ begin
             publish_error = result.publish_error, refused_destinations = result.refused_destinations,
             owed_keys = result.owed_keys, owed_seq = result.owed_seq
         where s.id = event_id;
+        if not legacy then
+            update public.events set created_at = created_at where id = event_id;
+        end if;
         if legacy then
             update public.events e set
                 published_at = result.published_at, attempt_count = result.attempt_count,
