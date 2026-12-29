@@ -73,8 +73,27 @@ func (e *DeployNotNewest) Error() string {
 }
 
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	_, err := advisorystore.LockDeployProgram(repo, program).Exec(ctx, tx)
+	if _, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Shared).Exec(ctx, tx); err != nil {
+		return err
+	}
+	_, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Exclusive).Exec(ctx, tx)
 	return err
+}
+
+// LockCheckedDeploys excludes writers before the close compares current rows.
+// Lock repositories and programs in sorted order, before any row or owner lock.
+// An empty program list means selection depends on the whole repository's set.
+func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
+	if len(programs) == 0 {
+		_, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive).Exec(ctx, tx)
+		return err
+	}
+	for _, program := range programs {
+		if _, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Shared).Exec(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 const DeployFanOutChannel = "dispatch_deploy_fan_out"

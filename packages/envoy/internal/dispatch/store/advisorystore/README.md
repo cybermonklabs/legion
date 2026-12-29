@@ -73,6 +73,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 
 <!-- advisory lock order -->
 - `duty-lease`
+- `deploy-program-set`
 - `deploy-program`
 - `migration`
 - `event-ids-raise`
@@ -90,6 +91,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `group-owner`
 - `project-artifacts`
 - `agent-artifacts`
+- `repository-default-branch`
 - `pull-request-link-read`
 - `owner-lock-gate`
 - `owner-lock/artifact`

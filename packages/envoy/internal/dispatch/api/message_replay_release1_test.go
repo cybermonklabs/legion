@@ -27,8 +27,8 @@ const (
 // and keeps the key's recovery point naming that comment, alone or as its message too. This build
 // cannot read such a point, or one whose message no row holds, so a repeat under the same key - of
 // POST agents/{session_id}/messages, issues/{key}/messages and broadcasts, on /api/v1 and /api/v2
-// alike - answers 503 RECOVERY_UNREADABLE with no Idempotency-Replayed header, each time it is
-// repeated, keeps no answer of it in request_keys and writes nothing: the caller asks again under
+// alike - answers 503 RECOVERY_UNREADABLE with no Idempotency-Replayed header on a connection that
+// closes, each time it is repeated, keeps no answer of it in request_keys and writes nothing: the caller asks again under
 // that key until a process of the later build answers it, where a refusal it took as final would
 // have it send the post again under a new key; the same key with another body answers 422
 // KEY_REUSED and writes nothing. A point that names a message this build holds answers that
@@ -109,6 +109,9 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 			repeat := keyedRequest(t, handler, http.MethodPost, row.target, row.body, "alice", row.key)
 			_, unreadable := codeAnsweredOn("/api/"+row.version, apicode.RecoveryUnreadable)
 			refused := repeat.Code == http.StatusServiceUnavailable && refusalCode(repeat.Body.Bytes()) == unreadable
+			if connection := repeat.Header().Get("Connection"); (connection == "close") != (row.want == unread) {
+				t.Errorf("%s: answered Connection %q, want only 503 %s to close its connection", name, connection, unreadable)
+			}
 			switch row.want {
 			case unread:
 				if !refused {
@@ -123,6 +126,9 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 				}
 				if header := again.Header().Get(contracts.IdempotencyReplayedHeader); header != "" {
 					t.Errorf("%s: a second repeat answered %s %q, though it replays nothing", name, contracts.IdempotencyReplayedHeader, header)
+				}
+				if connection := again.Header().Get("Connection"); connection != "close" {
+					t.Errorf("%s: a second repeat answered Connection %q, want close", name, connection)
 				}
 			case replays:
 				var answered struct {
@@ -207,9 +213,7 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	controls = append(controls, neither)
 	send("before the later build's rows", controls)
 
-	seedExec(t, database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
-	seedExec(t, database, "the later build's broadcast link", `alter table comments add column broadcast_id uuid`)
-	seedExec(t, database, "the later build's index of it", `create index comments_broadcast_position on comments (broadcast_id) where broadcast_id is not null`)
+	laterBuildComments(t, database)
 
 	var rows []row
 	for _, version := range versions {
@@ -236,6 +240,13 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	reused := agent("v1", "the key of an agent message whose point names a comment, under another body", "agent-comment", nil)
 	reused.body, reused.want = map[string]any{"body": "Another status?", "delivery": "btw"}, reusedKey
 	send("after the later build's rows", append(append(rows, reused), controls...))
+}
+
+func laterBuildComments(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	seedExec(t, database, "the later build's broadcast link", `alter table comments add column broadcast_id uuid`)
+	seedExec(t, database, "the later build's index of it", `create index comments_broadcast_position on comments (broadcast_id) where broadcast_id is not null`)
 }
 
 func seedRelease1Comment(t *testing.T, database *store.Store, issue, broadcast *string) string {

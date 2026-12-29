@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// ObserveGraphQLQuotaResponse reads one GraphQL answer for the old Legion daemon's GitHub relay
+// (packages/daemon), its only caller, by the classification that daemon keeps until it is
+// deleted. Every other process reads answers by the refusal rule (ReadAnswer, LogRefusal,
+// QuotaObserver).
 func ObserveGraphQLQuotaResponse(installation string, response *http.Response, at time.Time, observe func(answer QuotaResponse, inspected bool)) {
 	if response == nil || response.StatusCode == http.StatusNotModified {
 		return
@@ -165,27 +169,39 @@ func readGraphQLQuota(body io.Reader, compressed bool) quotaBodyResult {
 }
 
 func readGraphQLQuotaEnvelope(body io.Reader, restMessage *string) quotaBodyResult {
+	var kind LimitKind
+	if !scanGraphQLEnvelope(body, restMessage, func(errorType, message string) {
+		entry := classifyGraphQLError(errorType, isSecondaryRefusalMessage(message))
+		if entry == SecondaryLimit || kind == NoLimit {
+			kind = entry
+		}
+	}) {
+		return quotaBodyResult{}
+	}
+	return quotaBodyResult{kind: kind, inspected: true}
+}
+
+func scanGraphQLEnvelope(body io.Reader, restMessage *string, each func(errorType, message string)) bool {
 	input := graphQLQuotaInput{Reader: body}
 	dec := jsontext.NewDecoder(&input, jsontext.AllowDuplicateNames(true))
 	input.decoder = dec
 	if token, err := dec.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
-		return quotaBodyResult{}
+		return false
 	}
-	var kind LimitKind
 	var seenErrors, seenMessage bool
 	for dec.PeekKind() != jsontext.KindEndObject {
 		name, err := dec.ReadToken()
 		if err != nil {
-			return quotaBodyResult{}
+			return false
 		}
 		if restMessage != nil && name.String() == "message" {
 			if seenMessage {
-				return quotaBodyResult{}
+				return false
 			}
 			seenMessage = true
 			value, err := dec.ReadToken()
 			if err != nil || (value.Kind() != jsontext.KindString && value.Kind() != jsontext.KindNull) {
-				return quotaBodyResult{}
+				return false
 			}
 			if value.Kind() == jsontext.KindString {
 				*restMessage = value.String()
@@ -194,66 +210,61 @@ func readGraphQLQuotaEnvelope(body io.Reader, restMessage *string) quotaBodyResu
 		}
 		if name.String() != "errors" {
 			if err := dec.SkipValue(); err != nil {
-				return quotaBodyResult{}
+				return false
 			}
 			continue
 		}
 		if seenErrors {
-			return quotaBodyResult{}
+			return false
 		}
 		seenErrors = true
-		var ok bool
-		if kind, ok = readGraphQLQuotaErrors(dec); !ok {
-			return quotaBodyResult{}
+		if !scanGraphQLErrors(dec, each) {
+			return false
 		}
 	}
 	if restMessage != nil && !seenErrors && !seenMessage {
-		return quotaBodyResult{}
+		return false
 	}
 	if _, err := dec.ReadToken(); err != nil {
-		return quotaBodyResult{}
+		return false
 	}
 	if _, err := dec.ReadToken(); err != io.EOF || input.err != io.EOF {
-		return quotaBodyResult{}
+		return false
 	}
-	return quotaBodyResult{kind: kind, inspected: true}
+	return true
 }
 
-func readGraphQLQuotaErrors(dec *jsontext.Decoder) (LimitKind, bool) {
+func scanGraphQLErrors(dec *jsontext.Decoder, each func(errorType, message string)) bool {
 	token, err := dec.ReadToken()
 	if err != nil {
-		return NoLimit, false
+		return false
 	}
 	if token.Kind() == jsontext.KindNull {
-		return NoLimit, true
+		return true
 	}
 	if token.Kind() != jsontext.KindBeginArray {
-		return NoLimit, false
+		return false
 	}
-	var kind LimitKind
 	for dec.PeekKind() != jsontext.KindEndArray {
-		entry, ok := readGraphQLQuotaError(dec)
+		errorType, message, ok := readGraphQLQuotaError(dec)
 		if !ok {
-			return NoLimit, false
+			return false
 		}
-		if entry == SecondaryLimit || kind == NoLimit {
-			kind = entry
-		}
+		each(errorType, message)
 	}
 	_, err = dec.ReadToken()
-	return kind, err == nil
+	return err == nil
 }
 
-func readGraphQLQuotaError(dec *jsontext.Decoder) (LimitKind, bool) {
+func readGraphQLQuotaError(dec *jsontext.Decoder) (errorType, message string, ok bool) {
 	if token, err := dec.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
-		return NoLimit, false
+		return "", "", false
 	}
-	var errorType, message string
 	var seenType, seenMessage bool
 	for dec.PeekKind() != jsontext.KindEndObject {
 		name, err := dec.ReadToken()
 		if err != nil {
-			return NoLimit, false
+			return "", "", false
 		}
 		var field *string
 		var seen *bool
@@ -264,28 +275,28 @@ func readGraphQLQuotaError(dec *jsontext.Decoder) (LimitKind, bool) {
 			field, seen = &message, &seenMessage
 		default:
 			if err := dec.SkipValue(); err != nil {
-				return NoLimit, false
+				return "", "", false
 			}
 			continue
 		}
 		if *seen {
-			return NoLimit, false
+			return "", "", false
 		}
 		*seen = true
 		token, err := dec.ReadToken()
 		if err != nil {
-			return NoLimit, false
+			return "", "", false
 		}
 		switch token.Kind() {
 		case jsontext.KindString:
 			*field = token.String()
 		case jsontext.KindNull:
 		default:
-			return NoLimit, false
+			return "", "", false
 		}
 	}
 	if _, err := dec.ReadToken(); err != nil {
-		return NoLimit, false
+		return "", "", false
 	}
-	return classifyGraphQLError(errorType, isSecondaryRefusalMessage(message)), true
+	return errorType, message, true
 }

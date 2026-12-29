@@ -70,7 +70,7 @@ func takeOf(lock Take) func(context.Context, pgx.Tx) error {
 
 // Every path a take that waits goes out by - Exec, Scan, Query of one kind, a batch of two kinds'
 // owner takes with the read they guard after them, and a query tracked with a callback of its own
-// as a write phase queues it (Track, WriteBatch's queueAdvisory) - waits for its holder past the
+// as a write phase queues it (Track) - waits for its holder past the
 // session's default statement_timeout and gives its transaction back the bound in force before:
 // the statements Send adds around it lift the default for the take alone (lockwait.go). Each row
 // holds the lock in one transaction, waits in another on slowPool, and lets the lock go

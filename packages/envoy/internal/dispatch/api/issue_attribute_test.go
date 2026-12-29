@@ -163,6 +163,13 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	stopWriter()
 	restore()
 
+	// The reader is the build just before attests became creatable: it reads attests but cannot
+	// write it. This build writes attests itself (creatable from 25), so it cannot be the reader.
+	restoreReader, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.CreatableSince-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restoreReader)
 	reader, stopReader := versionBlocksProcess(t, database)
 	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"build": "", "verify": localTask}
@@ -181,6 +188,7 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	}
 
 	stopReader()
+	restoreReader()
 	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.Since-1))
 	if err != nil {
 		t.Fatal(err)
@@ -286,4 +294,14 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	createIssueDocument(t, handler, issue, "legacy.md", ":::plan_task{#build steps=\"implementer\"}\nBuild.\n:::\n")
 	createIssueDocument(t, handler, issue, "ci.md", ":::check{#ci ci_repo=\"acme/parser\" branches=\"legion/ACME-1\"}\nCI.\n:::\n")
 	createIssueDocument(t, handler, issue, "sized.md", ":::plan_task{#build size=\"90\"}\nBuild it.\n:::\n")
+}
+
+func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {
+	t.Helper()
+	attribute := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: name}
+	versions, declared := attribute.Versions()
+	if !declared {
+		t.Fatalf("the manifest declares no %s", attribute)
+	}
+	return versions
 }

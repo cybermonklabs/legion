@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -166,7 +167,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 			return settleDone, st.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 		}
 	}
-	ledger.writer = tx
+	ledger.openQueue(tx, writequeue.Hooks{})
 	st.ledger, st.tx = ledger, tx
 	owner, open, err := lockArtifactOwner(ctx, tx, room)
 	if err != nil {
@@ -300,7 +301,6 @@ func (st *settlement) roomRefusedUpdate() bool {
 
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 	if advanced && len(st.slots) == 0 {
-		st.service.failRoom(st.room, err)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.abandon(err)
@@ -310,11 +310,6 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	s, room, state := st.service, st.room, st.state
 	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
-		// The stamp's read, as each read of the settlement, loads the credit sequence before it
-		// reads, and takes the room's commit position in the same transaction as the tree: the
-		// callback runs under the document's write lock, which the room's commit note, the one
-		// writer of rendering.seq, runs under too. A room that lists no rendering state gives the
-		// stamp's read no position, and the settlement then keeps its first read and its credit.
 		rendering := s.renderingOf(st.doc)
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
 		positioned := false
@@ -413,7 +408,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err := st.recordStampedAuthors(ctx); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := st.ledger.runQueue(ctx, nil); err != nil {
+	if err := st.ledger.writes.Send(ctx); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {
@@ -507,11 +502,11 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.abandon(err)
 	}
 	st.credit = credit
-	snapshotCursor, err := transactionHead(ctx, tx, room)
+	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	st.snapshotCursor = snapshotCursor
+	st.snapshotCursor = stored.head
 	if len(st.slots) > 0 && s.afterSettleVersionRead != nil {
 		s.afterSettleVersionRead(room)
 	}

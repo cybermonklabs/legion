@@ -207,6 +207,9 @@ const (
 	dashboardAssetsShared    = `select pg_advisory_xact_lock_shared(hashtext($1))`
 	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
 	deployProgramSQL         = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`
+	deployProgramShared      = `select pg_advisory_xact_lock_shared(hashtextextended('deploy:' || $1 || ':' || $2, 0))`
+	deployProgramSetSQL      = `select pg_advisory_xact_lock(hashtextextended('deploy-program-set:' || $1, 0))`
+	deployProgramSetShared   = `select pg_advisory_xact_lock_shared(hashtextextended('deploy-program-set:' || $1, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
@@ -218,6 +221,7 @@ const (
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
 	documentRoomTry          = `select pg_try_advisory_lock(hashtext($1))`
+	documentRoomTxTry        = `select pg_try_advisory_xact_lock(hashtext($1))`
 	documentRoomUnlock       = `select pg_advisory_unlock(hashtext($1))`
 	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
 	dutyTransactionLeaseSQL  = `select pg_try_advisory_xact_lock($1, hashtext($2))`
@@ -289,6 +293,12 @@ const (
 	backlinkCountsExpansionTry    = `select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0)`
 	backlinkCountsMarkedAskTry    = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`
 	backlinkCountsAskToFillTry    = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`
+	repositoryDefaultBranchKey    = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
+	repositoryDefaultBranchSQL    = `select pg_advisory_xact_lock(` + repositoryDefaultBranchKey + `)
+		from (values ($1::text)) named(repo)`
+	repositoryHeadWritesShared = `
+		select pg_advisory_xact_lock_shared(` + repositoryDefaultBranchKey + `)
+		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`
 )
 
 const (
@@ -434,12 +444,20 @@ var (
 		Why:        "Builds share assets; a prune must not delete an asset between any publish's existence check and its link.",
 		Statements: []Statement{{Exclusive, Transaction, dashboardAssetsExclusive}, {Shared, Transaction, dashboardAssetsShared}},
 	}
-	DeployProgram = Row{
-		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side.",
+	DeployProgramSet = Row{
+		Name: "deploy-program-set", Key: single(extendedHash("deploy-program-set:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close.",
 		ChanceMeeting: chance64,
-		KeyCapturedAt: "87ea56b8",
-		Statements:    []Statement{{Exclusive, Transaction, deployProgramSQL}},
+		KeyCapturedAt: "993265ea",
+		Statements:    []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
+	}
+	DeployProgram = Row{
+		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side. A close whose checks of the live deploy name programs holds each named program's key shared while it compares their current deploys.",
+		ChanceMeeting:     chance64,
+		KeyCapturedAt:     "87ea56b8",
+		Statements:        []Statement{{Exclusive, Transaction, deployProgramSQL}, {Shared, Transaction, deployProgramShared}},
+		StatementCaptures: []StatementCapture{{Shared, Transaction, "993265ea"}},
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -479,7 +497,8 @@ var (
 	DocumentRoom = Row{
 		Name: "document-room", Key: single(hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction | Session, Extent: PerEntity,
 		Guards: "Durable document room writes, checkpoint and settlement ordering.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}}, unlockSQL: documentRoomUnlock,
+		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}, {Tried, Transaction, documentRoomTxTry}}, unlockSQL: documentRoomUnlock,
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "300595b2"}},
 	}
 	DutyLease = Row{
 		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session | Transaction, Extent: PerEntity,
@@ -577,6 +596,13 @@ var (
 		Why:           "Every process retires the same indexes; two processes of a roll must never drop one index at once, so a process that finds the key held drops nothing.",
 		KeyCapturedAt: "c610ad92",
 		Statements:    []Statement{{Tried, Session, indexRetirementSQL}}, unlockSQL: indexRetirementUnlock,
+	}
+	RepositoryDefaultBranch = Row{
+		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "993265ea",
+		Statements:    []Statement{{Exclusive, Transaction, repositoryDefaultBranchSQL}, {Shared, Transaction, repositoryHeadWritesShared}},
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -767,7 +793,7 @@ var (
 		KeyCapturedAt: "23442222",
 		Statements:    []Statement{{Tried, Session, hnswFreezeWorkTry}, {Exclusive, Session, hnswFreezeWorkExclusive}}, unlockSQL: hnswFreezeWorkUnlock,
 	}
-	// The kept counts' worker (refs.KeptCounts), which every process runs, tries
+	// The kept counts' worker (refs.KeptCounts) tries
 	// BacklinkCountsExpansion before it turns pending rows into marks, and BacklinkCountsAsk for each
 	// ask it counts, in the where of the select that picks the asks.
 	BacklinkCountsExpansion = Row{
@@ -791,11 +817,11 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
-	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
+	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
-	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,

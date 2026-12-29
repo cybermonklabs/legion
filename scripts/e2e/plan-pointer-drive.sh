@@ -135,9 +135,10 @@ compose_prompt() {
 begin prerequisites
 [ -n "$pg_dsn" ] ||
   fail "LEGION_TEST_PG_DSN is required: it names the loopback PostgreSQL server this run creates a database of its own on (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in bun go git jj psql curl dispatch python3 openssl; do
+for tool in bun go git jj psql curl dispatch python3 openssl jq; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+read_entry_fields
 case "$pg_dsn" in
   postgres://* | postgresql://*) ;;
   *) fail "LEGION_TEST_PG_DSN must be a postgres:// or postgresql:// URL" ;;
@@ -182,10 +183,19 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/plan-pointer-drive.XXXXXXXX")
 mkdir -p "$work/base"
 printf 'e2e-token\n' >"$work/dispatch-token"
 chmod 600 "$work/dispatch-token"
-git -C "$root" archive "$base_sha" packages/daemon packages/envoy | tar -x -C "$work/base" ||
-  fail "git archive $base_sha did not extract packages/daemon and packages/envoy"
-base_module=$work/base/packages/daemon
-[ -f "$base_module/go.mod" ] || fail "the extracted base tree holds no $base_module/go.mod"
+base_paths=(packages/daemon packages/envoy)
+base_metadata=$(git -C "$root" ls-tree --name-only "$base_sha" -- go.mod go.sum) ||
+  fail "could not read the base commit's module metadata paths"
+while IFS= read -r path; do
+  [ -z "$path" ] || base_paths+=("$path")
+done <<<"$base_metadata"
+git -C "$root" archive "$base_sha" "${base_paths[@]}" | tar -x -C "$work/base" ||
+  fail "git archive $base_sha did not extract the daemon's source and module metadata"
+base_root=$(cd -- "$work/base" && pwd -P)
+base_module=$base_root/packages/daemon
+base_mod=$(GOWORK=off go -C "$base_module" env GOMOD) &&
+  [ -f "$base_mod" ] && [[ "$base_mod" == "$base_root/"* ]] ||
+  fail "the extracted base tree holds no Go module for $base_module"
 note "work directory $work"
 note "base daemon module $base_module"
 pass
@@ -236,8 +246,8 @@ run_attempt() {
     DISPATCH_E2E_AGENT_SECRETS_URL='' \
     start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" 600 "Dispatch to report its port" \
-    report_port "$run_dir/logs/dispatch.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
-  dispatch_port=$(report_port "$run_dir/logs/dispatch.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:') ||
+    dispatch_listening_port "$run_dir/logs/dispatch.log"
+  dispatch_port=$(dispatch_listening_port "$run_dir/logs/dispatch.log") ||
     fail "Dispatch logged no port; see $run_dir/logs/dispatch.log"
   dispatch_url=http://127.0.0.1:$dispatch_port
   await_start dispatch "$dispatch_pid" 60 "Dispatch to answer /api/v1/whoami" \

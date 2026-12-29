@@ -203,7 +203,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
 	case &DeployProgram:
-		return LockDeployProgram(in["repo"], in["program"])
+		return LockDeployProgram(in["repo"], in["program"], mode)
+	case &DeployProgramSet:
+		return LockDeployProgramSet(in["repo"], mode)
 	case &DeliverySessionGroups:
 		return LockDeliverySessionGroups()
 	case &ConditionalEditQueue:
@@ -258,6 +260,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
+	case &RepositoryDefaultBranch:
+		if mode == Shared {
+			return LockRepositoryHeadWrites([]string{in["repo"]})
+		}
+		return LockRepositoryDefaultBranch(in["repo"])
 	case &MergeWindowPostBudget:
 		return LockMergeWindowPostBudget(in["installation"])
 	case &GitHubGraphQLSlot:
