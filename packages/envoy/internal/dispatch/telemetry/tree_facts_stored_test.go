@@ -173,14 +173,14 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 // different parents, and one written twice in the live table (the later write wins: Decision 3); a
 // parent removed; an issue filed before its parent exists; a cycle; a chain past 32 links; an issue
 // whose key's prefix is not its project; a fact in the future; and first starts from the history
-// load, from two disagreeing copies of one event, and of no tree. One issue's read reads the stored
-// table: a planted whole snapshot changes its answer, and a planted partial snapshot does not. A
-// fact written after the newest snapshot reaches the stored views at the next refresh. With no whole
-// snapshot left, every read fails and says so, one that filters by project and issue too, through
-// either login and either public view. The refreshes the case reads nothing of are stopped, and each
-// read fails of a table one of them writes, of a view or materialized view in events or control that
-// names or fills such a table when they stop, and of a table such a view fills, so no check can read
-// rows that no refresh keeps.
+// load of an issue the live table already holds, from two disagreeing copies of one event, and of no
+// tree. One issue's read reads the stored table: a planted whole snapshot changes its answer, and a
+// planted partial snapshot does not. A fact written after the newest snapshot reaches the stored
+// views at the next refresh. With no whole snapshot left, every read fails and says so, one that
+// filters by project and issue too, through either login and either public view. The refreshes the
+// case reads nothing of are stopped, and each read fails of a table one of them writes, of a view or
+// materialized view in events or control that names or fills such a table when they stop, and of a
+// table such a view fills, so no check can read rows that no refresh keeps.
 func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	store := migratedStore(t)
 	holdTreeFactsRefresh(t, store)
@@ -216,9 +216,14 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	start := func(id int, key, at, actor string) string {
 		return fmt.Sprintf("(%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'FS', '', [], now64(3))", id, key, actor, at, whole("", "in_progress"))
 	}
+	insertDispatchRows(t, store, liveEvents,
+		row(9700030, "issue.created", "ST", "ST-4", t0, whole("ST-1", "todo")),
+		row(9700076, "issue.created", "FS", "FS-1", t0, whole("", "todo")),
+		row(9700077, "issue.created", "FS", "FS-2", t0, whole("", "todo")))
 	insertDispatchRows(t, store, historyEvents,
 		row(9700020, "issue.created", "ST", "ST-3", t0, whole("ST-2", "todo")),
 		row(9700021, "issue.closed", "ST", "ST-3", t4, whole("ST-2", "done")),
+		row(9700030, "issue.created", "ST", "ST-90", t0, whole("ST-99", "todo")),
 		row(9700031, "issue.updated", "ST", "ST-4", t2, whole("ST-2", "todo")),
 		start(9700080, "FS-1", "2026-12-16 08:00:00.250", "history-actor"),
 		start(9700082, "FS-2", "2026-12-16 07:00:00.250", "history-copy"))
@@ -232,7 +237,6 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 		row(9700013, "issue.created", "SP", "SP-1", t1, whole("", "todo")),
 		row(9700014, "issue.updated", "ST", "ST-2", t2, whole("SX-1", "in_progress")),
 		row(9700015, "issue.updated", "SX", "SX-1", t3, whole("SP-1", "todo")),
-		row(9700030, "issue.created", "ST", "ST-4", t0, whole("ST-1", "todo")),
 		row(9700031, "issue.updated", "ST", "ST-4", t2, whole("ST-1", "todo")),
 		row(9700032, "issue.created", "ST", "ST-5", t1, whole("ST-1", "todo")),
 		row(9700033, "issue.created", "ST", "ST-6", future, whole("ST-5", "todo")),
@@ -245,11 +249,8 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 		row(9700060, "issue.created", "CY", "CY-1", t0, whole("CY-2", "todo")),
 		row(9700061, "issue.created", "CY", "CY-2", t0, whole("CY-1", "todo")),
 		row(9700070, "issue.created", "ST", "ZZ-1", t0, whole("ST-1", "in_progress")),
-		row(9700076, "issue.created", "FS", "FS-1", t0, whole("", "todo")),
-		row(9700077, "issue.created", "FS", "FS-2", t0, whole("", "todo")),
 		start(9700081, "FS-1", "2026-12-17 08:00:00.250", "live-actor"),
 		start(9700082, "FS-2", "2026-12-16 09:00:00.250", "live-copy"))
-	insertDispatchRows(t, store, historyEvents, row(9700030, "issue.created", "ST", "ST-90", t0, whole("ST-99", "todo")))
 	exec(t, `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload, source_rank)
 SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dispatch_events_history WHERE event_id = 9700030`)
 	insertDispatchRows(t, store, liveEvents, row(9700032, "issue.created", "ST", "ST-5", t1, whole("ST-3", "todo")))
@@ -332,6 +333,7 @@ FROM numbers(34)`)
 			{"issue_roots_public", "ST-2", t3, "ST\tST-2\t\tST-2\t0"},
 			{"issue_roots", "ST-3", t4, "ST\tST-3\tST-2\tSP-1\t3"},
 			{"issue_roots", "ST-4", t2, "ST\tST-4\tST-1\tST-1\t1"},
+			{"issue_roots", "ST-90", t4, "ST\tST-90\tST-99\tST-90\t0"},
 			{"issue_roots", "ST-5", t2, "ST\tST-5\tST-3\tSX-1\t3"},
 			{"issue_roots", "RM-3", t3, "RM\tRM-3\tRM-2\tRM-2\t1"},
 			{"issue_roots", "EX-2", t1, "EX\tEX-2\tEX-1\tEX-2\t0"},
