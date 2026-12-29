@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +44,21 @@ func TestEveryV1ReadOfALostProjectGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 func TestEveryV2ReadOfALostProjectGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	t.Parallel()
 	loseAProjectBeforeTheSnapshot(t, true, driveProject)
+}
+
+func keptListLinks(t *testing.T, database *store.Store, answer *httptest.ResponseRecorder) []string {
+	t.Helper()
+	links := slices.Clone(answer.Header()["Link"])
+	for index, link := range links {
+		if !strings.Contains(link, "page_token=") {
+			continue
+		}
+		_, token := nextLinkOf(t, answer)
+		list := readStoredContinuation(t, database, token.ID)
+		links[index] = strings.Replace(link, token.Encode(),
+			fmt.Sprintf("place %d of %d in %v: %v", token.Place, list.total, list.projects, list.keptKeys()), 1)
+	}
+	return links
 }
 
 func loseAProjectBeforeTheSnapshot(t *testing.T, v2 bool, lost string) {
@@ -118,7 +134,7 @@ func loseAProjectBeforeTheSnapshot(t *testing.T, v2 bool, lost string) {
 				if difference := allPublicDifference(answer, without, drive.volatile); difference != "" {
 					t.Errorf("%s of %s by %s, which lost %s between its gates and its snapshot, does not answer as without it:\n%s", name, target, sender.who, lost, difference)
 				}
-				if got, want := answer.Header()["Link"], without.Header()["Link"]; !slices.Equal(got, want) {
+				if got, want := keptListLinks(t, world.raw, answer), keptListLinks(t, world.raw, without); !slices.Equal(got, want) {
 					t.Errorf("%s of %s by %s, which lost %s between its gates and its snapshot, answers the header Link %q, and %q as without it", name, target, sender.who, lost, got, want)
 				}
 			}

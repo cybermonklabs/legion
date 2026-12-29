@@ -720,6 +720,15 @@ func aroundKeyStatement(texts map[string]string, name string) []string {
 	}
 }
 
+func textsForAReaderWhoHidesRows(built map[string]string) map[string]string {
+	texts := maps.Clone(built)
+	for name, hiding := range v2TextsForAReaderWhoHidesRows() {
+		texts[name] = built[hiding]
+		delete(texts, hiding)
+	}
+	return texts
+}
+
 func requireOneRead(t testing.TB, label string, statements []speedStatement, want []string, routeStatus bool) {
 	t.Helper()
 	begin := slices.IndexFunc(statements, func(s speedStatement) bool { return isBeginStatement(s.sent) })
@@ -728,9 +737,9 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 		t.Errorf("%s: sent no BEGIN before a COMMIT:\n%s", label, abbreviatedAll(listStatements(statements)))
 		return
 	}
-	var between []string
+	var sent []string
 	for _, statement := range statements[begin+1 : commit] {
-		between = append(between, statement.sent)
+		sent = append(sent, statement.sent)
 		writes, readable := driveWritesOf(statement.sent)
 		for _, write := range writes {
 			if write != "insert issue_continuations" && write != "insert issue_continuation_keys" {
@@ -738,7 +747,8 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 			}
 		}
 	}
-	if want = append([]string{transactionSettingsText}, want...); !slices.Equal(between, want) {
+	between := callersStatements(nil, sent)
+	if want = append([]string{access.VisibleProjectsSQL, transactionSettingsText}, want...); !slices.Equal(between, want) {
 		t.Errorf("%s: between its BEGIN and its COMMIT the first page sent\n%s\nwant\n%s", label, abbreviatedAll(between), abbreviatedAll(want))
 	}
 	for index, statement := range statements {
@@ -854,7 +864,7 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 	corpus := newContinuationCorpus(t, database)
 	roster.set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, listenerURL)
-	texts := builtV2IssueListTexts(rig.served)
+	texts := textsForAReaderWhoHidesRows(builtV2IssueListTexts(rig.served))
 	byKeyText := texts["key_paged"]
 	reader, owner := corpus.Member, model.CanonicalLogin(corpus.Member)
 	advanced := func(priority string) bool { return priority == corpus.advanced }
@@ -1396,8 +1406,8 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 	}
 	roster.set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, listenerURL)
-	texts := builtV2IssueListTexts(rig.served)
-	keyStatements := keyStatementTexts(texts)
+	built := builtV2IssueListTexts(rig.served)
+	texts, keyStatements := textsForAReaderWhoHidesRows(built), keyStatementTexts(built)
 	reader := corpus.Member
 
 	paths := []string{"/api/v2/issues", "/api/v2/projects/" + corpus.PublicProject + "/issues"}
@@ -1507,7 +1517,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 			t.Fatalf("the builder writes no ancestor_continued text, the key statement the control runs")
 		}
 		filters := "limit=5&ancestor=" + corpus.ThreeBelowRoot + "&route_status=" + model.RouteLive
-		routesText := v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Ancestor: true}, routes: true}]
+		routesText := v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Ancestor: true, HidesRows: true}, routes: true}]
 		plain := rig.get(t, reader, "/api/v2/issues?"+filters)
 		ran := false
 		rig.trace.setHook(func(_ context.Context, _ *pgx.Conn, sql string, arguments []any) {
@@ -1523,7 +1533,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 			var total int
 			var pageKeys []string
 			var expires *time.Time
-			counted := context.WithValue(t.Context(), countedRead{}, true)
+			counted := context.WithValue(asRequestOf(rig.served, reader), countedRead{}, true)
 			if err := rig.served.deps.Store.Pool.QueryRow(counted, keyText, keyArguments...).Scan(&total, &pageKeys, &expires); err != nil {
 				t.Errorf("the control's key statement: %v", err)
 				return
@@ -1628,7 +1638,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 	}
 	roster.set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, held.URL)
-	texts := builtV2IssueListTexts(rig.served)
+	texts := textsForAReaderWhoHidesRows(builtV2IssueListTexts(rig.served))
 	byKeyText := texts["key_paged"]
 	reader := corpus.Member
 	const limit = 50
@@ -2895,7 +2905,7 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 		t.Run(row.name, func(t *testing.T) {
 			readSetting := func(query func(context.Context, string, ...any) pgx.Row) (string, error) {
 				var value string
-				err := query(ctx, `select current_setting($1)`, row.name).Scan(&value)
+				err := query(asRequest(rig.served), `select current_setting($1)`, row.name).Scan(&value)
 				return value, err
 			}
 			if got, err := readSetting(pool.QueryRow); err != nil || got != row.baseline {
@@ -3011,7 +3021,7 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 		t.Errorf("%s: sent\n%s\nwant, in this order,\n%s", label, abbreviatedAll(texts), abbreviatedAll(want))
 	} else {
 		for index, text := range texts {
-			if (index < from || index >= from+len(want)) && strings.Contains(text, "set_config") {
+			if (index < from || index >= from+len(want)) && !isBeginStatement(text) && slices.ContainsFunc(callersStatements(nil, []string{text}), func(sent string) bool { return strings.Contains(sent, "set_config") }) {
 				t.Errorf("%s: statement %d sent a settings statement outside the key statement's (%s)", label, index, abbreviatedStatement(text))
 			}
 		}
@@ -3048,7 +3058,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	}
 	roster.set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, listenerURL)
-	texts := builtV2IssueListTexts(rig.served)
+	texts := textsForAReaderWhoHidesRows(builtV2IssueListTexts(rig.served))
 	byKeyText := texts["key_paged"]
 	reader := corpus.Member
 

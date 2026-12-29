@@ -4275,7 +4275,7 @@ func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	}
 
 	checked := newContinuationRig(t, database, listenerURL)
-	counted := context.WithValue(ctx, countedRead{}, true)
+	counted := context.WithValue(asRequestOf(checked.served, corpus.Member), countedRead{}, true)
 	checks := map[string]bool{}
 	checked.trace.take()
 	checked.served.prioritySideDrops(counted, []int16{2}, false)

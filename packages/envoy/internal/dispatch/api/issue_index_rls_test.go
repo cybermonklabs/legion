@@ -50,10 +50,23 @@ func TestRequestStatementsSearchIssuesByIndexUnderRLS(t *testing.T) {
 	related := append(append([]any{
 		picked.TSQuery, "SRCH", suggestionSearchDepth, "astrolabe", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
 	}, matches.arguments()...), documentSearchSeen()...)
+	search := searchParameters{text: "astrolabe", project: "SRCH", limit: searchDefaultLimit, viewer: viewer}
+	engine, err := readSearchEngine(ctx, database.Pool, search.text)
+	if err != nil {
+		t.Fatalf("read the query's words: %v", err)
+	}
+	matched, matchedNames := search.bm25Read(searchBM25Narrow)
+	everywhere := search
+	everywhere.project = ""
+	identity := (&fakeEmbedder{}).Identity()
 	for _, read := range []struct {
 		name, statement string
 		arguments       []any
 	}{
+		{"a search's match of its words", matched, searchBM25ReadArguments(search, engine, matchedNames)},
+		{"a search by its words", search.statements().keyword, presentKeywordArguments(t, ctx, database, search)},
+		{"a search by meaning in a project", search.statements().meaningScoped, presentMeaningArguments(t, ctx, database, search, queryVector(), identity)},
+		{"a search by meaning in every project", search.statements().meaningEvery, presentMeaningArguments(t, ctx, database, everywhere, queryVector(), identity)},
 		{"the near-copy score of an issue create", duplicateScoreQuery, []any{"SRCH", words, []string{"2.5"}, []string{}, "0.5", "Astrolabe", seen, sees}},
 		{"the near-copy comparison of a short text", duplicateEqualLexemesQuery, []any{"SRCH", "Astrolabe", "", []string{}, seen, sees}},
 		{"the counts of a text's words by the kept totals", relatedTermSetSQL, []any{words, "SRCH", "SRCH-1", (*string)(nil)}},

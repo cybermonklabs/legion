@@ -297,7 +297,9 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 						if c.calls[index].body["external"] != nil && issue.Key != "PUB-1" {
 							t.Errorf("existing-holder POST answers %.600s; want PUB-1", body)
 						}
-						if issue.Eligible == nil || *issue.Eligible {
+						if v1 := strings.HasPrefix(c.calls[index].path, "/api/v1/"); v1 && issue.Eligible != nil {
+							t.Errorf("the answer of a /api/v1 route is %.600s; want no eligible", body)
+						} else if !v1 && (issue.Eligible == nil || *issue.Eligible) {
 							t.Errorf("the issue has an open blocker but its answer is %.600s; want eligible false", body)
 						}
 					}
