@@ -2866,8 +2866,9 @@ type CommitPulls struct {
 // of a pull request's commits too, which the attribution does not take for missing commit
 // messages. A request a held rate limit stops, or one answered from a cache, takes no permit. A
 // send the transport would make again takes a permit before it goes, as a first send does, and one
-// the budget refuses is not sent (githubapp.WithRESTInstallationPermit). The App's own requests (an
-// installation lookup, a token mint) are on the App's budget and take none.
+// the budget refuses is not sent; each send goes under a minute after each permit its attempt took
+// (githubapp.WithRESTInstallationPermit). The App's own requests (an installation lookup, a token
+// mint) are on the App's budget and take none.
 func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {

@@ -291,8 +291,10 @@ var CommitPullHeldForGood = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 // stays at or under about 3,000 of the installation's 15,000 (INFRA-3663).
 //
 // Each send takes its permit before it goes, the sends net/http makes again of a request included
-// (githubapp.WithRESTInstallationPermit), so no 60 minutes hold more sends than this. A send that
-// failed before it wrote anything can still hold its permit.
+// (githubapp.WithRESTInstallationPermit), and goes under githubapp.InstallationPermitSpan, under a
+// minute, after each permit its attempt took, so in the permit's minute or the next. Each permit
+// counts for one minute more than an hour (TakeCommitPullRead), so no 60 minutes hold more sends
+// than this. A send that failed before it wrote anything can still hold its permit.
 const CommitPullReadsPerHour = 2000
 
 // CommitPullRereadsPerHour is how many stored answers of each account the backstop reads again an
@@ -304,11 +306,13 @@ const CommitPullRereadsPerHour = 30
 var ErrCommitPullPaced = errors.New("the installation's commit-pulls budget allows no request now")
 
 // TakeCommitPullRead takes one permit from installation's commit-pulls budget for one request
-// about to be sent. It takes nothing and reports false when the 61 minutes of the database's clock
-// up to its current minute, which hold any 60 minutes that end in that minute, already hold
-// CommitPullReadsPerHour permits. The budget is one row per installation and minute, shared by
-// every process; an advisory lock per installation orders the takes, and the minute is read once
-// the lock is held, so a take that waited charges the minute it was granted in.
+// about to be sent. It takes nothing and reports false when the 62 minutes of the database's clock
+// up to its current minute already hold CommitPullReadsPerHour permits: the 61 that hold any 60
+// minutes ending in that minute, and the one before them, since a permit's sends can go in the
+// minute after its own (CommitPullReadsPerHour), so each permit is counted in every 60 minutes that
+// hold a send of it. The budget is one row per installation and minute, shared by every process; an
+// advisory lock per installation orders the takes, and the minute is read once the lock is held, so
+// a take that waited charges the minute it was granted in.
 func TakeCommitPullRead(ctx context.Context, pool *store.Pool, installation int64) (bool, error) {
 	return takeCommitPullReadAt(ctx, pool, installation, time.Time{})
 }
@@ -335,7 +339,7 @@ func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation in
 	var used int64
 	if err := tx.QueryRow(ctx, `
 		select coalesce(sum(used), 0) from commit_pull_read_minutes
-		where installation = $1 and minute >= $2::timestamptz - interval '60 minutes'
+		where installation = $1 and minute >= $2::timestamptz - interval '61 minutes'
 	`, installation, minute).Scan(&used); err != nil {
 		return false, fmt.Errorf("read the commit-pulls budget of installation %d: %w", installation, err)
 	}

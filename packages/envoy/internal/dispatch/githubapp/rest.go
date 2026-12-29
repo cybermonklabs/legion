@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 
@@ -114,6 +115,10 @@ type restInstallationPermitKey struct{}
 // with a body (askedBeforeResends) whose GetBody asks permit first: a refusal there stops that send,
 // and the attempt answers the refusal. A send that failed before it wrote anything keeps its
 // permit, so the budget can count a send that never went, never a send that went without a permit.
+//
+// Each send goes under InstallationPermitSpan after each permit its attempt took: the attempt's end
+// is set before its first permit is asked for, a permit is not asked for past it, and net/http
+// sends nothing once it has passed.
 func WithRESTInstallationPermit(ctx context.Context, permit func(ctx context.Context, installation int64) error) context.Context {
 	return context.WithValue(ctx, restInstallationPermitKey{}, permit)
 }
@@ -123,12 +128,21 @@ func restInstallationPermit(ctx context.Context) func(context.Context, int64) er
 	return permit
 }
 
+// InstallationPermitSpan bounds how long the permits of one attempt (WithRESTInstallationPermit)
+// authorize its sends: a charged attempt ends this long after it began to ask for its first
+// permit, or at the call's own end where that comes first. A budget that charges each permit to
+// the minute it was taken in holds each send of it in that minute or the next, and counts it for
+// one minute more than an hour to bound the sends in each 60 minutes.
+const InstallationPermitSpan = 50 * time.Second
+
 // askedBeforeResends is req as the transport below it gets it, with each send of req again asked
 // of take first. net/http asks a request for its body again (GetBody) before it sends the request
 // again, and asks only a request that has a body: a request with none goes down with an empty one
-// (emptyRequestBody), which HTTP/1 does not send and HTTP/2 sends as an empty last DATA frame, and
-// a GetBody that answers take's refusal sends nothing. A body with no GetBody is not sent again
-// once written, so such a req goes down as it is.
+// (emptyRequestBody), and a GetBody that answers take's refusal sends nothing. The empty body goes
+// with the identity transfer encoding, so HTTP/1 sends neither a length nor chunks for it without
+// first reading it for up to 200 ms (net/http's transferWriter, which sends a body it could not
+// read in that time as chunks); HTTP/2 sends it as an empty last DATA frame. A body with no
+// GetBody is not sent again once written, so such a req goes down as it is.
 func askedBeforeResends(req *http.Request, take func() error) *http.Request {
 	again := req.GetBody
 	empty := req.Body == nil || req.Body == http.NoBody
@@ -140,6 +154,7 @@ func askedBeforeResends(req *http.Request, take func() error) *http.Request {
 	asked := *req
 	if empty {
 		asked.Body = emptyRequestBody{}
+		asked.TransferEncoding = []string{"identity"}
 	}
 	asked.GetBody = func() (io.ReadCloser, error) {
 		if err := take(); err != nil {
@@ -205,7 +220,8 @@ func (c *Client) buildREST() error {
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
-		if call != nil && call.bounded == nil {
+		first := call != nil && call.bounded == nil
+		if first {
 			read := Limits.Wait
 			if call.pastHold {
 				read = Limits.SharedWait
@@ -235,10 +251,25 @@ func (c *Client) buildREST() error {
 				return nil, refused
 			}
 		}
+		var endSends context.CancelFunc
 		if permit := restInstallationPermit(permitCtx); permit != nil {
 			if installation, charged := c.requestInstallation(req, call); charged {
+				if first {
+					call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
+					permitCtx = call.bounded
+				}
+				sendCtx, cancel := context.WithTimeout(permitCtx, InstallationPermitSpan)
+				if call != nil {
+					call.bounded = sendCtx
+					call.onClose(cancel)
+				} else {
+					req, endSends = req.WithContext(sendCtx), cancel
+				}
 				take := func() error {
-					if err := permit(permitCtx, installation); err != nil {
+					if err := sendCtx.Err(); err != nil {
+						return err
+					}
+					if err := permit(sendCtx, installation); err != nil {
 						refused := &restPermitRefusal{err}
 						if call != nil {
 							call.refused = refused
@@ -251,12 +282,18 @@ func (c *Client) buildREST() error {
 					if req.Body != nil {
 						_ = req.Body.Close()
 					}
+					if endSends != nil {
+						endSends()
+					}
 					return nil, err
 				}
 				req = askedBeforeResends(req, take)
 			}
 		}
 		if call == nil {
+			if endSends != nil {
+				return roundTripWithin(counted, req, endSends)
+			}
 			return counted.RoundTrip(req)
 		}
 		if err := githubreads.Spend(call.caller); err != nil {
@@ -267,6 +304,8 @@ func (c *Client) buildREST() error {
 		}
 		if call.bounded == nil {
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
+		}
+		if first {
 			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil
@@ -313,6 +352,29 @@ func (c *Client) buildREST() error {
 	c.rest, err = github.NewClient(
 		github.WithHTTPClient(c.http), github.WithURLs(&apiBase, nil), github.WithDisableRateLimitCheck(),
 	)
+	return err
+}
+
+// roundTripWithin sends req on base and calls end, which ends req's context, once the answer's body
+// is closed, or at once where no answer came.
+func roundTripWithin(base http.RoundTripper, req *http.Request, end context.CancelFunc) (*http.Response, error) {
+	response, err := base.RoundTrip(req)
+	if err != nil || response == nil || response.Body == nil {
+		end()
+		return response, err
+	}
+	response.Body = &endOnClose{ReadCloser: response.Body, end: end}
+	return response, nil
+}
+
+type endOnClose struct {
+	io.ReadCloser
+	end context.CancelFunc
+}
+
+func (b *endOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.end()
 	return err
 }
 
@@ -543,6 +605,19 @@ func (c *Client) newRESTRequest(ctx context.Context, method, target, token strin
 func (call *restCall) close() {
 	if call.cancel != nil {
 		call.cancel()
+	}
+}
+
+// onClose has close call stop too.
+func (call *restCall) onClose(stop context.CancelFunc) {
+	prior := call.cancel
+	if prior == nil {
+		call.cancel = stop
+		return
+	}
+	call.cancel = func() {
+		stop()
+		prior()
 	}
 }
 

@@ -77,7 +77,7 @@ func TestAPacedReadAsksNothingUntilTheBudgetHasRoom(t *testing.T) {
 		t.Fatalf("the result at a paced commit stands %+v, want %+v, as where another process holds the commit's answer", paced, held)
 	}
 	execHeld(t, rig.database, "forget the other process's answer", `delete from commit_pull_reads`)
-	execHeld(t, rig.database, "age the spent minute past the hour", `update commit_pull_read_minutes set minute = minute - interval '61 minutes'`)
+	execHeld(t, rig.database, "age the spent minute past the budget's 62 minutes", `update commit_pull_read_minutes set minute = minute - interval '62 minutes'`)
 	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
 	rig.requireAsks(t, rig.handler, "the first read once the budget has room", 1)
 	requireHeldUntil(t, rig.database, headCommit, "after the read that asked", delivery.CommitPullHeldForGood)
