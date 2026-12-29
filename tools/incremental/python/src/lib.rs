@@ -403,6 +403,8 @@ struct Asked {
     does_run: bool,
     /// Whether a call that runs nothing keeps the digests of the files that it read ([`Engine::keep_digests`]).
     saves: bool,
+    /// The file in which the host keeps the stamps of the files that were read, where it names one ([`Store::keep_stamps_in`]).
+    stamps: Option<PathBuf>,
     store: PathBuf,
     root: PathBuf,
     wanted: Vec<String>,
@@ -454,11 +456,16 @@ fn whole(
 ) -> Result<Vec<Told>> {
     let open = Span::new(Class::Open);
     // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
-    let (mut store, _apart) = if asked.does_run {
+    let (mut store, apart) = if asked.does_run {
         (Store::open_to_run(&asked.store)?, None)
     } else {
         Store::open_for_look(&asked.store)?
     };
+    // A look where no store is writes none of the host's files either.
+    if let (Some(path), None) = (&asked.stamps, &apart) {
+        store.keep_stamps_in(path.clone());
+    }
+    let _apart = apart;
     let key = match asked.key.clone() {
         None if !asked.does_run => Some(store::key_for_look(&asked.store)?),
         key => key,
@@ -616,9 +623,13 @@ fn whole(
 /// unit is decided from what lies there then, and the host is to answer its own questions from it too. Nothing of it is
 /// written. A call that runs refuses it: its start writes before it is called.
 ///
+/// `stamps` names the file in which the host keeps the stamps of the files that were read, for runs and for calls that run
+/// nothing; the store's own are then neither read nor written. A file that is not there, can not be read or is damaged is
+/// as none, and one that can not be written is not written: a stamp is only a reason not to read a file again.
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new()))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -645,6 +656,7 @@ fn settle(
     saves: bool,
     checkouts: Vec<PathBuf>,
     start: Vec<(PathBuf, String, Option<PathBuf>)>,
+    stamps: Option<PathBuf>,
 ) -> PyResult<Py<PyAny>> {
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
@@ -686,6 +698,7 @@ fn settle(
     let asked = Asked {
         does_run,
         saves,
+        stamps,
         store,
         root,
         wanted,

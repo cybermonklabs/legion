@@ -37,6 +37,9 @@ pub struct Asked {
     /// The variables that hold no secret ([`World::hiding`]).
     #[serde(default)]
     pub plain: Vec<String>,
+    /// The file in which the host keeps the stamps of the files that were read, where it names one ([`Store::keep_stamps_in`]).
+    #[serde(default)]
+    pub stamps: Option<PathBuf>,
     pub name: String,
     pub version: String,
     pub takes: usize,
@@ -118,7 +121,11 @@ fn open(asked: &Asked, key: Key) -> Result<(World, Store)> {
         .accepting(asked.accepted.clone())
         .starting(Some(asked.given.clone()), command)
         .hiding(Some(key), asked.plain.clone());
-    Ok((world, Store::open_to_run(&asked.store)?))
+    let mut store = Store::open_to_run(&asked.store)?;
+    if let Some(path) = &asked.stamps {
+        store.keep_stamps_in(path.clone());
+    }
+    Ok((world, store))
 }
 
 /// Notes this run. False where something that its host read since `then` can have changed.
