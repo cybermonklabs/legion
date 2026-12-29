@@ -6,7 +6,7 @@ import { DeadlineError, type Json, record, until } from "./host-records-runtime"
 
 const SHOWN_AGAIN_MS = 15_000;
 
-type ReturnedMessage = { words: string; delivery: Json };
+type ReturnedMessage = { words: string; delivery: Json; isUnnamed?: boolean };
 
 export interface ReturnAndBackOptions {
   readonly relay: Relay;
@@ -22,6 +22,8 @@ export interface ReturnAndBackOptions {
   /** How many rows of the conversation hold the words now, also while no build runs. */
   readonly rows: (words: string) => Promise<number>;
   readonly again: (sent: ReturnedMessage, expected: number) => Promise<void>;
+  /** The base release's own files go with each stop, so nothing names a person's message that it showed. */
+  readonly losesFiles?: boolean;
 }
 
 export async function returnAndBack(options: ReturnAndBackOptions): Promise<void> {
@@ -37,13 +39,22 @@ export async function returnAndBack(options: ReturnAndBackOptions): Promise<void
     shown,
     rows,
     again,
+    losesFiles = false,
   } = options;
   const topic = (name: string): string => `notifications.team.host-records-${name}-${randomUUID()}`;
   const [left, added] = [topic("left"), topic("added")];
   const both = async (build: string): Promise<ReturnedMessage[]> => [
     await handle(`${build}-session`, "session"),
-    await handle(`${build}-person`, "person"),
+    { ...(await handle(`${build}-person`, "person")), isUnnamed: losesFiles },
   ];
+  const broughtAgain = async (each: ReturnedMessage, stood: number): Promise<void> => {
+    if (!each.isUnnamed) return again(each, stood);
+    await relay.done(await relay.deliverDirectly(session(), each.delivery.data));
+    const now = await rows(each.words);
+    record(join(dir, "return.jsonl"), { unnamed: each.words, stood, now });
+    assert(now <= stood + 1, `A message that nothing names showed ${now - stood} times more`);
+    await again(each, now);
+  };
 
   await follow(left);
   const sent = await both("base");
@@ -53,7 +64,7 @@ export async function returnAndBack(options: ReturnAndBackOptions): Promise<void
     await handle("head-person", "person"),
   ];
   sent.push(ofHead, personOfHead);
-  for (const each of sent) await again(each, 1);
+  for (const each of sent) await broughtAgain(each, 1);
 
   await changeBuild("base");
   await follow(added);
@@ -87,7 +98,7 @@ export async function returnAndBack(options: ReturnAndBackOptions): Promise<void
     await relay.publish(session(), notOwed, {}, left);
   });
   await shown(owed, 1);
-  for (const each of sent) await again(each, stood.get(each.words)!);
+  for (const each of sent) await broughtAgain(each, stood.get(each.words)!);
   await handle("head-again-session", "session");
   await shown(notOwed, 0);
   await until(
