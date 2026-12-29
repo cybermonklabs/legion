@@ -1523,7 +1523,8 @@ impl<'a> Engine<'a> {
             return Verdict::Run(Why::Excluded(format!("the plug-in does not say where the place of {path} is")));
         }
         let is_there = |kept: &Kept| match kept {
-            Kept::Path(path, content) => self.world.has(path, content),
+            // An output that can't be read is restored, where nothing fails it first ([`Engine::unreadable`]).
+            Kept::Path(path, content) => matches!(self.world.has(path, content), Ok(true)),
             Kept::Text(_) => true,
         };
         if outputs.values().all(is_there) {
@@ -1604,6 +1605,18 @@ impl<'a> Engine<'a> {
         self.forbidden(record, withdrawn)
     }
 
+    /// Why a unit that [`Engine::hold`] said to keep or to restore fails: the content of an output can't be read for
+    /// another reason than that it is not there, so nobody can tell what would be put over it, nor what a run would replace.
+    /// Or nothing. It changes nothing.
+    pub fn unreadable(&self, outputs: &BTreeMap<String, Kept>) -> Option<Unplaced> {
+        outputs.iter().find_map(|(name, kept)| match kept {
+            Kept::Path(path, content) => {
+                self.world.has(path, content).err().map(|unread| Unplaced::read(name, &unread.path, &unread.error))
+            }
+            Kept::Text(_) => None,
+        })
+    }
+
     /// How the outputs of a unit that [`Engine::hold`] said to restore are put in their places, as the run puts them there
     /// and a status foresees it: each that is not there, with its place, its content and the directory that is made
     /// writable for it first, where one is. `writable` has the directories that are made writable before. It checks all
@@ -1612,11 +1625,14 @@ impl<'a> Engine<'a> {
         if let Some(why) = self.other_maker(unit, outputs) {
             return Placing::Runs(Why::Excluded(why));
         }
+        if let Some(unplaced) = self.unreadable(outputs) {
+            return Placing::Unplaced(unplaced);
+        }
         let places = self.world.places();
         let mut puts = Vec::new();
         for (name, kept) in outputs {
             let Kept::Path(path, content) = kept else { continue };
-            if self.world.has(path, content) {
+            if matches!(self.world.has(path, content), Ok(true)) {
                 continue;
             }
             let Some(at) = places.at(path).filter(|_| places.is_below(path)) else {
@@ -1783,7 +1799,7 @@ impl<'a> Engine<'a> {
         let outputs = done.into_iter().flat_map(|record| &record.outputs).filter_map(|(name, kept)| {
             let before = match kept {
                 Kept::Text(text) => Before::Text(text.clone()),
-                Kept::Path(path, content) if self.world.has(path, content) => {
+                Kept::Path(path, content) if matches!(self.world.has(path, content), Ok(true)) => {
                     Before::Path(self.world.places().at(path)?)
                 }
                 Kept::Path(_, content) => Before::Path(self.store.file(content)?),
