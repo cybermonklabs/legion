@@ -1595,7 +1595,7 @@ function startCodexThreadRuntime(
     let recordRuntime: ClaudeRecordRuntime | undefined
     const openRecords: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
       const named = (): CodexSessionRecord | undefined =>
-        [record, bound].find(({ session_id }) => sessionOf(session_id) === binding.sessionId)
+        [record, bound].find(({ session_id }) => session_id === binding.sessionId)
       const target = named()
       if (target === undefined) {
         return { kind: "unavailable", reason: "Codex has not named this session's rollout yet" }
