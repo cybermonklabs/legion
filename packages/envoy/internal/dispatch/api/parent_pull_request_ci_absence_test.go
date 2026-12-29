@@ -247,7 +247,8 @@ var (
 )
 
 // wantParentAbsence settles r's issue and reads it at every reader: pa must answer pa, and ro, the
-// control, no result, since a recorded pass stands nowhere under a parent's ci_repo.
+// control, no result, since a recorded pass that names the fork stands nowhere under a parent's
+// ci_repo.
 func wantParentAbsence(t *testing.T, r *parentAbsenceRig, when string, pa matrixAnswers) {
 	t.Helper()
 	r.settle(t)

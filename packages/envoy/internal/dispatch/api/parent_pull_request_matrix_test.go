@@ -203,13 +203,16 @@ func matrixHeldState(shape matrixShape, holder matrixHolder, result matrixResult
 	}
 	// A recorded result stands at the head where it names the head's commit repository, the fork,
 	// or names the parent for an issue of the fork that holds the parent's pull request it does not
-	// link (parentReadThroughOwn); under a ci_repo of the parent it stands nowhere, since the head
-	// is named by its commit repository.
+	// link (parentReadThroughOwn), or names the parent the issue links, as the results writer names a
+	// result there (linkedParentHeadRecorded), under a ci_repo of the parent or none; under a ci_repo
+	// of the parent it stands nowhere else, since the head is named by its commit repository.
 	resultRepo := result.commitRepo
 	if resultRepo == "" {
 		resultRepo = holder.issueRepo
 	}
 	switch {
+	case !holder.attributed && holder.issueRepo != matrixParent && result.commitRepo == matrixParent && scope.ciRepo != matrixFork:
+		return routeYes
 	case scope.ciRepo == matrixParent:
 		return routeNoResult
 	case resultRepo == matrixFork, resultRepo == matrixParent && holder.attributed && holder.issueRepo == matrixFork:

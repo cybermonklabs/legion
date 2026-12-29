@@ -337,6 +337,24 @@ func parentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) boo
 	return held
 }
 
+// linkedParentHeadRecorded is whether result, an ordinary result (neither derived from CI nor
+// CI-absent), is recorded at head under the name the results writer gives it there: head is a
+// pull request of a parent that the issue links (LinkedRepo, its own key) and whose head is another
+// repository's commit (a fork's), and result names the link as its commit's repository
+// (headRepositoryOther) at that head's commit. Main named such a head by the parent and counted the
+// result there, so the results route (resultBasisAt), the check states settler (checkStatesPlacement)
+// and the merge gate (commitStands) count it there too (review of d975b356, finding 1). Each reader's
+// ci_repo test still applies before it: a check whose ci_repo names the fork takes no such result. A
+// row the issue does not link (review round 1, finding 4) and a result that names another repository
+// are not such a result.
+func linkedParentHeadRecorded(head delivery.AttributedHead, result displaymodel.CheckResult) bool {
+	if head.LinkedRepo == "" || !strings.EqualFold(head.LinkedRepo, head.Repo) || strings.EqualFold(head.CommitRepo(), head.Repo) {
+		return false
+	}
+	return head.HeadSHA == result.CommitSHA && result.CommitRepo != nil && strings.EqualFold(*result.CommitRepo, head.Repo) &&
+		!result.CIAbsent && !strings.HasPrefix(result.ID, ciResultIDPrefix)
+}
+
 func (c *comparisonReader) spelledOnce(repo string) string {
 	if repo == "" {
 		return ""

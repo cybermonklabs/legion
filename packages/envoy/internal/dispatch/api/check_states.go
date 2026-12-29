@@ -919,6 +919,14 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 	return result.CommitSHA == head && (p.ownRepo == "" || p.resultRepo(result) == repo)
 }
 
+// linkedParentRecorded is whether result is recorded, under the issue's link, at the head of a
+// parent's pull request the issue links whose head is another repository's commit
+// (linkedParentHeadRecorded): main named that head by the parent and published the result there, so
+// the head's state takes it under a ci_repo that names the link, or under none.
+func (p checkStatesPlacement) linkedParentRecorded(result displaymodel.CheckResult) bool {
+	return slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool { return linkedParentHeadRecorded(head, result) })
+}
+
 func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
@@ -946,7 +954,7 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 				}
 			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
 				return (scope == "" || scope == basis.repo || fallback) && p.at(*result, basis.repo, basis.head)
-			}):
+			}), p.linkedParentRecorded(*result):
 				stands = model.CommitAtBasis
 			}
 			result.CommitStands = &model.ResultCommitStands{Answer: stands}

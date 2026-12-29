@@ -129,8 +129,7 @@ func (c comparison) namedCI() *model.CheckCI {
 // place.
 func (c *comparisonReader) namedBasis(ctx context.Context, issueKey string) (model.CheckBasis, *ciHeadKey, error) {
 	basis := model.CheckBasis{Kind: model.CheckBasisNamed, Commit: c.at}
-	g := c.gateHeads
-	if g == nil {
+	if c.gateHeads == nil {
 		return basis, nil, nil
 	}
 	heads, err := c.attributedHeads(ctx, issueKey)
@@ -140,16 +139,41 @@ func (c *comparisonReader) namedBasis(ctx context.Context, issueKey string) (mod
 	if err != nil {
 		return basis, nil, err
 	}
-	for _, head := range heads {
-		if head.Number != g.number || !strings.EqualFold(head.Repo, g.repo) || head.HeadSHA != c.at ||
-			strings.EqualFold(head.CommitRepo(), head.Repo) {
-			continue
-		}
+	if head, held := c.gateHead(heads); held {
 		key := ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)
 		basis.Repo, basis.HeadRepo = cmp.Or(head.LinkedRepo, head.Repo), head.HeadRepo
 		return basis, &key, nil
 	}
 	return basis, nil, nil
+}
+
+// gateHead is, among heads, the gate's pull request (gateHeads) at the named commit where its head
+// is another repository's commit (a fork's): the head namedBasis names, and false where none is.
+func (c *comparisonReader) gateHead(heads []delivery.AttributedHead) (delivery.AttributedHead, bool) {
+	g := c.gateHeads
+	for _, head := range heads {
+		if head.Number == g.number && strings.EqualFold(head.Repo, g.repo) && head.HeadSHA == c.at &&
+			!strings.EqualFold(head.CommitRepo(), head.Repo) {
+			return head, true
+		}
+	}
+	return delivery.AttributedHead{}, false
+}
+
+// namedLinkedRecorded is, in the gate's read for a parent's pull request at its head (namedBasis),
+// whether result is recorded at that pull request under the issue's link to it, as the results
+// writer names it there (linkedParentHeadRecorded). A failed read of the issue's heads names no such
+// pull request; namedBasis has answered that read already.
+func (c *comparisonReader) namedLinkedRecorded(ctx context.Context, issueKey string, result displaymodel.CheckResult) bool {
+	if c.gateHeads == nil {
+		return false
+	}
+	heads, err := c.attributedHeads(ctx, issueKey)
+	if err != nil {
+		return false
+	}
+	head, held := c.gateHead(heads)
+	return held && linkedParentHeadRecorded(head, result)
 }
 
 // namedBasisHolds is whether result, recorded at the commit of basis, a named basis of a parent's
@@ -180,7 +204,9 @@ func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string,
 // repository (repo): a parent's pull request whose head is the fork's commit, whose CI record the
 // check's ci_repo chose (ciRecordHead). Under a ci_repo of the parent, only that CI, or the fallback
 // its absence allows, stands at the head; a recorded result does not, since the head is named by its
-// commit repository. Whether the fallback counts is the CI's to say (subjectState's allowFallback).
+// commit repository, unless the results writer recorded it under the issue's link to that pull
+// request (linkedParentHeadRecorded). Whether the fallback counts is the CI's to say (subjectState's
+// allowFallback).
 func derivedForScope(compared comparison, result displaymodel.CheckResult, repo, scope string) bool {
 	if !strings.HasPrefix(result.ID, ciResultIDPrefix) && !result.CIAbsent {
 		return false
@@ -819,10 +845,15 @@ func (c *comparisonReader) commitStands(
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
 	if named, ok := compared.namedCommit(); ok && named.HeadRepo != "" && named.Commit == result.CommitSHA {
+		// A recorded result the results writer named by the issue's link to this pull request stands
+		// at it, as on main, under a ci_repo that names the link or under none (namedLinkedRecorded).
+		if c.namedLinkedRecorded(ctx, check.IssueKey, result) {
+			return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: &named}
+		}
 		// Under a ci_repo other than the head's commit repository (the parent's), the head is named by
 		// its commit repository, so only the CI derived from the record that ci_repo chose, or a
 		// CI-absent result written after Dispatch verified the job's absence in that record, stands
-		// there, as on the results route; a recorded result does not, though the issue names no
+		// there, as on the results route; another recorded result does not, though the issue names no
 		// repository. Whether the CI-absent result counts is the CI's to say (subjectState).
 		if scope != "" && !strings.EqualFold(scope, named.HeadRepo) {
 			if ci := compared.namedCI(); result.CIAbsent || ci != nil && ci.Result != "" && ci.Result == result.ID {
@@ -896,6 +927,10 @@ func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
 	return nil
 }
 
+// resultBasisAt is the basis of bases at result's commit that result stands at: where the issue
+// resolves to a repository, one whose commit repository (rowRepository) is result's, or the head of
+// a parent's pull request the issue links at which result is recorded under that link
+// (linkedParentBasis); else any basis at the commit.
 func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, bases []model.CheckBasis, result displaymodel.CheckResult) *model.CheckBasis {
 	found := basisAt(bases, result.CommitSHA)
 	if found == nil || found.Kind == model.CheckBasisNamed {
@@ -910,11 +945,29 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 		if basis.HeadRepo != "" {
 			against = c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo)
 		}
-		if basis.Commit == result.CommitSHA && strings.EqualFold(against, repo) {
+		if basis.Commit == result.CommitSHA && (strings.EqualFold(against, repo) || c.linkedParentBasis(ctx, issueKey, basis, result)) {
 			return &basis
 		}
 	}
 	return nil
+}
+
+// linkedParentBasis is whether basis, the basis of a pull request whose head is another repository's
+// commit (HeadRepo), is the head of a parent's pull request the issue links at which result is
+// recorded under that link (linkedParentHeadRecorded). Main named that head by the parent, so the
+// result stood at it. A failed read of the issue's heads names no such pull request.
+func (c *comparisonReader) linkedParentBasis(ctx context.Context, issueKey string, basis model.CheckBasis, result displaymodel.CheckResult) bool {
+	if basis.HeadRepo == "" || basis.PullRequest == nil {
+		return false
+	}
+	heads, err := c.attributedHeads(ctx, issueKey)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
+		return head.Number == *basis.PullRequest && strings.EqualFold(head.Repo, basis.Repo) && head.HeadSHA == basis.Commit &&
+			linkedParentHeadRecorded(head, result)
+	})
 }
 
 func (c *comparisonReader) onNamedBranch(
