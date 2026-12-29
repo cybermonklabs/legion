@@ -232,7 +232,9 @@ Lines of cause `disconnect` whose spans overlap are one gap too: a new connectio
 
 A connection that the reader replaces before its user ends, or because its server shuts down for an update, gives no gap.
 The reader bounds admission between its pre-dial sample and successful CONNECT completion; neither endpoint is the callout's exact admission time.
-It schedules renewal from the earliest feasible user end, rounded down to JWT whole-second expiry precision, or the token's earlier expiry.
+It schedules renewal five minutes before the earliest feasible user end, rounded down to JWT whole-second expiry precision.
+The auth service draws each login's length evenly between 70 and 100 percent of the smaller of 900 seconds and the rest of its token, so the reader counts from that 70 percent end, not from the maximum.
+With less than two minutes left the login gets all that is left, without a draw.
 A token that can end before the latest feasible user end requires a later token in the file, even past the nominal user-renewal boundary.
 The credential selected by that check is the one presented to CONNECT.
 Lame-duck renewal does not wait for a later file token.
