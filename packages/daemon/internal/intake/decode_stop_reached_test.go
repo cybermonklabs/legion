@@ -130,7 +130,7 @@ func TestAStopWithNoSourceIsTheRecipientsOwnAtItsNoticesSequence(t *testing.T) {
 	}
 }
 
-func TestAStopNamingNoSourceIsRefused(t *testing.T) {
+func TestAStopCarryingASourceSequenceWithoutASourceKeyIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
