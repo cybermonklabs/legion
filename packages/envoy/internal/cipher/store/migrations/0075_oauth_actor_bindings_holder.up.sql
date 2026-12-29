@@ -10,6 +10,3 @@
 -- the registration's to claim, so such a row names no holder, and no pass restores its hold until
 -- a registration names one.
 alter table oauth_actor_bindings add column holder text;
-update oauth_actor_bindings actor set holder = hold.principal
-from oauth_session_bindings hold
-where hold.session = actor.session and actor.ended_at is null and hold.expires_at = 'infinity'::timestamptz;
