@@ -98,6 +98,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/githubbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
@@ -113,6 +114,7 @@ go_library(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -390,6 +392,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",  # keep
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/envoybus/envoybustest",  # keep
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bodybudget",  # keep
@@ -407,8 +410,10 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/mergebot",

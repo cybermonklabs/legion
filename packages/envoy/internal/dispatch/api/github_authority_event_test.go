@@ -11,28 +11,29 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change store.GitHubAuthorityChange, browser bool) {
+func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change github.AuthorityChange, browser bool) {
 	t.Helper()
 	tx, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	if _, err := store.EndGitHubAuthority(t.Context(), tx, change); err != nil {
+	if _, err := github.EndAuthority(t.Context(), tx, change); err != nil {
 		t.Fatal(err)
 	}
 	if browser {
-		_, err := events.NewBroker().Append(t.Context(), tx, model.Event{Type: model.GitHubRepositoryInvalidatedEvent,
+		_, err := events.NewBroker().Append(t.Context(), tx, model.Event{Type: wireevents.GitHubRepositoryInvalidatedEvent,
 			Actor:   model.Actor{Kind: "system", ID: "github-events"},
-			Payload: model.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{"3130"}}})
+			Payload: wireevents.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{"3130"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +74,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 		}
 		return conn, err
 	}}
-	wake := hub.Wake(store.GitHubAuthorityChannel)
+	wake := hub.Wake(github.AuthorityChannel)
 	hub.OnConnected(func() { connected <- struct{}{} })
 	hub.OnDisconnected(func() { disconnected <- struct{}{} })
 	hubDone, loopDone := make(chan struct{}), make(chan struct{})
@@ -144,20 +145,20 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 		t.Fatal(err)
 	}
 	defer subscription.cancel()
-	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, true)
+	endSnippetAuthority(t, rig, github.AuthorityChange{RepositoryIDs: []int64{3130}}, true)
 	for _, served := range rig.servers {
 		awaitSnippetEviction(t, served)
 	}
 	for {
 		notice := testwait.Receive(t, "browser relay repository invalidation", subscription.events)
-		if notice.Event.Type != model.GitHubRepositoryInvalidatedEvent {
+		if notice.Event.Type != wireevents.GitHubRepositoryInvalidatedEvent {
 			continue
 		}
 		raw, err := json.Marshal(notice.Event.Payload)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var payload model.GitHubRepositoryInvalidatedEventPayload
+		var payload wireevents.GitHubRepositoryInvalidatedEventPayload
 		if err := json.Unmarshal(raw, &payload); err != nil || len(payload.RepositoryIDs) != 1 || payload.RepositoryIDs[0] != "3130" || notice.Event.Notify {
 			t.Fatalf("relay payload=%s notify=%t error=%v", raw, notice.Event.Notify, err)
 		}
@@ -178,7 +179,7 @@ func TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup(t *te
 	rig.github.mu.Lock()
 	rig.github.visibility = "PRIVATE"
 	rig.github.mu.Unlock()
-	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, false)
+	endSnippetAuthority(t, rig, github.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
 	for process := range rig.servers {
 		answer, body := snippetAnswer(t, rig.response(t, process, "alice", snippetBranchHead, "main.go"))
 		requireNoSnippet(t, "durable invalidation with no notification listener", answer, body)
@@ -207,7 +208,7 @@ func TestGitHubAuthorityEventHeldPublicAnswerCannotRestoreAuthority(t *testing.T
 	rig.github.mu.Lock()
 	rig.github.visibility = "PRIVATE"
 	rig.github.mu.Unlock()
-	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, false)
+	endSnippetAuthority(t, rig, github.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
 	release()
 	answer, body := snippetAnswer(t, testwait.Receive(t, "held answer after event", responses))
 	requireNoSnippet(t, "held PUBLIC answer invalidated by numeric repository id", answer, body)

@@ -1,4 +1,4 @@
-package githubauthority
+package github
 
 import (
 	"slices"
@@ -76,12 +76,6 @@ type ReaderKey struct {
 	GitHubUserID         int64
 	ConnectionGeneration int64
 	TokenGeneration      int64
-}
-
-type ProofKey struct {
-	ReaderKey
-	Repository           string
-	RepositoryGeneration int64
 }
 
 type Decision struct {

@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -128,9 +130,7 @@ func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *tes
 				h.advanceSummaryTo(started.Add(time.Duration(minute) * time.Minute))
 				h.verifyPass()
 				if row.status == http.StatusTooManyRequests {
-					if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
-						t.Fatalf("pass the answered rate limit: %v", err)
-					}
+					ratelimittest.PassLimits(t, &store.Store{Pool: h.pool})
 				}
 				h.requireProofHold(request)
 				want := row.pulls / 2

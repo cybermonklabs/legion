@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -51,6 +52,8 @@ type snippetGitHub struct {
 	failing  bool
 	requests []string
 	hold     chan struct{}
+	// installedOn is the one repository the App is installed on; empty is every repository.
+	installedOn string
 }
 
 func (g *snippetGitHub) sent() int {
@@ -95,7 +98,11 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
+		if g.installedOn != "" && r.PathValue("owner")+"/"+r.PathValue("repo") != g.installedOn {
+			answer(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
 		answer(w, http.StatusOK, map[string]any{"id": 77, "app_slug": "dispatch-test", "permissions": map[string]string{"contents": "read"}})
 	})
 	mux.HandleFunc("POST /app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
@@ -424,7 +431,7 @@ func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) 
 	rig.github.mu.Lock()
 	rig.github.branches[snippetRepository+"@main"] = snippetCommit
 	rig.github.mu.Unlock()
-	clock.Add(int64(store.GitHubSnippetBranchFresh - time.Second))
+	clock.Add(int64(github.SnippetBranchFresh - time.Second))
 	sent := rig.github.sent()
 	answer, _ = rig.snippet(t, "alice", snippetRepository, "main", "main.go", 1, 2)
 	requireLines(t, answer, snippetBranchHead, 1, 2)

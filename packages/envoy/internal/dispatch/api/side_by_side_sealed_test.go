@@ -8,9 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -20,7 +20,7 @@ func TestTheWorldsKeyOpensTheGitHubTokensItsServerSeals(t *testing.T) {
 	t.Parallel()
 	ctx, database := t.Context(), storetest.Open(t)
 	seedPeople(t, database, drivePerson)
-	connections, nonce := store.NewGitHubConnections(database.Pool, testSigningKey), uuid.NewString()
+	connections, nonce := github.NewConnections(database.Pool, testSigningKey), uuid.NewString()
 	if err := connections.StartLink(ctx, nonce, drivePerson, drivePrincipal, time.Hour); err != nil {
 		t.Fatal(err)
 	}
