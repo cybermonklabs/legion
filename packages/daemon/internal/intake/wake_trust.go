@@ -169,7 +169,7 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 
 func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
 	if p := c.projectWake.Load(); p != nil {
-		return c.consumeConsumer(ctx, p.consumer, p.progress, handlers)
+		return c.consumeConsumer(ctx, intakeLane{consumer: p.consumer, progress: p.progress}, handlers)
 	}
 	c.spec.Logger.Info("intake: shared wake intake only; waiting to open the project wake durable")
 	ticker := time.NewTicker(5 * time.Second)
@@ -186,7 +186,7 @@ func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) erro
 			continue
 		}
 		if project != nil {
-			return c.consumeConsumer(ctx, project.consumer, project.progress, handlers)
+			return c.consumeConsumer(ctx, intakeLane{consumer: project.consumer, progress: project.progress}, handlers)
 		}
 	}
 }

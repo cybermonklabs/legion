@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -260,9 +261,9 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 		t.Helper()
 		run := consumerRun{spec: spec}
 		if verify {
-			run.wakeStreamID, err = active.projectWakeEvidence(ctx, p, meta)
-			if err != nil || run.wakeStreamID != streamID {
-				t.Fatalf("server stream evidence = %q, %v", run.wakeStreamID, err)
+			run.wake.streamID, err = active.projectWakeEvidence(ctx, p, meta)
+			if err != nil || run.wake.streamID != streamID {
+				t.Fatalf("server stream evidence = %q, %v", run.wake.streamID, err)
 			}
 		}
 		return run.intakeMessage(message, meta, "envoy", "")
@@ -732,6 +733,85 @@ func TestWakeTrustReplayAcceptsAGiveUpAfterVerificationRecovers(t *testing.T) {
 		t.Fatalf("operator replay after verification recovered = %+v, %v; want the wake applied", answer, err)
 	}
 	requireWakeTestFact(t, applied, report)
+}
+
+// Each delivery on the project wake durable is judged by its own stream check: a verified wake lends
+// its stream identity to no later wake, and a wake whose check failed holds back no later one.
+func TestWakeTrustJudgesEachDeliveryByItsOwnStreamCheck(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		firstVerified bool
+	}{
+		{name: "a verified wake, then one whose check fails", firstVerified: true},
+		{name: "a wake whose check fails, then a verified one"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			judgesEachDeliveryByItsOwnStreamCheck(t, row.firstVerified)
+		})
+	}
+}
+
+func judgesEachDeliveryByItsOwnStreamCheck(t *testing.T, firstVerified bool) {
+	js := testnats.InProcessJetStream(t)
+	testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.AckWait = 5 * time.Second
+	spec.NakDelay = time.Second
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(0))
+	readers := openIntake(t, js, pool, spec)
+	defer readers.Close()
+	var failing atomic.Bool
+	failing.Store(!firstVerified)
+	readers.js = wakeStreamRead{js, func(context.Context) error {
+		if !failing.Load() {
+			return nil
+		}
+		if !firstVerified {
+			failing.Store(false)
+		}
+		return &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "stream read temporarily unavailable"}
+	}}
+	first := publishWakeTestFact(t, js, wakeTestPrivate, "first")
+	second := publishWakeTestFact(t, js, wakeTestPrivate, "second")
+	applied := make(chan string, 2)
+	defer runConsumers(t, readers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		report := fact.(ListenerWake).Report
+		if report == "first" && firstVerified {
+			failing.Store(true)
+		}
+		applied <- report
+		return Result{}, nil
+	}))()
+	refused := func(wake *jetstream.PubAck) bool {
+		return logLine(logs.String(), "project wake stream could not be verified", "stream read temporarily unavailable",
+			fmt.Sprintf("stream_seq=%d", wake.Sequence), "deliveries=1") != ""
+	}
+
+	if firstVerified {
+		requireWakeTestFact(t, applied, "first")
+		testwait.Eventually(t, "the second wake's first delivery to be judged", func() bool { return refused(second) || len(applied) > 0 })
+		if len(applied) > 0 {
+			t.Fatalf("the second wake was applied on its first delivery, whose own stream check failed: the first wake's check stood in for it\n%s", logs)
+		}
+		failing.Store(false)
+		requireWakeTestFact(t, applied, "second")
+		return
+	}
+	testwait.Eventually(t, "the second wake's first delivery to be judged", func() bool {
+		_, failed := intakeRecordOf(t, pool, wakeTestProject, second.Sequence)
+		return failed || len(applied) > 0
+	})
+	if len(applied) == 0 || !refused(first) || refused(second) {
+		t.Fatalf("after the first wake's check failed and the second's passed: %d applied, first refused %t, second refused %t; want the second applied on its own check\n%s",
+			len(applied), refused(first), refused(second), logs)
+	}
+	requireWakeTestFact(t, applied, "second")
+	requireWakeTestFact(t, applied, "first")
 }
 
 func TestWakeTrustLeavesACancelledStreamCheckForTheNextStart(t *testing.T) {
