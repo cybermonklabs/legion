@@ -183,10 +183,16 @@ func pageRouteSelection[T any](rows []T, summary func(*T) *displaymodel.IssueSum
 	}}
 }
 
+// readRouteRosterForViewer answers the viewer's view of the shared roster, or an error and no
+// roster: the shared roster carries no viewer filter, so a caller that kept it after a failed
+// viewer check would show every holder's current state.
 func (s *server) readRouteRosterForViewer(ctx context.Context, selection *routeSelection) (routeRoster, error) {
 	roster, err := s.readRouteRoster(ctx)
-	if err != nil || len(roster.sessions) == 0 {
-		return roster, err
+	if err != nil {
+		return routeRoster{}, err
+	}
+	if len(roster.sessions) == 0 {
+		return roster, nil
 	}
 	candidates := roster.candidates(selection)
 	if len(candidates) == 0 {
@@ -197,19 +203,23 @@ func (s *server) readRouteRosterForViewer(ctx context.Context, selection *routeS
 	if err != nil {
 		return routeRoster{}, err
 	}
-	roster.fieldsVisible, err = s.readRosterFieldVisibility(ctx, viewer, candidates)
-	return roster, err
+	visible, err := s.readRosterFieldVisibility(ctx, viewer, candidates)
+	if err != nil {
+		return routeRoster{}, err
+	}
+	roster.fieldsVisible = visible
+	return roster, nil
 }
 
-// If the shared answer or its viewer check fails, report unknown without hiding the issue.
+// If the shared answer or its viewer check fails, report every route and claim unknown, naming no
+// holder, without hiding the issue.
 func (s *server) routeRosterOrUnknown(ctx context.Context, selection *routeSelection) routeRoster {
 	roster, err := s.readRouteRosterForViewer(ctx, selection)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: routes read unknown", "error", err)
 		}
-		roster.answered = false
-		roster.reason = model.RouteReasonUnreachable
+		return routeRoster{reason: model.RouteReasonUnreachable}
 	}
 	return roster
 }

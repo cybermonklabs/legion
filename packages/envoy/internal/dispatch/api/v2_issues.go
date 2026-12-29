@@ -720,14 +720,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	if !filters.Pinned && routeStatus != "" {
 		var roster routeRoster
-		var rosterErr error
 		if claimRoster != nil {
 			roster = *claimRoster
 		} else {
-			roster, rosterErr = s.readListingRoster(r.Context(), routeStatus, nil)
+			var ok bool
+			if roster, ok = s.listingRoster(w, r, routeStatus); !ok {
+				return
+			}
 		}
-		read.fetched, read.fetchErr = &roster, rosterErr
-		if listingRosterJudges(roster, rosterErr, routeStatus) {
+		read.fetched = &roster
+		if listingRosterJudges(roster, routeStatus) {
 			argument, err := routeStatusArgumentOf(roster, routeStatus)
 			if err != nil {
 				s.writeHandlerError(w, r, err)

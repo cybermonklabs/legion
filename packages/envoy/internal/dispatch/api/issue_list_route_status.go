@@ -31,8 +31,11 @@ func routeStatusPredicate(parameter int) string {
 }
 
 func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, routeStatus string, read listingText, arguments []any) (routeRoster, []byte, bool) {
-	roster, rosterErr := s.readListingRoster(r.Context(), routeStatus, nil)
-	if !listingRosterJudges(roster, rosterErr, routeStatus) {
+	roster, ok := s.listingRoster(w, r, routeStatus)
+	if !ok {
+		return routeRoster{}, nil, false
+	}
+	if !listingRosterJudges(roster, routeStatus) {
 		needed := r.Context().Err() != nil
 		if !needed {
 			if err := s.deps.Store.Pool.QueryRow(r.Context(), read.needsRoster, arguments...).Scan(&needed); err != nil {
@@ -41,7 +44,7 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 			}
 		}
 		if needed {
-			s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
+			s.admitListingRoster(w, r, roster, routeStatus)
 			return routeRoster{}, nil, false
 		}
 	}

@@ -1260,26 +1260,29 @@ func scanIssueRouteCandidatesV2(ctx context.Context, q queryer, listQuery string
 	return candidates, rows.Err()
 }
 
-// readListingRoster reads the viewer's view of the roster; a nil selection is for a filter
-// applied before pagination.
-func (s *server) readListingRoster(ctx context.Context, routeStatus string, selection *routeSelection) (routeRoster, error) {
-	if routeStatus != "" && routeStatus != model.RouteUnknown {
-		return s.readRouteRosterForViewer(ctx, selection)
+// listingRoster reads the viewer's view of the roster for a route_status filter, applied before
+// pagination. A failed read, its viewer check included, answers the request with the error: the
+// listing shows no route or holder from a roster it could not scope to its viewer, and no page.
+func (s *server) listingRoster(w http.ResponseWriter, r *http.Request, routeStatus string) (routeRoster, bool) {
+	if routeStatus == "" || routeStatus == model.RouteUnknown {
+		return s.routeRosterOrUnknown(r.Context(), nil), true
 	}
-	return s.routeRosterOrUnknown(ctx, selection), nil
-}
-
-func listingRosterJudges(roster routeRoster, err error, routeStatus string) bool {
-	return err == nil && (routeStatus == "" || routeStatus == model.RouteUnknown || roster.answered)
-}
-
-func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, roster routeRoster, err error, routeStatus string) bool {
-	switch {
-	case listingRosterJudges(roster, err, routeStatus):
-		return true
-	case err != nil:
+	roster, err := s.readRouteRosterForViewer(r.Context(), nil)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return false
+		return routeRoster{}, false
+	}
+	return roster, true
+}
+
+func listingRosterJudges(roster routeRoster, routeStatus string) bool {
+	return routeStatus == "" || routeStatus == model.RouteUnknown || roster.answered
+}
+
+func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, roster routeRoster, routeStatus string) bool {
+	switch {
+	case listingRosterJudges(roster, routeStatus):
+		return true
 	case roster.reason == model.RouteReasonRefilling:
 		writeEnvoyRefilling(w, r, roster.retryAfter)
 		return false
@@ -1424,22 +1427,24 @@ func keptRouteCandidates(candidates []v2IssueRouteCandidate, roster routeRoster,
 }
 
 func (s *server) readRouteStatusPage(
-	w http.ResponseWriter, r *http.Request, routeStatus string, fetched *routeRoster, fetchErr error,
+	w http.ResponseWriter, r *http.Request, routeStatus string, fetched *routeRoster,
 	inSnapshot func(ctx context.Context, read func(tx pgx.Tx) error) error,
 	candidatesOf func(tx pgx.Tx) ([]v2IssueRouteCandidate, error),
 	page func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster routeRoster) ([]issueListItemV2, error),
 ) ([]issueListItemV2, bool) {
 	ctx := r.Context()
 	var roster routeRoster
-	var rosterErr error
 	if fetched != nil {
-		roster, rosterErr = *fetched, fetchErr
+		roster = *fetched
 	} else {
-		roster, rosterErr = s.readListingRoster(ctx, routeStatus, nil)
+		var ok bool
+		if roster, ok = s.listingRoster(w, r, routeStatus); !ok {
+			return nil, false
+		}
 	}
-	judges := listingRosterJudges(roster, rosterErr, routeStatus)
+	judges := listingRosterJudges(roster, routeStatus)
 	if !judges && ctx.Err() != nil {
-		s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
+		s.admitListingRoster(w, r, roster, routeStatus)
 		return nil, false
 	}
 	var items []issueListItemV2
@@ -1461,7 +1466,7 @@ func (s *server) readRouteStatusPage(
 		return nil, false
 	}
 	if unjudged {
-		s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
+		s.admitListingRoster(w, r, roster, routeStatus)
 		return nil, false
 	}
 	now := s.clock().Now()
@@ -1500,7 +1505,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, s.inReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {
@@ -1556,7 +1561,6 @@ type v2PlainRead struct {
 	listed       *routeRoster
 	roster       []byte
 	fetched      *routeRoster
-	fetchErr     error
 	steps        bool
 	billingOwner bool
 }
@@ -1658,7 +1662,7 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
 	ctx := r.Context()
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, read.fetchErr, s.inPlainReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, s.inPlainReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(false, true)
 			if err != nil {
@@ -1750,7 +1754,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 
 	var through int64
 	var complete bool
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, s.inReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {

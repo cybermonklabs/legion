@@ -221,11 +221,17 @@ func (s *server) visibleRosterFields(r *http.Request, candidates []rosterCandida
 	return s.readRosterFieldVisibility(r.Context(), viewer, candidates)
 }
 
-func (s *server) readRosterFieldVisibility(ctx context.Context, viewer model.Viewer, candidates []rosterCandidate) (map[string]bool, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select candidate.id, `+access.RosterFieldsClause("candidate.id", "candidate.projects", "$2")+`
+// rosterFieldVisibilityStatement admits each candidate SessionClause shows the viewer, with
+// whether RosterFieldsClause also shows it that row's current fields.
+var rosterFieldVisibilityStatement = `
+		select candidate.id, ` + access.RosterFieldsClause("candidate.id", "candidate.projects", "$2") + `
 		from jsonb_to_recordset($1::jsonb) as candidate(id text, projects jsonb)
-		where `+access.SessionClause("candidate.id", "$2"), candidates, access.VisibilityArgument(viewer))
+		where ` + access.SessionClause("candidate.id", "$2")
+
+// readRosterFieldVisibility answers the whole map or an error, never part of a map with the
+// error: a roster carries no viewer filter until this read succeeds.
+func (s *server) readRosterFieldVisibility(ctx context.Context, viewer model.Viewer, candidates []rosterCandidate) (map[string]bool, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, rosterFieldVisibilityStatement, candidates, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +245,10 @@ func (s *server) readRosterFieldVisibility(ctx context.Context, viewer model.Vie
 		}
 		visible[id] = fields
 	}
-	return visible, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return visible, nil
 }
 
 // rosterView confirms marks only for rows admitted by the viewer's session access clause.
@@ -426,7 +435,10 @@ func (s *server) rosterFieldsVisible(ctx context.Context, candidates []rosterCan
 		}
 		visible[id] = true
 	}
-	return visible, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate the roster rows whose fields the caller sees: %w", err)
+	}
+	return visible, nil
 }
 
 type agentStateRow struct {
