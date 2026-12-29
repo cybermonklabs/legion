@@ -44,6 +44,7 @@ def _fetch_and_extract_with_deadline(ctx, url, canonical_id):
             sha256 = ctx.attr.sha256,
             canonical_id = canonical_id,
         )
+        ctx.delete(archive)
     ctx.extract(verified, strip_prefix = ctx.attr.strip_prefix)
     ctx.delete("_download")
 

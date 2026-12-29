@@ -544,7 +544,8 @@ Where `packages/envoy` or the program's sources hold a change git has not commit
 Different dirty trees therefore keep different builds; each binary still names the repository's actual commit.
 The role-upload era rows use `dispatch-fixtures.ts` `servedParser` to open a build of the real served commit `36267ca7f326fe9dc622d65c27a76e24c028df27`, with its embedded schema, rather than naming the repository parser as that commit.
 Under `//packages/pi-legion:bun_test_replay`, Bazel's `:served_parsers` target uses the commit archive pinned by SHA-256 in `MODULE.bazel`.
-On GitHub Actions, Bazel bounds the download on a cache miss.
+On GitHub-hosted runners, the CI (`ci.yaml`) and Main cache (`main-cache.yaml`) workflows bound this download on a cache miss.
+The repository cache workflow (`repository-cache.yaml`) uses Bazel's native downloader.
 The target uses the served commits' module tree (`@go_module_proxy_served`), which takes `go.mod` and `go.sum` from `bazel/tools/served-modules/<commit>` and checks them against the archive.
 The actions reach no network.
 The test reads the parser, ask oracle and checkout from `SKILL_SCENARIOS_SERVED_PARSERS`.
