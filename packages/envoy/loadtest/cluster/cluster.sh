@@ -373,7 +373,15 @@
 #       census-<snapshot>.md and the two rankings in its step directory /work/copy; the Job has
 #       no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
 #       them. --resume skips the source's ranking when it is already in /work/copy and runs the
-#       multiply again (which itself resumes).
+#       multiply again (which itself resumes). The copy ends with its probe projects, PROBEA and
+#       PROBEB, public.
+#   cluster.sh probe-visibility --namespace NS [--run ID] private|public
+#       Makes PROBEA and PROBEB of the run's copy private or public, on either database, behind the
+#       target guard (loadgen copy -probe-visibility), and prints what each is. Dispatch reads it on
+#       every request, so its servers go on without a restart. A copy that lacks either project is
+#       refused, no other project changes, and the command can be repeated. While any project is
+#       private Dispatch takes other branches for every statement that asks what a caller may see,
+#       and production has no private project, so the two are private for a replay with --probe alone.
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 [--registered-session-multiple G]
 #                 --mix-hour day|peak|HH --duration D [--warmup 30s] [--probe both|one]
@@ -428,7 +436,11 @@
 #       cgroup.jsonl go into the runner's step directory first, where judge-input reads them. The
 #       judge is no cluster.sh command: loadgen judge, in the issue pod, reads that log and gives
 #       the verdict (-floors tenfold for the ten-times run). With --probe both|one it
-#       passes -probe to loadgen run (the access probe). --warmup D is loadgen run's warm-up before
+#       passes -probe to loadgen run (the access probe). Before it starts anything it holds the copy to
+#       the window (loadgen copy -check-visibility, on either database): with --probe, a copy whose
+#       PROBEA and PROBEB are not both private is refused; without it, one that holds any private
+#       project, which it names, or any limited member (people.member_kind restricted), whom it counts.
+#       Each refusal names the probe-visibility command. --warmup D is loadgen run's warm-up before
 #       the measured window (default 30s). --hot-set-relations FILE (one relation a line, # a
 #       comment) goes into the step directory and to loadgen pg-statements -hot-set-relations,
 #       which sizes each listed relation at the window's start. Each --graph-bound is a kind's
@@ -775,7 +787,8 @@
 #       --baseline-* counts default to the read of production's (documents 130089, comments
 #       268870, asks 13293, created on or before 2026-12-01), so without --multiple the copy
 #       chooses the smallest multiple that reaches every floor. The restore refuses a dump more
-#       than 24 hours before its own start, the start of the copy's build; copy.json, which
+#       than 24 hours before its own start, the start of the copy's build. With --probe, tenfold makes
+#       the copy's probe projects private before its replay. copy.json, which
 #       --reuse-copy carries, records that start and the time the copy was ready, and loadgen judge
 #       -floors tenfold holds the build to 24 hours after the snapshot and the replay's start to 24
 #       hours after the copy was ready. The copy census uses the
@@ -949,7 +962,9 @@
 #       --neighbour-profile FILE (loadgen neighbour-profile's) and --neighbour-schema FILE (loadgen
 #       neighbour-schema's; each needs the other), loadgen neighbour-seed -profile -schema then makes
 #       the test-owned databases loadtest_neighbour_* the shared shape runs' neighbour load runs on,
-#       from the runner on the instance's DSN (neighbour-seed). Then VACUUM (FREEZE, ANALYZE) and
+#       from the runner on the instance's DSN (neighbour-seed). Then prepare refuses to freeze a copy
+#       that holds a private project, naming it, or a limited member (loadgen copy -check-visibility
+#       public), as every replay without --probe would refuse its clones. Then VACUUM (FREEZE, ANALYZE) and
 #       CHECKPOINT on dispatch in the SQL pod, which end the copy's build: its ready time is frozen_at,
 #       the copy server's now() read once the checkpoint has ended, which loadgen copy -mark-ready
 #       writes once into copy.json's ready_at (a ready_at already there stops prepare); loadgen
@@ -1079,7 +1094,9 @@
 #       own, which the tool names), with --dispatch-env and each --production-env the build lists on
 #       every Dispatch Deployment before it serves (--database-gauge-project P adds
 #       DISPATCH_DATABASE_GAUGE=P:<the region of the tool's zone>:<the clone's name>, the clone's
-#       connection name, to them); start --reuse-copy with the copy.json of the copy the run clones (a derived copy's runs,
+#       connection name, to them); with --probe, the clone's PROBEA and PROBEB made private, and without
+#       it the clone held to no private project and no limited member, before any server starts
+#       (replay-mix holds each of the shape's replays to the same); start --reuse-copy with the copy.json of the copy the run clones (a derived copy's runs,
 #       its prepared copy's); dispatch's settings and
 #       extensions, read in the SQL pod as prepare reads them (shape.json's settings), where a
 #       track_io_timing off stops the run before its replay, naming it (before up, the clone's
@@ -4542,6 +4559,34 @@ copy_guard() {
     "$what: the copy target guard refused the database $db" "$die_post" "$script"
 }
 
+probe_visibility_set() {
+  local what=$1 visibility=$2
+  copy_load_state
+  runner_check "$what: making PROBEA and PROBEB $visibility on the copy (loadgen copy -probe-visibility $visibility, $COPY_TARGET_NOTE)" \
+    "$what: loadgen copy -probe-visibility $visibility did not make PROBEA and PROBEB $visibility" "; its message is above" \
+    "$(copy_script "" dispatch "-probe-visibility $visibility" "")"
+}
+
+copy_visibility_check() {
+  local what=$1 visibility=$2 stopped=$3 need="a replay without --probe and a copy's freeze need it to hold no private project and no limited member, as production holds none"
+  [ "$visibility" = public ] || need="a replay with --probe needs its PROBEA and PROBEB both private"
+  copy_load_state
+  runner_check "$what: checking the copy's private projects and limited members (loadgen copy -check-visibility $visibility): $need" \
+    "$what: loadgen copy -check-visibility $visibility refused the copy: $need" \
+    "; its message is above, and $stopped. cluster.sh probe-visibility --namespace $NS $visibility makes PROBEA and PROBEB $visibility" \
+    "$(copy_script "" dispatch "-check-visibility $visibility" "")"
+}
+
+cmd_probe_visibility() {
+  parse "namespace run" "" "$@"
+  positional 1 "one argument, private or public"
+  local visibility=${POS[0]}
+  [ "$visibility" = private ] || [ "$visibility" = public ] ||
+    die "probe-visibility: '$visibility' is neither private (for a replay with --probe) nor public (for every other)"
+  use_run
+  put_loadgen
+  probe_visibility_set probe-visibility "$visibility"
+}
 
 scratch_tool_opts() {
   local cmd=$1
@@ -8820,7 +8865,8 @@ replay_images_json() {
 replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
-  local schedule=${OPT[schedule]:-} schedule_path=""
+  local schedule=${OPT[schedule]:-} schedule_path="" visibility=public
+  [ -z "$probe" ] || visibility=private
   [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
   local claim claim_bytes fake_latency layout legion_answer values v
   values=$(jq -r --argjson d "$HUB_CLAIM_DEFAULT_GI" '(.hub_claim_gi // $d), (.hub_claim_bytes // ""), (if .github_fake then .github_fake.latency else "" end),
@@ -8866,6 +8912,8 @@ replay_mix_run() {
       die "replay-mix: reading the copy's record $COPY_DIR/copy.json from the runner failed, so loadgen cannot check --schedule against it; nothing was started"
     replay_mix_schedule_check replay-mix "$LOADGEN" "$copy_record"
   fi
+  put_loadgen
+  copy_visibility_check "replay-mix $name" "$visibility" "nothing was started"
   mkdir -p -- "$dir" "$RUN_DIR/phases"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
   REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
@@ -8879,7 +8927,6 @@ replay_mix_run() {
   note "replay-mix $name: applying the headless Service dispatch-pods so the sampler reaches each Dispatch process"
   apply_manifest dispatch-pods.yaml
 
-  put_loadgen
   runner_exec mkdir -p "/work/steps/$name" || die "replay-mix: mkdir /work/steps/$name in the runner failed"
   # shellcheck disable=SC2016
   runner_exec sh -c 'printf "%s\n" "$1" >/work/steps/current' sh "$name" || die "replay-mix $name: writing /work/steps/current in the runner failed"
@@ -9660,6 +9707,7 @@ cmd_tenfold() {
     fi
     copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$build_start" "$write_from" "$write_to"
   fi
+  [ -z "$probe" ] || probe_visibility_set tenfold private
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
   down_run
   RUN_TAKEN=""
@@ -9750,6 +9798,7 @@ main() {
     hold) cmd_hold "$@" ;;
     run-job) cmd_run_job "$@" ;;
     start) cmd_start "$@" ;;
+    probe-visibility) cmd_probe_visibility "$@" ;;
     tenfold) cmd_tenfold "$@" ;;
     instance) cmd_instance "$@" ;;
     catalog) cmd_catalog "$@" ;;

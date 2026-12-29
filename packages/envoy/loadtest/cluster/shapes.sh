@@ -355,6 +355,11 @@ shape_run() {
   ((${#PREWARM_LIST[@]} == 0)) || shape_prewarm_unlisted
   mv -- "$SCRATCH_SQL_RECORD" "$RUN_DIR/verbs.json" || die "shape: moving $SCRATCH_SQL_RECORD into $RUN_DIR failed"
   SCRATCH_SQL_RECORD=$RUN_DIR/verbs.json
+  if [ -n "${OPT[probe]:-}" ]; then
+    probe_visibility_set shape private
+  else
+    copy_visibility_check shape public "no server was started; this run's clone goes with it, so give the next command a run whose up names $prepared, which the clone was made from"
+  fi
   reuse_copy_run "$reuse"
   [ -z "${OPT[drop-neighbours]:-}" ] || shape_drop_neighbours
   scratch_settings

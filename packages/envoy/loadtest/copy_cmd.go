@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
@@ -39,6 +41,8 @@ type copyOptions struct {
 	DropRankCopy     bool
 	ProbeProjects    bool
 	ProbeNonce       string
+	ProbeVisibility  string
+	CheckVisibility  string
 	Rank             bool
 	RankSide         string
 	DeferReady       bool
@@ -96,6 +100,12 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	if opts.ProbeProjects {
 		return runCopyProbeProjects(ctx, database, opts, logger)
+	}
+	if opts.ProbeVisibility != "" {
+		return nil, switchProbeProjects(ctx, database.Pool, opts.ProbeVisibility, logger)
+	}
+	if opts.CheckVisibility != "" {
+		return nil, checkCopyVisibility(ctx, database.Pool, opts.CheckVisibility)
 	}
 	if opts.Rank {
 		return runCopyRank(ctx, database, opts, logger)
@@ -511,6 +521,8 @@ type copyCLIConfig struct {
 	scrubSeed         uint64
 	probeProjects     bool
 	probeNonce        string
+	probeVisibility   string
+	checkVisibility   string
 	rank              bool
 	rankSide          string
 	deferReady        bool
@@ -547,7 +559,17 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    start of the copy's build, each kind's count in the source and the copy
                    beside its floor, and the multiple. Write copy.json and a
                    census-<recovery point>.md under -out.
-  -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
+  -probe-projects  Create the probe projects, public, through Dispatch and record expected counts in
+                   copy.json.
+  -probe-visibility private|public
+                   Make both probe projects private, for a window with the access probe, or public,
+                   for every other, and print what each is. A copy that lacks either is refused, and
+                   no other project changes. Dispatch reads it on every request, so it needs no
+                   restart.
+  -check-visibility private|public
+                   Refuse, without writing, a copy unfit for a window: private, one whose probe
+                   projects are not both private; public, one that holds any private project, which it
+                   names, or any limited member (people.member_kind restricted), whom it counts.
   -rank            Rank the largest issues through Dispatch and update copy.json. The copy's
                    ranking (-rank-side copy) ends the copy's build: it records the time the copy
                    is ready in copy.json's ready_at, once, and prints it with the other two times;
@@ -594,6 +616,8 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.Uint64Var(&cfg.scrubSeed, "scrub-seed", copyDefaultScrubSeed, "deterministic seed for private-text replacement")
 	fs.BoolVar(&cfg.probeProjects, "probe-projects", false, "write the PROBEA and PROBEB probe projects through -server and update copy.json")
 	fs.StringVar(&cfg.probeNonce, "probe-nonce", "", "optional fixed nonce for probeb<nonce> and probepop<nonce>")
+	fs.StringVar(&cfg.probeVisibility, "probe-visibility", "", "make PROBEA and PROBEB private or public and print what each is")
+	fs.StringVar(&cfg.checkVisibility, "check-visibility", "", "refuse, without writing, a copy unfit for a window: private needs PROBEA and PROBEB private, as the access probe does; public needs no private project and no limited member")
 	fs.BoolVar(&cfg.rank, "rank", false, "rank the largest issues through -server and update copy.json")
 	fs.StringVar(&cfg.rankSide, "rank-side", "auto", "ranking side for -rank: auto, clone, or copy")
 	fs.BoolVar(&cfg.deferReady, "defer-ready", false, "with -rank: leave copy.json's ready_at unwritten, for a copy whose build goes on past its ranking; -mark-ready writes it at the build's end")
@@ -650,6 +674,8 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		DropRankCopy:    cfg.dropRankCopy,
 		ProbeProjects:   cfg.probeProjects,
 		ProbeNonce:      strings.TrimSpace(cfg.probeNonce),
+		ProbeVisibility: cfg.probeVisibility,
+		CheckVisibility: cfg.checkVisibility,
 		Rank:            cfg.rank,
 		RankSide:        strings.TrimSpace(cfg.rankSide),
 		DeferReady:      cfg.deferReady,
@@ -660,15 +686,22 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		MaxMultiple:     cfg.maxMultiple,
 	}
 
+	for _, v := range []struct{ flag, value string }{{"-probe-visibility", cfg.probeVisibility}, {"-check-visibility", cfg.checkVisibility}} {
+		if v.value != "" && !slices.Contains(model.ProjectVisibilities, v.value) {
+			return nil, copyOptions{}, fmt.Errorf("%s %q is neither private nor public", v.flag, v.value)
+		}
+	}
+
 	markReady := strings.TrimSpace(cfg.markReady) != ""
+	visibility := cfg.probeVisibility != "" || cfg.checkVisibility != ""
 	modeCount := 0
-	for _, mode := range []bool{cfg.checkTarget, cfg.checkComplete, cfg.makeRankCopy, cfg.dropRankCopy, cfg.probeProjects, cfg.rank, markReady} {
+	for _, mode := range []bool{cfg.checkTarget, cfg.checkComplete, cfg.makeRankCopy, cfg.dropRankCopy, cfg.probeProjects, cfg.probeVisibility != "", cfg.checkVisibility != "", cfg.rank, markReady} {
 		if mode {
 			modeCount++
 		}
 	}
 	if modeCount > 1 {
-		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, -rank, or -mark-ready")
+		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, -probe-visibility, -check-visibility, -rank, or -mark-ready")
 	}
 	if cfg.deferReady && !cfg.rank {
 		return nil, copyOptions{}, errors.New("-defer-ready goes with -rank: it leaves ready_at unwritten at the copy's ranking")
@@ -687,7 +720,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		}
 	}
 
-	if cfg.checkTarget || cfg.makeRankCopy || cfg.dropRankCopy {
+	if cfg.checkTarget || cfg.makeRankCopy || cfg.dropRankCopy || visibility {
 		return target, opts, nil
 	}
 	if cfg.checkComplete {

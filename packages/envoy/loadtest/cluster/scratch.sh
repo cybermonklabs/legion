@@ -726,6 +726,7 @@ prepare_run() {
   prepare_largest_graph
   prepare_databases
   [ -z "${OPT[neighbour-profile]:-}" ] || neighbour_seed "$name" dispatch "$COPY_DIR"
+  copy_visibility_check prepare public "nothing was frozen"
   scratch_freeze
   prepare_ready
   prepare_ship

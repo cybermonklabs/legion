@@ -1501,6 +1501,27 @@ case $verb in
         fi
         exit 0
         ;;
+      *"/work/loadgen copy -probe-visibility "*)
+        probe_v=${c##*-probe-visibility }
+        probe_v=${probe_v%% *}
+        if [ -n "${FAKE_NO_PROBE_PROJECTS:-}" ]; then
+          echo 'loadgen copy: the copy holds 0 of its probe projects PROBEA and PROBEB, so neither was changed' >&2
+          exit 1
+        fi
+        printf '%s\n' "$probe_v" >"$FAKE_DIR/probe-visibility"
+        echo "PROBEA is $probe_v, PROBEB is $probe_v"
+        ;;
+      *"/work/loadgen copy -check-visibility "*)
+        probe_v=public private_held=""
+        [ ! -f "$FAKE_DIR/probe-visibility" ] || probe_v=$(<"$FAKE_DIR/probe-visibility")
+        if [[ $c == *"-check-visibility private "* ]]; then
+          [ "$probe_v" = private ] || { echo 'loadgen copy: the copy does not hold PROBEA, PROBEB as private' >&2; exit 1; }
+          exit 0
+        fi
+        [ "$probe_v" = public ] || private_held="PROBEA, PROBEB"
+        private_held+=${FAKE_PRIVATE_PROJECT:+${private_held:+, }$FAKE_PRIVATE_PROJECT}
+        [ -z "$private_held" ] || { echo "loadgen copy: the copy holds what production does not (private projects: $private_held)" >&2; exit 1; }
+        ;;
       # replay-mix: loadgen fleet-peers reads the copy's server_processes for fleet.json. The fake
       # records the call; its script composes the DSN but carries no credential on a command line.
       *"/work/loadgen fleet-peers"*)
@@ -3415,7 +3436,8 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_MAX_WAL_SIZE FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST
+  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
+  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -3535,7 +3557,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -5969,6 +5991,8 @@ cp "$replay_mix_file" "$tmp/mix-mount/..data/${replay_mix_file##*/}"
 ln -sfn "..data/${replay_mix_file##*/}" "$tmp/mix-mount/${replay_mix_file##*/}"
 local replay_kinds=$tmp/replay-graph-kinds.json
 printf '{"bounds":{"issue":{"key":"issue","column":"embedding_prefix","predicate":"kind = '"'"'issue'"'"'","bound":5100,"large_when":">="},"ask_part":{"key":"ask","column":"embedding_prefix","predicate":"kind = '"'"'ask_part'"'"'","bound":10000,"large_when":">"}}}\n' >"$replay_kinds"
+run_cluster probe-visibility --namespace "$ns" private
+((RC == 0)) || fail "probe-visibility private before replay-mix --probe exited $RC: $(cat "$tmp/out")"
 run_cluster replay-mix --namespace "$ns" smoke --mix "$tmp/mix-mount/${replay_mix_file##*/}" "${embed_args[@]}" \
   --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --graph-bound 'issue>=5100' --graph-bound 'ask_part>10000' --graph-kinds "$replay_kinds"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
@@ -6052,6 +6076,92 @@ done
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix exited $RC: $(cat "$tmp/out")"
 pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-statements -meaning-graphs, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN; no db-cpu.json for a database outside the pod; malformed or unseeded merges refused by name"
+}
+
+visibility_database() {
+  jq --arg d "$1" '.database = $d' "$run_dir/state.json" >"$run_dir/state.json.new" && mv -- "$run_dir/state.json.new" "$run_dir/state.json"
+}
+
+part_probe_visibility() {
+local case_ kind want calls
+replay_mix_setup "$tmp/root-probe-visibility"
+for case_ in "cloudsql private" "cloudsql private" "cloudsql public" "incluster private"; do
+  kind=${case_% *} want=${case_#* }
+  visibility_database "$kind"
+  run_cluster probe-visibility --namespace "$ns" "$want"
+  { ((RC == 0)) && grep -qF "PROBEA is $want, PROBEB is $want" "$tmp/out"; } ||
+    fail "probe-visibility $want on $kind exited $RC, or did not print what each project is: $(cat "$tmp/out")"
+  grep -qE "/work/loadgen copy -probe-visibility $want -target $kind -dsn-file " "$fake/kubectl.log" ||
+    fail "probe-visibility $want on $kind did not run loadgen copy -probe-visibility $want behind the guard of -target $kind: $(grep -F -- '-probe-visibility' "$fake/kubectl.log")"
+done
+visibility_database cloudsql
+calls=$(grep -cF -- '-probe-visibility' "$fake/kubectl.log")
+FAKE_NO_PROBE_PROJECTS=1 run_cluster probe-visibility --namespace "$ns" private
+{ ((RC != 0)) && grep -qF 'the copy holds 0 of its probe projects PROBEA and PROBEB' "$tmp/out" &&
+  grep -qF 'probe-visibility: loadgen copy -probe-visibility private did not make PROBEA and PROBEB private (exit 1)' "$tmp/out"; } ||
+  fail "probe-visibility on a copy with no probe project exited $RC, or did not say why: $(cat "$tmp/out")"
+run_cluster probe-visibility --namespace "$ns" hidden
+{ ((RC != 0)) && grep -qF "probe-visibility: 'hidden' is neither private (for a replay with --probe) nor public (for every other)" "$tmp/out" &&
+  [ "$(grep -cF -- '-probe-visibility' "$fake/kubectl.log")" = $((calls + 1)) ]; } ||
+  fail "probe-visibility hidden exited $RC, or reached the copy: $(cat "$tmp/out")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after probe-visibility exited $RC: $(cat "$tmp/out")"
+pass "probe-visibility private and public run loadgen copy -probe-visibility on the run's copy, on either kind of database, print what each probe project is and can be repeated; a copy with no probe project and a third word are refused"
+}
+
+part_replay_mix_visibility() {
+local kind case_ visibility third flags says command base
+replay_mix_setup "$tmp/root-replay-visibility"
+for kind in cloudsql incluster; do
+  visibility_database "$kind"
+  for case_ in "private|||(private projects: PROBEA, PROBEB)|public" "public|THIRD||(private projects: THIRD)|public" \
+    "public||--probe one|the copy does not hold PROBEA, PROBEB as private|private"; do
+    IFS='|' read -r visibility third flags says command <<<"$case_"
+    printf '%s\n' "$visibility" >"$fake/probe-visibility"
+    base=$(wc -l <"$fake/kubectl.log")
+    # shellcheck disable=SC2086
+    FAKE_PRIVATE_PROJECT=$third run_cluster replay-mix --namespace "$ns" refused --mix "$replay_mix_file" "${embed_args[@]}" \
+      --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m $flags
+    { ((RC != 0)) && grep -qF "$says" "$tmp/out" && grep -qF "replay-mix refused: loadgen copy -check-visibility $command refused the copy" "$tmp/out" &&
+      grep -qF "nothing was started. cluster.sh probe-visibility --namespace $ns $command makes PROBEA and PROBEB $command" "$tmp/out"; } ||
+      fail "replay-mix ${flags:-without --probe} on a $kind copy (its probe projects $visibility${third:+, $third private}) exited $RC, or its refusal lacks '$says' or the command: $(cat "$tmp/out")"
+    [ -n "$(rline "/work/loadgen copy -check-visibility $command -target $kind -dsn-file ")" ] || fail "the check did not run behind the guard of -target $kind"
+    { [ -z "$(rline "-n $ns apply ")" ] && [ -z "$(rline "-n $ns create ")" ] && [ ! -e "$run_dir/steps/refused" ] &&
+      ! grep -qE '^[^ ]*refused ' "$fake/runner-starts" 2>/dev/null; } ||
+      fail "replay-mix ${flags:-without --probe} on a $kind copy applied, created or started something before it refused the copy: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+  done
+done
+visibility_database cloudsql
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the refused replays exited $RC: $(cat "$tmp/out")"
+pass "replay-mix starts nothing, on either kind of database, and names cluster.sh probe-visibility and the projects: without --probe while the probe projects or a third project are private, and with --probe while the probe projects are public"
+}
+
+part_shape_visibility() {
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-visibility
+printf 'private\n' >"$fake/probe-visibility"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+{ ((RC != 0)) && grep -qF '(private projects: PROBEA, PROBEB)' "$tmp/out" && grep -qF 'shape: loadgen copy -check-visibility public refused the copy' "$tmp/out" &&
+  grep -qF "a run whose up names $prep, which the clone was made from. cluster.sh probe-visibility --namespace $ns public makes PROBEA and PROBEB public" "$tmp/out"; } ||
+  fail "shape without --probe on a clone whose probe projects are private exited $RC, or its refusal lacks the projects, the prepared copy or the command: $(cat "$tmp/out")"
+! grep -qE 'scale deployment (listener|dispatch) --replicas 1' "$fake/kubectl.log" && ! grep -qF 'copy -check-complete' "$fake/kubectl.log" ||
+  fail "shape started a server on a clone it refuses: $(grep -E 'scale deployment' "$fake/kubectl.log")"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] || fail "the refused shape did not run down and delete its clone: $(scratch_verbs)"
+pass "shape without --probe starts no server on a clone that holds a private project: it names the projects, the copy the clone was made from and the command, runs down and deletes the clone"
+}
+
+part_shape_visibility_probe() {
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-visibility-probe
+FAKE_GRAPH_COLD=shape run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours --probe both
+((RC == 0)) || fail "shape --probe on a clone whose probe projects are public exited $RC: $(cat "$tmp/out")"
+in_order "private=$(kline '/work/loadgen copy -probe-visibility private -target cloudsql ')" "dispatch=$(kline 'scale deployment dispatch --replicas 1')" \
+  "check=$(kline '/work/loadgen copy -check-visibility private -target cloudsql ')" "graphs=$(kline 'graph-walkable')"
+! grep -qF -- '-check-visibility public' "$fake/kubectl.log" || fail "shape --probe held its clone to no private project"
+pass "shape --probe makes its clone's probe projects private before a server starts, and the check before its replay takes them"
 }
 
 part_replay_mix_scheduled() {
@@ -7203,6 +7313,7 @@ grep -qE -- '-copy-id "\$1".* sh copy-20261201T040000Z-m10$' "$fake/reuse-checks
 ! grep -q '^copy-multiply ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy multiply; it must reuse the finished copy"
 ! grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy ranking; it must reuse the finished copy"
 grep -q '^replay-mix-tfr ' "$fake/runner-starts" || fail "tenfold --reuse-copy did not run replay-mix"
+in_order "reuse=$(kline 'copy -check-complete')" "private=$(kline '/work/loadgen copy -probe-visibility private ')" "check=$(kline '/work/loadgen copy -check-visibility private ')" "replay=$(kline 'run -source mix')"
 grep -q 'run -source mix' "$fake/kubectl.log" || fail "tenfold --reuse-copy's replay-mix did not run the mix"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --reuse-copy did not run down (the lock is still there)"
 check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
@@ -9263,6 +9374,19 @@ FAKE_COPY_FULL_FAIL_ONCE=1 run_cluster prepare "${up_args[@]}" --dispatch-commit
 pass "a failed multiply deletes the 1x clone once, counts nothing at ten times and runs down"
 }
 
+part_prepare_visibility_stops() {
+
+prepare_stop_setup "$tmp/root-prepare-private"
+FAKE_PRIVATE_PROJECT=THIRD run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+{ ((RC == 1)) && grep -qF '(private projects: THIRD)' "$tmp/out" && grep -qF 'prepare: loadgen copy -check-visibility public refused the copy' "$tmp/out" &&
+  grep -qF "nothing was frozen. cluster.sh probe-visibility --namespace $ns public" "$tmp/out"; } ||
+  fail "prepare of a copy that holds a private project exited $RC, not 1, or did not name it: $(cat "$tmp/out")"
+[ -n "$(kline '-out /work/copy/hnsw-m10.json')" ] && ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" && [ ! -s "$fake/mark-ready-runs" ] ||
+  fail "prepare froze a copy that holds a private project, or marked it ready: $(cat "$fake/pod-calls" "$fake/mark-ready-runs" 2>/dev/null)"
+[ ! -f "$fake/lock.json" ] && grep -qF -- "delete $inst" "$tmp/out" || fail "the refused prepare did not run down, or does not name the instance's delete command: $(cat "$tmp/out")"
+pass "prepare freezes no copy that holds a private project: it names the project, writes no ready time, runs down and leaves the instance with its delete command"
+}
+
 part_prepare_mark_stops() {
 
 prepare_stop_setup "$tmp/root-prepare-mark-refused"
@@ -9905,6 +10029,8 @@ part_shape_prewarm_headroom() {
 
 local run_dir at f r s k batch own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
 shape_prewarm_run "$tmp/root-shape" 1.2,1.5 ""
+[ "$(grep -cF -- '/work/loadgen copy -check-visibility public -target cloudsql ' "$fake/kubectl.log")" = 4 ] ||
+  fail "shape did not hold its clone to no private project once before its servers and once before each of its three replays: $(grep -F -- '-check-visibility' "$fake/kubectl.log")"
 shape_prewarm_own "" "shape headroom-1.2 headroom-1.5" '["clone", "set"]' \
   '([.prewarm_steps[]?] == []) and ([.steps[].step] == ["graphs-warm-shape", "graphs-warm-headroom-1.2", "graphs-warm-headroom-1.5"])
   and .prewarm_rate_exit == {shape: 0, "headroom-1.2": 0, "headroom-1.5": 0}'
