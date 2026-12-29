@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func connectSessionAt(t *testing.T, url string, s *session, now func() time.Time) *nats.Conn {
@@ -129,7 +130,7 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 			grant, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
 			req := Request{UserNkey: "UUSER", ServerID: "NSERVER", IssuedAt: row.issued}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left)}, nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left)}, nil)
 			if row.want.IsZero() {
 				require.NotNil(t, refused, "admitted until %v", user)
 				require.Equal(t, labelTokenNotLive, refused.Label)
@@ -260,7 +261,7 @@ func TestALoginJudgedByThePathBeforeAChangeEndsInTime(t *testing.T) {
 			fromPathEnds := wall.Now().Add(10 * time.Minute)
 			wall.Advance(time.Minute)
 			close(goOn)
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, wall.Now(), testwait.Receive(t, "the sign-in's decision", decided), nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, wall.Now(), testwait.Receive(t, "the sign-in's decision", decided), nil)
 			require.Nil(t, refused)
 			ends := time.Unix(user.Expires, 0)
 			require.False(t, ends.After(fromPathEnds), "the login on the old path ends at %s, after from_path_ends at %s", ends, fromPathEnds)

@@ -229,6 +229,34 @@ test("the search narrows the rows and arrows, Enter and Escape drive them from t
   }
 });
 
+test("the arrows visit case-distinct label rows and move on to the next option", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host options={["FrontEnd", "frontend", "later"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    expect(search).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "FrontEnd" }).id
+    );
+    for (const [keys, name] of [
+      ["{ArrowDown}", "frontend"],
+      ["{ArrowDown}", "later"],
+      ["{ArrowUp}", "frontend"],
+    ]) {
+      await user.keyboard(keys);
+      expect(search).toHaveAttribute(
+        "aria-activedescendant",
+        screen.getByRole("option", { name }).id
+      );
+    }
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("frontend");
+  } finally {
+    view.unmount();
+  }
+});
+
 function clearFoot(): HTMLElement | null {
   return screen.queryByRole("button", { name: /^Clear |^No .+ picked$/ })?.parentElement ?? null;
 }
@@ -1173,7 +1201,7 @@ test("a single pick's onCreate row offers a text no option holds, and a taken on
     await user.clear(search);
     await user.click(search);
     await user.paste(" urgent ");
-    expect(screen.getByText("Nothing here.")).toBeTruthy();
+    expect(screen.queryByText("Nothing here.")).toBeNull();
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
       '+Use "urgent"',
     ]);
@@ -1235,30 +1263,162 @@ test("a single pick's onCreate row the host refuses leaves the list open with th
   }
 });
 
-test("a single pick opens with its picked value active, so Enter keeps it and the arrows move on from it", async () => {
-  const user = userEvent.setup();
-  const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
-  try {
-    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
-    await user.click(trigger);
-    expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveAttribute(
-      "aria-activedescendant",
-      screen.getByRole("option", { name: "docs" }).id
-    );
-    await user.keyboard("{Enter}");
-    expect(screen.getByTestId("handed").textContent).toBe("docs");
-    expect(trigger).toHaveTextContent("docs");
+test.each([
+  ["docs", ["api", "docs", "frontend"], "frontend"],
+  ["frontend", ["FrontEnd", "frontend", "later"], "later"],
+] as const)(
+  "a single pick opens with its picked value %s active, so Enter keeps it and the arrows move on from it",
+  async (initial, options, next) => {
+    const user = userEvent.setup();
+    const view = render(<SingleHost initial={initial} options={[...options]} />);
+    try {
+      const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+      await user.click(trigger);
+      expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveAttribute(
+        "aria-activedescendant",
+        screen.getByRole("option", { name: initial }).id
+      );
+      await user.keyboard("{Enter}");
+      expect(screen.getByTestId("handed").textContent).toBe(initial);
+      expect(trigger).toHaveTextContent(initial);
 
-    await user.click(trigger);
-    await user.keyboard("{ArrowDown}");
-    expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveAttribute(
-      "aria-activedescendant",
-      screen.getByRole("option", { name: "frontend" }).id
-    );
-  } finally {
-    view.unmount();
+      await user.click(trigger);
+      await user.keyboard("{ArrowDown}");
+      expect(screen.getByRole("combobox", { name: "Search epics" })).toHaveAttribute(
+        "aria-activedescendant",
+        screen.getByRole("option", { name: next }).id
+      );
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
+
+test.each([
+  ["no choices", []],
+  ["other choices", ["", "10"]],
+] as const)(
+  "a single pick keeps its missing opening value when late rows arrive among %s",
+  async (_loading, options) => {
+    const user = userEvent.setup();
+    const view = render(
+      <SingleHost
+        initial="7"
+        optionLabel={(value) => (value === "" ? "Current" : `v${value}`)}
+        options={[...options]}
+      />
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
+      const search = screen.getByRole("combobox", { name: "Search epics" });
+      expect(screen.queryByRole("option", { name: "v7" })).toBeNull();
+      view.rerender(
+        <SingleHost
+          initial="7"
+          optionLabel={(value) => (value === "" ? "Current" : `v${value}`)}
+          options={["", "10", "7"]}
+        />
+      );
+      expect(search).toHaveAttribute(
+        "aria-activedescendant",
+        screen.getByRole("option", { name: "v7" }).id
+      );
+      await user.keyboard("{Enter}");
+      expect(screen.getByTestId("handed").textContent).toBe("7");
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each([
+  ["a search", "1"],
+  ["an arrow", "{ArrowDown}"],
+])(
+  "a single pick keeps the choice made by %s before its opening value arrives",
+  async (_how, keys) => {
+    const user = userEvent.setup();
+    const view = render(<SingleHost initial="7" options={["", "10"]} />);
+    try {
+      await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
+      const search = screen.getByRole("combobox", { name: "Search epics" });
+      await user.keyboard(keys);
+      expect(search).toHaveAttribute(
+        "aria-activedescendant",
+        screen.getByRole("option", { name: "10" }).id
+      );
+      view.rerender(<SingleHost initial="7" options={["", "11", "10", "7"]} />);
+      expect(search).toHaveAttribute(
+        "aria-activedescendant",
+        screen.getByRole("option", { name: "10" }).id
+      );
+      await user.keyboard("{Enter}");
+      expect(screen.getByTestId("handed").textContent).toBe("10");
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each([
+  ["multiple", "other-ann@example.com", 'Create "ann@example.com"'],
+  ["multiple", "ann@example.com", "ann@example.com"],
+  ["multiple", "ANN@example.com", "ANN@example.com"],
+  ["single", "other-ann@example.com", 'Use "ann@example.com"'],
+  ["single", "ann@example.com", "ann@example.com"],
+  ["single", "ANN@example.com", "ANN@example.com"],
+] as const)(
+  "a typed %s choice keeps its identity when late results include %s",
+  async (mode, returned, active) => {
+    const user = userEvent.setup();
+    const created: string[] = [];
+    const onCreate = (value: string) => {
+      created.push(value);
+      return true;
+    };
+    const view = render(
+      mode === "single" ? (
+        <SingleHost onCreate={onCreate} options={[]} />
+      ) : (
+        <Host onCreate={onCreate} options={[]} />
+      )
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: mode === "single" ? "Epic" : "Labels" }));
+      const search = screen.getByRole("combobox");
+      await user.paste("ann@example.com");
+      expect(search).toHaveAttribute(
+        "aria-activedescendant",
+        screen.getByRole("option", {
+          name: mode === "single" ? 'Use "ann@example.com"' : 'Create "ann@example.com"',
+        }).id
+      );
+      view.rerender(
+        mode === "single" ? (
+          <SingleHost onCreate={onCreate} options={["joann@example.com", returned]} />
+        ) : (
+          <Host onCreate={onCreate} options={["joann@example.com", returned]} />
+        )
+      );
+      expect(search).toHaveAttribute(
+        "aria-activedescendant",
+        screen.getByRole("option", { name: active }).id
+      );
+      await user.keyboard("{Enter}");
+      if (returned === "other-ann@example.com") {
+        expect(created).toEqual(["ann@example.com"]);
+        expect(screen.getByTestId(mode === "single" ? "handed" : "selected").textContent).toBe("");
+      } else {
+        expect(created).toEqual([]);
+        expect(screen.getByTestId(mode === "single" ? "handed" : "selected").textContent).toBe(
+          returned
+        );
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 function openedAsClicked(active: string): void {
   const search = screen.getByRole("combobox", { name: "Search epics" });
