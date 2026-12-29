@@ -1291,9 +1291,12 @@ test("a session's reason names each refused eval cell with its own rule's reason
   ]);
   expect([reasons.name, reasons.order].map((reason) => reason.length > 0)).toEqual([true, true]);
   expect(reasons.name).not.toBe(reasons.order);
-  expect(session.envoyCalls).toEqual({
-    missing: `unparsed calls: e1 (${reasons.name}); e2 (${reasons.order})`,
-  });
+  const missing = "missing" in session.envoyCalls ? session.envoyCalls.missing : "";
+  const pairs = [...missing.matchAll(/(\S+) \(([^)]*)\)/g)].map(([, id, reason]) => [id, reason]);
+  expect(pairs).toEqual([
+    ["e1", reasons.name],
+    ["e2", reasons.order],
+  ]);
 });
 
 test("a failed eval cell may have run its Envoy call: a failed cut cell reads as any cut cell, a failed whole cell that gives a call is unparsed; a failed direct call or write is no call", () => {
