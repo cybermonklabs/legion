@@ -121,7 +121,6 @@ func (s Store) Looked(ctx context.Context, part string) error {
 	return nil
 }
 
-
 // Sweep deletes the rows of tokens and of paths that finished a day ago, the oldest first and at most
 // 10,000. A row of another kind stays for ever: a restore of the broker's own database can bring back a
 // credential that has ended, and the row still names it.
