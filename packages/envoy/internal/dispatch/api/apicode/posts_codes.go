@@ -76,7 +76,8 @@ var (
 var (
 	// RecoveryUnreadable refuses a request that needs a post a later build wrote with no message
 	// side, which this build does not hold: a repeat of a keyed write whose recovery point or stored
-	// answer names one, and a session's take or answer of a direct one, with a key or without.
+	// answer names one, and a session's take, answer or write receipt of a direct one, with a key or
+	// without.
 	// Nothing is written, no key keeps the refusal and the connection closes, so the caller sends the
 	// request again until a process of that build answers it.
 	RecoveryUnreadable = both("RECOVERY_UNREADABLE", http.StatusServiceUnavailable)

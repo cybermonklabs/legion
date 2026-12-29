@@ -13,10 +13,11 @@ body: |-
   it written. An accept without the member, as every plugin sends today, leaves `write_receipt` null,
   which says nothing of whether the session has the message; `state` keeps its meaning as the
   transport's receipt. A build before this one ignores the member and refuses `written` with
-  `400 STATE_INVALID`. Migration `20261229041745_message_write_receipts` adds the two nullable columns
-  and a `NOT VALID` check in one `ALTER TABLE`, which rewrites and scans no row, and grants
-  `dispatch_reader` both columns. An image rollback leaves them in place unread; its `.down.sql`
-  drops them and every stored receipt.
+  `400 STATE_INVALID`. A session's receipt for a direct post that a later build wrote gets the
+  `503 RECOVERY_UNREADABLE` its accept gets. Migration `20261229041745_message_write_receipts` adds
+  the two nullable columns and a `NOT VALID` check in one `ALTER TABLE`, which rewrites and scans no
+  row, and grants `dispatch_reader` both columns. An image rollback leaves them in place unread; its
+  `.down.sql` drops them and every stored receipt.
 time: 2026-12-28T22:17:54Z
 custom:
     Issue: INFRA-10057
