@@ -189,6 +189,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     request: AbortController | undefined;
     revision: number;
     picturesRestarted: boolean;
+    replayedSinceRestart: boolean;
     resubscribe: () => void;
     restart: () => void;
   }>(null);
@@ -283,6 +284,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
+          if (current.picturesRestarted) current.replayedSinceRestart = true;
           stopRead();
           update((previous) => {
             const replays = previous.replays + 1;
@@ -362,6 +364,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     let unsubscribe: () => void;
     const current = {
       picturesRestarted: false,
+      replayedSinceRestart: false,
       request: undefined as AbortController | undefined,
       resubscribe: () => {
         unsubscribe();
@@ -557,11 +560,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         const current = active.current;
         if (current?.scope !== scope || current.picturesRestarted) return;
         current.picturesRestarted = true;
+        current.replayedSinceRestart = false;
         current.restart();
       },
       shown: () => {
         const current = active.current;
-        if (current?.scope === scope) current.picturesRestarted = false;
+        if (current?.scope !== scope || !current.replayedSinceRestart) return;
+        current.picturesRestarted = false;
       },
     }),
     [scope]

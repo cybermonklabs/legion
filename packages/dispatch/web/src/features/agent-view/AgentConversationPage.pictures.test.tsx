@@ -274,3 +274,19 @@ test("once the new subscription brings a picture back, a later picture with no a
   ]);
   expect(subscriptions()).toHaveLength(3);
 });
+
+test("a picture that shows beside one with no answer leaves the page on its one new subscription", async () => {
+  const read = pictureReads(new Set(["b-1"]));
+  renderPage();
+  replay([message("u10", 2, ["a-1", "b-1"])]);
+
+  await waitFor(() => expect(subscriptions()).toHaveLength(2));
+  expect(await screen.findByRole("img", { name: SHOWN })).toBeTruthy();
+  live(message("u20", 3, ["c-1"]));
+
+  await screen.findByText("Screens u20.");
+  await waitFor(() => expect(read.mock.calls.map((call) => call[1])).toContain("c-1"));
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  expect(subscriptions()).toHaveLength(2);
+});
