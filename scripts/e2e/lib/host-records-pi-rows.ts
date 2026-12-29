@@ -31,6 +31,18 @@ export function piRows(raw: string, session: string): Json[] {
   return piEntries(raw).flatMap((entry) => piRow(entry, session) ?? []);
 }
 
+/** The text of the notices that the plugin keeps for the agent and has not handed over yet. */
+export function keptNotices(raw: string): string {
+  const notices = piEntries(raw).flatMap(({ type, data }) =>
+    type === "custom" && typeof data?.id === "string" ? [data] : []
+  );
+  const handed = new Set(notices.flatMap(({ id, handed }) => (handed === true ? [id] : [])));
+  return notices
+    .filter(({ id, content }) => typeof content === "string" && !handed.has(id))
+    .map(({ content }) => content)
+    .join("\n");
+}
+
 export function piEntryRecords(entry: Json): Json[] {
   if (entry.type !== "custom" || entry.customType !== "envoy-host-record") return [];
   assert(Array.isArray(entry.data?.records), `The host record entry ${entry.id} holds no records`);
