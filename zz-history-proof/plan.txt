@@ -1,0 +1,4 @@
+head-fixtures	-	pass	./internal/dispatch/docs	^(TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise|TestACompactionKeepsUpdatesThatWait)$	-race -timeout 60s
+clocks	3-clocks-not-compared.patch	fail	./internal/dispatch/docs	^TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise$/^other_clocks$	-race -timeout 60s
+records	5-records-not-compared.patch	fail	./internal/dispatch/docs	^TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise$/^a_comment's_record_missing$	-race -timeout 60s
+waits	6-merge-what-waits.patch	fail	./internal/dispatch/docs	^TestACompactionKeepsUpdatesThatWait$	-race -timeout 60s
