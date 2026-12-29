@@ -88,42 +88,102 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
 	}
 }
 
-func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry, facts record.LineFacts) []record.BlockedIssue {
-	more := ChildRows(issues, facts)
-	blocked := make([]record.BlockedIssue, 0, len(line)+len(more))
-	at := make(map[string]int, len(line)+len(more))
-	add := func(row record.BlockedIssue) {
-		index, named := at[row.Issue]
-		if !named {
-			row.BlockedBy = slices.Clip(row.BlockedBy)
-			at[row.Issue] = len(blocked)
-			blocked = append(blocked, row)
-			return
-		}
-		for _, wait := range row.BlockedBy {
-			if !slices.Contains(blocked[index].BlockedBy, wait) {
-				blocked[index].BlockedBy = append(blocked[index].BlockedBy, wait)
-			}
-		}
-		if row.Cycle != "" {
-			blocked[index].Cycle = row.Cycle
+type blockedRows struct {
+	rows []record.BlockedIssue
+	at   map[string]int
+}
+
+func newBlockedRows(size int) *blockedRows {
+	return &blockedRows{rows: make([]record.BlockedIssue, 0, size), at: make(map[string]int, size)}
+}
+
+func (b *blockedRows) add(row record.BlockedIssue) {
+	index, named := b.at[row.Issue]
+	if !named {
+		row.BlockedBy = slices.Clip(row.BlockedBy)
+		b.at[row.Issue] = len(b.rows)
+		b.rows = append(b.rows, row)
+		return
+	}
+	for _, wait := range row.BlockedBy {
+		if !slices.Contains(b.rows[index].BlockedBy, wait) {
+			b.rows[index].BlockedBy = append(b.rows[index].BlockedBy, wait)
 		}
 	}
+	if row.Cycle != "" {
+		b.rows[index].Cycle = row.Cycle
+	}
+}
+
+func (b *blockedRows) waits(issue string, on []string) {
+	if len(on) > 0 {
+		b.add(record.BlockedIssue{Issue: issue, BlockedBy: on})
+	}
+}
+
+func (b *blockedRows) withChildren(issues []record.Issue, facts record.LineFacts) []record.BlockedIssue {
+	for _, row := range ChildRows(issues, facts) {
+		b.add(row)
+	}
+	slices.SortFunc(b.rows, func(x, y record.BlockedIssue) int { return cmp.Compare(x.Issue, y.Issue) })
+	return b.rows
+}
+
+func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry, facts record.LineFacts) []record.BlockedIssue {
+	blocked := newBlockedRows(len(line))
 	for _, entry := range line {
-		if waits := LineWaitsOn(rows, entry); len(waits) > 0 {
-			add(record.BlockedIssue{Issue: entry.Issue.Key, BlockedBy: waits})
+		blocked.waits(entry.Issue.Key, LineWaitsOn(rows, entry))
+	}
+	for _, issue := range issues {
+		blocked.waits(issue.Key, Holds(rows, issue))
+	}
+	return blocked.withChildren(issues, facts)
+}
+
+// ShownBlocked lists the waits the state names, and so the issues its slots summary leaves out of
+// those that wait for a slot. An issue whose slot Dispatch's typed answer decides is named with the
+// blockers that answer showed, not with the daemon's own copy of its links. No admission decision
+// reads this list: Dispatch can refuse an issue and show none of its blockers.
+func ShownBlocked(rows map[string]Row, issues []record.Issue, slots []record.Slot, line []record.LineEntry,
+	facts record.LineFacts,
+) []record.BlockedIssue {
+	slotted := make(map[string]struct{}, len(slots))
+	for _, slot := range slots {
+		slotted[slot.Issue] = struct{}{}
+	}
+	blocked := newBlockedRows(len(line))
+	for _, entry := range line {
+		key := entry.Issue.Key
+		seen, typed := facts.VisibleBlockersOf(entry.Issue)
+		if !typed || entry.Kind == record.LineWaitingOnIssue {
+			blocked.waits(key, LineWaitsOn(rows, entry))
+		}
+		if typed && !entry.Holds && entry.Kind != record.LineReturning {
+			blocked.waits(key, seen.Keys)
 		}
 	}
 	for _, issue := range issues {
-		if waits := Holds(rows, issue); len(waits) > 0 {
-			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
+		_, typed := facts.VisibleBlockersOf(issue)
+		if _, holds := slotted[issue.Key]; !typed || !holds {
+			blocked.waits(issue.Key, ShownHolds(rows, issue, facts))
 		}
 	}
-	for _, row := range more {
-		add(row)
+	return blocked.withChildren(issues, facts)
+}
+
+// ShownHolds names what the state says holds a child's first phase, by the rule of ShownBlocked.
+func ShownHolds(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
+	if _, typed := facts.VisibleBlockersOf(issue); !Holdable(issue) || typed && record.OutOfWorkflow(issue.Status) {
+		return nil
 	}
-	slices.SortFunc(blocked, func(a, b record.BlockedIssue) int { return cmp.Compare(a.Issue, b.Issue) })
-	return blocked
+	return shownLinks(rows, issue, facts)
+}
+
+func shownLinks(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
+	if seen, typed := facts.VisibleBlockersOf(issue); typed {
+		return seen.Keys
+	}
+	return Unfinished(rows, issue.Key)
 }
 
 func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIssue {
@@ -279,11 +339,15 @@ func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, p
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}
+	facts.VisibleBlockers, err = store.VisibleBlockers(ctx, tx, project)
+	if err != nil {
+		return rows, facts, nil, nil, err
+	}
 	facts.RankCurrent, facts.RankFallback, facts.RankRefresh, facts.RankRanked, facts.RankReason = false, false, false, 0, ""
 	decision, unread := facts.RankState.Decision, facts.RankState.Unread
 	switch {
 	case decision != nil && decision.Project == project && decision.Committed != nil && unread == nil:
-		waiting := SlotWaiters(line, Blocked(rows, issues, line, facts))
+		waiting := SlotWaiters(line, ShownBlocked(rows, issues, slots, line, facts))
 		line = decision.OrderLine(line, waiting, slots)
 		facts.RankCurrent, facts.RankRanked = true, len(line)
 		return rows, facts, line, held, nil
