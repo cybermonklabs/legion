@@ -130,7 +130,7 @@ test("the architecture files keep the layout", () => {
   expect(exitCode).toBe(0);
 });
 
-test("runbook links to Kubernetes procedures resolve", () => {
+test("runbook links to Kubernetes and rollback procedures resolve", () => {
   const sources = [
     "docs/kubernetes.md",
     ...kubernetesGuideFiles(),

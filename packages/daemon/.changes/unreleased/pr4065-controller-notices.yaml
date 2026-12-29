@@ -16,4 +16,5 @@ body: |-
   controller alone. An `update-stalled` notice still reaches the controller alone, whatever holds
   the round.
   A store migration deletes the queued controller notices of the two
-  kinds that no release writes now.
+  kinds that no release writes now. Before you roll back to an
+  earlier release, stop the daemon.

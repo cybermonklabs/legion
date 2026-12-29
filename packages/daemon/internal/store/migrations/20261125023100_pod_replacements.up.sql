@@ -36,7 +36,7 @@
 -- It deletes this migration's version row, so a roll forward runs it again.
 --
 -- -- Only past 20261123050533, or when the target holds 20261125023041 but not this migration.
--- -- Not in a rollback to contract 217.
+-- -- Not in a rollback to contract 217. Use the grouped transaction.
 -- drop table if exists public.pod_replacements;
 -- delete from public.schema_version where version = 20261125023100;
 create table if not exists pod_replacements (
