@@ -1,3 +1,4 @@
+import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
 import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
@@ -63,6 +64,7 @@ const session = "check-states-publish-e2e";
 const project = "ACME";
 const issue = "ACME-1";
 const repo = "acme/app";
+const repositoryID = 512;
 const pullRequest = 70;
 const H1 = "a1".repeat(20);
 const H2 = "a2".repeat(20);
@@ -270,12 +272,15 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
   const subject = `notifications.github.${owner}.${name}.pr.${pullRequest}`;
   const payload = {
     base_ref: "main",
+    base_sha: mainHead,
     body: `Proves ${issue}.`,
     head_ref: `legion/${issue}`,
     head_repo: repo,
     kind: "pr",
     merged: "false",
     number: String(pullRequest),
+    pull_repository_id: String(repositoryID),
+    pull_request_id: String(pullRequestIdOf(repositoryID, pullRequest)),
     repo,
     state: "open",
     title: `${issue} the check states proof's pull request`,
@@ -647,6 +652,7 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
         branch_commits: { main: [mainHead] },
         commits: [H1, H2, mainHead],
         contents: "read",
+        database_id: repositoryID,
         default_branch: "main",
         installation_id: 512,
         pull_requests: "read",

@@ -402,6 +402,14 @@ export function putProjectDefaultRepository(
   );
 }
 
+export function putProjectAccessPerson(project: string, email: string, options: ApiOptions = {}) {
+  return put(
+    "/api/v2/projects/{key}/access/persons/{email}",
+    { params: { email, key: project } },
+    options
+  );
+}
+
 export async function mintAgentToken(name: string, login: string): Promise<string> {
   const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });
   return minted.token;

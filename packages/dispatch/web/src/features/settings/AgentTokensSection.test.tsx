@@ -1547,12 +1547,21 @@ test("a limited member must select projects and the dialog sends them with its e
   const restore = renderSection();
   try {
     await openNewToken(user);
-    await writeLabel(user, "reviewer");
     const submit = screen.getByRole("button", { name: "Create token" });
+    const asked = jest.fn();
+    screen.getByLabelText("Label").addEventListener("invalid", asked);
     await user.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
+    await writeLabel(user, "reviewer");
+    await user.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
     expect(create).not.toHaveBeenCalled();
+    expect(submit).toHaveAccessibleDescription(
+      "Dispatch has not checked which projects the new token needs."
+    );
     identity.resolve();
     await screen.findByText("Choose at least one project.");
+    expect(submit).toHaveAccessibleDescription("The new token needs a project.");
     await user.click(submit);
     expect(create).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Projects for new token" }));
@@ -2382,10 +2391,11 @@ test("a lost mint with several tokens made since the press lists them and revoke
       )
     ).toBeDefined();
     const picks = screen.getAllByRole("button", { name: /^Revoke the one created/ });
-    expect(picks.map((pick) => pick.textContent)).toEqual([
-      `Revoke the one created ${new Date(second.created_at).toLocaleString()}`,
-      `Revoke the one created ${new Date(first.created_at).toLocaleString()}`,
-    ]);
+    const made = [second, first].map((each) => new Date(each.created_at).toLocaleString());
+    expect(picks.map((pick) => pick.getAttribute("aria-label"))).toEqual(
+      made.map((at) => `Revoke the one created ${at}`)
+    );
+    expect(picks.map((pick) => pick.nextElementSibling?.textContent)).toEqual(made);
     expect(
       screen.queryByRole("button", { name: "Revoke it and mint another" })
     ).not.toBeInTheDocument();
@@ -2496,6 +2506,7 @@ test.each([
         name,
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
       });
+      expect(document.activeElement).toHaveAttribute("aria-busy", "true");
       if (name === "Save") {
         const approve = box("Approve and control credentials", "architect");
         expect(approve.getAttribute("aria-disabled")).toBe("true");
@@ -2561,8 +2572,9 @@ test("Enter in a scope box of a new token keeps the focus in the box while the t
     await user.keyboard(" ");
     expect(checkbox).toBeChecked();
     expect(checkbox).toHaveAccessibleName("Act as you (new token)");
-    expect(screen.getByRole("button", { name: "Creating token…" })).toHaveTextContent(
-      "Creating token…"
+    expect(screen.getByRole("button", { name: "Creating token…" })).toHaveAttribute(
+      "aria-busy",
+      "true"
     );
   } finally {
     await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
@@ -2593,8 +2605,9 @@ test("an expiry choice of a new token keeps the focus while the token is made", 
     act(() => other.focus());
     await user.keyboard(" ");
     expect(within(dialog).getByRole("radio", { checked: true })).toBe(choice);
-    expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveTextContent(
-      "Creating token…"
+    expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveAttribute(
+      "aria-busy",
+      "true"
     );
   } finally {
     await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
@@ -2622,8 +2635,9 @@ test("Enter in the Expiry date box of a new token keeps the focus in the box whi
     expect(date.readOnly).toBe(true);
     await user.type(date, dateValue(new Date(Date.now() + 20 * DAY_MS)));
     expect(date).toHaveValue(picked);
-    expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveTextContent(
-      "Creating token…"
+    expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveAttribute(
+      "aria-busy",
+      "true"
     );
   } finally {
     await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
@@ -2645,6 +2659,7 @@ test("Save in a token's Edit dialog says it is busy while its change is sent", a
     await waitFor(() => expect(setAgentTokenScopes).toHaveBeenCalledTimes(1));
     expect(save).toHaveAccessibleName("Saving…");
     expect(save.getAttribute("aria-disabled")).toBe("true");
+    expect(save).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
     restore();
@@ -2693,9 +2708,53 @@ test.each([
         name,
         sent: () => page.revokeAgentToken.mock.calls.length,
       });
+      expect(pressed).toHaveAttribute("aria-busy", "true");
       expect(page.asked).toHaveLength(1);
     } finally {
       await act(async () => revoked.resolve());
+      page.restore();
+    }
+  }
+);
+
+test.each([
+  { made: ["lost"], name: /^Revoke it and mint another$/ },
+  { made: ["first", "second"], name: /^Revoke the one created/ },
+] as const)(
+  "the offer to replace a lost mint, $made.length made, says once why it is held while what the caller may do cannot be read, and Retry reads it again",
+  async ({ made, name }) => {
+    const listed = made.map((id, index) => madeAt(id, "reviewer", 60_000 * (index + 1)));
+    const page = await mintLostWith(userEvent.setup(), [...listed, token], [true]);
+    const message = "Could not check which projects the new token needs.";
+    const answerMe = (answer: () => Response) =>
+      answerRequests(http.get("/api/v2/me", () => answer()));
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const offers = await screen.findAllByRole("button", { name });
+      expect(offers).toHaveLength(made.length);
+      for (const offer of offers)
+        await waitFor(() => expect(offer).not.toHaveAttribute("aria-disabled"));
+      answerMe(() => Response.json({ code: "INTERNAL", error: "not now" }, { status: 500 }));
+      await act(() => page.queryClient.refetchQueries({ queryKey: ["me"] }));
+      const refusal = await screen.findByRole("alert");
+      expect(refusal.querySelector("p")).toHaveTextContent(message);
+      for (const offer of offers) {
+        expect(offer).toHaveAccessibleDescription(message);
+        expect(offer).toHaveAttribute("aria-disabled", "true");
+        expect(offer).not.toHaveAttribute("aria-busy");
+        await page.user.click(offer);
+      }
+      expect(page.asked).toHaveLength(0);
+
+      answerMe(() => Response.json(meAnswer(["person", "approve"])));
+      act(() => within(refusal).getByRole("button", { name: "Retry" }).focus());
+      await page.user.keyboard("{Enter}");
+      await waitFor(() => expect(refusal).not.toBeInTheDocument());
+      for (const offer of offers) expect(offer).not.toHaveAttribute("aria-disabled");
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(offers.at(-1) ?? null);
+    } finally {
+      stopFixup();
       page.restore();
     }
   }
