@@ -74,14 +74,36 @@ class MainGroupsTest(unittest.TestCase):
             self.assertEqual((parts / 'web.txt').read_text().split(), [web + 'build', web + 'regular'])
             self.assertEqual((parts / 'rest.txt').read_text().split(), ['//other:test'])
 
-    def test_broken_web_query_cannot_produce_a_smaller_selection(self):
-        for output in ('', '{"rule":{"name":"//elsewhere:test"}}', '{"rule":{"name":"//packages/dispatch:all"}}'):
-            with self.subTest(output=output), patch.object(subprocess, 'check_output', return_value=output):
-                with self.assertRaises(SystemExit):
-                    MODULE['web_rules']()
-        with patch.object(subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'bazel')):
-            with self.assertRaises(subprocess.CalledProcessError):
-                MODULE['web_rules']()
+    def test_only_the_control_inventory_joins_the_sessions(self):
+        inventory = '//scripts:e2e_control_runs'
+        for prefix in ('', '@', '@@'):
+            self.assertEqual(MODULE['part_of'](prefix + inventory), 'sessions')
+        self.assertEqual(MODULE['part_of'](inventory + '_extra'), 'clients')
+        self.assertEqual(MODULE['part_of']('@external' + inventory), 'rest')
+
+    def test_each_local_wildcard_expands_once_without_repeating_explicit_labels(self):
+        for package, target in [('//scripts:', 'e2e_control_runs'), ('//packages/dispatch:', 'e2e_layout')]:
+            with self.subTest(package=package), tempfile.TemporaryDirectory() as directory:
+                selection = Path(directory, 'selection')
+                selection.write_text(f'@@{package}all\n@{package}{target}\n{package}all\n@external{package}all\n')
+                rules = [{'name': package + name} for name in (target, 'other')]
+                rules.append({'name': package + 'ignored', 'attribute': [{'name': 'tags', 'stringListValue': ['manual']}]})
+                rows = '\n'.join(json.dumps({'rule': rule}) for rule in rules)
+                with patch.object(subprocess, 'check_output', return_value=rows) as query:
+                    expected = [package + target, package + 'other', '@external' + package + 'all']
+                    self.assertEqual(MODULE['targets'](selection), sorted(expected))
+                    query.assert_called_once()
+                    self.assertEqual(query.call_args.args[0][-1], package + 'all')
+
+    def test_broken_query_cannot_produce_a_smaller_selection(self):
+        for package in ('//scripts:', '//packages/dispatch:'):
+            for output in ('', '{"rule":{"name":"//elsewhere:test"}}', json.dumps({'rule': {'name': package + 'all'}})):
+                with self.subTest(output=output), patch.object(subprocess, 'check_output', return_value=output):
+                    with self.assertRaises(SystemExit):
+                        MODULE['package_rules'](package)
+            with patch.object(subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'bazel')):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    MODULE['package_rules'](package)
 
 
 class MainCachePartsTest(unittest.TestCase):

@@ -292,15 +292,16 @@ echo "case: shard inventory does not count as another Go test runner"
 defaults
 extra="$(RULE_SRCS='//bazel/go:shard-partition-check.sh' rule "$pkg:daemon_shards_test" \
   sh_test - - "$pkg:daemon_test_inner" '$(rootpath :daemon_test_inner)' 8)
+$(RULE_SRCS='//bazel/tools:with-tools.sh' \
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
+  rule "$pkg:daemon_wrapped_shards_test" sh_test - - \
+  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" '$(rootpath :daemon_test_inner)' 8)
 $(RULE_SRCS='//bazel/sh:command-result.sh' rule "$pkg:daemon_reported_shards_test" sh_test - - \
   "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" \
   '$(rlocationpath //bazel/go:shard-partition-check.sh)' '$(rootpath :daemon_test_inner)' 8)
 $(RULE_SRCS='//bazel/sh:command-result.sh' RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
   rule "$pkg:daemon_tools_shards_test" sh_test - - "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" \
-  '$(rlocationpath //bazel/tools:with-tools.sh)' '$(rootpath :daemon_test_inner)' 8)
-$(RULE_SRCS='//bazel/sh:command-result.sh' rule "$pkg:daemon_reported_test" sh_test - - \
-  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" \
-  '$(rlocationpath :daemon_test_inner)' -test.run '^TestA$$')"$'\n'
+  '$(rlocationpath //bazel/tools:with-tools.sh)' '$(rootpath :daemon_test_inner)' 8)"$'\n'
 run_check shard_inventory
 check "the shard inventory is not a second Go test target" "$(is "$status:$out" '0:')"
 status=0
@@ -311,14 +312,43 @@ from go_name_lists import go_tests
 
 graph, package = sys.argv[1:]
 targets = go_tests(graph)
-print(f"{package}:daemon_test" in targets)
-print(*(f"{name}={f'{package}:daemon_{name}_test' in targets}"
-        for name in ("shards", "reported_shards", "tools_shards")))
+print(*(f"{package}:{name}" in targets for name in (
+    "daemon_test", "daemon_tools_test", "daemon_shards_test", "daemon_wrapped_shards_test",
+    "daemon_reported_shards_test", "daemon_tools_shards_test",
+)))
+PY
+) || status=$?
+check "the execution wrappers are present and every shard inventory is excluded" \
+  "$(is "$status:$out" '0:True True False False False False')"
+
+echo "case: holding the shard checker does not exclude a Go test runner"
+extra="$(RULE_SRCS='//bazel/go:wrapper.sh' \
+  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/go:shard-partition-check.sh)' \
+  rule "$pkg:daemon_holds_checker_test" sh_test - - \
+  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" '$(rootpath :daemon_test_inner)' -test.skip "$skip")
+$(RULE_SRCS='//bazel/tools:with-tools.sh' \
+  RULE_ENV="LEGION_WRAPPED_TEST=$tools_inner" \
+  rule "$pkg:daemon_tools_holds_checker_test" sh_test - - \
+  "$pkg:daemon_tools_test_inner,//bazel/tools:go,//bazel/go:shard-partition-check.sh" -test.run "$tools_run")
+$(RULE_SRCS='//bazel/sh:command-result.sh' rule "$pkg:daemon_reported_test" sh_test - - \
+  "$pkg:daemon_test_inner,//bazel/go:shard-partition-check.sh" \
+  '$(rlocationpath :daemon_test_inner)' -test.run '^TestA$$')"$'\n'
+graph "$work/held_checker.jsonl"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/held_checker.jsonl" "$pkg" <<'PY'
+import sys
+
+from go_name_lists import go_tests
+
+graph, package = sys.argv[1:]
+targets = go_tests(graph)
+print(*(targets.get(f"{package}:{name}_holds_checker_test") == targets[f"{package}:{name}_test"]
+        for name in ("daemon", "daemon_tools")))
 print(targets[f"{package}:daemon_reported_test"].args)
 PY
 ) || status=$?
-check "all partition checks are excluded and the reported Go runner keeps its selector" \
-  "$(is "$status:$out" $'0:True\nshards=False reported_shards=False tools_shards=False\n[\'-test.run\', \'^TestA$$\']')"
+check "the Go runners holding the checker keep running their selected tests" \
+  "$(is "$status:$out" $'0:True True\n[\'-test.run\', \'^TestA$$\']')"
 
 echo "case: a wrapper's --test names the one test its inner runs, unless the inner's own -test.run replaces it"
 inner='$(rootpath :daemon_test_inner)'

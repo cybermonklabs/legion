@@ -298,7 +298,7 @@ time.sleep(10)
                 self.assertGreater(float(case.get("time")), 0)
                 self.assertIsNotNone(case.find("failure"))
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "process liveness is read from procfs")
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
     def test_a_failed_deadline_cleans_up_its_workload_group(self):
         command = [
             REPO / "bazel/sh/deadline.sh", "10", "bash", "-c",
@@ -308,19 +308,17 @@ time.sleep(10)
                                 capture_output=True, text=True, timeout=5, start_new_session=True)
         pid = int(result.stdout)
 
-        def live():
-            try:
-                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-            except FileNotFoundError:
-                return False
-            return state != "Z"
-
+        self.assertEqual(result.returncode, 7)
         try:
-            self.assertEqual(result.returncode, 7)
-            self.assertFalse(live(), "the failed command left a running child")
+            process = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return
+        try:
+            if not select.select([process], [], [], 1)[0]:
+                signal.pidfd_send_signal(process, signal.SIGKILL)
+                self.fail("the failed command left a running child")
         finally:
-            if live():
-                os.kill(pid, signal.SIGKILL)
+            os.close(process)
 
 
 if __name__ == "__main__":
