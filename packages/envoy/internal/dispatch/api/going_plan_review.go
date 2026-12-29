@@ -195,7 +195,11 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 			"model (DISPATCH_DECISION_MODEL) or no command-bar model, so the plan still waits for you; reject it, or approve it "+
 			"once both are set")
 	}
-	if _, err := readGoingGrant(ctx, tx, id, true); err != nil {
+	_, err = readGoingGrant(ctx, tx, id, true)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, errorf(apicode.GoingPlanChanged, "this run no longer holds the credential it acts with; ask again")
+	case err != nil:
 		return nil, err
 	}
 	caller := goingBarCaller(model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, id)

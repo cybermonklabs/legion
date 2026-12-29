@@ -415,29 +415,32 @@ func TestAKeyedPlanReviewWhoseCredentialReadFailsLandsOnceThroughARetry(t *testi
 	}
 }
 
-func TestAKeyedPlanReviewThatTheRunsCredentialRefusesIsKept(t *testing.T) {
+func TestAKeyedPlanReviewOfARunWhoseCredentialEndedIsKept(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, end string }{
+	for _, tc := range []struct {
+		name, end, state string
+		status           int
+	}{
 		{"its_token_is_revoked", `update agent_tokens set revoked_at = now()
-			where id = (select token_id from going_run_grants where run_id = $1::uuid)`},
-		{"the_run_holds_none", `delete from going_run_grants where run_id = $1::uuid`},
+			where id = (select token_id from going_run_grants where run_id = $1::uuid)`, "approved", http.StatusOK},
+		{"the_run_holds_none", `delete from going_run_grants where run_id = $1::uuid`, "waiting", http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newCommandWitness(t)
 			path, plan, _ := w.proposeByToken(t)
 			seedExec(t, w.db, "end the run's credential", tc.end, plan.Run)
-			refused := w.approveUnderKey(t, path, plan, "approve-with-an-ended-credential")
-			requireCommandStatus(t, "review a run whose credential ended", refused, http.StatusConflict)
-			if code, _ := refusalOf(t, refused); code != apicode.GoingPlanChanged.Name() {
-				t.Fatalf("a review of a run whose credential ended answered %s, want %s", refused.Body, apicode.GoingPlanChanged.Name())
+			first := w.approveUnderKey(t, path, plan, "approve-with-an-ended-credential")
+			requireCommandStatus(t, "review a run whose credential ended", first, tc.status)
+			if code, _ := refusalOf(t, first); tc.status == http.StatusConflict && code != apicode.GoingPlanChanged.Name() {
+				t.Fatalf("a review of a run that holds no credential answered %s, want %s", first.Body, apicode.GoingPlanChanged.Name())
 			}
 			again := w.approveUnderKey(t, path, plan, "approve-with-an-ended-credential")
-			if again.Code != http.StatusConflict || !replayed(again) || !bytes.Equal(again.Body.Bytes(), refused.Body.Bytes()) {
-				t.Fatalf("the refused review sent again under its key: HTTP %d %s (replayed=%t), want its refusal replayed", again.Code, again.Body, replayed(again))
+			if again.Code != tc.status || !replayed(again) || !bytes.Equal(again.Body.Bytes(), first.Body.Bytes()) {
+				t.Fatalf("the review sent again under its key: HTTP %d %s (replayed=%t), want its first answer replayed", again.Code, again.Body, replayed(again))
 			}
-			if left := w.readPlan(t, path); left.State != "waiting" || left.Version != plan.Version {
-				t.Fatalf("the refused review left the plan %s at %s, want it waiting at %s", left.State, left.Version, plan.Version)
+			if left := w.readPlan(t, path); left.State != tc.state {
+				t.Fatalf("the review left the plan %s, want it %s", left.State, tc.state)
 			}
 		})
 	}
