@@ -41,7 +41,7 @@ Use positive integers followed by `s`, `m`, `h` or `d` for durations. The parsed
 
 ### Effective mode
 
-A project mode overrides the owner's mode for that kind. Check the latest round for the project's kind where one exists, otherwise the owner's round. A configured `decide` takes effect only with a met round, enough answers by the owner and a matching shadow report answered by the owner before the config changed. Otherwise the effective mode is `shadow`. An active hold in the ledger also caps `decide` at `shadow` in its scope. An owner-level hold reaches every project. `off` stays `off`.
+A project mode overrides the owner's mode for that kind. A configured `decide` needs the latest live shadow round for that kind at the scope that supplies the mode. The round must meet the bound, include enough owner answers, and have a matching shadow report the owner answered before the config changed. A project inheriting the owner's mode uses the owner-wide round. An explicit project mode uses a round measured for that project. Approvals and questions also need their separate owner-wide historical bound to be met. When a prerequisite is missing, the effective mode is `shadow`. An active owner hold reaches every project. An active project hold applies within that project. `off` stays `off`.
 
 ### Graph items
 

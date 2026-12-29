@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   entrySection,
@@ -42,6 +43,10 @@ export interface Ledger {
 
 export class LedgerConflictError extends Error {
   override name = "LedgerConflictError";
+}
+
+export function normalizeLedgerRef(ref: string): string {
+  return ref.startsWith("dispatch://") ? ref : resolve(ref);
 }
 
 function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string): ProxyEntry[] {

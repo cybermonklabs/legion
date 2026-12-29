@@ -1,17 +1,19 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { effectiveMode, loadConfig } from "./config.ts";
+import { effectiveMode } from "./config.ts";
 import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
-import {
-  prepareJudgeInputs,
-  readInitialJudgeReads,
-  readLoggedJudgeArgument,
-} from "./judge-files.ts";
+import { prepareJudgeInputs, readLoggedJudgeArgument } from "./judge-files.ts";
 import { finalJudgeMode } from "./judge-instructions.ts";
-import { FIRST_PROMPT, type JudgeModelSession, judgeModel, parseVerdict } from "./judge-model.ts";
-import { judgeDirectory, withJudgeLedger } from "./judge-runtime.ts";
-import { type JudgeVerdict, judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
+import {
+  FIRST_PROMPT,
+  type JudgeModelSession,
+  judgeModel,
+  parseVerdict,
+  verifyRevisionFact,
+} from "./judge-model.ts";
+import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
+import { judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
+import { readFirstJudgement, savedFirstVerdict } from "./judge-verdict.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
@@ -25,11 +27,17 @@ import { appendVerdict } from "./record.ts";
 
 async function runJudge(job: JudgeJob) {
   const { session, work } = job;
+  const readActiveConfig = () => loadActiveJudgeConfig(job);
+  const config = readActiveConfig();
   const ledger = openLedger(job.ledger);
+  async function readRecords() {
+    readActiveConfig();
+    return ledger.readDays();
+  }
   const directory = judgeDirectory(session);
   const fields = judgeFields(job);
   const logPath = join(directory, "reads.jsonl");
-  const records = await ledger.readDays();
+  const records = await readRecords();
   const claim = records.findLast((entry) => matchesWork(entry, work));
   if (
     !claim ||
@@ -42,14 +50,15 @@ async function runJudge(job: JudgeJob) {
   let finished: string | undefined;
   const timeout = () => Date.parse(job.started) + JUDGE_TIMEOUT_MS - Date.now();
   async function current() {
-    const next = await ledger.readDays();
+    const next = await readRecords();
     if (next.findLast((entry) => matchesWork(entry, work))?.id !== latest.id) {
       throw new LedgerConflictError(`A newer entry replaced judge ${session}`);
     }
     return next;
   }
-  const cancel = () =>
-    ledger.append(
+  const cancel = () => {
+    readActiveConfig();
+    return ledger.append(
       newEntry({
         ...fields,
         type: "cancelled",
@@ -58,13 +67,13 @@ async function runJudge(job: JudgeJob) {
       }),
       { ifLatest: latest.id }
     );
+  };
   try {
     if (stopIsCurrent(records)) {
       await cancel();
       return;
     }
     if (timeout() <= 0) throw new Error("Judgement exceeded its 20-minute time limit");
-    const config = loadConfig(job.configPath);
     if (effectiveMode(config, records, work.kind, work.project) === "off") {
       await cancel();
       return;
@@ -75,40 +84,33 @@ async function runJudge(job: JudgeJob) {
       config,
       records
     );
-    const first = records.find(
-      (entry) => entry.type === "verdict_before" && matchesWork(entry, work)
-    );
+    const first = latest.type === "verdict_before" ? latest : undefined;
     const judgedRevision = first
       ? stringField(first, "instructions_revision")
       : instructionsRevision;
-    const instructionsChanged = judgedRevision !== instructionsRevision;
     let initialReads = stringField(first, "initial_reads");
     if (timeout() <= 0) throw new Error("Judgement exceeded its 20-minute time limit");
     model = judgeModel({ directory, session, model: config.model, timeoutMs: timeout() });
     const activeModel = model;
-    const fixed = first
-      ? {
-          verdict: first.verdict_before as JudgeVerdict,
-          at: stringField(first, "verdict_before_at"),
-          hash: stringField(first, "verdict_before_hash"),
-        }
-      : undefined;
+    let verificationCost = 0;
+    const fixed = savedFirstVerdict(first);
     const result = await judgeInStages({
       initial: async () => {
-        const previous = (await Bun.file(logPath).exists())
-          ? (await readFile(logPath, "utf8")).length
-          : 0;
-        const output = await activeModel.prompt(FIRST_PROMPT);
-        initialReads = await readInitialJudgeReads(logPath, previous);
-        if (facts.cannotRead)
-          return { verdict: "cannot_judge", cannot_judge_reason: facts.cannotRead, evidence: [] };
-        return parseVerdict(output, config.always_ask);
+        const { verdict, reads } = await readFirstJudgement(
+          logPath,
+          () => activeModel.prompt(FIRST_PROMPT),
+          config.always_ask,
+          facts.cannotRead
+        );
+        initialReads = reads;
+        return verdict;
       },
       initialReads: () => initialReads,
       resume: fixed,
       persistBefore: async (verdict, hash, at) => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before the first verdict");
+        readActiveConfig();
         latest = await ledger.append(
           newEntry({
             ...fields,
@@ -134,7 +136,7 @@ async function runJudge(job: JudgeJob) {
         if (
           facts.cannotRead ||
           before.verdict === "hold" ||
-          (judgedRevision && instructionsChanged)
+          (judgedRevision && judgedRevision !== instructionsRevision)
         )
           return { verdict: before };
         const output = await activeModel.prompt(
@@ -146,6 +148,14 @@ async function runJudge(job: JudgeJob) {
           new_fact_span: stringField(output, "new_fact_span"),
         };
       },
+      verifyNewFact: async (proposal) => {
+        const verification = await verifyRevisionFact(
+          { directory, model: config.model, timeoutMs: timeout() },
+          proposal
+        );
+        verificationCost = verification.cost;
+        return verification.result;
+      },
     });
     finished = await activeModel.close();
     model = undefined;
@@ -153,7 +163,8 @@ async function runJudge(job: JudgeJob) {
     const mode = stopIsCurrent(latestRecords)
       ? "off"
       : await finalJudgeMode(
-          job,
+          readActiveConfig(),
+          work,
           latestRecords,
           item.evidence_at,
           judgedRevision,
@@ -165,6 +176,7 @@ async function runJudge(job: JudgeJob) {
     }
     const { verdict, ...prior } = result;
     const sampleDraw = Math.random();
+    readActiveConfig();
     latest = await appendVerdict(
       ledger,
       newEntry({
@@ -180,22 +192,23 @@ async function runJudge(job: JudgeJob) {
         sample_draw: sampleDraw,
         sample: sampleDraw < config.sample,
         model: config.model,
-        cost: activeModel.cost(),
+        cost: activeModel.cost() + verificationCost,
         new_fact_link: result.new_fact ? item.item : undefined,
       }),
       latestRecords
     );
-    if (stopIsCurrent(await ledger.readDays())) await cancel();
+    if (stopIsCurrent(await readRecords())) await cancel();
   } catch (error) {
     if (model) finished = await model.close();
-    if (stopIsCurrent(await ledger.readDays())) {
+    if (error instanceof LedgerConflictError) return;
+    if (stopIsCurrent(await readRecords())) {
       await cancel();
       return;
     }
-    if (error instanceof LedgerConflictError) return;
     const reason = error instanceof Error ? error.message : String(error);
     const attempts =
       1 + records.filter((entry) => entry.type === "retry" && matchesWork(entry, work)).length;
+    readActiveConfig();
     await ledger.append(
       newEntry({
         ...fields,

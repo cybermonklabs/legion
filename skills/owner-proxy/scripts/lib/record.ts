@@ -14,7 +14,11 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
       record.kind === entry.kind &&
       isDeepStrictEqual(record.revision, entry.revision)
   );
-  const first = matching.find((record) => record.type === "verdict_before");
+  const session = entry.judge_session ?? entry.session;
+  const first = matching.findLast(
+    (record) =>
+      record.type === "verdict_before" && (record.judge_session ?? record.session) === session
+  );
   if (
     !first ||
     !entry.verdict_before ||
@@ -26,7 +30,12 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
     throw new Error("The final verdict needs its persisted first verdict and hash");
   }
   const latest = matching.at(-1);
-  if (latest?.id !== entry.id && !["judging", "verdict_before"].includes(latest?.type ?? "")) {
+  if (
+    latest?.id !== entry.id &&
+    (!latest ||
+      !["judging", "verdict_before"].includes(latest.type) ||
+      (latest.judge_session ?? latest.session) !== session)
+  ) {
     throw new Error("The item has no current judgement claim for this verdict");
   }
   return ledger.append(entry, { ifLatest: latest?.id ?? null, ifRunning: true });
