@@ -80,7 +80,7 @@ var parentsSQL = `
 			when 'comment' then (select c.body from comments c where c.id = ` + store.CastableUUID(`p.id`) + `)
 			when 'message' then (select m.body from messages m where m.id = ` + store.CastableUUID(`p.id`) + `)
 			when 'ask' then (select a.question from asks a where a.id = ` + store.CastableUUID(`p.id`) + `)
-			when 'constraint' then (select ` + refs.StandingTextSQL("n", "''") + ` from graph_nodes n where n.kind = p.kind and n.id = p.id)
+			when 'constraint' then (select ` + refs.StandingTextSQL("n", "'{}'") + ` from graph_nodes n where n.kind = p.kind and n.id = p.id)
 			else (select case when v.asserted then v.to_id end from graph_tuples v
 				where v.from_kind = p.kind and v.from_id = p.id and v.kind = 'text' and v.to_kind = 'value'
 				order by v.seq desc limit 1)
