@@ -133,10 +133,9 @@ func TestAContinuedRouteStatusListAnswersAsThePlainOneWhileTheListenerJudgesNoRo
 
 // TestARefOfAHiddenIssueReadsAsARefOfNothing holds ref= of an issue its reader may not read, by its
 // key or by a GitHub link, with key= beside it or without, to a ref= of no issue: the same answer,
-// an empty page of total 0, with and without continuation=true, and no call to the listener, whose
-// answer a reader would wait for. A number that links two issues, one by its issue address and one
-// by its pull request address, names the readable one alone, and a reader
-// who sees both projects reads each issue the ref= names.
+// an empty page of total 0, with and without continuation=true. A number that links two issues, one
+// by its issue address and one by its pull request address, names the readable one alone, and a
+// reader who sees both projects reads each issue the ref= names.
 func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
