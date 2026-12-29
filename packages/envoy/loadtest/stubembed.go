@@ -338,7 +338,7 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	var hosts standInHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
-	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of one of Dispatch's \"dispatch: request\" lines of a meaning search, answered 2xx, "+
+	answer := addStandInAnswerFlags(fs, "", "each line the textPayload or jsonPayload of one of Dispatch's \"dispatch: request\" lines of a meaning search, answered 2xx, "+
 		"holding only "+strings.Join(append(append([]string{}, stubRequestLineFields...), "search_shape"), ", ")+"; it times a query's call (input_type query)",
 		0, "the default answers at once, as the local stack's embedder does")
 	documentsLatency := fs.Duration("documents-latency", 0, "how long each document batch of the embedding queue (input_type document) waits, which no record of production's times: 0 answers at once, which a run on the copy refuses")

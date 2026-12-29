@@ -185,7 +185,7 @@ func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 	tokenFile := fs.String("token-file", "", "file holding the bearer every call must carry, the token DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE holds (required, but with -describe)")
 	tokenGiven.register(fs, "token", "-token-file")
 	introspectionsFile := fs.String("introspections", "", "JSON object of token to the RFC 7662 answer the broker gives it (oauthwire.Introspection); any other token is answered inactive")
-	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of one of Dispatch's \"dispatch: request\" lines of a route that calls the broker, answered 2xx, holding only "+strings.Join(stubRequestLineFields, ", "),
+	answer := addStandInAnswerFlags(fs, "", "each line the textPayload or jsonPayload of one of Dispatch's \"dispatch: request\" lines of a route that calls the broker, answered 2xx, holding only "+strings.Join(stubRequestLineFields, ", "),
 		stubBrokerLatencyDefault, "the default is the one fallback every stand-in states")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {

@@ -28,6 +28,8 @@ func sampleFilterFields(kind string) ([]string, error) {
 	}
 }
 
+var requestSampleKinds = []string{"broker", "identity", "file-store", "embed"}
+
 func sampleFilterRequired(kind string, fields []string, present map[string]bool) error {
 	for _, field := range fields {
 		if kind == "legion" && field == "error" {
@@ -65,9 +67,11 @@ func filterStandInSample(kind, path string) (stubSample, error) {
 			}
 			sample.Lines[i], err = json.Marshal(fields)
 		} else {
-			var text string
-			if err := json.Unmarshal(raw, &text); err != nil {
-				return stubSample{}, fmt.Errorf("line %d is not a text line", i+1)
+			text := string(raw)
+			if !isJSONLine(text) || !slices.Contains(requestSampleKinds, kind) {
+				if err := json.Unmarshal(raw, &text); err != nil {
+					return stubSample{}, fmt.Errorf("line %d is not a text line", i+1)
+				}
 			}
 			fields, parseErr := parseLineFields(text)
 			if parseErr != nil {

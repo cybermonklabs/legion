@@ -175,7 +175,7 @@ func readsBeyond(t reflect.Type, server shape, path string) []string {
 		return nil
 	}
 	var misses []string
-	for _, f := range jsonFields(t) {
+	for _, f := range structJSONFields(t) {
 		at := path + f.name
 		sub, ok := server[f.name]
 		if !ok {
@@ -194,7 +194,7 @@ type jsonField struct {
 	typ  reflect.Type
 }
 
-func jsonFields(t reflect.Type) []jsonField {
+func structJSONFields(t reflect.Type) []jsonField {
 	var out []jsonField
 	names := map[string]bool{}
 	for level := []reflect.Type{t}; len(level) > 0; {
@@ -245,7 +245,7 @@ func goShape(t reflect.Type, visiting map[reflect.Type]bool) shape {
 	visiting[t] = true
 	defer delete(visiting, t)
 	out := shape{}
-	for _, f := range jsonFields(t) {
+	for _, f := range structJSONFields(t) {
 		out[f.name] = goShape(f.typ, visiting)
 	}
 	return out

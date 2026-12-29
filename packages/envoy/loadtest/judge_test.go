@@ -789,7 +789,7 @@ func searchHistogramRun(degraded *searchDegradedReading) judgeInput {
 	httpObs(delta, "GET", "/api/v1/search", "2xx", slices.Repeat([]float64{0.04}, 100)...)
 	httpObs(delta, "GET", "/api/v2/search-results", "2xx", slices.Repeat([]float64{0.04}, 100)...)
 	in := judgeInput{Window: windowSeries{Delta: delta}, Families: []routeClass{classifyRoute("GET", "/api/v1/search")},
-		RouteDaily: map[string]int64{"GET /api/v1/search": 5000}}
+		RouteDaily: map[string]int64{"GET /api/v1/search": 5000}, RequestLines: []requestLineCount{}}
 	if degraded != nil {
 		in.Void = &voidReadings{SearchDegraded: degraded}
 	}
@@ -887,7 +887,7 @@ func judgedSearchLines(t *testing.T, degraded int) []measure {
 		if i < degraded {
 			marks = markBusy
 		}
-		lines = append(lines, requestLineAt(winStart.Add(time.Minute+time.Duration(i)*time.Second), "GET", "/api/v1/search", 200, 40)+marks)
+		lines = append(lines, driverLine(requestLineAt(winStart.Add(time.Minute+time.Duration(i)*time.Second), "GET", "/api/v1/search", 200, 40))+marks)
 	}
 	for name, b := range map[string][]byte{
 		judgeProcessesFile:         append(rec, '\n'),
@@ -1145,7 +1145,7 @@ func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
 	t.Parallel()
 	log := `time=2026-12-01T12:00:00Z level=INFO msg="dispatch: request" method=GET route="/api/v1/issues/{key}" status=200 elapsed_ms=100` + "\n" +
 		`time=2026-12-01T12:00:01Z level=INFO msg="dispatch: request" method=GET route="/api/v1/issues/{key}" status=200 elapsed_ms=300` + "\n"
-	byFamily, err := requestLineP95ByFamily(strings.NewReader(log))
+	byFamily, err := requestLineP95ByFamily(strings.NewReader(log), reportWindow{From: winStart, To: winStart.Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2121,7 +2121,7 @@ func TestTheArtifactsRouteIsReportedAndNotJudgedAlone(t *testing.T) {
 	t.Parallel()
 	lines := `time=2026-12-01T12:00:00Z level=INFO msg="dispatch: request" method=GET route=/api/v1/projects/{key}/artifacts path=/api/v1/projects/BET/artifacts status=200 elapsed_ms=900 bytes=478261` + "\n" +
 		`time=2026-12-01T12:00:01Z level=INFO msg="dispatch: request" method=GET route=/api/v1/projects/{key}/artifacts path=/api/v1/projects/ACME/artifacts status=200 elapsed_ms=90 bytes=1200` + "\n"
-	rl := requestLines{byFamily: map[routeFamily][]int64{}}
+	rl := requestLines{byFamily: map[routeFamily][]int64{}, window: reportWindow{From: winStart, To: winStart.Add(time.Hour)}}
 	if err := rl.read(strings.NewReader(lines)); err != nil {
 		t.Fatal(err)
 	}

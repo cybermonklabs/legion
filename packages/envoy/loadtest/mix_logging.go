@@ -31,7 +31,7 @@ type loggingPacing struct {
 
 var loggingQuota = loggingPacing{every: time.Minute / loggingPerMinute, retry: 10 * time.Second}
 
-const requestFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" textPayload:"msg=\"dispatch: request\""`
+const requestFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" (textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")`
 
 const logEntryFilter = `metric.type="logging.googleapis.com/log_entry_count" AND resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch"`
 
@@ -42,11 +42,11 @@ func timeFilter(from, to time.Time) string {
 }
 
 func routeFilter(method, route string) string {
-	text := "route=" + route + " "
+	text, members := "route="+route+" ", "jsonPayload.route="+strconv.Quote(route)
 	if method != "" {
-		text = "method=" + method + " " + text
+		text, members = "method="+method+" "+text, "jsonPayload.method="+strconv.Quote(method)+" AND "+members
 	}
-	return "textPayload:" + strconv.Quote(text)
+	return "(textPayload:" + strconv.Quote(text) + " OR (" + members + "))"
 }
 
 type loggingReader struct {

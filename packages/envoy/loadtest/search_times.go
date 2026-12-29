@@ -69,6 +69,10 @@ func searchTimesCommand(ctx context.Context, args []string, stdout io.Writer, to
 		rows, slow = rows+c.rows, slow+c.slow
 		_, _ = fmt.Fprintf(stdout, "%s: %d rows, %d slower than 2.5 s or degraded\n", route, c.rows, c.slow)
 	}
+	if rows == 0 {
+		return fmt.Errorf("Cloud Logging holds no search request line of the pods %s* from %s to %s", *prefix,
+			rep.Run.Window.From.UTC().Format(time.RFC3339), rep.Run.Window.To.UTC().Format(time.RFC3339))
+	}
 	judged := "no search answers counted"
 	if in.Void != nil && in.Void.SearchDegraded != nil {
 		judged = fmt.Sprintf("%d search answers counted", in.Void.SearchDegraded.Answers)
@@ -97,7 +101,11 @@ func writeSearchTimes(ctx context.Context, lr *loggingReader, w io.Writer, filte
 	var failed error
 	err := lr.read(ctx, filter+" "+timeFilter(window.From.Add(-time.Minute), window.To.Add(2*time.Minute)), loggingPageSize, func(entries []loggingEntry) bool {
 		for _, e := range entries {
-			line, ok := parseRequestLine(time.Time{}, e.TextPayload)
+			line, ok := parseRequestLine(time.Time{}, e.line())
+			if !ok {
+				// A logging agent can take a JSON line's time out of it, into the entry's timestamp.
+				line, ok = parseRequestLine(e.Timestamp, e.line())
+			}
 			if !ok {
 				failed = fmt.Errorf("the entry %s at %s is no request line", e.InsertID, e.Timestamp.UTC().Format(time.RFC3339Nano))
 				return false

@@ -400,7 +400,7 @@ shape_run() {
   if shape_related_checks; then ship+=(related-checks.json); fi
   step_job_files shape "${ship[@]}"
   kept_lines_ship
-  if [ -z "$REPLAY_VOID$REPLAY_LATE" ] && shape_network_limit; then step_job_files shape network-limit.json; fi
+  [ -n "$REPLAY_VOID$REPLAY_LATE" ] || shape_idle_readings
   down_run
   RUN_TAKEN=""
   [ -z "${OPT[keep-instance]:-}" ] || return 0
@@ -1066,18 +1066,31 @@ swap_run() {
   swap_post
 }
 
-# The most bytes the instance sends, taken once nothing else runs on it: Google publishes none.
-shape_network_limit() {
-  local out=/work/steps/shape/network-limit.json script said rc=0
+# shape_idle_reading TOOL FILE SAYS: what loadgen TOOL measures on the run's instance once nothing else runs on it,
+# as FILE in the shape's step; SAYS is the jq text that the log gives of it.
+shape_idle_reading() {
+  local tool=$1 file=$2 says=$3 out script said rc=0
+  out=/work/steps/shape/$file
   # shellcheck disable=SC2016 # expanded by the runner's sh
-  script=$(printf '# server-network\nDSN_DBNAME=postgres\n%s\n/work/loadgen server-network -dsn-file "$f" >%s.tmp && mv -- %s.tmp %s && cat -- %s\n' \
-    "$COPY_DSN_ENV_PREFIX" "$out" "$out" "$out" "$out")
+  script=$(printf '# %s\nDSN_DBNAME=postgres\n%s\n/work/loadgen %s -dsn-file "$f" >%s.tmp && mv -- %s.tmp %s && cat -- %s\n' \
+    "$tool" "$COPY_DSN_ENV_PREFIX" "$tool" "$out" "$out" "$out" "$out")
   said=$(runner_exec -t "$SHAPE_NETWORK_SECONDS" sh -c "$script" sh 2>&1) || rc=$?
   if ((rc != 0)); then
-    note "shape: measuring the most bytes the instance sends (loadgen server-network) ended with $rc, so the run ships no network-limit.json: $said"
+    note "shape: loadgen $tool on the idle instance ended with $rc, so the run ships no $file: $said"
     return 1
   fi
-  note "shape: the instance sent this pod at most $(jq -r '"\(.bytes_per_s * 8 / 1e9 * 10 | round / 10) Gbit/s on \(.conns) connections"' <<<"$said" 2>/dev/null || printf '%s' "$said") (network-limit.json)"
+  note "shape: $(jq -r "$says" <<<"$said" 2>/dev/null || printf '%s' "$said") ($file)"
+  SHAPE_IDLE_FILES+=("$file")
+}
+
+# Google publishes no most bytes that an instance sends, so the run measures it.
+shape_idle_readings() {
+  SHAPE_IDLE_FILES=()
+  # shellcheck disable=SC2016 # jq's interpolation
+  shape_idle_reading server-speed server-speed.json '"one fixed computation on one connection took \(.seconds | map(. * 1000 | round / 1000 | tostring) | join(", ")) s on the idle instance"' || true
+  # shellcheck disable=SC2016 # jq's interpolation
+  shape_idle_reading server-network network-limit.json '"the instance sent this pod at most \(.bytes_per_s * 8 / 1e9 * 10 | round / 10) Gbit/s on \(.conns) connections"' || true
+  ((${#SHAPE_IDLE_FILES[@]} == 0)) || step_job_files shape "${SHAPE_IDLE_FILES[@]}"
 }
 
 shape_warmup_plan() {

@@ -57,6 +57,8 @@ func runJudgeInput(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), searchClassEmbedderUnavailable+": "+searchClassMarks(searchClassEmbedderUnavailable)+"; "+searchClassMeaningTimeout+": "+searchClassMarks(searchClassMeaningTimeout)+";")
 		_, _ = fmt.Fprintln(fs.Output(), searchClassOther+": any other nonempty "+searchDegradedField+"); those marked "+searchDegradedMeaningPartial+", by the "+searchMeaningPartialField+" cause; and, by")
 		_, _ = fmt.Fprintln(fs.Output(), "route, each degraded answer's time with the counts by class and cause). A reading it cannot take says why in its unmeasured field.")
+		_, _ = fmt.Fprintln(fs.Output(), "Its request_lines holds, for each search route of the mix, the driver's requests of the window (written to a connection or answered)")
+		_, _ = fmt.Fprintln(fs.Output(), "and the lines the pods' logs hold of them, which carry the User-Agent the driver sends with those requests alone.")
 		_, _ = fmt.Fprintln(fs.Output(), "Its sql_proxies holds each "+cgroupSQLProxyContainer+" container of cgroup.jsonl, on a run whose servers and driver connect through the")
 		_, _ = fmt.Fprintln(fs.Output(), "Auth Proxy: its role, pod and CPU limit, and each whole minute's cores used and seconds throttled, which the judge")
 		_, _ = fmt.Fprintln(fs.Output(), "posts as sql_proxy.<pod>.cores.mean, .cores.p95_1m, .cores.max_1m, .cores.limit and .throttled_s, none of them gated.")
@@ -133,7 +135,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 	keepOptionalJudgePart(unread, partProbe, &probe, err)
 	effects, err := readStepEffects(step)
 	keepOptionalJudgePart(unread, partEffects, &effects, err)
-	lines, compactionSweep, sentBatches, err := readStepPodLogs(step, reportWindow{From: ws, To: we})
+	lines, compactionSweep, sentBatches, err := readStepPodLogs(step, reportWindow{From: ws, To: we}, mixWindowAgent(meta.MarkerNonce))
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -231,6 +233,8 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 		MixDay:                mixDayOf(mixDoc),
 		Sizing:                sizing,
 		SearchMinutes:         lines.searchMinutes(),
+		RequestLines:          lines.counts(sum.Mix),
+		RequestLinesUnread:    lines.unread,
 		SearchFound:           searchFoundOf(sum.Mix),
 		DisturbedPods:         disturbed,
 		FixturePreparation:    readStepFixturePreparation(step),

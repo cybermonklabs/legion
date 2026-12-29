@@ -102,6 +102,8 @@ type judgeInput struct {
 	Activity                *pgActivityWindow
 	SearchStatements        *pgSearchStatements
 	SearchMinutes           []searchMinute
+	RequestLines            []requestLineCount
+	RequestLinesUnread      string
 	SearchFound             *searchFoundReading
 	DiskLimits              diskLimits
 	ProjectionBytes         int64
@@ -153,6 +155,8 @@ func runJudgeMeasures(in judgeInput) []measure {
 			return []measure{percentileMeasure(idOf("p95"), h, 0.95, p95Limit), percentileMeasure(idOf("p99"), h, 0.99, p99Limit), fives}
 		}
 		atInf, counts, why := searchDegradedAtInf(h, in.Void, keep)
+		missing, uncounted := in.missingLines(keep)
+		why = cmp.Or(why, uncounted)
 		if why != "" && h.Count > 0 {
 			why = "the search answers marked degraded cannot be counted above every limit: " + why
 			return []measure{unmeasured(idOf("p95"), unitSeconds, p95Limit, why), unmeasured(idOf("p99"), unitSeconds, p99Limit, why), fives}
@@ -161,10 +165,11 @@ func runJudgeMeasures(in judgeInput) []measure {
 		if why != "" {
 			return append(out, fives)
 		}
-		for i := range out {
+		for i, quantile := range []float64{0.95, 0.99} {
 			if out[i].State != measureUnmeasured {
 				out[i].Reason = searchDegradedText(counts)
 			}
+			out[i] = missing.slowerThanTheLimit(out[i], quantile)
 		}
 		return append(append(out, fives), searchDegradedCountMeasures(idOf, counts)...)
 	}
@@ -384,6 +389,16 @@ func judgeDiagnostics(in judgeInput) []measure {
 		m.Reason = fmt.Sprintf("request-line p95 %.3f s, agreement %.1f%%", in.RequestLineP95[family], 100*agreement(seriesP95, in.RequestLineP95[family]))
 		out = append(out, m)
 	}
+	if in.RequestLinesUnread != "" {
+		unread := map[routeFamily]bool{}
+		for _, class := range in.Families {
+			unread[class.Family] = true
+		}
+		for _, family := range slices.Sorted(maps.Keys(unread)) {
+			out = append(out, unmeasuredDiagnostic(fmt.Sprintf(measureAgreementFormat, family), unitSeconds, in.RequestLinesUnread))
+		}
+	}
+	out = append(out, missingLineMeasures(in)...)
 	out = append(out, searchFoundMeasures(in.SearchFound)...)
 	out = append(out, relatedLegMeasures(in.RelatedChecks)...)
 	out = append(out, sqlProxyMeasures(in.SQLProxies)...)
@@ -1378,7 +1393,7 @@ func searchVoidMeasures(in judgeInput) []measure {
 		m.Reason = baseBuildNote
 		return []measure{m}
 	}
-	return []measure{searchColdGraphMeasure(in.Void), graphNotWalkableMeasure(in.MeaningGraphs, in.MeaningGraphsUnmeasured)}
+	return []measure{in.coldGraphMeasure(), graphNotWalkableMeasure(in.MeaningGraphs, in.MeaningGraphsUnmeasured)}
 }
 
 func searchColdGraphMeasure(v *voidReadings) measure {
@@ -1611,8 +1626,11 @@ type requestLines struct {
 	byFamily         map[routeFamily][]int64
 	artifactsLargest *int64
 	window           reportWindow
+	agent            string
+	driverLines      map[string]int64
+	held             bool
+	unread           string
 	search           searchDegradedReading
-	searchLines      int
 	searchByMinute   map[time.Time]*searchMinuteLines
 	searchRoutes     map[string]*searchRouteDegraded
 	sweeps           []compactionSweepPass
@@ -1654,11 +1672,23 @@ func (rl *requestLines) read(r io.Reader) error {
 		if err != nil {
 			continue
 		}
-		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
-			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
-			if class.Family == familySearch {
-				rl.addSearch(line)
+		class := classifyRoute(line.Method, line.Route)
+		in, driver := inWindow(line.At, rl.window.From, rl.window.To), rl.agent != "" && line.UserAgent == rl.agent
+		if driver {
+			if rl.driverLines == nil {
+				rl.driverLines = map[string]int64{}
 			}
+			rl.driverLines[line.Method+" "+line.Route]++
+		}
+		if class.Family == familySearch && (in || driver) {
+			rl.addSearch(line, in)
+		}
+		if !in {
+			continue
+		}
+		rl.held = true
+		if class.Family != familyNone {
+			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
 		}
 		if isArtifactsRoute(line.Method, line.Route) && (rl.artifactsLargest == nil || line.Bytes > *rl.artifactsLargest) {
 			largest := line.Bytes
@@ -1668,19 +1698,17 @@ func (rl *requestLines) read(r io.Reader) error {
 	return sc.Err()
 }
 
-func (rl *requestLines) addSearch(line requestLine) {
-	rl.searchLines++
-	if line.At.Before(rl.window.From) || !line.At.Before(rl.window.To) {
-		return
-	}
+func (rl *requestLines) addSearch(line requestLine, in bool) {
 	if rl.searchByMinute == nil {
 		rl.searchByMinute = map[time.Time]*searchMinuteLines{}
 		rl.searchRoutes = map[string]*searchRouteDegraded{}
 	}
-	minute := rl.window.From.Add(line.At.Sub(rl.window.From).Truncate(time.Minute))
-	m := rl.searchByMinute[minute]
-	if m == nil {
-		m = &searchMinuteLines{}
+	m := &searchMinuteLines{}
+	if in {
+		minute := rl.window.From.Add(line.At.Sub(rl.window.From).Truncate(time.Minute))
+		if held := rl.searchByMinute[minute]; held != nil {
+			m = held
+		}
 		rl.searchByMinute[minute] = m
 	}
 	m.elapsed = append(m.elapsed, line.ElapsedMS)
@@ -1738,8 +1766,11 @@ func (rl *requestLines) searchMinutes() []searchMinute {
 }
 
 func (rl *requestLines) searchDegraded() *searchDegradedReading {
-	if rl.searchLines == 0 {
-		return &searchDegradedReading{Unmeasured: "the step's Dispatch pod logs (final-metrics-<pod>.log) hold no request line of the search family"}
+	switch {
+	case rl.unread != "":
+		return &searchDegradedReading{Unmeasured: rl.unread}
+	case rl.search.Answers == 0:
+		return &searchDegradedReading{Unmeasured: "no search answer in the measured window: the step's Dispatch pod logs (final-metrics-<pod>.log) hold no request line of the search family in it"}
 	}
 	s := rl.search
 	for _, key := range sortedKeys(rl.searchRoutes) {
@@ -1771,8 +1802,8 @@ func requestLineP95OfFamilies(byFamily map[routeFamily][]int64) map[routeFamily]
 	return out
 }
 
-func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, error) {
-	rl := requestLines{byFamily: map[routeFamily][]int64{}}
+func requestLineP95ByFamily(r io.Reader, window reportWindow) (map[routeFamily]float64, error) {
+	rl := requestLines{byFamily: map[routeFamily][]int64{}, window: window}
 	if err := rl.read(r); err != nil {
 		return nil, err
 	}
@@ -1984,6 +2015,8 @@ type judgeInputJSON struct {
 	Activity                *pgActivityWindow        `json:"activity,omitempty"`
 	SearchStatements        *pgSearchStatements      `json:"search_statements,omitempty"`
 	SearchMinutes           []searchMinute           `json:"search_minutes,omitempty"`
+	RequestLines            []requestLineCount       `json:"request_lines"`
+	RequestLinesUnread      string                   `json:"request_lines_unread,omitempty"`
 	SearchFound             *searchFoundReading      `json:"search_found,omitempty"`
 	QueueCount              *pgQueueCount            `json:"queue_count,omitempty"`
 	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
@@ -2056,6 +2089,8 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Activity:                j.Activity,
 		SearchStatements:        j.SearchStatements,
 		SearchMinutes:           j.SearchMinutes,
+		RequestLines:            j.RequestLines,
+		RequestLinesUnread:      j.RequestLinesUnread,
 		SearchFound:             j.SearchFound,
 		QueueCount:              j.QueueCount,
 		QueueCountStatements:    j.QueueCountStatements,

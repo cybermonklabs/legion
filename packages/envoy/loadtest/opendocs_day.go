@@ -175,6 +175,10 @@ working_set, limit and restart_count, each a list of {pod, points} of [time, val
 		}
 	}
 
+	if len(lineRes.Sockets)+lineRes.RefusedCount == 0 {
+		return fmt.Errorf("%s holds no document socket's request line from %s to %s", lineSource, from.Format(time.RFC3339), logFilter.To.Format(time.RFC3339))
+	}
+
 	var memExtract openDocsMemoryExtract
 	var memSource string
 	if *memoryPath != "" {
