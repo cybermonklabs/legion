@@ -4,6 +4,7 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 import { whoAmIQuery } from "../../api/queries";
 
 export type UserPreference =
+  | "agents.activity-pane"
   | "inbox.folded-groups"
   | "inbox.list-width"
   | "inbox.thread-order"

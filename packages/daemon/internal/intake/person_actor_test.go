@@ -93,7 +93,7 @@ func TestADecodedIssuePreservesItsPersonActor(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, body, nil)
+				decoded, err := decodeMessage(subject, "CAPTURE", body, nil)
 				if err != nil {
 					t.Fatalf("decode: %v", err)
 				}

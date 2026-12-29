@@ -198,14 +198,6 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	}
 }
 
-type carriedPath struct {
-	handler              http.Handler
-	issueKey, artifactID string
-	version, from        int
-	reason               string
-	carries              int
-}
-
 // Each copy of an approval keeps the review's carries_version, including an explicit null
 // for an approval that Dispatch did not carry. Read JSON members so absence is not mistaken
 // for null, on the stored ask, its opening event, write advice and the retirement event.
