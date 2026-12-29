@@ -173,10 +173,11 @@ func (rig closeRig) beforeEachClose(change func()) {
 }
 
 func closeMergedPull(repo string, number int, title, headRef, head, merge, mergedAt string) string {
-	return fmt.Sprintf(`[{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+	repositoryID, pullID := testPullIDs(repo, number)
+	return fmt.Sprintf(`[{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 		"state":"closed","merged":true,"merged_at":%q,"merge_commit_sha":%q,"updated_at":%q,
-		"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-		number, title, repo, number, mergedAt, merge, mergedAt, headRef, head, repo, repo)
+		"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+		pullID, number, title, repo, number, mergedAt, merge, mergedAt, headRef, head, repositoryID, repo, repositoryID, repo)
 }
 
 func closeAnswerAt(sha, body string) func(repo, at string) string {
@@ -665,7 +666,8 @@ func closeParity(t *testing.T, answer func(issue string) string, repos map[strin
 	var issue string
 	rig := closeCompareRig(t, repos, compare, append([]gitHubRoute{
 		{pattern: "GET /repos/" + closeCheckRepo, handler: func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","fork":true,"parent":{"full_name":%q}}`, closeCheckRepo, parityParentRepo)
+			fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main","fork":true,"parent":{"full_name":%q}}`,
+				testRepositoryIDOf(closeCheckRepo), closeCheckRepo, parityParentRepo)
 		}},
 		{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, r *http.Request) {
 			if !armed.Load() || r.PathValue("owner")+"/"+r.PathValue("repo") != closeCheckRepo || r.PathValue("sha") != discovered {
