@@ -49,6 +49,13 @@
       "description": "The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to.",
       "type": "string"
     },
+    "under": {
+      "description": "The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment or a message of the issue.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "urgency": {
       "type": "string"
     }

@@ -273,11 +273,12 @@ var projections = []projection{{
 	},
 	askProjection("ask_parent", "asks.block_artifact_id, asks.artifact_id",
 		"an ask's placement: the row side is every marked asks row as the triples of its node, part_of and the"+
-			" document holding its block, and owned_by and the document owning it, against the part_of and owned_by"+
-			" every ask node not gone states now",
+			" document holding its block, and owned_by and the document owning it, against the part_of to a document"+
+			" and the owned_by every ask node not gone states now; the part_of that stands an ask under a node of its"+
+			" issue's conversation tree no table projects",
 		`(document.id is not null or owner.id is not null)`,
 		[]string{`'` + graphstore.TuplePartOf + `', 'artifact', document.ref_key`, `'` + graphstore.TupleOwnedBy + `', 'artifact', owner.ref_key`},
-		`t.kind in ('`+graphstore.TuplePartOf+`', '`+graphstore.TupleOwnedBy+`')`),
+		`(t.kind = '`+graphstore.TupleOwnedBy+`' or t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind = '`+graphstore.KindArtifact+`')`),
 	askProjection("ask_anchor", "asks.block_artifact_id, asks.anchor",
 		"an ask's anchor: the row side is every marked asks row whose block's document or anchor names a"+
 			" document, as the triple of its node, anchored_to and that document, against the anchored_to every"+
