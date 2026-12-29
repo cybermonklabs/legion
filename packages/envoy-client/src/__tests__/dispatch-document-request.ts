@@ -128,11 +128,13 @@ export function projectDocumentPage<
     readonly slug: string;
     readonly name: string;
     readonly deleted_at?: string | null;
-    readonly versions?: readonly {
-      readonly number?: number;
-      readonly created_at?: string;
-      readonly size?: number;
-    }[];
+    readonly versions?:
+      | readonly {
+          readonly number?: number;
+          readonly created_at?: string;
+          readonly size?: number;
+        }[]
+      | null;
   },
 >(url: URL, rows: readonly Row[]): Response {
   const reference = url.searchParams.get("reference");

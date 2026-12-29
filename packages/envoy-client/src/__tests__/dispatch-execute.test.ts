@@ -12733,7 +12733,7 @@ describe("executeDispatchTool", () => {
       content_sha256_source: "insert",
       carries_version: null,
     };
-    const versions = [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }];
+    const versions = [{ number: 1 }, { number: 2 }, { number: 3 }, { number: 4 }];
     const issuePlan = {
       id: "artifact-43",
       issue_key: "DSP-42",
