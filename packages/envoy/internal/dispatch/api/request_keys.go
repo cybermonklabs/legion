@@ -172,14 +172,6 @@ type requestKeyClaim struct {
 
 type requestKeyClaimKey struct{}
 
-type keepKeyedFailureKey struct{}
-
-func keepKeyedFailure(ctx context.Context) {
-	if keep, ok := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool); ok {
-		keep.Store(true)
-	}
-}
-
 type dropKeyedAnswerKey struct{}
 
 func dropKeyedAnswer(ctx context.Context) {
@@ -312,9 +304,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
-		var keepsFailure, dropsAnswer atomic.Bool
+		var dropsAnswer atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
-		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		if prepared.inspectErr != nil {
@@ -324,7 +315,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		stopRenewing()
 		running.Store(false)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(), keepsFailure.Load())
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load())
 		if dropsAnswer.Load() {
 			w.Header().Del(contracts.IdempotencyKeyHeader)
 			answer.Header().Del(contracts.IdempotencyKeyHeader)
@@ -1341,25 +1332,20 @@ func versionNumber(version any) (int64, bool) {
 	return value, err == nil
 }
 
-func storedStatus(status int, keepsFailure bool) bool {
-	if keepsFailure && status >= http.StatusInternalServerError {
-		return true
-	}
+func storedStatus(status int) bool {
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
-func storedAnswer(status int, body []byte, keepsFailure bool) bool {
+func storedAnswer(status int, body []byte) bool {
 	switch status {
 	case http.StatusConflict:
 		return keptRefusalCode(body) != contracts.IdempotencyKeyInFlight
 	case http.StatusForbidden:
 		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusServiceUnavailable:
-		if !keepsFailure {
-			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
-		}
+		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
 	}
-	return storedStatus(status, keepsFailure)
+	return storedStatus(status)
 }
 
 func keptRefusalCode(body []byte) string {
@@ -1371,10 +1357,10 @@ func keptRefusalCode(body []byte) string {
 }
 
 func (s *server) settleRequestKey(
-	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
+	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer bool,
 ) {
 	status := answer.finalStatus()
-	if !storedAnswer(status, answer.body.Bytes(), keepsFailure) || !keepsAnswer {
+	if !storedAnswer(status, answer.body.Bytes()) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
