@@ -54,6 +54,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A doubling ask between dues is no deadline, so a pending request stands for it.
   Dispatch gives up a read request only at the revision that failed, so it reads a newer request of the same head.
   Dispatch does not give up a read request whose token GitHub refused before the head read started, as when the App is not installed on the repository: no read served its due, so the request waits out the backoff and is read once the App is back.
+  Those refusals spend none of the tries of a re-run's job list: only a failed job list counts toward the three tries after which the list is passed over.
   A check run whose end GitHub never sent is due 2 minutes after its attempt ended: the `workflow_run` completion of the attempt shows that end, or else the `check_suite` completion of the same attempt.
   Each attempt that sends no end is due 2 hours after it started, and a read before that time does not serve it, so a head whose attempts started apart asks at each of those times.
   A read writes each suite's completion with GitHub's count of the suite's runs, so a suite whose completion was lost holds the head while the read finds fewer runs than GitHub counts.
