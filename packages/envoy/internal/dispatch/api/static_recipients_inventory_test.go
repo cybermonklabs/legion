@@ -474,7 +474,7 @@ func (c atCommitCase) check(t *testing.T, row recipientstest.Row) {
 	if _, err := w.database.Pool.Exec(ctx, `delete from event_recipients where event_id = any($1)`, ids); err != nil {
 		t.Fatalf("delete the event_recipients rows of events %v: %v", ids, err)
 	}
-	chosen, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{
+	chosen, err := outbox.SelectWriteDestinations(ctx, func() context.Context { return ctx }, outbox.Deps{
 		Store: w.database, RoleClaims: claimedRole{}, Sessions: claimedRole{},
 	}, ids)
 	if err != nil {

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,6 +52,9 @@ type recipientFixture struct {
 	unanswered                                                        bool
 	rolesUnavailable                                                  bool
 	beforeResolve                                                     func()
+	holdInterests                                                     func(*http.Request)
+	claims                                                            roles.ClaimStore
+	sessions                                                          roles.SessionLookup
 	relay                                                             model.RelayFunc
 }
 
@@ -61,6 +65,12 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/v1/interests/":
+			f.mu.Lock()
+			hold := f.holdInterests
+			f.mu.Unlock()
+			if hold != nil {
+				hold(r)
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if f.unanswered {
@@ -124,15 +134,16 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: listener.URL,
 		EnvoyAccountTokenFile:  listenerToken,
 		ListenerTakeoverWindow: time.Millisecond,
-		ResolveWriteDestinations: func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		ResolveWriteDestinations: func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 			f.mu.Lock()
 			before := f.beforeResolve
 			f.beforeResolve = nil
+			deps := outbox.Deps{Store: f.db, RoleClaims: f.claims, Sessions: f.sessions}
 			f.mu.Unlock()
 			if before != nil {
 				before()
 			}
-			return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: f.db}, ids)
+			return outbox.SelectWriteDestinations(ctx, envoy, deps, ids)
 		},
 	})
 	if err != nil {
