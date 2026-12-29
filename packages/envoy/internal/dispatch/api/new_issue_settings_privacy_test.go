@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,15 +45,15 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		}
 	}
 	readers := []struct {
-		name    string
-		read    func(path string) *httptest.ResponseRecorder
-		private newIssueSettings
+		name            string
+		read            func(path string) *httptest.ResponseRecorder
+		private, public newIssueSettings
 	}{
-		{"a person on the project", asPerson(sightControl), named},
-		{"a person off the project", asPerson(sightOutsider), withheld},
-		{"an administrator off the project", asPerson(administrator), withheld},
-		{"a limited member of another project", asPerson(sightRestricted), withheld},
-		{"an agent whose token does not list the project", asAgentOf(sightControl), withheld},
+		{"a person on the project", asPerson(sightControl), named, named},
+		{"a person off the project", asPerson(sightOutsider), withheld, named},
+		{"an administrator off the project", asPerson(administrator), withheld, named},
+		{"a limited member of another project", asPerson(sightRestricted), withheld, withheld},
+		{"an agent whose token does not list the project", asAgentOf(sightControl), withheld, named},
 	}
 	paths := []string{"/api/v1/settings/new-issue", "/api/v2/settings/new-issue"}
 	for _, reader := range readers {
@@ -70,15 +71,15 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 	}
 	f.rig.served.newIssueOverride.Store(nil)
 	f.hiddenNoLonger(t)
-	whole, err := json.Marshal(named)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, reader := range readers {
+		want, err := json.Marshal(reader.public)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, path := range paths {
 			answer := reader.read(path)
-			if answer.Code != http.StatusOK || answer.Body.String() != string(whole)+"\n" {
-				t.Errorf("with every project public %s reads %d %q at %s, want %q", reader.name, answer.Code, answer.Body, path, whole)
+			if answer.Code != http.StatusOK || answer.Body.String() != string(want)+"\n" {
+				t.Errorf("with every project public %s reads %d %q at %s, want %q", reader.name, answer.Code, answer.Body, path, want)
 			}
 		}
 	}
@@ -128,6 +129,16 @@ func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 	}
 	f.hiddenNoLonger(t)
 	const path = "/api/v2/settings/new-issue"
+	read := func(login string) newIssueSettings {
+		t.Helper()
+		return decodeBody[newIssueSettings](t, dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login))
+	}
+	environment := newIssueSettings{Label: "environment", Session: sightHiddenSession}
+	wantAccess(t, "a limited member's save with every project public", dispatchRequest(t, f.rig.handler, http.MethodPut, path,
+		map[string]any{"label": "limited", "session": ""}, sightRestricted), http.StatusForbidden, apicode.RestrictedMember)
+	if whole, limited := read(sightControl), read(sightRestricted); whole != environment || limited != (newIssueSettings{Label: "environment"}) {
+		t.Errorf("after a limited member's refused save a full member reads %+v and the limited one %+v, want %+v and no session", whole, limited, environment)
+	}
 	requireTaken(t, "clear the session with every project public", dispatchRequest(t, f.rig.handler, http.MethodPut, path,
 		map[string]any{"label": "public", "session": ""}, sightOutsider), http.StatusOK)
 	if got := decodeBody[newIssueSettings](t, dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl)); got != (newIssueSettings{Label: "public"}) {
