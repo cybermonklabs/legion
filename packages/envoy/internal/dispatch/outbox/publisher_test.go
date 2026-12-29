@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -39,7 +40,7 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-type publishOnly struct{}
+type publishOnly struct{ bustest.NoBatches }
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
@@ -136,7 +137,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if delivered.has(dest.subject) || dest.intent != nil {
 			continue
 		}
-		send := &chainSend{dest: dest}
+		send := &chainSend{event: single, dest: dest}
 		if dest.postIntentComment != "" {
 			decided, err := decideIntentCopy(ctx, deps, send)
 			if err != nil {

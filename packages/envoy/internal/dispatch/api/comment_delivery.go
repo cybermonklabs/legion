@@ -101,10 +101,12 @@ type resolvedDelivery struct {
 	directSend     *listenerwire.DirectSend
 }
 
-func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
+type preparedDelivery struct{ resolvedDelivery }
+
+func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (preparedDelivery, sendOutcome) {
 	target := d.target
 	if target.ResolveError != "" {
-		return sendOutcome{failure: target.ResolveError}
+		return preparedDelivery{}, sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
 	if routeRole(d.route) == "" && target.redirect == nil {
@@ -113,9 +115,14 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", "error", err)
-		return sendOutcome{failure: "could not read the receiving session's audience"}
+		return preparedDelivery{}, sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
+	return preparedDelivery{d}, sendOutcome{}
+}
+
+func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) sendOutcome {
+	target := d.target
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -211,7 +218,7 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 	return wanted
 }
 
-func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOutcome {
+func (s *server) publishForRole(ctx context.Context, d preparedDelivery) sendOutcome {
 	kept := d.target.redirect
 	if d.connectedOnly {
 		return refusedWith(&kept.listenerAnswer)
@@ -309,7 +316,6 @@ type claimedCommentDelivery struct {
 	comment     model.Comment
 	mentionMode string
 	attemptClaim
-	pending *model.CommentDelivery
 }
 
 func openCommentDeliveryAttempt(
@@ -356,26 +362,8 @@ func (s *server) claimCommentDeliveryAttempt(
 	`, stored.ID, target.Target).Scan(&claimed.mentionMode); err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	var takeable bool
-	pending, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`, `+model.DeliveryClaimFreeSQL+`
-		from comment_deliveries
-		where comment_id = $1 and target = $2 and state = 'pending'
-		order by attempt
-		limit 1
-		for update
-	`, stored.ID, target.Target), &takeable)
-	switch {
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+	if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
 		return claimedCommentDelivery{}, err
-	case err == nil && takeable:
-		if err := claimed.take(ctx, tx, &pending, requester); err != nil {
-			return claimedCommentDelivery{}, err
-		}
-	default:
-		if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
-			return claimedCommentDelivery{}, err
-		}
 	}
 	if err := retry(ctx, tx, claimed); err != nil {
 		return claimedCommentDelivery{}, err
@@ -384,21 +372,6 @@ func (s *server) claimCommentDeliveryAttempt(
 		return claimedCommentDelivery{}, err
 	}
 	return claimed, nil
-}
-
-func (claimed *claimedCommentDelivery) take(
-	ctx context.Context, tx pgx.Tx, pending *model.CommentDelivery, requester []byte,
-) error {
-	if err := tx.QueryRow(ctx, `
-		update comment_deliveries set claimed_at = now(), requested_by = $4
-		where comment_id = $1 and target = $2 and attempt = $3
-		returning claimed_at
-	`, pending.CommentID, pending.Target, pending.Attempt, requester).Scan(&claimed.claimedAt); err != nil {
-		return err
-	}
-	claimed.attempt = pending.Attempt
-	claimed.pending = pending
-	return nil
 }
 
 func commentDeliveryReceipt(
@@ -429,7 +402,7 @@ func (s *server) supersedeCommentDelivery(
 				update comment_deliveries set state = 'failed', error = $5, claimed_at = null
 				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
-				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+`
+				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+` and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
 				returning `+inboxsql.CommentDeliveryColumns,
 				comment.ID, bound.Target, claim.attempt, claim.claimedAt, mentionSupersededError,
 			))
@@ -743,13 +716,9 @@ func intentsOfRetry(committed retriedIntent) []string {
 func (s *server) commitMentionRetryIntent(
 	ctx context.Context, tx pgx.Tx, eventID *int64, eventSeq int64, target string, claimed claimedCommentDelivery,
 ) (model.CommentDelivery, retriedIntent, error) {
-	attempt := claimed.pending
-	if attempt == nil {
-		opened, err := loadCommentDelivery(ctx, tx, claimed.comment.ID, target, claimed.attempt)
-		if err != nil {
-			return model.CommentDelivery{}, retriedIntent{}, err
-		}
-		attempt = &opened
+	attempt, err := loadCommentDelivery(ctx, tx, claimed.comment.ID, target, claimed.attempt)
+	if err != nil {
+		return model.CommentDelivery{}, retriedIntent{}, err
 	}
 	committed, err := s.commitRetryIntent(ctx, tx, deliveryIntentInsert{
 		postKind:   model.IntentPostComment,
@@ -760,12 +729,12 @@ func (s *server) commitMentionRetryIntent(
 		addressee:  intentAddressee(target),
 		reason:     model.IntentReasonMention,
 		delivery:   attempt.Delivery,
-		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode),
+		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode, attempt.Attempt),
 	}, eventID, eventSeq, claimed.claimedAt)
 	if err != nil {
 		return model.CommentDelivery{}, retriedIntent{}, err
 	}
-	return *attempt, committed, nil
+	return attempt, committed, nil
 }
 
 type commentReplyInput struct {
@@ -989,7 +958,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			if err := tx.QueryRow(r.Context(), `
 				select exists (
 					select 1 from delivery_intents
-					where post_kind = 'comment' and post_id = $1 and target = $2
+					where post_kind in ('comment', 'message', 'broadcast') and post_id = $1 and target = $2
 					  and attempt = $3 and addressee = $4
 				)
 			`, comment.ID, attempt.Target, input.Attempt, actor.ID).Scan(&intentNamesActor); err != nil {
