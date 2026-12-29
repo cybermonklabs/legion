@@ -235,7 +235,8 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     );
     expect(answered.answer?.selected).toEqual(["Write order"]);
     expect(answered.answer?.text).toBe(WORDS.answer);
-    await expect(question.locator("[data-tree-decision]")).toContainText("Write order");
+    await expect(question.locator("[data-tree-decision]")).toHaveText("decided");
+    await expect(rowOf(page, `ask/${firstAsk}/answer`)).toContainText("Write order");
   });
 
   const askRef = `dispatch://${key}/ask/${firstAsk}`;

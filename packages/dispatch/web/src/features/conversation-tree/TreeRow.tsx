@@ -264,18 +264,31 @@ function ByLine({
       data-tree-field="by"
       ref={line}
     >
-      <span className="min-w-0">
+      <span className="min-w-0 whitespace-nowrap">
         {row.state === "deleted" ? (
           <RemovedLine row={row} />
         ) : (
           <>
-            {row.by === undefined ? null : <Who actor={row.by} />}
-            {row.by !== undefined && row.at !== null ? " · " : null}
-            {row.at === null ? null : <Timestamp at={row.at} />}
+            {row.by === undefined ? null : (
+              <span className="group-data-[fit-who]/fit:sr-only">
+                <Who actor={row.by} />
+              </span>
+            )}
+            {row.at === null ? null : (
+              <span className="group-data-[fit-when]/fit:sr-only">
+                {row.by === undefined ? null : " · "}
+                <Timestamp at={row.at} />
+              </span>
+            )}
           </>
         )}
         {isOpenQuestion(row) ? (
-          <span className="text-page-waiting-text"> · {TREE_WORDS.unanswered}</span>
+          <span className="text-page-waiting-text">
+            {row.by === undefined && row.at === null ? null : (
+              <span className="group-data-[fit-who]/fit:hidden"> · </span>
+            )}
+            {TREE_WORDS.unanswered}
+          </span>
         ) : null}
       </span>
       {note === undefined ? null : (
@@ -683,7 +696,7 @@ function TreeRowView({
         data-tree-margin=""
       >
         {decided ? (
-          <span data-tree-decision="">{`${TREE_WORDS.decided}: ${row.node.answer?.selected.join(", ") ?? ""}`}</span>
+          <span data-tree-decision="">{TREE_WORDS.decided}</span>
         ) : (
           <span aria-hidden>{TREE_WORDS.kinds[row.kind]}</span>
         )}

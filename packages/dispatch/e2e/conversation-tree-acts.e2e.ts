@@ -5,7 +5,14 @@
  *  views carry no margin */
 
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import {
+  baseUrl,
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  requestApproval,
+  userHeaders,
+} from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -40,11 +47,15 @@ test.beforeEach(() => {
   made = false;
 });
 
-async function newIssue(title: string): Promise<string> {
+async function ensureMadeProject(): Promise<void> {
   if (!made) {
     await createProject({ key: PROJECT, name: "Acts that keep their place" });
     made = true;
   }
+}
+
+async function newIssue(title: string): Promise<string> {
+  await ensureMadeProject();
   return (await createIssue({ project: PROJECT, title })).key;
 }
 
@@ -221,9 +232,7 @@ test("tree-keys-option: keys alone open the answer, choose the first of three op
     "aria-selected",
     "true"
   );
-  await page.keyboard.press("Tab");
-  await expect(field).toBeFocused();
-  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Enter");
   await expect
     .poll(
       async () =>
@@ -267,6 +276,161 @@ test("tree-undo-post: Ctrl+Z takes back the person's own post even with a sessio
     .poll(async () => (await readNodes(key)).find((node) => node.id === post)?.state)
     .toBe("deleted");
 });
+
+// SLOW(>=2s): one page load; the person writes a post after another, then takes it back by Ctrl+Z.
+test("tree-undo-focus: after Ctrl+Z takes back a post with nothing under it, the focus stays in the tree and the keys still work", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Keys after a take back");
+  const kept = await comment(key, `dispatch://${key}`, "A post that stays.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const keptRow = rowOf(page, `comment/${kept}`);
+  await expect(keptRow).toBeFocused();
+  await page.keyboard.press("Enter");
+  const field = page.getByRole("textbox", { name: "Row words" });
+  await expect(field).toBeFocused();
+  await page.keyboard.type("A post taken back at once.");
+  await page.keyboard.press("Escape");
+  let post = "";
+  await expect
+    .poll(async () => {
+      post =
+        (await readNodes(key)).find((node) => node.id !== kept && node.kind === "comment")?.id ??
+        "";
+      return post;
+    })
+    .not.toBe("");
+  const postRow = rowOf(page, `comment/${post}`);
+  await expect(postRow).toBeFocused();
+  await page.keyboard.press("Control+z");
+  await expect
+    .poll(async () => (await readNodes(key)).find((node) => node.id === post)?.state ?? "gone")
+    .not.toBe("live");
+  const focused = () =>
+    page.evaluate(() => {
+      const active = document.activeElement;
+      return active?.getAttribute("data-tree-row") ?? active?.tagName ?? "";
+    });
+  await expect.poll(focused, { message: "the focus stays on a row of the tree" }).not.toBe("BODY");
+  await expect.poll(focused).toMatch(/^comment\//);
+  await page.keyboard.press("Home");
+  await expect(keptRow, "the keys still move in the tree").toBeFocused();
+});
+
+// SLOW(>=2s): fourteen questions five levels deep on a held clock, moved three minutes on.
+test("tree-time-height: a question's row keeps its height when its time reads minutes ago, whatever the length of its by line", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("A time that ages");
+  let under = `dispatch://${key}`;
+  for (let level = 1; level <= 4; level += 1) {
+    under = `dispatch://${key}/comment/${await comment(key, under, `Level ${level}.`)}`;
+  }
+  const ids: string[] = [];
+  for (let length = 1; length <= 14; length += 1) {
+    const actor = { ...SESSION, origin: { session_title: `Session ${"title ".repeat(length)}` } };
+    const response = await send(
+      `/api/v2/issues/${key}/asks`,
+      { actor, options: [], question: `Question ${length}?`, under },
+      "session"
+    );
+    expect(response.status, `a session's ask: ${await response.clone().text()}`).toBe(201);
+    ids.push(((await response.json()) as { readonly id: string }).id);
+  }
+  await page.clock.install({ time: new Date() });
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const rows = ids.map((id) => rowOf(page, `ask/${id}`));
+  for (const row of rows) await expect(row).toHaveAttribute("aria-level", "5");
+  const heights = () =>
+    Promise.all(
+      rows.map((row) => row.evaluate((element) => element.getBoundingClientRect().height))
+    );
+  const before = await heights();
+  await page.clock.fastForward("03:00");
+  for (const row of rows) {
+    await expect(row.locator('[data-tree-field="by"]')).toContainText("3 minutes ago");
+  }
+  await page.waitForTimeout(300);
+  expect(await heights(), "no row's height changed with its time").toEqual(before);
+  for (const row of rows) expect(await cutWords(row), "nothing in its lines is cut").toEqual([]);
+});
+
+const HEADER_SHAPES = [
+  { login: PERSON, shape: "the status line already wraps" },
+  { login: "a-person-with-a-name", shape: "the approval actions just fill the status line" },
+] as const;
+
+for (const { login, shape } of HEADER_SHAPES) {
+  test.describe(`assigned to ${login}`, () => {
+    test.use({ signedIn: login });
+
+    // SLOW(>=2s): thirty posts so the page can scroll, one page load at 800 px, a session's approval request, then Approve.
+    test(`tree-header-still: at 800 px the tree stays where it is when ${shape}, both when an approval request arrives and when the person approves`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ height: 900, width: 800 });
+      await page.goto("/");
+      await ensureMadeProject();
+      const issue = await createIssue({
+        assignee: login,
+        project: PROJECT,
+        spec: "The plan.",
+        title: "Approve while open",
+      });
+      const posts: string[] = [];
+      for (let index = 1; index <= 30; index += 1) {
+        posts.push(await comment(issue.key, `dispatch://${issue.key}`, `Post number ${index}.`));
+      }
+      await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+      const row = rowOf(page, `comment/${posts[0]}`);
+      await expect(row).toBeVisible();
+      const state = page.getByTestId("issue-state");
+      const heights = () =>
+        page.evaluate(() =>
+          [...document.querySelectorAll('[data-testid^="issue-state"]')]
+            .map(
+              (each) =>
+                `${each.getAttribute("data-testid")}:${Math.round(each.getBoundingClientRect().height)}`
+            )
+            .join(" ")
+        );
+      const before = await topOf(row);
+      const first = await heights();
+      await requestApproval(
+        issue.primary_artifact_id,
+        {},
+        {
+          actor: {
+            id: sessionIds.planner,
+            kind: "session",
+            origin: { session_title: "Architect" },
+          },
+          as: "agent",
+        }
+      );
+      await expect(page.getByTestId("issue-whose-turn")).toBeVisible();
+      await expect(
+        state.getByRole("button", { exact: true, name: "Request changes" })
+      ).toBeVisible();
+      await page.waitForTimeout(300);
+      const asked = await heights();
+      expect(
+        Math.abs((await topOf(row)) - before),
+        `the request moved nothing under the header (${first} -> ${asked})`
+      ).toBeLessThan(1);
+      await state.getByRole("button", { exact: true, name: "Approve" }).click();
+      await expect(state.getByRole("button", { name: "Approved v1" })).toBeVisible();
+      await expect(page.getByTestId("issue-whose-turn")).toHaveCount(0);
+      await page.waitForTimeout(300);
+      expect(
+        Math.abs((await topOf(row)) - before),
+        `Approve moved nothing under the header (${asked} -> ${await heights()})`
+      ).toBeLessThan(1);
+    });
+  });
+}
 
 const DEPTHS = [
   { height: 900, title: "Seven levels at a desk", width: 800 },

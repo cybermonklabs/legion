@@ -47,7 +47,12 @@ export function QuestionOptions({
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       event.stopPropagation();
-      choose(label);
+      if (event.key === " " || (!ask.multiple && !chosen.has(label))) choose(label);
+      if (event.key !== "Enter") return;
+      const row = event.currentTarget.closest("[data-tree-row]");
+      requestAnimationFrame(() =>
+        row?.querySelector<HTMLFormElement>("form[data-tree-answering]")?.requestSubmit()
+      );
       return;
     }
     event.preventDefault();

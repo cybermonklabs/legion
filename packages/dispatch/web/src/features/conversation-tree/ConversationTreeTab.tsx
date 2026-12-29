@@ -33,6 +33,7 @@ import {
   treeMap,
 } from "./assemble";
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
+import { useKeepTreePlace } from "./keep-tree-place";
 import { OPTION_PICK } from "./QuestionOptions";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
@@ -140,6 +141,8 @@ export default function ConversationTreeTab({
   editingNow.current = editing;
   const [list, setList] = useState<HTMLDivElement | null>(null);
   const near = useNearCards(list, { attribute: ROW_ATTRIBUTE, root: null });
+  const [tab, setTab] = useState<HTMLDivElement | null>(null);
+  useKeepTreePlace(tab);
 
   const items = useMemo(() => drawnItems(tree, lines.lines, folded), [folded, lines.lines, tree]);
   const itemOf = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
@@ -195,6 +198,34 @@ export default function ConversationTreeTab({
     if (element === null) return;
     focusAfterDrop.current = undefined;
     element.focus({ preventScroll: true });
+  });
+
+  const lastFocus = useRef<{ id: string; stands?: string } | undefined>(undefined);
+  const shownBefore = useRef<readonly string[]>([]);
+  useLayoutEffect(() => {
+    const before = shownBefore.current;
+    shownBefore.current = shown;
+    const lost = lastFocus.current;
+    if (lost === undefined) return;
+    const stored = lineOf.get(lost.id)?.stored;
+    if (stored !== undefined) lost.stands = storedRowId(stored);
+    if (document.getElementById(rowDomId(lost.id)) !== null) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    const at = before.indexOf(lost.id);
+    let next = lost.stands !== undefined && itemOf.has(lost.stands) ? lost.stands : undefined;
+    for (let index = at - 1; next === undefined && index >= 0; index -= 1) {
+      const id = before[index];
+      if (id !== undefined && itemOf.has(id)) next = id;
+    }
+    for (let index = at + 1; next === undefined && at >= 0 && index < before.length; index += 1) {
+      const id = before[index];
+      if (id !== undefined && itemOf.has(id)) next = id;
+    }
+    if (next === undefined) return;
+    lastFocus.current = { id: next };
+    setSelected(next);
+    focusRow(next, false);
   });
 
   const opened = useRef(false);
@@ -648,7 +679,13 @@ export default function ConversationTreeTab({
 
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
     const id = event.target.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE);
+    if (id != null) lastFocus.current = { id };
     if (id != null && id !== selected) setSelected(id);
+  };
+
+  const onBlur = (event: FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget;
+    if (next instanceof Node && !event.currentTarget.contains(next)) lastFocus.current = undefined;
   };
 
   const pick = (id: string) => {
@@ -701,7 +738,7 @@ export default function ConversationTreeTab({
   return (
     <NoTooltips>
       <TreeTitlesProvider titles={titles}>
-        <div className="@container/tab" data-testid="tree-tab">
+        <div className="@container/tab" data-testid="tree-tab" ref={setTab}>
           <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
             <aside className="hidden w-[220px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[280px]">
               <div
@@ -724,6 +761,7 @@ export default function ConversationTreeTab({
                 {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
                 <div
                   aria-label={TREE_WORDS.treeLabel}
+                  onBlur={onBlur}
                   onClick={onClick}
                   onFocus={onFocus}
                   onPointerDown={onPointerDown}
