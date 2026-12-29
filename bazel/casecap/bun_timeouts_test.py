@@ -562,6 +562,8 @@ class BunTimeoutTest(TestCase):
             export function once() { slow(); }
             export function twice() { slow(); slow(); }
             export function withHook() { beforeEach(() => {}, 30_000); slow(); }
+            export function noop() {}
+            export function hookOnly() { beforeEach(() => {}, 30_000); }
         """)
         revisions = {
             "prior": {path: prior},
@@ -593,6 +595,8 @@ class BunTimeoutTest(TestCase):
             "two calls": {path: importer, gate: 'export { twice as run } from "./provider";', provider: declarations},
             "missing provider": {path: importer, gate: 'export { once as run } from "./missing";', provider: declarations},
             "new hook": {path: importer, gate: 'export { withHook as run } from "./provider";', provider: declarations},
+            "no rows or hooks": {path: importer, gate: 'export { noop as run } from "./provider";', provider: declarations},
+            "hook only": {path: importer, gate: 'export { hookOnly as run } from "./provider";', provider: declarations},
         }
         ids = {
             (file, text): str(index)
@@ -642,6 +646,17 @@ class BunTimeoutTest(TestCase):
                 compare_imported_rows(path, target, (before, revision(revisions[label])), findings)
                 self.assertEqual(len(findings), 1)
                 self.assertIn(pattern, findings[0])
+
+        before = revision(revisions["no rows or hooks"])
+        for label, pattern in (("hook only", "5000 to 30000 ms"), ("increase", "5000 to 20000 ms"), ("equal", None)):
+            with self.subTest(revision=label, prior="no rows or hooks"):
+                findings = []
+                compare_imported_rows(path, target, (before, revision(revisions[label])), findings)
+                if pattern:
+                    self.assertEqual(len(findings), 1)
+                    self.assertIn(pattern, findings[0])
+                else:
+                    self.assertEqual(findings, [])
 
     def test_changed_opaque_binding_requires_a_budget_proof(self):
         path = "test/opaque.test.ts"

@@ -394,7 +394,7 @@ def compare_imported_rows(path, target, revisions, problems):
         _, parsed, _, _ = revision
         for call in parsed.get(path, {}).get("importedCalls", ()):
             rows, evidence = collect(path, call["targets"], revision)
-            if not rows and None not in evidence:
+            if not evidence:
                 continue
             scopes = [suite_keys(tuple(map(tuple, scope)))[1] for scope in call["scopes"]]
             locator = tuple(scopes) or tuple(dict.fromkeys(call["owners"]))
