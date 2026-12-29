@@ -1,20 +1,8 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
-The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
-The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
-Remove a label from `KNOWN_FAILURES` with its repair.
-The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
-Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
-The check reports removed or renamed tests without blocking the change.
-The package checks fail if Bazel reports success without a passing or flaky result for each selected label.
-The separate `Full CI` workflow has two jobs, neither required for merging.
-`Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
-`Full selection` keeps the affected small tests, including those omitted from the required check, and checks the test inventory.
-It builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
+On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-In `Full CI`, download `bazel-bep` for `Full selection` and `bazel-bep-larger` for `Larger package tests`.
 If a pull request's first build did not pass, `test-build.json` holds its records.
 On any other run, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.

@@ -28,8 +28,7 @@ If the pod's session login cannot create tables, make all of the session tables 
 Set `OMP_SESSION_SQL_CREATE_TABLE: "0"` in `runtime.kubernetes.pod.env`.
 Then neither Oh My Pi nor the Claude Code session keeper sends a `CREATE` statement, and startup refuses a missing table by name, except the id table: without it Oh My Pi and Legion find a session by its file's name.
 Legion manages no schema and no migration: the tables are Oh My Pi's.
-For Oh My Pi, one row is one session; `path` is the same string the session would have had as a file, `content` is the JSONL transcript.
-For a Claude Code role, the launcher's keeper stores the transcript, phase state, host records and its reserved `.legion-keeper/<claim>/<session>` fence row in `omp_session_files` under their own keys; session listings exclude the fence row.
+One row is one session; `path` is the same string the session would have had as a file, `content` is the JSONL transcript.
 
 ## Resume
 
@@ -87,10 +86,10 @@ Every refusal is exit 1 with the message on stderr, and none falls back to file 
 
 ## What stays on the pod's disk
 
-Only the transcript, the images it names, and a Claude Code role's phase state, host records and keeper fence row move, and only they survive the pod.
+Only the transcript and the images it names move, and only they survive the pod.
 Tool artifacts, image blobs and `models.db` stay under the agent directory on local disk (`~/.omp/profiles/legion/agent/…`), and handoffs are records on each Dispatch issue.
 The session store also keeps each image blob the transcript names and cannot draw again (`omp_session_files_blobs`), and the next pod's resume writes it back to that pod's disk.
-A pod that dies loses the other local files, but not the conversation, its images or those saved records.
+A pod that dies loses the other local files, but not the conversation or its images.
 OMP's logs are under the agent's state home (`/legion/scratch/state/<agent>/omp/profiles/legion/logs`, [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)), which is on the pod's own disk, the one directory of the issue's scratch named for the claim's agent, whatever role its step is on (every role of the issue can still write it):
 those logs, Chromium's `browser-profiles`, the plugin generation a stale-plugin relaunch installs and the workspace's CodeGraph index (`.codegraph/` in the workspace, 185 MB for this repository, built by a role's shim after its Oh My Pi starts) all live as long as the pod and no longer ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), except on a kept volume, where they live as long as the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 Read a role's log from its pod's container while its pod is there; the pod that replaces it starts with none of it, unless the volume is kept.

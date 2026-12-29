@@ -24,9 +24,6 @@
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
-- **Where test evidence ran:** Ask that a pull request's test evidence names where each run happened.
-  Where a test is sensitive to its environment and a reading is in dispute, a run of [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md), `"$LEGION_REMOTE_TEST"` or `ci` settles it.
-
 - **Architecture records.** `ARCHITECTURE.md` records what the code cannot show: the component's purpose, boundaries and what crosses them, invariants, decisions behind them, and how to build and run it.
   - A change to any of those updates the package's `ARCHITECTURE.md` in the same pull request.
   - If code layout or dependencies change, update the affected `paths`, `parent` and `depends_on` fields in the component's `.dispatch/architecture/<id>.md` note. The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.

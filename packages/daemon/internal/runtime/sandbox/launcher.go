@@ -796,7 +796,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
-		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation, Claim: string(l.spec.Claim),
+		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		TaskScope: l.spec.TaskScope,
 		Argv:      append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
 		GitHubCredential: l.gitHubCredential,

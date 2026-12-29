@@ -223,7 +223,7 @@ echo "case: an artifact named for its part passes, and any other name is refused
 upload_step='      - uses: actions/upload-artifact@0
         with:
           name: bazel-bep'
-ci_uploading=$ci_steps$'\n'$upload_step'${{ env.LEGION_REPORT_SUFFIX }}'
+ci_uploading=$ci_steps$'\n'$upload_step
 run_check "$(pair part-artifact "$ci_uploading" "$cache_steps"$'\n'"$upload_step"'-${{ matrix.part }}')"
 check "exits 0" "$(is "$status" 0)"
 for name in '' '-rest' '-${{ matrix.part }}-2'; do

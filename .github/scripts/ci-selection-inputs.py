@@ -49,7 +49,6 @@ SHARED_FILES = {
     'WORKSPACE.bzlmod',
     'go.work',
     '.github/workflows/ci.yaml',
-    '.github/workflows/ci-full.yaml',
     '.github/workflows/main-cache.yaml',
     CI_TOOLS,
     '.github/scripts/ci-build-and-test.sh',

@@ -27,7 +27,7 @@ git -C "$work" config user.name test
 mkdir -p "$work/.github/workflows" "$work/.github/actions/setup-bazel" "$work/bazel/tools"
 printf 'module(name = "fixture")\n' > "$work/MODULE.bazel"
 printf 'name: docs-site.yaml\n' > "$work/.github/workflows/docs-site.yaml"
-for path in .github/workflows/{ci,ci-full,main-cache}.yaml .github/actions/setup-bazel/action.yml; do
+for path in .github/workflows/{ci,main-cache}.yaml .github/actions/setup-bazel/action.yml; do
   cat "$script_dir/../../$path" > "$work/$path"
 done
 helper=bazel/tools/test-docker.sh
@@ -92,9 +92,6 @@ shared_with() {
 
 echo "case: a change to ci.yaml"
 check "names ci.yaml" "$(is "$(shared_after ci.yaml)" .github/workflows/ci.yaml)"
-
-echo "case: a change to ci-full.yaml"
-check "names ci-full.yaml" "$(is "$(shared_after ci-full.yaml)" .github/workflows/ci-full.yaml)"
 
 echo "case: a change to main-cache.yaml"
 check "names main-cache.yaml" "$(is "$(shared_after main-cache.yaml)" .github/workflows/main-cache.yaml)"

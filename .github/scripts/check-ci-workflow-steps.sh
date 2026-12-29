@@ -21,7 +21,7 @@ SETUP_BAZEL = "./.github/actions/setup-bazel"
 # This one input may differ; every other setting of the step must still match.
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 # Each part uploads its own Bazel records, and a run holds one artifact of a name.
-CI_ARTIFACT, PART_ARTIFACT = "bazel-bep${{ env.LEGION_REPORT_SUFFIX }}", "bazel-bep-${{ matrix.part }}"
+CI_ARTIFACT, PART_ARTIFACT = "bazel-bep", "bazel-bep-${{ matrix.part }}"
 
 
 def job_settings(path, job):

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 )
 
@@ -38,7 +37,7 @@ func fakeLegion(t *testing.T, help string) string {
 	}
 	legion := filepath.Join(dir, "legion")
 	script := "#!/bin/sh\n[ \"$*\" = 'launcher role-init --help' ] || exit 64\nexec cat " + filepath.Join(dir, "help") + "\n"
-	if err := execfile.Write(legion, []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(legion, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return legion

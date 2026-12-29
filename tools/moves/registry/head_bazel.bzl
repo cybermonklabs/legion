@@ -30,7 +30,7 @@ _TREE_ROOTS = [
 ]
 
 _EXTENSION_ARCHIVES = [
-    ("https://github.com/bats-core/bats-core/archive/refs/tags/v1.10.0.tar.gz", "a1a9f7875aa4b6a9480ca384d5865f1ccf1b0b1faead6b47aa47d79709a5c5fd"),
+    ("https://github.com/bats-core/bats-core/archive/v1.10.0.tar.gz", "a1a9f7875aa4b6a9480ca384d5865f1ccf1b0b1faead6b47aa47d79709a5c5fd"),
 ]
 
 _ZIG_PLATFORM = {

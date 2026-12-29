@@ -589,12 +589,12 @@ func TestScopedCodexIssueLeavesOhMyPiOverlaysWithOhMyPiRoles(t *testing.T) {
 	architect := rootSpec(t)
 	architect.KeepIssueVolume = true
 	architectLoc := g.spawn(architect)
-	if got, want := configuredWorkerOverlays(t, startEnv(lastStart(t, g, architect.Claim))["PI_CONFIG_FILES"], 1), sharedOverlay+":"+architectOverlay; got != want {
+	if got, want := startEnv(lastStart(t, g, architect.Claim))["PI_CONFIG_FILES"], sharedOverlay+":"+architectOverlay; got != want {
 		t.Fatalf("the selected architect's PI_CONFIG_FILES = %q, want %q", got, want)
 	}
 	sibling := scopedIssueSpec(t, "LEGION-209", claim.RoleImplementer)
 	g.spawn(sibling)
-	if got, want := configuredWorkerOverlays(t, startEnv(lastStart(t, g, sibling.Claim))["PI_CONFIG_FILES"], 1), sharedOverlay+":"+implementerOverlay; got != want {
+	if got, want := startEnv(lastStart(t, g, sibling.Claim))["PI_CONFIG_FILES"], sharedOverlay+":"+implementerOverlay; got != want {
 		t.Fatalf("the unselected implementer's PI_CONFIG_FILES = %q, want %q", got, want)
 	}
 
@@ -685,7 +685,7 @@ func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
 			t.Fatal("the Oh My Pi architect did not start in the selected issue's pod")
 		}
 		env := startEnv(start)
-		if got, want := configuredWorkerOverlays(t, env["PI_CONFIG_FILES"], start.Generation), sharedOverlay+":"+armOverlay; got != want {
+		if got, want := env["PI_CONFIG_FILES"], sharedOverlay+":"+armOverlay; got != want {
 			t.Errorf("Oh My Pi PI_CONFIG_FILES = %q, want %q", got, want)
 		}
 		const want = "legion.issue=" + testTree + ",legion.role=architect,legion.arms=alpha%3Aon%2Cguidance%3Aon"
