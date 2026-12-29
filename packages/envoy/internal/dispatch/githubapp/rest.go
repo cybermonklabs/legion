@@ -269,10 +269,6 @@ func (c *Client) buildREST() error {
 		var endSends context.CancelFunc
 		if permit := restInstallationPermit(permitCtx); permit != nil {
 			if installation, charged := c.requestInstallation(req, call); charged {
-				if first {
-					call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
-					permitCtx = call.bounded
-				}
 				sendCtx, cancel := context.WithTimeout(permitCtx, InstallationPermitSpan)
 				if call != nil {
 					call.bounded = sendCtx
