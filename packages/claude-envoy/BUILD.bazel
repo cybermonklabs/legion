@@ -221,7 +221,7 @@ bun_test(
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
-    tags = ["cpu:4"],
+    tags = ["cpu:3"],
     tmpdir_left_empty = True,
     tools = [
         "nats_servers",
@@ -238,7 +238,7 @@ bun_test(
     data = _TEST_DATA + [":built"],
     env = _BUILT_ENV,
     script = "test:main",
-    tags = ["cpu:4"],
+    tags = ["cpu:2"],
     tmpdir_left_empty = True,
 )
 
@@ -251,7 +251,7 @@ bun_test(
         data = _TEST_DATA + _PACKS + [":built"],
         env = _BUILT_ENV,
         script = "test:main",
-        tags = ["cpu:4"],
+        tags = ["cpu:3"],
         tmpdir_left_empty = True,
     )
     for name, srcs in {
@@ -266,7 +266,7 @@ bun_test(
     srcs = _CHANNEL_TESTS,
     data = _TEST_DATA,
     script = "test:main",
-    tags = ["cpu:4"],
+    tags = ["cpu:2"],
     tmpdir_left_empty = True,
 )
 
@@ -276,7 +276,7 @@ bun_test(
     srcs = _CODEX_TESTS,
     data = _TEST_DATA,
     script = "test:main",
-    tags = ["cpu:4"],
+    tags = ["cpu:3"],
     tmpdir_left_empty = True,
     tools = ["codex"],
 )
@@ -288,7 +288,7 @@ bun_test(
         srcs = [test_file],
         data = _TEST_DATA,
         script = "test:main",
-        tags = ["cpu:4"],
+        tags = ["cpu:2"],
         tmpdir_left_empty = True,
         tools = ["codex"],
     )
@@ -303,7 +303,7 @@ bun_test(
         bun_args = ["--timeout=30000"],
         data = _TEST_DATA,
         script = "test:main",
-        tags = ["cpu:4"],
+        tags = ["cpu:3"] if name == "bun_test_codex_role_server" else ["cpu:4"],
         tmpdir_left_empty = True,
         tools = ["codex"],
     )
@@ -340,7 +340,7 @@ bun_test(
     srcs = _CODEX_SHARED_TESTS,
     data = _TEST_DATA,
     script = "test:main",
-    tags = ["cpu:4"],
+    tags = ["cpu:3"],
     tmpdir_left_empty = True,
 )
 
@@ -350,7 +350,7 @@ bun_test(
     srcs = [_CODEX_NO_PROC_TEST],
     data = _TEST_DATA,
     script = "test:main",
-    tags = ["cpu:4"],
+    tags = ["cpu:2"],
     tmpdir_left_empty = True,
 )
 

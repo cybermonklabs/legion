@@ -158,7 +158,7 @@ bun_test(
     overlay = API_GENERATED,
     script = None,
     tags = [
-        "cpu:4",
+        "cpu:2",
         "x86_64",
     ],
     tools = ["omp"],
@@ -221,8 +221,7 @@ bun_test(
     overlay = API_GENERATED,
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],
-    tags = [
-        "cpu:2",
+    tags = ([] if (src, part) == ("extensions/session-surface-context-omp.test.ts", "") else ["cpu:2"]) + [
         "x86_64",
     ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
