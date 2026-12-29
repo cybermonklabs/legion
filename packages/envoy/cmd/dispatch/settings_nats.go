@@ -28,7 +28,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
 			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
-				"The NATS login ends with its token at the latest, and can end earlier: the auth service draws its length anew, evenly between 70 and 100 percent of the smaller of 15 minutes and the rest of the token. With less than two minutes left it gets all that is left, without a draw. " +
+				"The NATS user expires with the token. " +
 				fmt.Sprintf("Dispatch starts trying to reconnect with a later token %g minutes before expiry. ", natscred.ServiceRenewBefore.Minutes()) +
 				"Dispatch refuses any other NATS credential variable set with this file and names both variables."},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
