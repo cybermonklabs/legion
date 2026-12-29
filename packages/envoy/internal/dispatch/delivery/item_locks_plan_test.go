@@ -70,15 +70,18 @@ func TestTheLocksOfABatchProbeItsRowsByIndex(t *testing.T) {
 	for i := range numbers {
 		repos[i], numbers[i] = gadgetsRepo, 2001+i
 	}
-	for _, lock := range []struct{ name, sql string }{
-		{"heads", headsAheadOfDeliveries}, {"items", itemsAheadOfDeliveries}, {"commits", commitsAheadOfDeliveries},
-		{"groups", groupsAheadOfDeliveries}, {"stagings", stagingsAheadOfDeliveries}, {"runs", runsAheadOfDeliveries},
-		{"carried heads", carriedHeadsAheadOfDeliveries},
+	for _, lock := range []struct {
+		name, sql string
+		pulls     int
+	}{
+		{"heads", headsAheadOfDeliveries, 100}, {"items", itemsAheadOfDeliveries, 100}, {"commits", commitsAheadOfDeliveries, 100},
+		{"groups", groupsAheadOfDeliveries, 100}, {"stagings", stagingsAheadOfDeliveries, 100}, {"runs", runsAheadOfDeliveries, 100},
+		{"carried heads", carriedHeadsAheadOfDeliveries, attributionMovesTogether},
 	} {
 		for _, mode := range explaintest.PlanCacheModes {
 			t.Run(lock.name+"/"+mode, func(t *testing.T) {
 				plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), database.Pool,
-					explaintest.Statement{SQL: lock.sql, Args: []any{repos, numbers}}, mode, "json"))
+					explaintest.Statement{SQL: lock.sql, Args: []any{repos[:lock.pulls], numbers[:lock.pulls]}}, mode, "json"))
 				for _, table := range []string{"pull_request_heads", "pull_request_items", "pull_request_item_heads",
 					"merge_window_merge_groups", "merge_bot_stagings", "delivery_runs", "branch_commits", "workflow_task_carried_heads"} {
 					if scans := explaintest.ScansWithoutIndexCondOf(t, plan, table); len(scans) != 0 {
