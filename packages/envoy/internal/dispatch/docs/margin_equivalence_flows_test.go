@@ -174,7 +174,7 @@ func (r *flowRun) anchoredComment(body string, lateEdit bool) error {
 		r.side.applyBrowserEdit(r.t, r.ids.artifact, r.document.lateEdit, lateEditor)
 	}
 	return r.project(newCommentID, MarkRecord{
-		Kind: "comment", By: ActorRef(flowActor), CreatedAt: flowAt.Format(time.RFC3339Nano), Text: body, Replies: []MarkReply{},
+		Kind: "comment", By: MarkAuthorOf(flowActor), CreatedAt: flowAt.Format(time.RFC3339Nano), Text: body, Replies: []MarkReply{},
 	}, reusedRendering)
 }
 
@@ -184,7 +184,7 @@ func (r *flowRun) reply(body string) error {
 		return err
 	}
 	record := root.record()
-	record.Replies = []MarkReply{{By: ActorRef(flowActor), Text: body, At: repliedAt.Format(time.RFC3339Nano)}}
+	record.Replies = []MarkReply{{By: MarkAuthorOf(flowActor), Text: body, At: repliedAt.Format(time.RFC3339Nano)}}
 	return r.project(root.id, record, readRendering)
 }
 

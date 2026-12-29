@@ -275,7 +275,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		if formSeq <= returnedSeq {
 			t.Fatalf("UNKNOWN: the form's message is at %d, before the copy handed back at %d", formSeq, returnedSeq)
 		}
-		reads.Fail(bustest.NextRead, ownForm, -1)
+		reads.FailAt(formSeq, -1)
 		t.Cleanup(reads.Heal)
 		for _, row := range []struct {
 			seq  uint64

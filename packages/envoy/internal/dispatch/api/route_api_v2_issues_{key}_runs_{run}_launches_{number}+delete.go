@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: callerRule{Kind: callerReportDaemon}, Versions: onlyV2,
-		Sight: sightPath,
+		Sight: sightPath, OutsideTeam: OutsideTeamOfRun,
 		Description: "Retire the exact launch as the issue's own proven daemon or, for a task launch, as the proven daemon of the project that executes its attempt. Ordinary retirement answers {receipt} for an unretired launch with an accepted or applied report. " +
 			"With cancel=true, retire the launch even if a report stands. The receipt stays unchanged and readable. " +
 			"With downgrade=true, an unretired launch with an accepted report normally answers {receipt}. " +
