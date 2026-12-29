@@ -1366,7 +1366,7 @@ fn content_where(
 ) -> std::result::Result<String, Unread> {
     let there = fs::metadata(path).map_err(unread(path))?;
     if there.is_file() {
-        return Ok(digest(Object::File(path)).map_err(unread(path))? + if runs(&there) { " x" } else { "" });
+        return Ok(digest(Object::File(path)).map_err(unread(path))? + if is_executable(&there) { " x" } else { "" });
     }
     if !there.is_dir() {
         return Err(unread(path)(io::Error::other(format!("{} is no file and no directory", path.display()))));
@@ -1411,6 +1411,13 @@ fn take(list: &mut &[u8]) -> Option<Vec<u8>> {
     Some(part.to_vec())
 }
 
+/// The execute bit that a file's content counts with: its owner's, as git keeps it. The bits of the group and of the others
+/// differ between two checkouts of one commit.
+fn is_executable(there: &Metadata) -> bool {
+    there.permissions().mode() & 0o100 != 0
+}
+
+/// Whether somebody may run this file: what a search along `PATH` stops at.
 fn runs(there: &Metadata) -> bool {
     there.permissions().mode() & 0o111 != 0
 }
