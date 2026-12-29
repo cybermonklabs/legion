@@ -800,6 +800,120 @@ func TestCreateIssueDuplicateRefusesAnIssueEditedIntoANearCopyWhileTheWorkAfterT
 	}
 }
 
+func TestTheVersionPassWakesNoSearchItemAndTheNewestTextIsReadAfterIt(t *testing.T) {
+	t.Parallel()
+	options := workStoppedOptions(t)
+	options.testHooks = true
+	handler, database, _ := newTestServer(t, options)
+	createDuplicateTestProject(t, handler, "VPASS")
+	issue := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
+		"project": "VPASS", "title": "Orchard pickers cannot log a crate offline", "spec": duplicateSpecHarvest,
+	}))
+	replaceSpec := func(from, to string) {
+		t.Helper()
+		editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": from, "with": to}})
+	}
+	const second, third = "The second text of the spec names a gangway.", "The third text of the spec names a bulkhead."
+	replaceSpec(duplicateSpecHarvest, second)
+	replaceSpec(second, third)
+	notes := uploadVersionsTo(t, handler, issue.Key, "notes.md", "First, a halyard.\n", "Second, a bowsprit.\n", "Third, a capstan.\n", "Fourth, a windlass.\n")
+
+	queued := func() (rows int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_items_queue`).Scan(&rows); err != nil {
+			t.Fatalf("count the search items queue: %v", err)
+		}
+		return rows
+	}
+	kept := func() (rows string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `
+			select string_agg(s.kind || ' ' || s.id || ' ' || s.xmin::text || ' ' || md5(s.text), ', ' order by s.kind, s.id) from search_items s`).Scan(&rows); err != nil {
+			t.Fatalf("read the kept search items: %v", err)
+		}
+		return rows
+	}
+	repack := func(what string, deltas int) {
+		t.Helper()
+		if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/version-pass", nil, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("%s: the version pass answered %d %s", what, response.Code, response.Body.String())
+		}
+		var stored, newest int
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*) filter (where v.markdown is null and f.text_form = 2),
+			       count(*) filter (where v.markdown is not null and v.number = (select max(n.number) from artifact_versions n where n.artifact_id = v.artifact_id))
+			  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id`).Scan(&stored, &newest); err != nil {
+			t.Fatalf("%s: read the stored forms: %v", what, err)
+		}
+		if stored != deltas || newest != 2 {
+			t.Fatalf("%s: %d versions are deltas and %d documents have a whole newest version, want %d and 2", what, stored, newest, deltas)
+		}
+	}
+	holds := func(what, kind, id, word string, want bool) {
+		t.Helper()
+		var found bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select strpos(lower(s.text), $3) > 0 and s.search @@ plainto_tsquery('english', $3) from search_items s where s.kind = $1 and s.id = $2`, kind, id, word).Scan(&found); err != nil {
+			t.Fatalf("%s: read the %s %s: %v", what, kind, id, err)
+		}
+		if found != want {
+			t.Errorf("%s: search_items holds %q for the %s: %t, want %t", what, word, kind, found, want)
+		}
+	}
+
+	drainSearchItems(t, t.Context(), database)
+	before := kept()
+	if rows := queued(); rows != 0 || before == "" {
+		t.Fatalf("control: %d rows are queued and search_items holds %q, want none queued and every item taken", rows, before)
+	}
+	repack("with nothing queued", 5)
+	if rows := queued(); rows != 0 {
+		t.Errorf("the version pass queued %d search items, want none", rows)
+	}
+	if after := kept(); after != before {
+		t.Errorf("the version pass changed search_items:\n%s\nbefore:\n%s", after, before)
+	}
+	holds("after the pass", "issue", issue.Key, "bulkhead", true)
+	holds("after the pass", "document", notes, "windlass", true)
+
+	replaceSpec(third, duplicateSpecHarvest)
+	waiting := queued()
+	if waiting == 0 {
+		t.Fatal("control: a new version of the spec queued nothing")
+	}
+	replaceSpec(duplicateSpecHarvest, duplicateSpecAstrolabe)
+	if retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		map[string]any{"title": duplicateCopyBody("VPASS")["title"]}, "alice"); retitled.Code != http.StatusOK {
+		t.Fatalf("retitle %s: status=%d body=%s", issue.Key, retitled.Code, retitled.Body.String())
+	}
+	uploaded := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Fifth, a mizzenmast.\n")
+	waiting = queued()
+	repack("with newer versions queued", 8)
+	if rows := queued(); rows != waiting {
+		t.Errorf("the version pass left %d rows queued, want the %d from before it", rows, waiting)
+	}
+	refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("VPASS")))
+	requireNamesCandidate(t, "a near copy of the newest, still queued text", refusal, issue.Key)
+	drainSearchItems(t, t.Context(), database)
+	holds("once the worker took the newer versions", "issue", issue.Key, "astrolabe", true)
+	holds("once the worker took the newer versions", "issue", issue.Key, "bulkhead", false)
+	holds("once the worker took the newer versions", "document", notes, "mizzenmast", true)
+	holds("once the worker took the newer versions", "document", notes, "windlass", false)
+
+	before = kept()
+	if _, err := database.Pool.Exec(t.Context(), `
+		with whole as (select v.id, artifact_version_text(v.artifact_id, v.number) as text from artifact_versions v
+		                where v.artifact_id = $1::uuid and v.number < $2 and v.markdown is null),
+		restored as (update artifact_versions v set markdown = whole.text from whole where v.id = whole.id returning v.id)
+		update artifact_version_forms f set text_form = null, delta_base = null, delta = null, text_sha256 = null, text_length = null
+		  from restored where f.version_id = restored.id`, notes, uploaded.Version.Number); err != nil {
+		t.Fatalf("write the older versions whole again: %v", err)
+	}
+	if rows := queued(); rows != 0 || kept() != before {
+		t.Errorf("older versions written whole again queued %d search items or changed search_items, want neither", rows)
+	}
+}
+
 // TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommitIsStopped: an
 // issue the worker took as a near copy of the create is then closed as done. A close writes no
 // search text, so no queue row names the issue and the gate reads its words from search_items;
