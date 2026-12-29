@@ -1618,10 +1618,10 @@ func (l *countedLimits) SharedInForce(ctx context.Context, scopes ...string) (li
 	return l.holdingLimits.SharedInForce(ctx, scopes...)
 }
 
-func (l *countedLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+func (l *countedLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
 	if l.stalled {
 		<-ctx.Done()
-		return ratelimit.Limit{}, ctx.Err()
+		return limitstate.Limit{}, ctx.Err()
 	}
 	limit, err := l.holdingLimits.RecordRESTPrimary(ctx, scope, wait, cause)
 	limit.RESTOnly = true
