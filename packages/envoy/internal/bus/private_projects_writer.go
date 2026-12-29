@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -14,14 +13,7 @@ import (
 
 const privateProjectMark = "private"
 
-// PrivateProjectsSyncedKey is the writer's completion marker. Its value is the time of the write, and a second word after it while
-// Dispatch may hide anything from anybody. It is no key of its own, since a listener of an earlier release takes every other key
-// for a private project, and reads no value.
 const PrivateProjectsSyncedKey = "synced"
-
-// SyncedMarkerMayHide reads what a completion marker says: whether Dispatch may hide anything from anybody. Any word after the time
-// says so, so that a listener fails closed on a word it does not know. A marker of an earlier release has none.
-func SyncedMarkerMayHide(marker []byte) bool { return len(bytes.Fields(marker)) > 1 }
 
 type PrivateProjects struct {
 	client *Client

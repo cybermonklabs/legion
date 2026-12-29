@@ -190,7 +190,9 @@ func (a *DispatchAgents) closeList(closed openText, end int, parent *openText) {
 		return
 	}
 	if parent != nil {
-		parent.agents = append(parent.agents, closed.agents...)
+		for _, held := range closed.agents {
+			parent.agents = append(parent.agents, heldAgent{index: held.index, position: parent.position})
+		}
 	}
 	if closed.isMember("authors") {
 		a.found = append(a.found, namedAgent{textSpan: textSpan{closed.start, end}, form: authorList, holds: closed.agents})

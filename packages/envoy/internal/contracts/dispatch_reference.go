@@ -19,27 +19,46 @@ type DispatchReference struct {
 	Project    *string `json:"project,omitempty"`
 }
 
-// NamedProject returns a project the entry records or its historical address establishes.
-func (reference DispatchReference) NamedProject() string {
+// NamedProjects returns every project that the entry gives or that one of its addresses shows. It holds "" where the entry says
+// that its item has no project, and where nothing shows one: then the item alone tells who may see it.
+func (reference DispatchReference) NamedProjects() []string {
+	var named []string
 	if reference.Project != nil {
-		return *reference.Project
+		named = append(named, *reference.Project)
 	}
-	if reference.Kind == "issue" {
-		if project, valid := IssueProject(reference.ID); valid {
-			return project
-		}
-	}
+	var issues []string
 	if reference.IssueKey != nil {
-		if project, valid := IssueProject(*reference.IssueKey); valid {
-			return project
+		issues = append(issues, *reference.IssueKey)
+	}
+	var addresses []string
+	switch reference.Kind {
+	case "issue":
+		issues = append(issues, reference.ID)
+	case "block":
+		addresses = append(addresses, reference.ID)
+	}
+	if address, dispatch := strings.CutPrefix(reference.Ref, "dispatch://"); dispatch {
+		addresses = append(addresses, address)
+	}
+	for _, key := range issues {
+		if project, valid := IssueProject(key); valid {
+			named = append(named, project)
 		}
 	}
-	address, dispatch := strings.CutPrefix(reference.Ref, "dispatch://")
-	if !dispatch && reference.Kind == "block" {
-		address = reference.ID
+	for _, address := range addresses {
+		if project := addressProject(address); project != "" {
+			named = append(named, project)
+		}
 	}
+	if len(named) == 0 {
+		return []string{""}
+	}
+	return named
+}
+
+func addressProject(address string) string {
 	owner, path, found := strings.Cut(address, "/")
-	if !found || owner == "agent" {
+	if !found {
 		return ""
 	}
 	if project, valid := IssueProject(owner); valid {
@@ -49,22 +68,6 @@ func (reference DispatchReference) NamedProject() string {
 		return owner
 	}
 	return ""
-}
-
-// Item returns the canonical ask or artifact identity used for a current-reader lookup.
-func (reference DispatchReference) Item() (kind, id string) {
-	switch reference.Kind {
-	case "ask", "artifact":
-		return reference.Kind, reference.ID
-	case "block":
-		if reference.ArtifactID != nil {
-			return "artifact", *reference.ArtifactID
-		}
-		key, _, _ := strings.Cut(reference.ID, "#")
-		return "artifact_ref", key
-	default:
-		return reference.Kind, reference.ID
-	}
 }
 
 // CountedReferenceLimit is how many items of one kind an event names in its references_changed.
@@ -92,72 +95,31 @@ func MayHoldReferenceProjects(text []byte) bool {
 
 // WithoutReferenceProjects returns an event's payload without what it stores for the servers that
 // decide who reads it: the project of each references_changed entry, the ListenerFields and the
-// StoredOnlyFields. Every other byte stays.
+// StoredOnlyFields. The members keep their order, and a payload with none of it comes back as it is.
 func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) {
 	if !MayHoldReferenceProjects(payload) || !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return payload, nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	kept, from := []byte(nil), int64(0)
-	eachMember := func(visit func(name string, start int64, first bool) error) error {
-		if _, err := decoder.Token(); err != nil {
-			return err
-		}
-		for first := true; decoder.More(); first = false {
-			start := decoder.InputOffset()
-			name, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			if err := visit(name.(string), start, first); err != nil {
-				return err
-			}
-		}
-		_, err := decoder.Token()
-		return err
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return nil, fmt.Errorf("read a payload that holds fields for the servers: %w", err)
 	}
-	leaveOut := func(start int64, first bool) {
-		end := decoder.InputOffset()
-		if first {
-			rest := bytes.TrimLeft(payload[end:], " \t\r\n")
-			if next, more := bytes.CutPrefix(rest, []byte(",")); more {
-				end = int64(len(payload) - len(bytes.TrimLeft(next, " \t\r\n")))
-			}
-		}
-		kept = append(kept, payload[from:start]...)
-		from = end
-	}
-	var value json.RawMessage
-	err := eachMember(func(name string, start int64, first bool) error {
-		if name != referencesChanged {
-			err := decoder.Decode(&value)
-			if err == nil && slices.Contains(serverFields, name) {
-				leaveOut(start, first)
-			}
-			return err
-		}
-		if opened, err := decoder.Token(); err != nil || opened != json.Delim('[') {
-			return err
-		}
-		for decoder.More() {
-			if err := eachMember(func(name string, start int64, first bool) error {
-				if err := decoder.Decode(&value); err != nil || name != "project" {
-					return err
-				}
-				leaveOut(start, first)
-				return nil
-			}); err != nil {
-				return err
-			}
-		}
-		_, err := decoder.Token()
-		return err
+	changed, err := rewriteObjects(fields, referencesChanged, func(entry map[string]json.RawMessage) (bool, error) {
+		_, held := entry["project"]
+		delete(entry, "project")
+		return held, nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", referencesChanged, err)
 	}
-	if from == 0 {
+	for _, name := range serverFields {
+		if _, held := fields[name]; held {
+			delete(fields, name)
+			changed = true
+		}
+	}
+	if !changed {
 		return payload, nil
 	}
-	return append(kept, payload[from:]...), nil
+	return EncodeInStoredOrder(payload, fields)
 }

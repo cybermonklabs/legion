@@ -132,6 +132,8 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 			stored: `{"authors":[` + shown + `, ` + hidden + `,{"kind":"user","id":"alice"}],"number":2}`,
 			want:   `{"authors":[` + shown + `,{"kind":"user","id":"alice"}],"number":2}`},
 		{name: "every author of a version", stored: `[{"authors":[` + hidden + `]},{"by":[` + hidden + `]}]`, want: `[{"authors":[]},{"by":[` + system + `]}]`},
+		{name: "an author of a list within the list, past the outer list's end",
+			stored: `{"authors":[[null,` + hidden + `],` + shown + `]}`, want: `{"authors":[` + shown + `]}`},
 		{name: "an actor that holds another", stored: `{"kind":"session","id":"public-writer","for":` + hidden + `}`, want: `{"kind":"session","id":"public-writer","for":` + system + `}`},
 	} {
 		stored := []byte(row.stored)

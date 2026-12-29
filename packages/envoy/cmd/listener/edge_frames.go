@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -30,6 +32,9 @@ const withheldAnotherSessionForm = "another_session_form"
 const withheldShownFormSubject = "shown_form_subject"
 
 func frameUnread(err error) frameVerdict {
+	if failure, failed := errors.AsType[*frameprojects.Failure](err); failed {
+		return frameVerdict{action: frameDrop, reason: withheldFrameUnread, failure: failure}
+	}
 	switch {
 	case errors.Is(err, roleframe.ErrPrototypeKey):
 		return frameDrops(withheldPrototypeKey)
@@ -60,6 +65,7 @@ type frameVerdict struct {
 	answered      bool
 	storedSubject string
 	projected     *json.RawMessage
+	failure       *frameprojects.Failure
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -69,20 +75,21 @@ func (verdict frameVerdict) data(data []byte) []byte {
 	return data
 }
 
-// withoutListenerFields takes out of a frame that passes what its event stores for the listener alone (contracts.ListenerFields),
-// whoever the session is.
-func (verdict frameVerdict) withoutListenerFields(data []byte) frameVerdict {
-	if verdict.action != framePass {
-		return verdict
+func lastFrameStep(verdict frameVerdict, data []byte, toSession bool, sessionID string, logger *logging.Logger) frameVerdict {
+	if verdict.action == framePass && toSession {
+		passed := verdict.data(data)
+		shown, err := frameprojects.WithoutListenerFields(passed)
+		if err != nil {
+			verdict = frameUnread(err)
+		} else if !bytes.Equal(shown, passed) {
+			projected := json.RawMessage(shown)
+			verdict.projected = &projected
+		}
 	}
-	shown := verdict.data(data)
-	without, err := frameprojects.WithoutListenerFields(shown)
-	if err != nil {
-		return frameUnread(err)
-	}
-	if !bytes.Equal(without, shown) {
-		projected := json.RawMessage(without)
-		verdict.projected = &projected
+	if failure := verdict.failure; failure != nil {
+		logger.Error("listener: the code that cuts a Dispatch event for its reader failed, so the session does not get the event",
+			slog.String("session_id", sessionID), slog.String("event_id", failure.EventID), slog.String("event_type", failure.Kind),
+			slog.Any("error", failure), slog.String("stack", string(failure.Stack)))
 	}
 	return verdict
 }
