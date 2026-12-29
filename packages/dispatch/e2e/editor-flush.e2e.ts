@@ -842,6 +842,8 @@ test("safe delete: flush: two tabs of one document that load together with kept 
     for (const text of KEPT_TEXT) {
       expect(insertedText(rows).split(text).length - 1, `the store holds "${text}" once`).toBe(1);
     }
+    await holdPersistence(document.id, 1);
+    heldUntil = Date.now() + 1;
 
     for (const tab of [going, second]) {
       await expect(
