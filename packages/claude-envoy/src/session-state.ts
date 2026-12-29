@@ -105,3 +105,30 @@ export async function recordChosenTitle(
 export async function pruneStaleSessionTitles(stateDirectory: string): Promise<void> {
   await pruneStateDirectory(join(stateDirectory, TITLES_DIRECTORY), writtenLongAgo)
 }
+
+const NOTICES_DIRECTORY = "notices"
+
+export function sessionNoticeFile(stateDirectory: string, sessionId: string): string {
+  return join(stateDirectory, NOTICES_DIRECTORY, `${encodeURIComponent(sessionId)}.txt`)
+}
+
+export async function writeSessionNotice(file: string, text: string): Promise<void> {
+  await writeAtomicStateFile(file, text)
+}
+
+export function readSessionNoticeSync(file: string): string | undefined {
+  try {
+    const content = readFileSync(file, "utf8")
+    return content.length > 0 ? content : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function removeSessionNotice(file: string): Promise<void> {
+  await rm(file, { force: true })
+}
+
+export async function pruneStaleSessionNotices(stateDirectory: string): Promise<void> {
+  await pruneStateDirectory(join(stateDirectory, NOTICES_DIRECTORY), writtenLongAgo)
+}

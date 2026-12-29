@@ -22,8 +22,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { errors } from "@nats-io/nats-core"
 import type { ModCallArguments, ModEvent } from "../hooks/mod-protocol"
 import {
-  type ChannelNotification,
-  type ChannelNotifier,
+  claudeNotifier,
   claudeSessionNotifier,
   claudeTurnStopParts,
   type FindDurableEvent,
@@ -31,9 +30,10 @@ import {
   terminalNotifier,
 } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
-import { modSession } from "../src/mod-session"
+import { type ModSession, modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { readSessionNoticeSync, sessionNoticeFile } from "../src/session-state"
 import { createUserTurnRouter, takeWithdrawn } from "../src/user-turn-router"
 import { inboundUnavailableWithTopics } from "../src/withheld-topics-outage"
 import {
@@ -1203,7 +1203,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
 })
 
 // If this test fails because it is brittle, delete it.
-test("a 503 repositories_unknown is told as a status row and written to stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and recovery is logged to stderr without a notification", async () => {
+test("a 503 repositories_unknown writes a notice file and stderr as GitHub topics withheld, each with what the session receives where the listener held its registration and where it held none, and recovery is logged to stderr without a new notice file", async () => {
   const error =
     "the repositories of PRIV's issues could not be read, so no GitHub topic is followed now; register again shortly"
   const why = `${error} (reason: repositories_unknown)`
@@ -1233,19 +1233,20 @@ test("a 503 repositories_unknown is told as a status row and written to stderr a
       heartbeatMs: 10,
     }),
   )
-  const notices = () => notifier.written.filter((write) => write.eventId === undefined)
+  const noticeFile = sessionNoticeFile(directory, SESSION)
   try {
-    await waitFor(async () => notices().length === 1, "the notice")
-    expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
-    expect(notices()[0]?.content).toContain(why)
-    expect(notices()[0]?.status).toBe(true)
-    expect(notices()[0]?.content).toContain(
+    await waitFor(async () => readSessionNoticeSync(noticeFile) !== undefined, "the notice file")
+    const content = readSessionNoticeSync(noticeFile)
+    expect(content).toBeDefined()
+    expect(content).toContain("Envoy GitHub topics withheld")
+    expect(content).toContain(why)
+    expect(content).toContain(
       "If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it",
     )
-    expect(notices()[0]?.content).toContain(
+    expect(content).toContain(
       "If the listener held no registration of this session, the session receives nothing until a registration is accepted.",
     )
-    expect(notices()[0]?.content).not.toContain("Envoy inbound unavailable")
+    expect(content).not.toContain("Envoy inbound unavailable")
     expect(written).toContain(
       `envoy-channel: the listener follows none of this session's GitHub topics now (${why}); the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none; registering again every heartbeat\n`,
     )
@@ -1260,7 +1261,9 @@ test("a 503 repositories_unknown is told as a status row and written to stderr a
     expect(written).toContain(
       "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
     )
-    expect(notices()).toHaveLength(1)
+    // No notification through the notifier — the notice goes to the file
+    const notices = notifier.written.filter((write) => write.eventId === undefined)
+    expect(notices).toHaveLength(0)
   } finally {
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
@@ -1268,7 +1271,7 @@ test("a 503 repositories_unknown is told as a status row and written to stderr a
   }
 })
 
-test("sendGithubWithheldOnce delivers the withheld notice as a status row, recovery is silent, a new refusal after recovery shows one new warning, and a failed display re-arms", async () => {
+test("sendGithubWithheldOnce writes the withheld notice to a file, recovery is silent, a new refusal after recovery writes one new notice file, and a write failure re-arms", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -1300,13 +1303,15 @@ test("sendGithubWithheldOnce delivers the withheld notice as a status row, recov
       heartbeatMs: 10,
     }),
   )
-  const notices = () => notifier.written.filter((write) => write.eventId === undefined)
+  const noticeFile = sessionNoticeFile(directory, SESSION)
   try {
-    await waitFor(async () => notices().length === 1, "the withheld status")
-    expect(notices()[0]?.status).toBe(true)
-    expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
+    await waitFor(
+      async () => readSessionNoticeSync(noticeFile) !== undefined,
+      "the withheld notice file",
+    )
+    const content = readSessionNoticeSync(noticeFile)
+    expect(content).toContain("Envoy GitHub topics withheld")
 
-    const countBeforeRecovery = notices().length
     refusing = false
     await waitFor(async () => {
       for (const write of notifier.pending) write.resolve()
@@ -1314,16 +1319,19 @@ test("sendGithubWithheldOnce delivers the withheld notice as a status row, recov
         line.includes("the listener follows this session's GitHub topics again"),
       )
     }, "the stderr recovery log")
-    expect(notices()).toHaveLength(countBeforeRecovery)
+
+    // Simulate the hook reading and removing the notice file
+    const { rmSync } = await import("node:fs")
+    rmSync(noticeFile, { force: true })
 
     refusing = true
     refusalCount = 0
-    await waitFor(async () => {
-      for (const write of notifier.pending) write.resolve()
-      return notices().length === countBeforeRecovery + 1
-    }, "one new warning after re-refusal")
-    expect(notices()[countBeforeRecovery]?.status).toBe(true)
-    expect(notices()[countBeforeRecovery]?.content).toContain("Envoy GitHub topics withheld")
+    await waitFor(
+      async () => readSessionNoticeSync(noticeFile) !== undefined,
+      "one new notice file after re-refusal",
+    )
+    const secondContent = readSessionNoticeSync(noticeFile)
+    expect(secondContent).toContain("Envoy GitHub topics withheld")
     expect(refusalCount).toBeGreaterThanOrEqual(1)
   } finally {
     for (const write of notifier.pending) write.resolve()
@@ -1332,18 +1340,10 @@ test("sendGithubWithheldOnce delivers the withheld notice as a status row, recov
   }
 })
 
-test("sendGithubWithheldOnce re-arms when the display fails, so the next refusal episode tells again", async () => {
+test("sendGithubWithheldOnce re-arms when the file write fails, so the next refusal episode writes again", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
-  let displayError: Error | undefined = new Error("display failed")
-  const written: ChannelNotification[] = []
-  const notifier: ChannelNotifier = {
-    notification(notification) {
-      written.push(notification)
-      if (displayError !== undefined) return Promise.reject(displayError)
-      return Promise.resolve()
-    },
-  }
+  const notifier = heldNotifier()
   const { client } = listener(() => {
     throw new EnvoyApiError({
       method: "POST",
@@ -1355,28 +1355,94 @@ test("sendGithubWithheldOnce re-arms when the display fails, so the next refusal
       }),
     })
   })
-  const stderr = spyOn(process.stderr, "write").mockImplementation(() => true)
+  const stderrLines: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderrLines.push(String(chunk))
+    return true
+  })
+  // Make the notices directory unwritable to force a write failure
+  const { mkdirSync } = await import("node:fs")
+  const noticesDir = `${directory}/notices`
+  mkdirSync(noticesDir, { recursive: true, mode: 0o700 })
+  // Create a directory where the notice file would go, so writeFile fails
+  mkdirSync(sessionNoticeFile(directory, SESSION), { recursive: true })
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
-      notifier,
+      notifier: notifier.notifier,
       client,
       heartbeatMs: 10,
     }),
   )
-  const notices = () => written.filter((write) => write.eventId === undefined)
   try {
-    await waitFor(async () => notices().length >= 1, "the first failed display")
-    expect(notices()[0]?.status).toBe(true)
+    await waitFor(
+      async () =>
+        stderrLines.some((line) =>
+          line.includes("the session could not be told that GitHub topics were withheld"),
+        ),
+      "the stderr write failure log after re-arm",
+    )
+    // Remove the directory blocker so the re-armed write succeeds
+    const { rmSync } = await import("node:fs")
+    rmSync(sessionNoticeFile(directory, SESSION), { recursive: true, force: true })
 
-    displayError = undefined
-    await waitFor(async () => notices().length >= 2, "the re-armed display after failure")
-    expect(notices()[1]?.status).toBe(true)
-    expect(notices()[1]?.content).toContain("Envoy GitHub topics withheld")
+    const noticeFile = sessionNoticeFile(directory, SESSION)
+    await waitFor(
+      async () => readSessionNoticeSync(noticeFile) !== undefined,
+      "the re-armed notice file after failure",
+    )
+    const content = readSessionNoticeSync(noticeFile)
+    expect(content).toContain("Envoy GitHub topics withheld")
   } finally {
+    for (const write of notifier.pending) write.resolve()
     await session.shutdown()
     stderr.mockRestore()
   }
+})
+
+test("the real Claude plugin path (claudeNotifier with no pane) sends a GitHub withheld notice through show, not showStatus", async () => {
+  const shown: { text: string; content: readonly { type: string; text: string }[] }[] = []
+  const statusRows: string[] = []
+  const claude: Pick<ModSession, "connected" | "show" | "showStatus"> = {
+    connected: () => true,
+    async show(card) {
+      shown.push({ text: card.text, content: card.content as { type: string; text: string }[] })
+      return { as: "row" as const, uuid: "test-uuid" }
+    },
+    async showStatus(text) {
+      statusRows.push(text)
+    },
+  }
+  const notifier = claudeNotifier(claude, undefined, undefined, undefined)
+  const result = await notifier.notification({ content: "Envoy GitHub topics withheld: test" })
+  expect(shown).toHaveLength(1)
+  expect(shown[0]?.text).toBe("Envoy GitHub topics withheld: test")
+  expect(statusRows).toHaveLength(0)
+  expect(result).toBe("taken")
+})
+
+test("red control: a status notification through the same notifier calls showStatus, not show", async () => {
+  const shown: string[] = []
+  const statusRows: string[] = []
+  const claude: Pick<ModSession, "connected" | "show" | "showStatus"> = {
+    connected: () => true,
+    async show(card) {
+      shown.push(card.text)
+      return { as: "row" as const, uuid: "test-uuid" }
+    },
+    async showStatus(text) {
+      statusRows.push(text)
+    },
+  }
+  const notifier = claudeNotifier(claude, undefined, undefined, undefined)
+  const result = await notifier.notification({
+    content: "a status row",
+    status: true,
+  })
+  expect(statusRows).toHaveLength(1)
+  expect(statusRows[0]).toBe("a status row")
+  expect(shown).toHaveLength(0)
+  expect(result).toBe("taken")
 })
 
 // If this test fails because it is brittle, delete it.

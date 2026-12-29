@@ -217,10 +217,13 @@ import {
   writePersistedRole,
 } from "./session-identity"
 import {
+  pruneStaleSessionNotices,
   pruneStaleSessionTitles,
   readChosenTitleSync,
+  sessionNoticeFile,
   sessionTitleFile,
   touchStateFile,
+  writeSessionNotice,
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { shorterInterval } from "./shorter-interval"
@@ -2521,7 +2524,6 @@ function installRelay(
     sessionStderr,
     delivery,
     showNotice,
-    showStatus,
     serialized,
     dedupe,
     tellGapNotice,
@@ -2895,7 +2897,8 @@ function installRelay(
       outage as Parameters<typeof inboundUnavailableNoticeText>[0],
       retrying,
     )
-    showStatus(text).catch((noticeError: unknown) => {
+    const file = sessionNoticeFile(options.stateDirectory, identity.id)
+    writeSessionNotice(file, text).catch((noticeError: unknown) => {
       if (githubWithheldEpisode === episode) {
         githubWithheldNoticed = false
         rearm()
@@ -3305,6 +3308,7 @@ interface DispatchPruneContext {
 function staleDispatchPrunes(context: DispatchPruneContext): readonly (() => Promise<void>)[] {
   const { options } = context
   return [
+    () => pruneStaleSessionNotices(options.stateDirectory),
     () => pruneStaleSessionTitles(options.stateDirectory),
     () => pruneStaleSessionTurns(options.stateDirectory),
   ]
