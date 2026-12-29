@@ -6,6 +6,7 @@ import { surfaceIndexPlugin } from "./build";
 import { createHandler } from "./http";
 import { surfacePreparation } from "./model";
 import { createReader } from "./sources/store";
+import { storeAnswer } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
 import { loadSurfaceModules } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
@@ -78,7 +79,7 @@ test("a conventional surface appears in the built app without editing a list", a
       if (form.get("query") !== "SELECT {to:Int64} AS value" || typeof value !== "string")
         return new Response(null, { status: 400 });
       parameters.push(value);
-      return new Response(
+      return storeAnswer(
         `${JSON.stringify({ value: queryInvalid ? "invalid" : Number(value) })}\n`
       );
     },

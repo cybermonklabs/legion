@@ -28,6 +28,7 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
+import { storeAnswer } from "./store.fixture";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
 const json = (value: unknown) => quote(JSON.stringify(value));
@@ -741,7 +742,7 @@ if (import.meta.main) {
         key.slice("param_".length),
         String(value),
       ]);
-      return new Response(readClickHouse(tq, fixtureQuery(sql, params, claimRelations)));
+      return storeAnswer(readClickHouse(tq, fixtureQuery(sql, params, claimRelations)));
     },
   });
   try {
