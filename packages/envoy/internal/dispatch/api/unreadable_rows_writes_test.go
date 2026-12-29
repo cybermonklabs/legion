@@ -103,7 +103,7 @@ func newUnreadableRowCallers(t *testing.T, rig *privateProjectRig, issuer *servi
 	personOnly := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token without approve", []string{model.ScopePerson}).Token
 	by.personOnly = unreadableRowCaller{name: "the unlisted person's personal token without approve", namesSession: true, request: unreadableStateBearer(personOnly)}
 	by.sharedAgent = unreadableRowCaller{name: "the shared agent token, naming another session", namesSession: true, scopeless: true, request: unreadableStateBearer("agent-token")}
-	by.serviceAgent = unreadableRowCaller{name: "a service-account token of the bare issuer, naming another session", namesSession: true, scopeless: true,
+	by.serviceAgent = unreadableRowCaller{name: "a service-account token of the bare issuer, naming another session", namesSession: true, scopeless: true, offRoute: true,
 		request: unreadableStateBearer(issuer.mint(t, serviceTokenAudience))}
 	return by
 }

@@ -61,6 +61,8 @@ func (write unreadableRowWrite) codeName(code apicode.Code) string {
 
 func (write unreadableRowWrite) missingAnswer(caller unreadableRowCaller) (status int, code, message string) {
 	switch {
+	case caller.offRoute:
+		return http.StatusUnauthorized, write.codeName(apicode.Unauthorized), ""
 	case caller.delegated && !write.delegation:
 		refusal := delegationRefusal("this route is not a session read or a permitted text answer operation")
 		return http.StatusForbidden, write.codeName(refusal.code), refusal.message
@@ -92,9 +94,12 @@ type unreadableRowCaller struct {
 	personPod    bool
 	namesSession bool
 	scopeless    bool
-	public       bool
-	restricted   bool
-	request      func(t *testing.T, method, path string, body any) *http.Request
+	// offRoute is a verified service-account token on a route of no service list, which Dispatch
+	// refuses as 401 UNAUTHORIZED before it reads the route's row.
+	offRoute   bool
+	public     bool
+	restricted bool
+	request    func(t *testing.T, method, path string, body any) *http.Request
 }
 
 func unreadableRowRefusal(response *httptest.ResponseRecorder) (code, message string) {
