@@ -4893,9 +4893,12 @@ function installDelivery(
           if (route.agentID === undefined) return;
           const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
           if (parentSessionFile === undefined) return;
-          // A subagent attaches before its revival ends. A message written by then starts a turn that
-          // the revival waits for, and Oh My Pi closes the subagent because it no longer runs.
-          await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
+          try {
+            await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
+          } catch (error) {
+            // Oh My Pi also refuses a subagent at work that it does not count among this session's.
+            if (route.target?.open() !== true) throw error;
+          }
           if (route.target === undefined && relayOpen(owner)) {
             reattachWorkerDirectReplyTarget(route.childID, recordOwner);
           }
