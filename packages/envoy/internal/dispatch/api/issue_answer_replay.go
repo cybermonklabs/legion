@@ -52,6 +52,89 @@ func projectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) (
 	return reply, nil
 }
 
+func projectKeptIssueAnswer(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
+	kept, err := withoutKeptIssueEligibility(ctx, status, body)
+	if err != nil {
+		return nil, false, err
+	}
+	projected, changed, err := projectKeptIssueKeys(ctx, q, status, kept)
+	return projected, changed || len(kept) != len(body), err
+}
+
+func withoutKeptIssueEligibility(ctx context.Context, status int, body []byte) ([]byte, error) {
+	route, mounted := mountedRoute(ctx)
+	if !mounted || route.Version != apiV1 {
+		return body, nil
+	}
+	root, statusChange, _ := keptIssueAnswerShapes(route.Shape, status)
+	switch {
+	case root:
+		return withoutIssueEligibility(body)
+	case statusChange:
+		kept, err := rewriteTopLevelMember(body, "issue", withoutIssueEligibility)
+		if err != nil {
+			return nil, err
+		}
+		return rewriteTopLevelMember(kept, "changed", withoutChangedIssuesEligibility)
+	}
+	return body, nil
+}
+
+func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(changed, &entries); err != nil {
+		return nil, err
+	}
+	modified := false
+	for index, entry := range entries {
+		kept, err := rewriteTopLevelMember(entry, "issue", withoutIssueEligibility)
+		if err != nil {
+			return nil, err
+		}
+		modified = modified || !bytes.Equal(kept, entry)
+		entries[index] = kept
+	}
+	if !modified {
+		return changed, nil
+	}
+	return json.Marshal(entries)
+}
+
+func rewriteTopLevelMember(object []byte, name string, rewrite func([]byte) ([]byte, error)) ([]byte, error) {
+	start, end, found := topLevelMember(object, name)
+	if !found {
+		return object, nil
+	}
+	value, err := rewrite(object[start:end])
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(value, object[start:end]) {
+		return object, nil
+	}
+	return slices.Concat(object[:start], value, object[end:]), nil
+}
+
+func withoutIssueEligibility(stored []byte) ([]byte, error) {
+	if !bytes.Contains(stored, []byte(`"eligible"`)) && !bytes.Contains(stored, []byte(`"unmet_blockers"`)) {
+		return stored, nil
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(stored), []byte("{")) {
+		return stored, nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, err
+	}
+	held := len(members)
+	delete(members, "eligible")
+	delete(members, "unmet_blockers")
+	if len(members) == held {
+		return stored, nil
+	}
+	return contracts.EncodeInStoredOrder(stored, members)
+}
+
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !viewerHidesRows(ctx) {

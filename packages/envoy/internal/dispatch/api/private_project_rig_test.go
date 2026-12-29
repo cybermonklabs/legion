@@ -771,8 +771,12 @@ func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
 				}
 				return decodeBody[model.Issue](t, response).UnmetBlockers
 			}
-			if got := unmet(public); !slices.Equal(got, []string{blocker}) {
-				t.Fatalf("the first scoped answer names the unmet blockers %v, want %s", got, blocker)
+			var named, masked []string
+			if tc.version == "v2" {
+				named, masked = []string{blocker}, []string{}
+			}
+			if got := unmet(public); !reflect.DeepEqual(got, named) {
+				t.Fatalf("the first scoped answer names the unmet blockers %#v, want %#v", got, named)
 			}
 
 			rig.makePrivate(t)
@@ -791,8 +795,8 @@ func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
 			if strings.Contains(replayedScoped.Body.String(), parent) {
 				t.Errorf("the kept answer names the now-private parent: %s", replayedScoped.Body)
 			}
-			if got := unmet(replayedScoped); got == nil || len(got) != 0 {
-				t.Errorf("the scoped replay names the unmet blockers %v, want an empty list", got)
+			if got := unmet(replayedScoped); !reflect.DeepEqual(got, masked) {
+				t.Errorf("the scoped replay names the unmet blockers %#v, want %#v", got, masked)
 			}
 			issue := decodeBody[model.Issue](t, replayedScoped)
 			if tc.version == "v2" {

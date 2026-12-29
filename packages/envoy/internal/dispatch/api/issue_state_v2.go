@@ -693,10 +693,11 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 		}
 	}
 	keys := slices.Sorted(maps.Keys(issues))
+	form := issueRowFormAt(ctx, true)
 	for _, key := range keys {
 		targets := issues[key]
-		b.Queue("read final atomic issue state", issueRowStatementAt(ctx, true), key).QueryRow(func(row pgx.Row) error {
-			final, _, err := scanIssueRow(row)
+		b.Queue("read final atomic issue state", issueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
+			final, _, err := form.scan(row)
 			if err != nil {
 				return err
 			}
