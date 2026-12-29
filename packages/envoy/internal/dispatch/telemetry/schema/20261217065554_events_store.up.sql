@@ -678,7 +678,7 @@ CREATE TABLE IF NOT EXISTS events.bus_in (
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.bus_in_mv TO events.bus
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT stream, subject, body
-FROM events.bus_in;
+FROM events.bus_in WHERE 0;
 
 -- The roles. legion_reader reads what a tailnet member may read: the store's versions, and the rows
 -- of every lane only through the views above, which keep out the rows of a project not marked
