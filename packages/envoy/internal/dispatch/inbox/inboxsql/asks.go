@@ -133,10 +133,9 @@ const AskedOfPersonJoins = `
 // only for an ask whose recipient and issue name nobody, since coalesce stops at the first person
 // it reaches. projects.key and artifacts.id are keys, so each lookup reads one row or none, as
 // AskedOfPersonJoins' outer joins do. It is written from AskedOfPersonExpression and
-// OwnerProjectJoin, not spelled again, so the rule keeps its one spelling
-// (TestOneExpressionDecidesWhoWaitsInOneSpelling). The Inbox number's count of waiting asks
-// (package inbox) reads it, so the asks that name their person spend no join on a document or a
-// project.
+// OwnerProjectJoin, not spelled again, so the rule keeps its one spelling. The Inbox number's count
+// of waiting asks (package inbox) reads it, so the asks that name their person spend no join on a
+// document or a project.
 var AskedOfPersonLookup = askedOfPersonLookup()
 
 func askedOfPersonLookup() string {
