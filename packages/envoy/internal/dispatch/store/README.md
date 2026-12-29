@@ -678,6 +678,16 @@ Queue one for every owner that changes project too, because the delete and clear
 Keep `force_custom_plan` on the sync and the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
 
+The owner repair works in batches of one transaction each and holds the owner's key for about 150 ms and one vector more, so a write of a vector waits for one batch and not for the whole owner.
+So a read can meet an owner whose vectors are repaired in part: a search that reads this table has to expect that.
+A repaired copy no longer differs from its source, so a later pass goes on where one stopped, and no column keeps the place.
+Do not let a batch work without the key: it could read that a source is gone, wait for a writer that restores the source with the same vector, and then delete that vector and its own queue entry.
+An owner gets one second of a pass, and more only while no other owner waits.
+A batch that finds a writer on the key ends the turn of an owner that this pass has not begun, and an owner that it has begun is tried again after 20 ms.
+An entry that is gone means that another server has finished the owner, and counts as done.
+An error of one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
+An entry that is not finished goes to the end of the queue with a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
+The function `meaning_vectors_repair_owner` stays for the servers of the previous release.
 The owner repair relies on the convention that the Dispatch login writes vectors; an operator's manual vector insert under another login is not waited for.
 Its wait for older transactions leaves out a `VACUUM`, a concurrent index build and each session whose application name begins with `store.MaintenanceApplicationPrefix`, because these write no vectors and can run for hours.
 Give that prefix to no session that writes vectors.
