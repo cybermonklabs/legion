@@ -957,7 +957,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	var refused []string
 	for _, summary := range parentsFirst(summaries) {
 		var outcome summaryOutcome
-		if applied, found := withoutAdmission[summary.Key]; found && !summaryCanAdmit(summary) {
+		if applied, found := withoutAdmission[summary.Key]; found && !summaryNeedsApply(summary) {
 			switch {
 			case a.summaryOutdated(summary, applied):
 				outcome = summaryStale
@@ -997,15 +997,29 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	return refused, nil
 }
 
+// summaryNeedsApply answers whether applyListed would do anything for a listed summary that the
+// record holds no issue row for. Recovery reads the applied sequence of every other summary in one
+// query and decides it there, with no read of its own.
+func summaryNeedsApply(summary intake.DispatchIssue) bool {
+	return summaryCanAdmit(summary) || summaryCancelsUnderParent(summary)
+}
+
 func summaryCanAdmit(summary intake.DispatchIssue) bool {
 	return summary.Status == "todo" && (summary.HandedOver || summary.Parent != "") ||
 		summary.LabelledTriageRoot() && summary.LabelSetByPerson() || summary.LinksKnown
 }
 
+// summaryCancelsUnderParent names a closed child whose close cancelled it. applyListed passes it to
+// the workflow engine even with no issue row of its own, and the engine wakes a parent whose last
+// open child has closed, so recovery keeps it on the apply path.
+func summaryCancelsUnderParent(summary intake.DispatchIssue) bool {
+	return summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0 && summary.Parent != ""
+}
+
 func (a *Admission) recoveryListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
 	var inactive []string
 	for _, summary := range summaries {
-		if !summaryCanAdmit(summary) {
+		if !summaryNeedsApply(summary) {
 			inactive = append(inactive, summary.Key)
 		}
 	}
@@ -1218,7 +1232,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
-		if summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0 && summary.Parent != "" {
+		if summaryCancelsUnderParent(summary) {
 			_, err := a.engine.Apply(ctx, tx, summary)
 			return err
 		}

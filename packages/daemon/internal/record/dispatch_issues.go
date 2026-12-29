@@ -110,12 +110,18 @@ func dispatchIssueArgs(reading DispatchReading) ([]any, error) {
 		reading.Applied, reading.ClearBlockers, reading.CancelledCloseSeq}, nil
 }
 
+// putDispatchIssueSQL writes the values the reading carries, each only over a value of a lower
+// sequence. A native admission read carries no blockers and clears them ($15): blockers_seq goes
+// back to zero, so that any later reading fills them again, and blockers_cleared_seq keeps the
+// sequence of the clear. Repository recovery compares a staged row against that sequence, so a row
+// staged before the clear no longer reads as newer than it (the migration of the recovery mirror).
 const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, dispatch_seq,
-			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq, cancelled_close_seq)
+			status, status_seq, parent, parent_seq, blockers, blockers_seq, blockers_cleared_seq,
+			labels, labels_seq, rank, rank_seq, applied_seq, cancelled_close_seq)
 		values ($1, $2, $3::bigint,
 			$4, case when $5 then $3 else 0 end,
 			$6, case when $7 then $3 else 0 end,
-			$8, case when $9 then $3 else 0 end,
+			$8, case when $9 then $3 else 0 end, case when $15 then $3 else 0 end,
 			$10, case when $11 then $3 else 0 end,
 			$12, case when $13 then $3 else 0 end,
 			case when $14 then $3 else 0 end, $16)
@@ -130,6 +136,8 @@ const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, 
 				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3) then excluded.blockers else held.blockers end,
 			blockers_seq = case when $15 and held.blockers_seq <= $3 then 0
 				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3) then $3 else held.blockers_seq end,
+			blockers_cleared_seq = case when $15 and held.blockers_seq <= $3 then greatest(held.blockers_cleared_seq, $3)
+				else held.blockers_cleared_seq end,
 			labels = case when $11 and (held.labels_seq = 0 or held.labels_seq < $3) then excluded.labels else held.labels end,
 			labels_seq = case when $11 and (held.labels_seq = 0 or held.labels_seq < $3) then $3 else held.labels_seq end,
 			rank = case when $13 and (held.rank_seq = 0 or held.rank_seq < $3) then excluded.rank else held.rank end,
@@ -138,7 +146,7 @@ const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, 
 		where ($5 and (held.status_seq = 0 or held.status_seq < $3))
 			or ($7 and (held.parent_seq = 0 or held.parent_seq < $3))
 			or ($9 and (held.blockers_seq = 0 or held.blockers_seq < $3))
-			or ($15 and held.blockers_seq between 1 and $3)
+			or ($15 and held.blockers_seq <= $3 and (held.blockers_seq > 0 or held.blockers_cleared_seq < $3))
 			or ($11 and (held.labels_seq = 0 or held.labels_seq < $3))
 			or ($13 and (held.rank_seq = 0 or held.rank_seq < $3))
 			or ($14 and held.applied_seq < $3)`

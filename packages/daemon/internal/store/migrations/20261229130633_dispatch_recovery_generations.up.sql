@@ -3,9 +3,17 @@
 -- so each visible value keeps its own Dispatch sequence fence. Folding a published
 -- row into the base and removing it from the generation happen in one transaction.
 --
+-- A native admission read clears the blockers of the issue it owns and leaves
+-- blockers_seq at zero, so that any later reading fills them again. Zero names no
+-- reading, so a staged row older than that clear would win both the mirror read and
+-- the fold. blockers_cleared_seq keeps the sequence of the clear for those two
+-- comparisons alone, and the fill of a live reading reads blockers_seq as before.
+--
 -- Before pinning a release that reads only the base tables, stop every daemon of the
 -- database, finish folding each published generation, discard unpublished work, and
 -- drop what this migration made, so that the schema is the release before's again.
+-- The last line takes this migration's row out of schema_version, so that the next
+-- upgrade runs this file again instead of skipping it over a schema it has dropped.
 --
 -- select public.fold_dispatch_recovery(id, 2147483647) from public.dispatch_recovery_generations where state = 'published';
 -- drop function if exists public.dispatch_mirror_rows(text[]);
@@ -13,6 +21,10 @@
 -- drop view if exists public.published_dispatch_recovery_rows;
 -- drop table if exists public.dispatch_recovery_rows;
 -- drop table if exists public.dispatch_recovery_generations;
+-- alter table if exists dispatch_issues drop column if exists blockers_cleared_seq;
+-- delete from schema_version where version = 20261229130633;
+alter table dispatch_issues add column blockers_cleared_seq bigint not null default 0 check (blockers_cleared_seq >= 0);
+
 create table dispatch_recovery_generations (
     id bigint generated always as identity primary key,
     project text not null,
@@ -63,7 +75,7 @@ language sql stable as $$
         case when s.seq > coalesce(least(b.status_seq, b.parent_seq, b.blockers_seq, b.labels_seq, b.rank_seq), 0)
             then s.project else b.project end,
         case when s.seq > coalesce(b.status_seq, 0) then s.status else b.status end,
-        case when s.seq > coalesce(b.blockers_seq, 0) then s.blockers else b.blockers end,
+        case when s.seq > coalesce(greatest(b.blockers_seq, b.blockers_cleared_seq), 0) then s.blockers else b.blockers end,
         greatest(b.dispatch_seq, s.seq),
         case when s.claim_seq > coalesce(c.claim_seq, 0) then s.claimed_by else coalesce(c.claimed_by, '') end,
         greatest(coalesce(c.claim_seq, 0), coalesce(s.claim_seq, 0)),
@@ -97,8 +109,10 @@ language sql volatile as $$
             status_seq = greatest(held.status_seq, excluded.status_seq),
             parent = case when excluded.parent_seq > held.parent_seq then excluded.parent else held.parent end,
             parent_seq = greatest(held.parent_seq, excluded.parent_seq),
-            blockers = case when excluded.blockers_seq > held.blockers_seq then excluded.blockers else held.blockers end,
-            blockers_seq = greatest(held.blockers_seq, excluded.blockers_seq),
+            blockers = case when excluded.blockers_seq > greatest(held.blockers_seq, held.blockers_cleared_seq)
+                then excluded.blockers else held.blockers end,
+            blockers_seq = case when excluded.blockers_seq > greatest(held.blockers_seq, held.blockers_cleared_seq)
+                then excluded.blockers_seq else held.blockers_seq end,
             labels = case when excluded.labels_seq > held.labels_seq then excluded.labels else held.labels end,
             labels_seq = greatest(held.labels_seq, excluded.labels_seq),
             rank = case when excluded.rank_seq > held.rank_seq then excluded.rank else held.rank end,

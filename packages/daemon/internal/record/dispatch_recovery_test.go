@@ -91,6 +91,77 @@ func TestDispatchRecoveryPublishesWholeGenerationsAndRollsBackOnlyPublishedRows(
 	})
 }
 
+// TestARecoveryBlockerStaysClearedByANewerAdmissionRead: a listing staged at sequence 7 holds a
+// blocker; the native admission read of sequence 8 then clears the blockers of the issue it owns.
+// The clear leaves blockers_seq at zero so that a later reading fills the blockers again, and
+// blockers_cleared_seq keeps the sequence of the clear. Both the mirror read and the fold compare
+// the staged row against that sequence, so neither brings the blocker of sequence 7 back. The
+// control is the staged row of a second key the clear never touched, whose blocker the same mirror
+// read and the same fold do carry.
+func TestARecoveryBlockerStaysClearedByANewerAdmissionRead(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	r := NewStore()
+	ctx := t.Context()
+	const project, cleared, kept, blocker = "LEGION", "LEGION-1", "LEGION-4", "LEGION-2"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, key := range []string{cleared, kept} {
+			must(t, r.PutDispatchIssue(ctx, tx, DispatchReading{Key: key, Project: project, Seq: 7,
+				Status: Carry("todo"), Blockers: Carry([]string{blocker})}))
+		}
+		generation, err := r.BeginDispatchRecovery(ctx, tx, project, "listing")
+		must(t, err)
+		must(t, r.StageDispatchRecovery(ctx, tx, generation, []DispatchReading{
+			{Key: cleared, Seq: 7, Status: Carry("todo"), Blockers: Carry([]string{blocker})},
+			{Key: kept, Seq: 7, Status: Carry("todo"), Blockers: Carry([]string{blocker})},
+		}))
+		must(t, r.PublishDispatchRecovery(ctx, tx, generation))
+	})
+	blockersOf := func(tx pgx.Tx, where string) map[string][]string {
+		t.Helper()
+		rows, err := r.DispatchIssuesOf(ctx, tx, []string{cleared, kept})
+		must(t, err)
+		held := map[string][]string{}
+		for _, row := range rows {
+			held[row.Key] = row.Blockers
+		}
+		if len(held) != 2 {
+			t.Fatalf("the mirror read %s returned %d rows, want both keys: %+v", where, len(held), held)
+		}
+		return held
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		if got := blockersOf(tx, "before the clear"); !slices.Equal(got[cleared], []string{blocker}) {
+			t.Fatalf("the staged blocker of %s before the clear = %v, want %q: the test would prove nothing", cleared, got[cleared], blocker)
+		}
+		must(t, r.PutDispatchIssue(ctx, tx, DispatchReading{Key: cleared, Project: project, Seq: 8,
+			Status: Carry("done"), ClearBlockers: true}))
+		got := blockersOf(tx, "after the clear")
+		if len(got[cleared]) != 0 {
+			t.Errorf("the mirror read of %s after the clear of sequence 8 = %v, want no blocker: the staged row of sequence 7 is older", cleared, got[cleared])
+		}
+		if !slices.Equal(got[kept], []string{blocker}) {
+			t.Errorf("the mirror read of %s, which no clear touched, = %v, want %q", kept, got[kept], blocker)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for more := true; more; {
+			var err error
+			more, err = r.ReclaimDispatchRecovery(ctx, tx, project, 100)
+			must(t, err)
+		}
+		var folded, carried []string
+		must(t, tx.QueryRow(ctx, `select blockers from dispatch_issues where key = $1`, cleared).Scan(&folded))
+		must(t, tx.QueryRow(ctx, `select blockers from dispatch_issues where key = $1`, kept).Scan(&carried))
+		if len(folded) != 0 {
+			t.Errorf("the base table of %s after the fold = %v, want no blocker: the clear of sequence 8 outdates the staged row", cleared, folded)
+		}
+		if !slices.Equal(carried, []string{blocker}) {
+			t.Errorf("the base table of %s after the fold = %v, want %q: no clear touched it", kept, carried, blocker)
+		}
+	})
+}
+
 func TestDispatchRecoveryKeepsTheKeyAndParentIndexPaths(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
