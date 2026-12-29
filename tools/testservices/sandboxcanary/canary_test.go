@@ -1,16 +1,56 @@
 package sandboxcanary
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
 const reachTimeout = 5 * time.Second
+
+func TestSandboxNameFilesMatchFixtures(t *testing.T) {
+	digests, configured := os.LookupEnv("LEGION_SANDBOX_NAME_FILES")
+	if !configured {
+		t.Skip("LEGION_SANDBOX_NAME_FILES is unset. The name-file check is inactive with this configuration. Pull-request CI takes its sandbox options from the comparison base.")
+	}
+	runfiles := os.Getenv("TEST_SRCDIR")
+	if runfiles == "" {
+		t.Fatal("TEST_SRCDIR is unset")
+	}
+	var expectedDigests []string
+	for _, file := range []struct{ path, variable string }{
+		{"/etc/hosts", "LEGION_SANDBOX_HOSTS_RUNFILE"},
+		{"/etc/resolv.conf", "LEGION_SANDBOX_RESOLV_CONF_RUNFILE"},
+	} {
+		runfile := os.Getenv(file.variable)
+		if runfile == "" {
+			t.Fatalf("%s does not name the fixture for %s", file.variable, file.path)
+		}
+		want, err := os.ReadFile(filepath.Join(runfiles, runfile))
+		if err != nil {
+			t.Fatalf("read the fixture for %s: %v", file.path, err)
+		}
+		digest := sha256.Sum256(want)
+		expectedDigests = append(expectedDigests, fmt.Sprintf("%x", digest[:6]))
+		got, err := os.ReadFile(file.path)
+		if err != nil {
+			t.Errorf("read %s: %v", file.path, err)
+		} else if !bytes.Equal(got, want) {
+			t.Errorf("%s differs from the committed fixture %s", file.path, runfile)
+		}
+	}
+	if want := strings.Join(expectedDigests, "-"); digests != want {
+		t.Errorf("LEGION_SANDBOX_NAME_FILES=%q, want %q from the committed fixtures", digests, want)
+	}
+}
 
 func TestNoInterfaceButLoopbackIsUp(t *testing.T) {
 	interfaces, err := net.Interfaces()

@@ -11,6 +11,7 @@
 package cioptions
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
@@ -301,6 +302,40 @@ func TestAnOptionThatBuildAndTestDoNotShareIsReported(t *testing.T) {
 				t.Errorf("the comparison reports %q, want %q", found, c.want)
 			}
 		})
+	}
+}
+
+// This test checks the candidate's option generator while pull-request CI still uses the
+// comparison base's setup-bazel. The sandbox canary checks the bytes those mounts expose.
+func TestSandboxRCDeclaresBothNameFilesAndTheirDigests(t *testing.T) {
+	actionDir := filepath.Join("..", "..", filepath.FromSlash(setupBazel))
+	mountDir := t.TempDir()
+	t.Setenv("LEGION_NAME_FILES_DIR", mountDir)
+	var expectedLines, digests []string
+	for _, name := range []string{"hosts", "resolv.conf"} {
+		fixture, err := os.ReadFile(filepath.Join(actionDir, "name-files", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(fixture)
+		digest := fmt.Sprintf("%x", sum[:6])
+		digests = append(digests, digest)
+		expectedLines = append(expectedLines, fmt.Sprintf("build --sandbox_add_mount_pair=%s:/etc/%s",
+			filepath.Join(mountDir, name+"-"+digest), name))
+	}
+	expectedLines = append(expectedLines, "build --test_env=LEGION_SANDBOX_NAME_FILES="+strings.Join(digests, "-"))
+	out, err := exec.Command("bash", filepath.Join(actionDir, "sandbox-rc.sh")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run sandbox-rc.sh: %v\n%s", err, out)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "--sandbox_add_mount_pair=") || strings.Contains(line, "--test_env=LEGION_SANDBOX_NAME_FILES=") {
+			lines = append(lines, line)
+		}
+	}
+	if !slices.Equal(lines, expectedLines) {
+		t.Errorf("sandbox-rc.sh wrote name-file options %q, want %q", lines, expectedLines)
 	}
 }
 

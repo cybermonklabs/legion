@@ -4,7 +4,15 @@ go_test(
     name = "sandboxcanary_test",
     size = "small",
     srcs = ["canary_test.go"],
-    data = ["//:.bazelrc"],
+    data = [
+        "//:.bazelrc",
+        "//:.github/actions/setup-bazel/name-files/hosts",
+        "//:.github/actions/setup-bazel/name-files/resolv.conf",
+    ],  # keep
+    env = {
+        "LEGION_SANDBOX_HOSTS_RUNFILE": "$(rlocationpath //:.github/actions/setup-bazel/name-files/hosts)",
+        "LEGION_SANDBOX_RESOLV_CONF_RUNFILE": "$(rlocationpath //:.github/actions/setup-bazel/name-files/resolv.conf)",
+    },  # keep
     tags = ["block-network"],
     target_compatible_with = ["@platforms//os:linux"],
 )

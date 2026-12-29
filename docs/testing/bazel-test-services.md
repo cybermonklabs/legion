@@ -34,12 +34,15 @@ The mount is outside `/dev/shm`, which Bazel makes writable in every action, and
 Its `size=50%` is a ceiling, not reserved memory: both tmpfs mounts, the tests and Bazel share the runner's RAM.
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
 On Linux with unprivileged user namespaces, the manual canary command also requires that mount.
-If `setup-bazel` has not mounted it, create it before running the canaries:
+If `setup-bazel` has not mounted it, create it before running the canaries.
+Generate the Bazel options with `sandbox-rc.sh` so the sandbox mounts the committed hosts and resolver files and their bytes contribute to the test cache key.
 
 ```sh
 sudo mkdir -p /mnt/legion-bazel-sandbox
 sudo mount -t tmpfs -o "size=50%,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/legion-bazel-sandbox
-bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:all
+sandbox_rc=$(mktemp)
+bash .github/actions/setup-bazel/sandbox-rc.sh > "$sandbox_rc" &&
+  bazel --bazelrc="$sandbox_rc" test --config=ci //tools/testservices/sandboxcanary:all
 ```
 
 Keep it mounted while Bazel is running; run `bazel shutdown` before `sudo umount /mnt/legion-bazel-sandbox`.
