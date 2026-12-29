@@ -33,6 +33,7 @@ const (
 	reloadFailurePull      = 41
 	reloadFailureCheck     = "build"
 	reloadFailureOtherRepo = "acme/gadgets"
+	reloadFailureConcealed = "HHH-7-concealed"
 )
 
 type reloadFailureCase struct {
@@ -49,6 +50,9 @@ type reloadFailureCase struct {
 	recipient     string
 	alsoRepos     []string
 	alsoPassed    bool
+	// hidden marks the pull request as one that the project may not see, and gives its title and branch the words of
+	// the issue that hides it.
+	hidden bool
 }
 
 var reloadFailureFailed = [3]string{"no", "fail", "failure"}
@@ -77,6 +81,8 @@ func TestACIFailureDispatchRecordsWhileTheDaemonRunsReachesOneRoleOnce(t *testin
 		{name: "no one hears of a job that ended with no result", roles: []string{"implementer"}, result: [3]string{"no", "no_result", "cancelled"}},
 		{name: "no one hears of a case outside the schema", roles: []string{"implementer"}, result: [3]string{"no", "fail", "outside"}},
 		{name: "no one hears of a failure at another head", roles: []string{"implementer"}, elsewhere: true},
+		{name: "the implementer hears of a hidden pull request by its address", roles: []string{"implementer", "tester"}, hidden: true,
+			recipient: "implementer"},
 		{name: "a restart tells no one again", roles: []string{"implementer"}, restart: true, recipient: "implementer"},
 		{name: "the implementer's running launch hears of it", roles: []string{"implementer"}, running: "implementer",
 			launched: "fix-author", recipient: "implementer"},
@@ -226,6 +232,9 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 		}
 	} else if !strings.HasPrefix(message.Body, want) || !strings.HasSuffix(message.Role, "-"+c.recipient) {
 		t.Fatalf("the daemon told %s %q, want the %s told %q", message.Role, message.Body, c.recipient, want)
+	}
+	if strings.Contains(message.Body, reloadFailureConcealed) {
+		t.Fatalf("the daemon passed on the words of the hidden pull request: %q", message.Body)
 	}
 	key := workflow.TaskCheckFailureKey(issue, liveRepo, reloadFailureHead, reloadFailureCheck, claim.Token(message.Role))
 	if got := marks(); !slices.Equal(got, []string{key}) {
@@ -428,8 +437,12 @@ func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bo
 		}
 		sets = append(sets, map[string]any{"repository": repo, "head": head, "serial": revision, "current": !c.elsewhere,
 			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": st, "reason": re, "ci_case": ca, "event_cursor": revision}}})
-		pulls = append(pulls, map[string]any{"repository": repo, "number": reloadFailurePull + i, "head": reloadFailureHead,
-			"state": "open", "base": "main", "protected": false})
+		pull := map[string]any{"repository": repo, "number": reloadFailurePull + i, "head": reloadFailureHead,
+			"state": "open", "base": "main", "protected": false}
+		if c.hidden {
+			pull["hidden_from_project"], pull["title"], pull["original_branch"] = true, reloadFailureConcealed, reloadFailureConcealed
+		}
+		pulls = append(pulls, pull)
 	}
 	return map[string]any{
 		"issue": issue, "project": project, "revision": revision, "repository": liveRepo, "open": true,
@@ -490,7 +503,7 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 func TestARepairOfAHiddenPullRequestIsToldItsAddressAndNoneOfItsWords(t *testing.T) {
 	t.Parallel()
 	const job, log = "Linux / build", "https://example.invalid/runs/123/job/456"
-	const words = "HHH-7-concealed"
+	const words = reloadFailureConcealed
 	attempt := report.TaskAttempt{ID: custodyTestAttempt, Task: "work", TaskKey: "default/work", Current: true, FixCheck: reloadFailureCheck,
 		Definition: report.AttemptPlanTask{ID: "work", Role: "implementer"}}
 	failure := report.TaskCIFailure{Source: "earlier", Fix: attempt.ID, Round: "round", Repository: liveRepo, Head: reloadFailureHead,
