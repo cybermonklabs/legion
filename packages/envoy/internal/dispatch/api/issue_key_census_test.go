@@ -824,7 +824,10 @@ func issueKeyPathRows() []issueKeyRow {
 			request.Path = key(unborn)
 			return request
 		}),
-		row("PUT /api/v1/issues/{key}/role-holders", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, key, func(unborn string) any {
+		// The shared token is no proof of the daemon, so the v1 role-holder, experiment and plan writes
+		// refuse it before they read the key; a proven daemon's token names its project, which
+		// withinProjectScope refuses for a key no issue has, as for notice-comments above.
+		row("PUT /api/v1/issues/{key}/role-holders", http.StatusForbidden, "ROLE_HOLDER_NOT_PROVEN", on(agent, key, func(unborn string) any {
 			return map[string]any{"holders": []any{}, "actor": daemon(unborn)}
 		})),
 		row("PUT /api/v1/issues/{key}/design-gates", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"gates": []any{}}))),
@@ -832,10 +835,10 @@ func issueKeyPathRows() []issueKeyRow {
 		row("PUT /api/v1/issues/{key}/steps/{id}/rating", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"rating": 3, "rating_reason": "It held.", "actor": daemon(unborn)}
 		})),
-		row("PUT /api/v1/issues/{key}/steps/{id}/experiment", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
+		row("PUT /api/v1/issues/{key}/steps/{id}/experiment", http.StatusForbidden, "STEP_WRITER", on(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"experiment": "e1", "variant": "v1", "actor": daemon(unborn)}
 		})),
-		row("PUT /api/v1/issues/{key}/plans/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
+		row("PUT /api/v1/issues/{key}/plans/{id}", http.StatusForbidden, "STEP_WRITER", on(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"generation": 1, "source": "default", "tasks": []any{}, "actor": daemon(unborn)}
 		})),
 		row("POST /api/v1/issues/{key}/constraints", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"standard": "A standard", "reference": "Its notes"}))),

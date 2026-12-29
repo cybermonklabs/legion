@@ -457,7 +457,7 @@ func readsRunNodes(sql string) bool {
 func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.T) {
 	t.Parallel()
 	counter := &returnedRows{}
-	handler, database, _ := newTestServer(t, testServerOptions{tracer: counter})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{tracer: counter})
 	createTestProject(t, handler, "LEG")
 	const stepLimit = 200
 	ran := map[string]int{}
@@ -541,7 +541,7 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 
 func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	daemon := daemonSessionOf("LEG")
 	createTestProject(t, handler, "LEG")
 	busy := createProjectIssue(t, handler, "LEG", "An issue past a page of runs over two planned tasks and two others", "")
@@ -600,7 +600,7 @@ func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(
 
 func TestIssueListIncludeStepsStopsWithinTheUnplannedTasks(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	createTestProject(t, handler, "LEG")
 	issue := createProjectIssue(t, handler, "LEG", "An issue crossing the cap in its unplanned tasks", "")
 	daemon := daemonSessionOf("LEG")
@@ -645,7 +645,7 @@ func TestIssueListIncludeStepsStopsWithinTheUnplannedTasks(t *testing.T) {
 func TestIssueListIncludeStepsKeepsThePlansSnapshot(t *testing.T) {
 	t.Parallel()
 	probe := &holdConversationStatement{prefix: "\n\t\twith selected as materialized ("}
-	handler, _, _ := newTestServer(t, testServerOptions{tracer: probe})
+	handler, _, _, _ := newStepTestServer(t, testServerOptions{tracer: probe})
 	createTestProject(t, handler, "LEG")
 	issue := createProjectIssue(t, handler, "LEG", "An issue with a newly ordered run", "")
 	plan, daemon := uuid.NewString(), daemonSessionOf("LEG")
@@ -822,7 +822,7 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			probe := &holdConversationStatement{prefix: "\n\t\tselect t.seq, t.to_id, n.id, n.attributes, n.made_at,"}
-			handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
+			handler, database, deps, _ := newStepTestServer(t, testServerOptions{tracer: probe})
 			createTestProject(t, handler, "VAULT")
 			seedMember(t, database, deps, "bob", "full", "")
 			issue := createProjectIssue(t, handler, "VAULT", "A run saved after a project became private", "")
