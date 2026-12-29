@@ -104,7 +104,7 @@ test("Artifacts reads reference counts before opening either disclosure", async 
   await more.evaluate((button) => button.scrollIntoView({ behavior: "instant", block: "end" }));
   expect(
     await more.evaluate((button) =>
-      Math.round(innerHeight - button.getBoundingClientRect().bottom)
+      Math.round(Math.abs(innerHeight - button.getBoundingClientRect().bottom))
     ),
     "Show more references stands at the window's bottom edge, with no room for a row below it"
   ).toBe(0);

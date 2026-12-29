@@ -951,6 +951,45 @@ test("an armed press whose commit takes its control away as rows arrive above it
   expect(landed).toBe("Three");
 });
 
+test("rows that landed while the pressed control kept the focus count as old ones when it goes with a later page", async () => {
+  const landed = await inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: ["More"], rows: ["One"] });
+    try {
+      clickPress(line.button("More"));
+      line.redraw({ labels: ["More"], rows: ["One", "Two", "Three"] });
+      expect(landing()).toBe("More");
+      line.redraw({ labels: [], rows: ["One", "Two", "Three", "Four"] });
+      return landing();
+    } finally {
+      line.remove();
+    }
+  });
+  expect(landed).toBe("Three");
+});
+
+test("rows that landed around the pressed control's part count as old ones when the part goes with a later page", async () => {
+  const landed = await inMain([], async (main) => {
+    const list = main.appendChild(document.createElement("ul"));
+    const land = (...names: readonly string[]) => {
+      for (const name of names) buttonIn(list.appendChild(document.createElement("li")), name);
+    };
+    land("One");
+    const line = armedLineIn(main, { labels: ["More"] });
+    try {
+      clickPress(line.button("More"));
+      land("Two", "Three");
+      line.redraw({ labels: ["More"] });
+      expect(landing()).toBe("More");
+      land("Four");
+      line.redraw({ labels: [], shown: false });
+      return landing();
+    } finally {
+      line.remove();
+    }
+  });
+  expect(landed).toBe("Three");
+});
+
 test("an armed press whose commit draws its row again hands the focus to that row", async () => {
   const landed = await inMain([], async (main) => {
     const line = armedLineIn(main, { labels: ["Save"], row: true, rows: ["One"] });
