@@ -493,7 +493,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}, actor, time.Now())
 	var cancelledWorkers, obsoletePulls []taskNoticeMessage
 	if err == nil && len(reasons) != 0 && len(set) != 0 {
-		cancelledWorkers, obsoletePulls, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
+		cancelledWorkers, obsoletePulls, err = s.readPlanCancellationNotices(ctx, tx, key, previous, reasons)
 	}
 	var selected *workflowstore.Plan
 	if err == nil && len(set) != 0 {

@@ -1445,7 +1445,7 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 	}
 	receipt.ID = id
 	if task.decision == report.TaskWaiting && workflowstore.PlanTask(task.attempt.Definition).Testing() {
-		if err := s.noticeUndecidedHistoricalTest(write, task.attempt, receipt, launch.Placement); err != nil {
+		if err := s.noticeUndecidedHistoricalTest(write, task, receipt, launch.Placement); err != nil {
 			return report.Receipt{}, err
 		}
 	}
@@ -1458,7 +1458,7 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 	return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt})
 }
 
-func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *workflowstore.TaskAttempt, receipt report.Receipt, placement *report.Placement) error {
+func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) error {
 	ctx := write.request.Context()
 	architect, err := currentTaskArchitect(ctx, write.tx, write.issue)
 	if err != nil || architect == "" {
@@ -1466,9 +1466,16 @@ func (s *server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 	}
 	reason := "the report and launch identify no tested revision"
 	if head := workflowstore.TestedHead(placement, receipt.Commit); head != "" {
-		reason = fmt.Sprintf("the applicable check states at revision `%s` were inconclusive", head)
+		// A late report never becomes the attempt's own, and only the report leads to the pull request of its launch.
+		late := *task.attempt
+		late.Report = &receipt
+		known, err := s.askOncePerPull(ctx, write.tx, write.issue)(task.workflow.RevisionPulls(&late, head))
+		if err != nil {
+			return err
+		}
+		reason = fmt.Sprintf("the applicable check states%s were inconclusive", noticeRevision(head, known))
 	}
-	body := fmt.Sprintf("Dispatch kept tester report `%s` for task `%s` as history because %s. Dispatch will leave this report undecided.", receipt.ID, attempt.Task, reason)
+	body := fmt.Sprintf("Dispatch kept tester report `%s` for task `%s` as history because %s. Dispatch will leave this report undecided.", receipt.ID, task.attempt.Task, reason)
 	events, err := appendTaskNotices(ctx, write.tx, s.deps.Events, write.issue, []taskNoticeMessage{{session: architect, body: body}})
 	write.events = append(write.events, events...)
 	return err

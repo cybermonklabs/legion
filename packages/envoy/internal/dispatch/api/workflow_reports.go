@@ -1203,7 +1203,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	if taskReport != nil {
 		finding := taskFixNoticeSource{receipt: receipt, event: events[len(events)-1]}
-		notices, err := appendTaskDependentNotices(ctx, write.tx, s.deps.Events, write.issue, noticeBasis, finding)
+		notices, err := s.appendTaskDependentNotices(ctx, write.tx, s.deps.Events, write.issue, noticeBasis, finding)
 		if err != nil {
 			return nil, err
 		}

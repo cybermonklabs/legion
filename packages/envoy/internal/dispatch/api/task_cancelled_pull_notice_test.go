@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -24,12 +25,15 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 		verified           bool
 		bound              bool
 		cancelBeforeReport bool
+		hidden             bool
 		state              string
 		want               int
 	}{
 		{name: "report-only-verified", verified: true, state: "open", want: 1},
 		{name: "report-only-unverified", state: "open"},
 		{name: "plan-and-report", verified: true, bound: true, state: "open", want: 1},
+		{name: "report-only-hidden", verified: true, hidden: true, state: "open", want: 1},
+		{name: "plan-and-report-hidden", verified: true, bound: true, hidden: true, state: "open", want: 1},
 		{name: "plan-before-first-report", verified: true, bound: true, cancelBeforeReport: true, state: "open", want: 1},
 		{name: "report-only-closed", verified: true, state: "closed"},
 		{name: "report-only-merged", verified: true, state: "merged"},
@@ -45,7 +49,12 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			const prior = ":::plan_task{#obsolete}\nImplement the original work.\n:::\n\n"
 			const keep = ":::plan_task{#keeper}\nReview the remaining work.\n:::\n"
 			const reason = "A different implementation supersedes this work."
-			pullURL := fmt.Sprintf("https://github.com/%s/pull/%d", dispositionRepo, pull)
+			body := "Task `obsolete` was cancelled. Its obsolete pull request https://github.com/acme/widgets/pull/73 is still open for its owner to close. Reason: " + reason
+			sight := watchPullSight(t, rig.database)
+			if tc.hidden {
+				sight.hide(pullName(dispositionRepo, pull))
+				body = "Task `obsolete` was cancelled. Its obsolete pull request is still open for its owner to close. Reason: " + reason
+			}
 			doc := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", prior+keep, keep)
 			plan := "/plans/" + uuid.NewString()
 			obsolete := map[string]any{"id": "obsolete", "role": "implementer", "repository": dispositionRepo, "merges": false}
@@ -131,17 +140,17 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 				var messages, addressed, issueEvents, intents int
 				err := rig.database.Pool.QueryRow(t.Context(), `
 					select count(*),
-					       count(*) filter (where m.issue_key = $1 and m.target = $2 and strpos(m.body, $3) > 0),
+					       count(*) filter (where m.issue_key = $1 and m.target = $2 and m.body = $3),
 					       (select count(*) from events e where e.type = 'message.created' and e.issue_key = $1
-					        and e.payload->>'target' = $2 and strpos(e.payload->>'body', $4) > 0),
+					        and e.payload->>'target' = $2 and e.payload->>'body' = $3),
 					       (select count(distinct d.id) from delivery_intents i join messages d on d.id = i.post_id
 					        where i.post_kind = 'message' and i.target = $2
-					          and d.author->>'id' = 'dispatch-task-workflow' and strpos(d.body, $4) > 0)
-					from messages m where m.author->>'id' = 'dispatch-task-workflow' and strpos(m.body, $4) > 0`,
-					rig.issue.Key, target, reason, pullURL).Scan(&messages, &addressed, &issueEvents, &intents)
+					          and d.author->>'id' = 'dispatch-task-workflow' and d.body = $3)
+					from messages m where m.author->>'id' = 'dispatch-task-workflow' and strpos(m.body, 'obsolete pull request') > 0`,
+					rig.issue.Key, target, body).Scan(&messages, &addressed, &issueEvents, &intents)
 				if err != nil || messages != want || addressed != want || issueEvents != want || intents != want {
-					t.Fatalf("%s: obsolete pull notices total=%d, to %s=%d, on the issue feed=%d, queued for delivery=%d; want %d each (%v)",
-						label, messages, target, addressed, issueEvents, intents, want, err)
+					t.Fatalf("%s: obsolete pull notices total=%d, to %s=%d, on the issue feed=%d, queued for delivery=%d; want %d each of %q (%v)",
+						label, messages, target, addressed, issueEvents, intents, want, body, err)
 				}
 			}
 			closes := new(atomic.Int32)
@@ -187,6 +196,7 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 						label, after, closes.Load(), err)
 				}
 			}
+			sight.requireAsked(t, slices.Repeat([]string{pullName(dispositionRepo, pull)}, tc.want)...)
 		})
 	}
 }

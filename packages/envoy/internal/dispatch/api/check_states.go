@@ -1530,7 +1530,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 					part = append(part, wake)
 				}
 			}
-			notices, err := appendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis)
+			notices, err := (&server{}).appendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis)
 			if err != nil {
 				return settled, err
 			}

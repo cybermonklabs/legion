@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -16,7 +17,69 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+var pullSights sync.Map
+
+func init() {
+	everybody := pullsEveryReaderMayKnow
+	pullsEveryReaderMayKnow = func(ctx context.Context, tx pgx.Tx, issue, repository string, numbers []int) (bool, error) {
+		sight, watched := pullSights.Load(tx.Conn().Config().Database)
+		if !watched {
+			return everybody(ctx, tx, issue, repository, numbers)
+		}
+		return sight.(*pullSight).everyReaderMayKnow(repository, numbers), nil
+	}
+}
+
+type pullSight struct {
+	mu            sync.Mutex
+	hidden, asked []string
+}
+
+func watchPullSight(t *testing.T, database *store.Store) *pullSight {
+	t.Helper()
+	name, sight := database.Pool.Config().ConnConfig.Database, new(pullSight)
+	pullSights.Store(name, sight)
+	testcleanup.Add(t, func() { pullSights.Delete(name) })
+	return sight
+}
+
+func (p *pullSight) everyReaderMayKnow(repository string, numbers []int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	known := len(p.hidden) == 0 || len(numbers) != 0
+	if len(numbers) == 0 {
+		p.asked = append(p.asked, "no pull request")
+	}
+	for _, number := range numbers {
+		pull := pullName(repository, number)
+		p.asked = append(p.asked, pull)
+		known = known && !slices.Contains(p.hidden, pull)
+	}
+	return known
+}
+
+func (p *pullSight) hide(pull string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hidden = append(p.hidden, pull)
+}
+
+func (p *pullSight) requireAsked(t *testing.T, want ...string) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !slices.Equal(p.asked, want) {
+		t.Fatalf("asked whether every reader may know %q, want each pull request of the notices once: %q", p.asked, want)
+	}
+	p.asked = nil
+}
+
+func pullName(repository string, number int) string {
+	return fmt.Sprintf("%s#%d", repository, number)
+}
 
 func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) {
 	t.Parallel()
@@ -26,6 +89,7 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	f := newTaskSettlementFixture(t, joinedTask(), dependent("middle", "join"),
 		dependent("direct", "join"), dependent("indirect", "middle"), dependent("unconfirmed", "join"),
 		map[string]any{"id": "unrelated", "role": "reviewer"}, reviewOfJoin("pass"), reviewOfJoin("fail"), reviewOfJoin("recheck"))
+	sight, pull := watchPullSight(t, f.database), pullName(settlementRepo, settlementPull)
 	source := f.take(t, "join", f.team)
 	producer := f.reportJoin(t, source, taskWorkflowHead, taskWorkflowHead)
 	middle := f.take(t, "middle", f.team)
@@ -57,7 +121,8 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	if attempt := taskAttemptIn(t, f.workflow(t), first); !attempt.PassStands || len(attempt.Independent) != 1 {
 		t.Fatalf("the initial attestation did not stand independently: %+v", attempt)
 	}
-	assertTaskNoticeDeliveries(t, taskNoticeDeliveries(t, f), want, source, taskWorkflowHead, "attested", receipt.ID)
+	assertTaskNoticeDeliveries(t, f, taskNoticeDeliveries(t, f), want, source, "was attested at revision `"+taskWorkflowHead+"`", receipt.ID)
+	sight.requireAsked(t, pull)
 
 	failure := f.take(t, "fail", f.team)
 	failing := f.worker(t, "session-failing")
@@ -82,7 +147,8 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	if len(notices) != 4 {
 		t.Fatalf("notices after both changes = %+v, want exactly four", notices)
 	}
-	assertTaskNoticeDeliveries(t, notices[2:], want, source, taskWorkflowHead, "failed", failed.ID)
+	assertTaskNoticeDeliveries(t, f, notices[2:], want, source, "failed at revision `"+taskWorkflowHead+"`", failed.ID)
+	sight.requireAsked(t, pull)
 
 	wantStatus(t, "replay the original attestation submission", f.submit(t, first, binding, checker,
 		report.Facts{Summary: "Review pass", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK)
@@ -95,13 +161,15 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	writeHead(t, f.database, settlementRepo, settlementPull, lifecycleNextHead, "open", f.issue.Key)
 	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 	recheck := f.take(t, "recheck", f.team)
+	sight.hide(pull)
 	revision := f.reportFor(t, recheck, f.confirmAt(t, recheck, checker, lifecycleNextHead), checker,
 		report.Facts{Summary: "Revised work passes", Verdict: "pass", Commit: lifecycleNextHead, Body: "{}"})
 	notices = taskNoticeDeliveries(t, f)
 	if len(notices) != 6 {
 		t.Fatalf("notices after attesting the revised input = %+v, want two more for the original dependents", notices)
 	}
-	assertTaskNoticeDeliveries(t, notices[4:], want, next, lifecycleNextHead, "attested", revision.ID)
+	assertTaskNoticeDeliveries(t, f, notices[4:], want, next, "was attested", revision.ID)
+	sight.requireAsked(t, pull)
 	direct := slices.IndexFunc(notices[4:], func(n taskNoticeDelivery) bool {
 		return n.Target == "session:"+tourRecipient
 	})
@@ -118,31 +186,92 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 
 func TestTaskInputFailureFromCheckSettlementOwesOneNotice(t *testing.T) {
 	t.Parallel()
-	f := newTaskSettlementFixture(t, joinedTask(),
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
-		map[string]any{"id": "dependent", "role": "reviewer", "needs": []string{"join"}})
-	source := f.take(t, "join", f.team)
-	f.reportJoin(t, source, taskWorkflowHead, taskWorkflowHead)
-	dependent := f.take(t, "dependent", f.team)
-	worker := f.worker(t, "session-dependent")
-	f.confirmAt(t, dependent, worker, taskWorkflowHead)
-	attempt := f.take(t, "test", f.team)
-	tester := f.worker(t, "session-tester")
-	binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
-	proof := checkStateAt{check: "functional-proof", state: "no", reason: "no_result", version: 1}
-	f.publishAt(t, taskWorkflowHead, nil, proof)
-	receipt := f.reportFor(t, attempt, binding, tester, report.Facts{Summary: "Test recorded", Commit: taskWorkflowHead, Body: "{}"})
-	f.requireStoredDecision(t, receipt.ID, "waiting")
-	if notices := taskNoticeDeliveries(t, f); len(notices) != 0 {
-		t.Fatalf("a pending check sent a notice: %+v", notices)
-	}
+	for _, tc := range []struct {
+		name, change string
+		job, hidden  bool
+	}{
+		{name: "failed test", change: "failed at revision `" + taskWorkflowHead + "`"},
+		{name: "failed test of a hidden pull request", change: "failed", hidden: true},
+		{name: "failed job", change: "failed at revision `" + taskWorkflowHead + "` on check `build`", job: true},
+		{name: "failed job of a hidden pull request", change: "failed on check `build`", job: true, hidden: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newTaskSettlementFixture(t, joinedTask(),
+				map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
+				map[string]any{"id": "dependent", "role": "reviewer", "needs": []string{"join"}})
+			sight, pull := watchPullSight(t, f.database), pullName(settlementRepo, settlementPull)
+			if tc.hidden {
+				sight.hide(pull)
+			}
+			source := f.take(t, "join", f.team)
+			f.reportJoin(t, source, taskWorkflowHead, taskWorkflowHead)
+			dependent := f.take(t, "dependent", f.team)
+			worker := f.worker(t, "session-dependent")
+			f.confirmAt(t, dependent, worker, taskWorkflowHead)
+			failure, receipt := failedBuild(), taskAttemptIn(t, f.workflow(t), source).Report.ID
+			if !tc.job {
+				attempt := f.take(t, "test", f.team)
+				tester := f.worker(t, "session-tester")
+				binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
+				failure = checkStateAt{check: "functional-proof", state: "no", reason: "no_result", version: 1}
+				f.publishAt(t, taskWorkflowHead, nil, failure)
+				receipt = f.reportFor(t, attempt, binding, tester, report.Facts{Summary: "Test recorded", Commit: taskWorkflowHead, Body: "{}"}).ID
+				f.requireStoredDecision(t, receipt, "waiting")
+				failure.reason = "fail"
+			}
+			if notices := taskNoticeDeliveries(t, f); len(notices) != 0 {
+				t.Fatalf("a check that had not failed sent a notice: %+v", notices)
+			}
 
-	proof.reason = "fail"
-	f.publishAt(t, taskWorkflowHead, nil, proof)
-	f.requireStoredDecision(t, receipt.ID, "fail")
-	f.publishAt(t, taskWorkflowHead, nil, proof)
-	assertTaskNoticeDeliveries(t, taskNoticeDeliveries(t, f), map[string]string{worker.Token: dependent},
-		source, taskWorkflowHead, "failed", receipt.ID)
+			f.publishAt(t, taskWorkflowHead, nil, failure)
+			if !tc.job {
+				f.requireStoredDecision(t, receipt, "fail")
+			}
+			f.publishAt(t, taskWorkflowHead, nil, failure)
+			assertTaskNoticeDeliveries(t, f, taskNoticeDeliveries(t, f), map[string]string{worker.Token: dependent},
+				source, tc.change, receipt)
+			sight.requireAsked(t, pull)
+		})
+	}
+}
+
+func TestTaskInputNoticeFindsThePullRequestOfARevisionBoundToNone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, revision, hidden, asked, change string }{
+		{name: "nothing is hidden and no pull request stands at the revision", revision: lifecycleNextHead,
+			asked: "no pull request", change: "failed at revision `" + lifecycleNextHead + "`"},
+		{name: "something is hidden and no pull request stands at the revision", revision: lifecycleNextHead,
+			hidden: "acme/elsewhere#1", asked: "no pull request", change: "failed"},
+		{name: "a known pull request stands at the revision", revision: taskWorkflowHead,
+			hidden: "acme/elsewhere#1", asked: "acme/widgets#70", change: "failed at revision `" + taskWorkflowHead + "`"},
+		{name: "a hidden pull request stands at the revision", revision: taskWorkflowHead,
+			hidden: "acme/widgets#70", asked: "acme/widgets#70", change: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("fail"),
+				map[string]any{"id": "dependent", "role": "reviewer", "needs": []string{"join"}})
+			sight := watchPullSight(t, f.database)
+			if tc.hidden != "" {
+				sight.hide(tc.hidden)
+			}
+			source := f.take(t, "join", f.team)
+			joiner := f.worker(t, "session-joiner")
+			f.reportFor(t, source, f.confirmRevision(t, source, joiner, tc.revision), joiner,
+				report.Facts{Summary: "Joined work", Verdict: "pass", Commit: tc.revision})
+			dependent := f.take(t, "dependent", f.team)
+			worker := f.worker(t, "session-dependent")
+			f.confirmAt(t, dependent, worker, taskWorkflowHead)
+			review := f.take(t, "fail", f.team)
+			reviewer := f.worker(t, "session-failing")
+			receipt := f.reportFor(t, review, f.confirmRevision(t, review, reviewer, tc.revision), reviewer,
+				report.Facts{Summary: "Review failed", Verdict: "fail", Commit: tc.revision, Body: "{}"})
+			assertTaskNoticeDeliveries(t, f, taskNoticeDeliveries(t, f), map[string]string{worker.Token: dependent},
+				source, tc.change, receipt.ID)
+			sight.requireAsked(t, tc.asked)
+		})
+	}
 }
 
 func TestTaskAcceptanceDoesNotAnnounceAnAttestation(t *testing.T) {
@@ -172,29 +301,45 @@ func TestTaskAcceptanceDoesNotAnnounceAnAttestation(t *testing.T) {
 
 func TestTaskInputPassRevocationOwesNoticeWithoutAFailureReport(t *testing.T) {
 	t.Parallel()
-	f := newTaskSettlementFixture(t, joinedTask(),
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
-		map[string]any{"id": "dependent", "role": "reviewer", "needs": []string{"test"}})
-	source := f.take(t, "join", f.team)
-	f.reportJoin(t, source, taskWorkflowHead, taskWorkflowHead)
-	attempt := f.take(t, "test", f.team)
-	tester := f.worker(t, "session-tester")
-	binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
-	pass := checkStateAt{check: "functional-proof", state: "yes", version: 1}
-	f.publishAt(t, taskWorkflowHead, nil, pass)
-	receipt := f.reportFor(t, attempt, binding, tester, report.Facts{Summary: "Test passed", Commit: taskWorkflowHead, Body: "{}"})
-	f.requireStoredDecision(t, receipt.ID, "pass")
-	dependent := f.take(t, "dependent", f.team)
-	worker := f.worker(t, "session-dependent")
-	f.confirmAt(t, dependent, worker, taskWorkflowHead)
+	for _, tc := range []struct {
+		name, change string
+		hidden       bool
+	}{
+		{name: "known pull request", change: "lost standing at revision `" + taskWorkflowHead + "`"},
+		{name: "hidden pull request", change: "lost standing", hidden: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newTaskSettlementFixture(t, joinedTask(),
+				map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
+				map[string]any{"id": "dependent", "role": "reviewer", "needs": []string{"test"}})
+			sight, pull := watchPullSight(t, f.database), pullName(settlementRepo, settlementPull)
+			if tc.hidden {
+				sight.hide(pull)
+			}
+			source := f.take(t, "join", f.team)
+			f.reportJoin(t, source, taskWorkflowHead, taskWorkflowHead)
+			attempt := f.take(t, "test", f.team)
+			tester := f.worker(t, "session-tester")
+			binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
+			pass := checkStateAt{check: "functional-proof", state: "yes", version: 1}
+			f.publishAt(t, taskWorkflowHead, nil, pass)
+			receipt := f.reportFor(t, attempt, binding, tester, report.Facts{Summary: "Test passed", Commit: taskWorkflowHead, Body: "{}"})
+			f.requireStoredDecision(t, receipt.ID, "pass")
+			dependent := f.take(t, "dependent", f.team)
+			worker := f.worker(t, "session-dependent")
+			f.confirmAt(t, dependent, worker, taskWorkflowHead)
 
-	pass.state, pass.reason = "no", "no_result"
-	f.publishAt(t, taskWorkflowHead, nil, pass)
-	if a := taskAttemptIn(t, f.workflow(t), attempt); a.PassStands || !a.Current || a.Decision == "fail" {
-		t.Fatalf("test report %+v, want a retained result that no longer stands and no failure", a)
+			pass.state, pass.reason = "no", "no_result"
+			f.publishAt(t, taskWorkflowHead, nil, pass)
+			if a := taskAttemptIn(t, f.workflow(t), attempt); a.PassStands || !a.Current || a.Decision == "fail" {
+				t.Fatalf("test report %+v, want a retained result that no longer stands and no failure", a)
+			}
+			assertTaskNoticeDeliveries(t, f, taskNoticeDeliveries(t, f), map[string]string{worker.Token: dependent},
+				attempt, tc.change, receipt.ID)
+			sight.requireAsked(t, pull)
+		})
 	}
-	assertTaskNoticeDeliveries(t, taskNoticeDeliveries(t, f), map[string]string{worker.Token: dependent},
-		attempt, taskWorkflowHead, "lost standing", receipt.ID)
 }
 
 type taskNoticeDelivery struct {
@@ -227,23 +372,24 @@ func taskNoticeDeliveries(t *testing.T, f taskSettlementFixture) []taskNoticeDel
 	return notices
 }
 
-func assertTaskNoticeDeliveries(t *testing.T, got []taskNoticeDelivery, want map[string]string, input, revision, status, receipt string) {
+func assertTaskNoticeDeliveries(t *testing.T, f taskSettlementFixture, got []taskNoticeDelivery, want map[string]string, input, change, receipt string) {
 	t.Helper()
 	if len(got) != len(want) {
-		t.Fatalf("%s input notices = %+v, want one durable message per running dependent %v", status, got, want)
+		t.Fatalf("notices that the input %s = %+v, want one durable message per running dependent %v", change, got, want)
 	}
+	workflow := f.workflow(t)
 	seen := make(map[string]bool)
 	for _, notice := range got {
 		session, routed := strings.CutPrefix(notice.Target, "session:")
 		attempt, expected := want[session]
 		if !routed || !expected || seen[session] || notice.Type != "message.created" || notice.Mode != "aside" {
-			t.Fatalf("%s input delivered to the wrong recipient or without its source event: %+v", status, notice)
+			t.Fatalf("notice that the input %s went to the wrong recipient or without its source event: %+v", change, notice)
 		}
 		seen[session] = true
-		for _, part := range []string{attempt, input, revision, status, receipt} {
-			if !strings.Contains(notice.Body, part) {
-				t.Fatalf("notice to %s = %q, want it to include %q", session, notice.Body, part)
-			}
+		body := fmt.Sprintf("Input task `%s` (attempt `%s`) %s. Report `%s`. Your task `%s` (attempt `%s`) continues with its original inputs.",
+			taskAttemptIn(t, workflow, input).Task, input, change, receipt, taskAttemptIn(t, workflow, attempt).Task, attempt)
+		if notice.Body != body {
+			t.Fatalf("notice to %s = %q, want %q", session, notice.Body, body)
 		}
 	}
 }

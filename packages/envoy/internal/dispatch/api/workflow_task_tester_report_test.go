@@ -213,6 +213,7 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 		name                  string
 		state, reason, ci     string
 		merged, tell, missing bool
+		bound, hidden         bool
 	}{
 		{name: "pass", state: "yes", merged: true},
 		{name: "merged failure", state: "no", reason: "fail", merged: true},
@@ -222,11 +223,20 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 		{name: "missing independent result", state: "no", reason: "no_result", merged: true, tell: true},
 		{name: "one missing result alongside an independent failure", state: "no", reason: "fail", merged: true, tell: true, missing: true},
 		{name: "missing check set", merged: true, tell: true},
+		{name: "missing independent result at a hidden pull request", state: "no", reason: "no_result", merged: true, tell: true, hidden: true},
+		{name: "missing check set at a head that the launch's pull request left", tell: true, bound: true},
+		{name: "missing check set at a head that the launch's hidden pull request left", tell: true, bound: true, hidden: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, joinedTask(),
 				map[string]any{"id": "late", "role": "tester", "attests": []string{"join"}},
 				map[string]any{"id": "current", "role": "tester"})
+			sight, pull := watchPullSight(t, f.database), pullName(settlementRepo, settlementPull)
+			revision := " at revision `" + taskWorkflowHead + "`"
+			if tc.hidden {
+				sight.hide(pull)
+				revision = ""
+			}
 			owner := f.worker(t, "session-architect")
 			wantStatus(t, "register the issue architect", f.call(t, http.MethodPut, "/role-holder-session-set", f.daemon,
 				map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
@@ -234,7 +244,11 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 			f.reportJoin(t, producer, taskWorkflowHead, taskWorkflowHead)
 			late := f.take(t, "late", f.team)
 			worker := f.worker(t, "session-tester")
-			binding := f.confirmRevision(t, late, worker, taskWorkflowHead)
+			confirm := f.confirmRevision
+			if tc.bound {
+				confirm = f.confirmAt
+			}
+			binding := confirm(t, late, worker, taskWorkflowHead)
 			wantStatus(t, "retire the tester's report launch", f.call(t, http.MethodDelete, "/runs/"+late+"/launches/1", f.daemon, nil), http.StatusOK)
 
 			if tc.merged {
@@ -279,9 +293,10 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 				}
 				notices := taskNoticeDeliveries(t, f)
 				if tc.tell {
-					if len(notices) != 1 || notices[0].Target != "session:"+owner.Token ||
-						!strings.Contains(notices[0].Body, first.ID) || !strings.Contains(notices[0].Body, taskWorkflowHead) {
-						t.Fatalf("inconclusive history owed %+v, want one owner message identifying %s at %s", notices, first.ID, taskWorkflowHead)
+					body := "Dispatch kept tester report `" + first.ID + "` for task `late` as history because the applicable check states" + revision +
+						" were inconclusive. Dispatch will leave this report undecided."
+					if len(notices) != 1 || notices[0].Target != "session:"+owner.Token || notices[0].Body != body {
+						t.Fatalf("inconclusive history owed %+v, want one owner message %q", notices, body)
 					}
 				} else if len(notices) != 0 {
 					t.Fatalf("conclusive history owed an unexpected owner message: %+v", notices)
@@ -298,6 +313,11 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 			}
 			publishTesterHeads(t, f, otherHead, taskTesterHead(taskWorkflowHead, settlementPull, checkStateAt{check: "proof", state: "no", reason: "fail", version: 1}))
 			check(false)
+			var asked []string
+			if tc.tell {
+				asked = append(asked, pull)
+			}
+			sight.requireAsked(t, asked...)
 		})
 	}
 }

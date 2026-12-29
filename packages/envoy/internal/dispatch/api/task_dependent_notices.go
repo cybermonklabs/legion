@@ -40,21 +40,78 @@ func taskFixFindingIntentKey(run, receipt string, fix *workflowstore.TaskAttempt
 	return fmt.Sprintf("%s%s:%s:%s:%d", taskFixFindingIntentPrefix, run, receipt, fix.ID, fix.LatestLaunch().Number)
 }
 
-func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, before workflowstore.TaskNoticeBasis, findings ...taskFixNoticeSource) ([]model.Event, error) {
+var pullsEveryReaderMayKnow = func(ctx context.Context, tx pgx.Tx, issue, repository string, numbers []int) (bool, error) {
+	return true, nil
+}
+
+// everyReaderMayKnow reports whether every reader of the issue may know each of the pull requests. Without numbers it
+// reports whether nothing at all can be hidden from a reader of the issue. The check settler asks a server that has no
+// deps, so an answer can come only from tx.
+func (s *server) everyReaderMayKnow(ctx context.Context, tx pgx.Tx, issue, repository string, numbers []int) (bool, error) {
+	return pullsEveryReaderMayKnow(ctx, tx, issue, repository, numbers)
+}
+
+func (s *server) askOncePerPull(ctx context.Context, tx pgx.Tx, issue string) func([]report.ResultPullRequest) (bool, error) {
+	answers := make(map[report.ResultPullRequest]bool)
+	ask := func(pull report.ResultPullRequest, numbers []int) (bool, error) {
+		if known, asked := answers[pull]; asked {
+			return known, nil
+		}
+		known, err := s.everyReaderMayKnow(ctx, tx, issue, pull.Repository, numbers)
+		if err == nil {
+			answers[pull] = known
+		}
+		return known, err
+	}
+	return func(pulls []report.ResultPullRequest) (bool, error) {
+		if len(pulls) == 0 {
+			return ask(report.ResultPullRequest{}, nil)
+		}
+		for _, pull := range pulls {
+			if known, err := ask(pull, []int{pull.Number}); err != nil || !known {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+}
+
+func noticeRevision(revision string, known bool) string {
+	if !known {
+		return ""
+	}
+	return fmt.Sprintf(" at revision `%s`", revision)
+}
+
+func (s *server) appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, before workflowstore.TaskNoticeBasis, findings ...taskFixNoticeSource) ([]model.Event, error) {
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
+	readersKnow := s.askOncePerPull(ctx, tx, issue)
 	notices := workflow.DependentNotices(before)
 	messages := make([]taskNoticeMessage, 0, len(notices))
 	for _, notice := range notices {
+		if notice.Revision != "" {
+			known, err := readersKnow(notice.Pulls)
+			if err != nil {
+				return nil, err
+			}
+			if !known {
+				notice.Revision = ""
+			}
+		}
 		messages = append(messages, taskNoticeMessage{session: notice.Session, body: taskDependentNoticeBody(notice)})
 	}
 	for _, finding := range findings {
 		receipt := finding.receipt
 		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
-			body := fmt.Sprintf("A new finding for your CI fix of `%s` (attempt `%s`). Report `%s` at revision `%s`. %s",
-				fix.Task, fix.ID, receipt.ID, receipt.Commit, receipt.Summary)
+			known, err := readersKnow(workflow.RevisionPulls(workflow.Attempt(receipt.Run), receipt.Commit))
+			if err != nil {
+				return nil, err
+			}
+			body := fmt.Sprintf("A new finding for your CI fix of `%s` (attempt `%s`). Report `%s`%s. %s",
+				fix.Task, fix.ID, receipt.ID, noticeRevision(receipt.Commit, known), receipt.Summary)
 			if receipt.Body != "" {
 				body += "\n\n" + receipt.Body
 			}
@@ -75,12 +132,16 @@ func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 			continue
 		}
 		for _, failure := range failures {
-			body := fmt.Sprintf("The CI fix reported no change. Check `%s` still fails at revision `%s`. Fix report `%s`.",
-				failure.Check, failure.Head, receipt.ID)
-			if failure.JobName != nil {
+			known, err := readersKnow(workflow.RevisionPulls(workflow.Attempt(failure.Source), failure.Head))
+			if err != nil {
+				return nil, err
+			}
+			body := fmt.Sprintf("The CI fix reported no change. Check `%s` still fails%s. Fix report `%s`.",
+				failure.Check, noticeRevision(failure.Head, known), receipt.ID)
+			if known && failure.JobName != nil {
 				body += " Job: " + *failure.JobName + "."
 			}
-			if failure.LogURL != nil {
+			if known && failure.LogURL != nil {
 				body += " " + *failure.LogURL
 			}
 			messages = append(messages, taskNoticeMessage{
@@ -196,7 +257,7 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 }
 
 // Read the slot's launch before the plan sync removes its current attempt.
-func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []taskNoticeMessage, err error) {
+func (s *server) readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []taskNoticeMessage, err error) {
 	keys := make([]string, 0, len(reasons))
 	for _, task := range previous.Tasks {
 		if _, cancelled := reasons[task.ID]; cancelled {
@@ -230,13 +291,13 @@ func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, p
 	if err != nil {
 		return nil, nil, err
 	}
-	architect, err = cancelledTaskPullNotices(ctx, tx, issue, keys, reasons)
+	architect, err = s.cancelledTaskPullNotices(ctx, tx, issue, keys, reasons)
 	return workers, architect, err
 }
 
 // Read obsolete open pulls before plan sync retires the original slot. The
 // owner closes them; cancellation only sends a notice to the current architect.
-func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys []string, reasons map[string]string) ([]taskNoticeMessage, error) {
+func (s *server) cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys []string, reasons map[string]string) ([]taskNoticeMessage, error) {
 	type originalPull struct {
 		task string
 		ref  report.ResultPullRequest
@@ -266,18 +327,29 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 	}
 	seen := make(map[report.ResultPullRequest]bool, len(bound))
 	var notices []taskNoticeMessage
-	add := func(task string, pull report.ResultPullRequest) {
+	add := func(task string, pull report.ResultPullRequest) error {
 		pull.Repository = strings.ToLower(pull.Repository)
 		if seen[pull] {
-			return
+			return nil
 		}
 		seen[pull] = true
+		known, err := s.everyReaderMayKnow(ctx, tx, issue, pull.Repository, []int{pull.Number})
+		if err != nil {
+			return err
+		}
+		var address string
+		if known {
+			address = fmt.Sprintf(" https://github.com/%s/pull/%d", pull.Repository, pull.Number)
+		}
 		notices = append(notices, taskNoticeMessage{body: fmt.Sprintf(
-			"Task `%s` was cancelled. Its obsolete pull request https://github.com/%s/pull/%d is still open for its owner to close. Reason: %s",
-			task, pull.Repository, pull.Number, reasons[task])})
+			"Task `%s` was cancelled. Its obsolete pull request%s is still open for its owner to close. Reason: %s",
+			task, address, reasons[task])})
+		return nil
 	}
 	for _, pull := range bound {
-		add(pull.task, pull.ref)
+		if err := add(pull.task, pull.ref); err != nil {
+			return nil, err
+		}
 	}
 	for index := range workflow.Attempts {
 		a := &workflow.Attempts[index]
@@ -289,7 +361,9 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 			continue
 		}
 		if pull := workflow.ReportedPull(a); pull != nil && pull.State == "open" && pull.HeadRepository != "" {
-			add(slot.ID, report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number})
+			if err := add(slot.ID, report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if len(notices) == 0 {

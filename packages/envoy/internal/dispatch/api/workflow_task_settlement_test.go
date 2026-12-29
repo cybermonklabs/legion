@@ -840,16 +840,25 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 
 func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.T) {
 	for _, example := range []struct {
-		name                      string
+		name, hidden              string
 		passes, fork, leavesScope bool
 	}{
 		{name: "still failing"},
+		{name: "still failing at a hidden pull request", hidden: "acme/widgets#70"},
 		{name: "passed before the fix reported", passes: true},
 		{name: "still failing through a fork", fork: true},
+		{name: "still failing at a revision that a hidden pull request shares", hidden: "acme-fork/widgets#71", fork: true},
 		{name: "only the sibling still owes the failure", fork: true, leavesScope: true},
 	} {
 		t.Run(example.name, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+			sight, asked := watchPullSight(t, f.database), []string{"acme/widgets#70"}
+			if example.fork {
+				asked = append(asked, "acme-fork/widgets#71")
+			}
+			if example.hidden != "" {
+				sight.hide(example.hidden)
+			}
 			const forkRepo = "acme-fork/widgets"
 			const sibling = settlementPull + 1
 			var document string
@@ -910,7 +919,7 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 			jobNotices := func() []taskCIDelivery {
 				var selected []taskCIDelivery
 				for _, notice := range taskCIFailureDeliveries(t, f) {
-					if strings.Contains(notice.Body, logURL) {
+					if strings.HasPrefix(notice.Body, "The CI fix reported no change.") {
 						selected = append(selected, notice)
 					}
 				}
@@ -942,10 +951,15 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 				}
 				return
 			}
-			if len(notices) != 1 || notices[0].Target != "session:"+architect || notices[0].Type != report.Event ||
-				!strings.Contains(notices[0].Body, receipt.ID) || !strings.Contains(notices[0].Body, taskWorkflowHead) {
-				t.Fatalf("the unchanged fix and its replay must send one exact notice to %s: %+v", architect, notices)
+			body := "The CI fix reported no change. Check `build` still fails at revision `" + taskWorkflowHead + "`. Fix report `" + receipt.ID +
+				"`. Job: unit. " + logURL
+			if example.hidden != "" {
+				body = "The CI fix reported no change. Check `build` still fails. Fix report `" + receipt.ID + "`."
 			}
+			if len(notices) != 1 || notices[0].Target != "session:"+architect || notices[0].Type != report.Event || notices[0].Body != body {
+				t.Fatalf("the unchanged fix and its replay must send one notice %q to %s: %+v", body, architect, notices)
+			}
+			sight.requireAsked(t, asked...)
 		})
 	}
 }
@@ -1014,20 +1028,28 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 		t.Fatalf("UNKNOWN: the known recipient does not hold the live fix: %+v", held)
 	}
 	initialNotices := len(taskCIFailureDeliveries(t, f))
+	sight, pull := watchPullSight(t, f.database), pullName(settlementRepo, settlementPull)
 	var queued []model.DeliveryIntent
 	for _, finding := range []struct {
 		attempt, binding string
 		author           tourCaller
 		summary, body    string
+		hidden           bool
 	}{
-		{test, testBinding, tester, "Independent tester observed a failing case", `{"finding":"specific test finding"}`},
-		{review, reviewBinding, reviewer, "Reviewer found a missing edge case", `{"finding":"specific review finding"}`},
+		{test, testBinding, tester, "Independent tester observed a failing case", `{"finding":"specific test finding"}`, false},
+		{review, reviewBinding, reviewer, "Reviewer found a missing edge case", `{"finding":"specific review finding"}`, true},
 	} {
+		revision := " at revision `" + taskWorkflowHead + "`"
+		if finding.hidden {
+			sight.hide(pull)
+			revision = ""
+		}
 		facts := report.Facts{Summary: finding.summary, Verdict: "fail", FailedTasks: []string{"work"}, Commit: taskWorkflowHead, Body: finding.body}
 		receipt := f.reportFor(t, finding.attempt, finding.binding, finding.author, facts)
 		if replay := f.reportFor(t, finding.attempt, finding.binding, finding.author, facts); replay.ID != receipt.ID {
 			t.Fatalf("the same finding replaced receipt %s with %s", receipt.ID, replay.ID)
 		}
+		sight.requireAsked(t, pull)
 		var eventID int64
 		if err := f.database.Pool.QueryRow(t.Context(), `select id from events where issue_key = $1 and type = $2 and payload->>'receipt' = $3`,
 			f.issue.Key, report.Event, receipt.ID).Scan(&eventID); err != nil || eventID == 0 {
@@ -1039,11 +1061,10 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 				matching = append(matching, notice)
 			}
 		}
-		if len(matching) != 1 || matching[0].Target != "session:"+fixer.Token || matching[0].Session != fixer.Token ||
-			!strings.Contains(matching[0].Body, receipt.ID) || !strings.Contains(matching[0].Body, finding.summary) ||
-			!strings.Contains(matching[0].Body, finding.body) {
-			t.Errorf("manual report %s owed one direct finding to %s with its exact report evidence, got %+v",
-				receipt.ID, fixer.Token, matching)
+		body := "A new finding for your CI fix of `work` (attempt `" + fix + "`). Report `" + receipt.ID + "`" + revision + ". " +
+			finding.summary + "\n\n" + finding.body
+		if len(matching) != 1 || matching[0].Target != "session:"+fixer.Token || matching[0].Session != fixer.Token || matching[0].Body != body {
+			t.Errorf("manual report %s owed one direct finding %q to %s, got %+v", receipt.ID, body, fixer.Token, matching)
 		} else {
 			intents, err := readDeliveryIntents(t.Context(), f.database.Pool, `event_id = $1 and state = 'pending'`, eventID)
 			if err != nil || len(intents) != 1 {
