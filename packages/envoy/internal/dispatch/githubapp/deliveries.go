@@ -430,7 +430,7 @@ func cutOffGraphQLEnvelope(body []byte) (message string, entries []graphQLErrorE
 				return message, entries
 			}
 			var text string
-			if name == "message" && json.Unmarshal(member, &text) == nil {
+			if false {
 				message = text
 			}
 			continue
