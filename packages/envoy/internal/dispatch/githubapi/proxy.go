@@ -48,12 +48,13 @@ var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=(?:[0-9A-Fa-f]{40}|[0-9A
 const workflowRunsCommit = "head_sha"
 
 const (
-	codeMethodNotAllowed = "METHOD_NOT_ALLOWED"
-	codePathRefused      = "GITHUB_PATH_REFUSED"
-	codeAppNotInstalled  = "GITHUB_APP_NOT_INSTALLED"
-	codeTokenUnavailable = "GITHUB_TOKEN_UNAVAILABLE"
-	codeUpstream         = "GITHUB_UPSTREAM"
-	codeRateLimited      = "GITHUB_RATE_LIMITED"
+	codeMethodNotAllowed   = "METHOD_NOT_ALLOWED"
+	codePathRefused        = "GITHUB_PATH_REFUSED"
+	codeAppNotInstalled    = "GITHUB_APP_NOT_INSTALLED"
+	codeTokenUnavailable   = "GITHUB_TOKEN_UNAVAILABLE"
+	codeUpstream           = "GITHUB_UPSTREAM"
+	codeRateLimited        = "GITHUB_RATE_LIMITED"
+	codeStorageUnavailable = "GITHUB_STORAGE_UNAVAILABLE"
 )
 
 const (
@@ -233,6 +234,16 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		appNotInstalled(w, name, suspended)
 		return
 	}
+	var storedBody []byte
+	var storedOK bool
+	var storedErr error
+	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub {
+		storedBody, storedOK, storedErr = read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
+		if errors.Is(storedErr, ErrStoredCIUnavailable) {
+			api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": storedErr.Error(), "code": codeStorageUnavailable})
+			return
+		}
+	}
 	token, grants, err := client.RepositoryTokenGrants(r.Context(), owner, repo)
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, target, limited)
@@ -255,19 +266,17 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub installation token: " + err.Error(), "code": codeUpstream})
 		return
 	}
-	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub &&
-		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
-		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
+	if !slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
 		switch {
-		case err != nil:
-			if !accesslog.ClosedByClient(w, err) {
-				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub", "path", target, "error", err)
+		case storedErr != nil:
+			if !accesslog.ClosedByClient(w, storedErr) {
+				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub", "path", target, "error", storedErr)
 			}
-		case ok:
+		case storedOK:
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set(SourceHeader, SourceStored)
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(body)
+			_, _ = w.Write(storedBody)
 			return
 		}
 	}

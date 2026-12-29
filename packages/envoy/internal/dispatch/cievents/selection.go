@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -16,14 +17,30 @@ type Reader interface {
 	Read(ctx context.Context, repo, sha string) (Head, error)
 }
 
+// ErrReceiptCoverage means Dispatch could not read the broker's CI receipt coverage.
+var ErrReceiptCoverage = errors.New("CI receipt coverage could not be read")
+
 // StoreReader is the Reader of the record in a database.
 type StoreReader struct {
-	Queryer store.Queryer
+	Queryer         store.Queryer
+	receiptCoverage func(context.Context, store.Queryer) (bool, error)
 }
 
 // Read is the record of repo at sha in r's database (Read).
 func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
-	return Read(ctx, r.Queryer, repo, sha)
+	covered := true
+	if r.receiptCoverage != nil {
+		var err error
+		covered, err = r.receiptCoverage(ctx, r.Queryer)
+		if err != nil {
+			return Head{}, fmt.Errorf("%w: %w", ErrReceiptCoverage, err)
+		}
+	}
+	head, err := Read(ctx, r.Queryer, repo, sha)
+	if err == nil && !covered {
+		head.Missing = append(head.Missing, Gap{Reason: GapCIReceiptsUnprocessed})
+	}
+	return head, err
 }
 
 // Checks is h as the check selection reads it (SelectionInput): a commit status proves no check
@@ -163,6 +180,8 @@ func (g Gap) words() string {
 		return "the CI lane is suspended, so Dispatch's CI record is not known to hold every delivery"
 	case GapHeadBeforeActivation:
 		return "the head held a fact made before the CI lane's latest activation, so a delivery of it may have been lost, and no backfill read since has covered it"
+	case GapCIReceiptsUnprocessed:
+		return "Dispatch has not processed every CI receipt stored at the broker"
 	}
 	if g.SuiteID == 0 && g.Name != "" {
 		switch g.Reason {

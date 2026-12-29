@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,6 +37,7 @@ func (startup *startupState) buildAppContext() bool {
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
+	built.CIEvidence = cievents.NewServingReader(database.Pool, natsClient)
 	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {

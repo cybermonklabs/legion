@@ -328,6 +328,8 @@ The three share one module, which pins their dependency versions, and one image;
   it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Do not delete the first two as a repair either: each of those lanes stops until an operator creates its consumer again.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  The event-fed results reader checks the receipt stream's leader and the receipt durable's committed position before it can read a head whole.
+  When receipts are still at the broker, their heads are unknown to Dispatch, so it leaves the head incomplete until it can check the database for that head's unapplied deliveries.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
   A plan, step or role-holder change can change whether an absent-job result counts.

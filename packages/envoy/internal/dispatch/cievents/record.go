@@ -75,6 +75,8 @@ const (
 	// activation (ci_lane_covers) clears it.
 	GapHeadBeforeActivation = "head_before_activation"
 	GapCICopyNotApplied     = "ci_copy_not_applied"
+	// GapCIReceiptsUnprocessed means some broker receipts cannot yet be attributed to a head.
+	GapCIReceiptsUnprocessed = "ci_receipts_unprocessed"
 )
 
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
@@ -265,6 +267,10 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
 	}
 	cutoff, ruled := lane.cutoff()
+	receiptGaps, err := readReceiptGaps(ctx, q, repo, sha)
+	if err != nil {
+		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
+	}
 	held, err := collect(ctx, q, headRows, func(r *runRow) []any { return r.scanTargets() }, repo, sha)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)
@@ -341,8 +347,11 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
 	}
-	if err := head.readReceiptGaps(ctx, q, repo, sha); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
+	for _, gap := range receiptGaps {
+		head.Missing = append(head.Missing, gap)
+		if gap.Name != "" {
+			head.Statuses = slices.DeleteFunc(head.Statuses, func(st cievidence.Status) bool { return st.Context == gap.Name })
+		}
 	}
 	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
 		byCheck := lane.heldByCheck || head.anyBefore || slices.ContainsFunc(head.laneHolds, func(gap Gap) bool { return !gap.FromStatus })

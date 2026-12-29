@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch leaves event-fed CI results incomplete while the broker has receipts its database has not processed.
+  The GitHub proxy answers 503 while it cannot verify receipt coverage.
+time: 2026-12-29T15:24:15Z
+custom:
+    Issue: INFRA-3663

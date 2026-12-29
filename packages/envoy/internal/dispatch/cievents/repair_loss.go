@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -499,11 +500,15 @@ type receiptCoverage struct {
 	stream       bus.NotificationStreamState
 	epochChanged bool
 	caughtUp     bool
+	fromLeader   bool
 	coveredAt    time.Time
 }
 
 func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, error) {
-	b := s.Publisher.Bus
+	return readReceiptCoverage(ctx, s.Pool, s.Publisher.Bus)
+}
+
+func readReceiptCoverage(ctx context.Context, q store.Queryer, b *bus.Client) (receiptCoverage, error) {
 	before, err := b.CIStreamInfo(ctx, cievidence.ReceiptsStream)
 	if err != nil {
 		return receiptCoverage{}, err
@@ -517,12 +522,13 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 		return receiptCoverage{}, err
 	}
 	r := receiptCoverage{stream: after, epochChanged: before.Epoch != after.Epoch}
+	r.fromLeader = before.FromLeader && after.FromLeader
 	if r.epochChanged || after.Epoch <= 0 || before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq || !consumer.Exists ||
 		consumer.Created <= 0 || consumer.Config.FilterSubject != cievidence.ReceiptsSubjects ||
 		len(consumer.Config.FilterSubjects) != 0 || consumer.AckFloorStreamSeq < before.LastSeq {
 		return r, nil
 	}
-	err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions
+	err = q.QueryRow(ctx, `select exists (select 1 from ci_event_positions
 		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
 		cievidence.ReceiptsDurable, after.Epoch, consumer.Created, int64(before.LastSeq)).Scan(&r.caughtUp)
 	if r.caughtUp {
@@ -531,6 +537,18 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 		r.coveredAt = before.Now
 	}
 	return r, err
+}
+
+// NewServingReader reads only heads covered by the broker's receipt stream and the durable
+// receipt consumer's committed position. It keeps unprocessed receipts visible as a gap.
+func NewServingReader(q store.Queryer, broker *bus.Client) StoreReader {
+	return StoreReader{Queryer: q, receiptCoverage: func(ctx context.Context, q store.Queryer) (bool, error) {
+		if broker == nil {
+			return false, nil
+		}
+		coverage, err := readReceiptCoverage(ctx, q, broker)
+		return coverage.caughtUp && coverage.fromLeader, err
+	}}
 }
 
 func (s *RepairStep) dedicatedReceiptsReady(ctx context.Context, c lossCursor, r receiptCoverage) (bool, error) {

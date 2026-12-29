@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,7 @@ import (
 // Store reads the facts from DB, on every call: no answer outlives the write of the event after it.
 type Store struct {
 	DB store.Queryer
+	CI cievents.Reader
 }
 
 var _ githubapi.Facts = Store{}
@@ -85,7 +87,16 @@ func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head
 	if !serving {
 		return githubapi.Head{}, false, nil
 	}
-	record, err := cievents.Read(ctx, s.DB, repository, strings.ToLower(sha))
+	reader := s.CI
+	if reader == nil {
+		reader = cievents.StoreReader{Queryer: s.DB}
+	}
+	record, err := reader.Read(ctx, repository, strings.ToLower(sha))
+	if errors.Is(err, cievents.ErrReceiptCoverage) || slices.ContainsFunc(record.Missing, func(gap cievents.Gap) bool {
+		return gap.Reason == cievents.GapCIReceiptsUnprocessed
+	}) {
+		return githubapi.Head{}, false, githubapi.ErrStoredCIUnavailable
+	}
 	if err != nil {
 		return githubapi.Head{}, false, err
 	}

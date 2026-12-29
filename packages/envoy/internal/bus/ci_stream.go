@@ -23,6 +23,7 @@ type NotificationStreamState struct {
 	Epoch               int64
 	Now                 time.Time
 	MaxAge              time.Duration
+	FromLeader          bool
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -97,8 +98,9 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		return NotificationStreamState{}, err
 	}
 	var response struct {
-		Created time.Time `json:"created"`
-		Now     time.Time `json:"ts"`
+		Created time.Time              `json:"created"`
+		Now     time.Time              `json:"ts"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Config  struct {
 			MaxAge time.Duration `json:"max_age"`
 		} `json:"config"`
@@ -123,6 +125,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
+		FromLeader: answeredByLeader(response.Cluster) == nil,
 	}, nil
 }
 

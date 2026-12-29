@@ -71,6 +71,151 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 	}
 }
 
+func TestAHeadReadsIncompleteWhileACopyIsUnapplied(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		receiptProcessed bool
+	}{
+		{name: "receipt_still_at_broker"},
+		{name: "receipt_processed_into_postgres", receiptProcessed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testHeldCopyRead(t, row.receiptProcessed)
+		})
+	}
+}
+
+func testHeldCopyRead(t *testing.T, receiptProcessed bool) {
+	t.Helper()
+	pool, ctx := testPool(t)
+	_, url := testnats.Start(t)
+	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	js, err := client.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	copyInfo, err := js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptInfo, err := js.StreamInfo(cievidence.ReceiptsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable, worker, stream_epoch, consumer_created, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, $2, $3, 0, now(), now())`, cievidence.ReceiptsDurable, receiptInfo.Created.UnixMicro(), consumer.Created.UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+
+	run := newTestRun(91)
+	run.sha = readerSHA
+	apply(t, pool, delivery(t, recorded(t, "completed", run, nil), 12))
+	holdSuite(t, pool, run)
+	reader := NewServingReader(pool, client)
+	read := func(stage, want string) {
+		t.Helper()
+		head, err := reader.Read(ctx, run.repo, run.sha)
+		if err != nil || !head.Known {
+			t.Fatalf("%s: read known=%t, err=%v", stage, head.Known, err)
+		}
+		got := "INCOMPLETE"
+		if head.Whole() {
+			got = "WHOLE"
+		}
+		t.Logf("%s: %s", stage, got)
+		if got != want {
+			t.Errorf("%s: got %s, want %s (gaps %+v)", stage, got, want, head.Missing)
+		}
+	}
+	read("before update", "WHOLE")
+
+	const id = "held-head-update"
+	updateBody := recorded(t, "completed", run, func(_, checkRun map[string]any) {
+		checkRun["output"] = map[string]any{"title": "Updated output"}
+	})
+	update := delivery(t, updateBody, 1).Envelope
+	update.Topic = contracts.GitHubCICopyReferenceStreamSubject(update.Topic)
+	update.SourceEventID = id
+	copy := envelopeRaw(t, update, copyInfo.Created.UnixMicro(), 1)
+	copy.Stream = cievidence.CopiesStream
+	receipt := splitReceipt(t, run.id, id, copy.StreamEpoch, copy.StreamSeq, 1, receiptInfo.Created.UnixMicro())
+	ledger := map[string]string{id: run.sha}
+	for _, msg := range []*Raw{&copy, &receipt} {
+		ack, err := js.Publish(msg.Subject, msg.Data)
+		if err != nil || ack.Stream != msg.Stream || ack.Sequence != msg.StreamSeq {
+			t.Fatalf("store %s for %s: ack=%+v, err=%v", msg.Stream, id, ack, err)
+		}
+		stored, err := js.GetMsg(msg.Stream, ack.Sequence)
+		if err != nil || stored.Subject != msg.Subject || string(stored.Data) != string(msg.Data) {
+			t.Fatalf("read back %s for %s: stored=%+v, err=%v", msg.Stream, id, stored, err)
+		}
+		msg.Subject, msg.Data, msg.PublishedAt = stored.Subject, stored.Data, stored.Time
+	}
+	applyStored := func(raw Raw) {
+		t.Helper()
+		if got := applyCommitted(t, pool, Default(), raw)[0]; got.Refused != "" || got.Parked != "" || len(got.Applied) != 1 {
+			t.Fatalf("apply %s: %+v", raw.Stream, got)
+		}
+	}
+	processReceipt := func() {
+		t.Helper()
+		sub, err := js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = sub.Unsubscribe() }()
+		messages, err := sub.Fetch(1, natsgo.MaxWait(time.Second))
+		if err != nil || len(messages) != 1 || string(messages[0].Data) != string(receipt.Data) {
+			t.Fatalf("fetch stored receipt: %d messages, err=%v", len(messages), err)
+		}
+		applyStored(receipt)
+		if err := messages[0].AckSync(); err != nil {
+			t.Fatal(err)
+		}
+		info, err := js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+		if err != nil || info.AckFloor.Stream != receipt.StreamSeq {
+			t.Fatalf("receipt acknowledgement: consumer=%+v, err=%v", info, err)
+		}
+		if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = $1 where durable = $2`,
+			info.AckFloor.Stream, cievidence.ReceiptsDurable); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if receiptProcessed {
+		processReceipt()
+	}
+	var debt, applied bool
+	if err := pool.QueryRow(ctx, `select
+		exists(select from ci_receipt_uncovered where delivery_guid = $1),
+		exists(select from applied_deliveries where delivery_id = $1 and effect = 'ci_check_run')`, id).
+		Scan(&debt, &applied); err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger) != 1 || ledger[id] != run.sha || debt != receiptProcessed || applied {
+		t.Fatalf("during hold: ledger=%v, PostgreSQL receipt debt=%t (want %t), effect applied=%t (want false)", ledger, debt, receiptProcessed, applied)
+	}
+	t.Logf("during hold: one stored copy, one stored receipt, one ledger entry, PostgreSQL receipt debt=%t, effect applied=%t", debt, applied)
+	read("while held", "INCOMPLETE")
+
+	if !receiptProcessed {
+		processReceipt()
+	}
+	applyStored(copy)
+	if err := pool.QueryRow(ctx, `select exists(select from applied_deliveries where delivery_id = $1 and effect = 'ci_check_run')`, id).
+		Scan(&applied); err != nil || !applied {
+		t.Fatalf("after release: effect applied=%t, err=%v", applied, err)
+	}
+	read("after apply", "WHOLE")
+}
+
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
 	recoverDedicatedLoss(t, false)
