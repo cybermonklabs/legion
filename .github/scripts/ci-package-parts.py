@@ -37,7 +37,7 @@ def plan(packages):
     plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
     infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
-    mixed_listener = PROGRAMS + '/listener' in packages and CLIENT in packages and infra_subpackage
+    mixed_listener = PROGRAMS + '/listener' in packages and CLIENT in packages and (infra_subpackage or plugins)
     if not (WEB in packages or SCRIPTS in packages or mixed_scripts or mixed_listener or
             (dispatch and ('' in packages or touches(INFRA) or API in packages))):
         return []
@@ -54,8 +54,8 @@ def plan(packages):
         parts.append('client')
     if '' in packages or 'scripts' in packages or (dispatch and touches('packages/daemon')):
         parts.append('tools')
-        if plugins:
-            parts.append('plugins')
+    if plugins and ('tools' in parts or mixed_listener):
+        parts.append('plugins')
     server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
     if server or mixed_listener or ('tools' in parts and touches(PROGRAMS)):
         parts.append('programs')
@@ -81,10 +81,11 @@ def assign(label, parts):
                        ('client', CLIENT), ('programs', PROGRAMS), ('api', API)]:
         if name in parts and inside(package, root):
             return name
-    if 'tools' in parts and not inside(package, ENVOY):
+    if not inside(package, ENVOY):
         if 'plugins' in parts and inside(package, 'packages'):
             return 'plugins'
-        return 'tools'
+        if 'tools' in parts:
+            return 'tools'
     return 'other'
 
 
