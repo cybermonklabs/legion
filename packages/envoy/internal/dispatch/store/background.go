@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
-	"slices"
 	"sync"
 	"time"
 
@@ -86,9 +85,6 @@ const stepWithoutNumber = math.MaxUint64
 // (LiftHold) or has begun to commit. A step that keeps them for longer than TurnLimits.Hold is
 // logged and counted, whatever its own Hold is.
 func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
-	if !slices.Contains(BackgroundStepNames, step.Name) {
-		return fmt.Errorf("store: BackgroundStepNames has no step %q", step.Name)
-	}
 	if err := p.guard(ctx); err != nil {
 		return err
 	}
