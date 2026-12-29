@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -127,6 +128,11 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 		results[run.Name] = r
 	}
 	for _, status := range s.Statuses {
+		if checknames.DispatchWritten(status.Context) {
+			// A check that Dispatch's or Legion's own processes post stands only on its runs (spec
+			// R32, R11e): a commit status of its name is no evidence of it.
+			continue
+		}
 		r := results[status.Context]
 		r.produced = true
 		r.failed = r.failed || status.State == "failure" || status.State == "error"

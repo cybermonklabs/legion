@@ -777,7 +777,9 @@ const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
   "To add or change ci_check when a result already exists, write a new check with a new ID. " +
   "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
-  "Use a specific job name, not merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
+  "Use a specific job name, not a check that Dispatch's or Legion's own processes post " +
+  "(Dispatch verification, Legion verification, legion-verdict, Legion merge order, merge-window or merge-bot), " +
+  "and not ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
   'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +
   "Dispatch compares the check at pull request heads only in that repository. ci_repo alone does not derive a result. " +

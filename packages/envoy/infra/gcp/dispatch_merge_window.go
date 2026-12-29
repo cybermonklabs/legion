@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
 
 const dispatchMergeWindowPort = 8780
@@ -35,6 +36,22 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 	for i, repo := range repos {
 		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
 			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q: %v", i, repo, err)
+		}
+	}
+	return nil
+}
+
+// refuseDispatchVerificationRepos refuses, in preview, each verificationRepos item that Dispatch's
+// boot would refuse in DISPATCH_VERIFICATION_REPOS (verification.ParseRepoEntries), naming the
+// item. An item is one entry: a blank item, or one holding a comma, which the rendered list would
+// read as several entries, is refused too.
+func refuseDispatchVerificationRepos(entries, windowRepos []string) error {
+	for i, entry := range entries {
+		if strings.TrimSpace(entry) == "" || strings.Contains(entry, ",") {
+			return core.InputErrorf("verificationRepos", "verificationRepos[%d] %q must be one owner/name=PROJECT entry", i, entry)
+		}
+		if _, err := verification.ParseRepoEntries(entry, windowRepos); err != nil {
+			return core.InputErrorf("verificationRepos", "verificationRepos[%d]: %v", i, err)
 		}
 	}
 	return nil

@@ -23,6 +23,32 @@ func ciCheckOf(id, attributes string) string {
 	return ":::check{#" + id + " " + attributes + "}\nThe server builds at the head.\n:::\n"
 }
 
+// A Verification check cannot take as its CI proof any check that Dispatch's or Legion's own
+// processes post (checknames.DispatchWritten, spec R32): each of the six names gives the
+// self-dependent rule. ci-ok, and merge-bot-check, a CI job whose name starts like the bot's
+// check, are not those names, and neither is a name that differs from one of them only in case.
+func TestACheckCannotTakeDispatchVerificationAsItsProof(t *testing.T) {
+	t.Parallel()
+	const negativeControl = "Break the build and watch the check fail."
+	for _, name := range []string{
+		"Dispatch verification", "Legion verification", "legion-verdict",
+		"Legion merge order", "merge-window", "merge-bot",
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := CheckAttributes{When: CheckWhenBeforeMerge, CICheck: name, NegativeControl: negativeControl}
+			if got := CICheckRule(check); got != ciCheckRuleSelfDependent {
+				t.Errorf("CICheckRule(%q) = %q, want %q", name, got, ciCheckRuleSelfDependent)
+			}
+		})
+	}
+	for _, name := range []string{"ci-ok", "ci", "go-test", "merge-bot-check", "", "Dispatch Verification", "Merge-Bot"} {
+		check := CheckAttributes{When: CheckWhenBeforeMerge, CICheck: name, NegativeControl: negativeControl}
+		if got := CICheckRule(check); got == ciCheckRuleSelfDependent {
+			t.Errorf("CICheckRule(%q) = %q, want another rule than the self-dependent one", name, got)
+		}
+	}
+}
+
 type invalidCheck struct {
 	BlockID, Reason, BlockType string
 	Version                    int

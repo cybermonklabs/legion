@@ -121,6 +121,7 @@ type DispatchArgs struct {
 	CloudSqlProxyImage                 string            `pulumi:"cloudSqlProxyImage,optional"`
 	MergeWindowImage                   string            `pulumi:"mergeWindowImage,optional"`
 	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
+	VerificationRepos                  []string          `pulumi:"verificationRepos,optional"`
 	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
@@ -440,6 +441,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, repo := range args.MergeWindowRepos {
 		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeWindowRepos[%d]", i), true
+		}
+	}
+	for i, entry := range args.VerificationRepos {
+		if bus.HoldsSeed(entry) {
+			return fmt.Sprintf("verificationRepos[%d]", i), true
 		}
 	}
 	for _, entry := range args.SessionMoveConsumers {
@@ -971,6 +977,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
+		{"verificationRepos", len(args.VerificationRepos) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
@@ -1735,6 +1742,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, core.InputErrorf("mergeBotRunnerGoogleServiceAccount", "mergeBotRunnerGoogleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
 	}
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchVerificationRepos(args.VerificationRepos, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {

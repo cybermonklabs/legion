@@ -138,6 +138,10 @@ not post, and it counts as any other required check. For each required check,
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
 run. A same-name commit status or a run from any other App does not count. The CI record and the
 window keep the newest run of each name per App, so a newer run from another App cannot hide it.
+A commit status named for a check that Dispatch's or Legion's own processes post
+(`Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`,
+`merge-window` or `merge-bot`) counts in none of the window's check lists: only that check's run
+does.
 When no rule pins the check, every producer must succeed: the newest run from each App and each
 commit status.
 

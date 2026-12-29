@@ -37,7 +37,8 @@ func seedVersions(t *testing.T, database *store.Store) {
 			('acme/sprockets', '4444444444444444444444444444444444444444', 'blob-sprockets', 99, '{}', '{}', '{}', null, null),
 			('acme/window-app', '5555555555555555555555555555555555555555', 'blob-self', 15368, '{"merge-window":15368}', '{}', '{}', null, null),
 			('acme/bot-rename', '6666666666666666666666666666666666666666', 'blob-self', 15368, '{}', '{"test / test":["merge-bot"]}', '{}', null, null),
-			('acme/bot-workflow', '7777777777777777777777777777777777777777', 'blob-self', 15368, '{}', '{}', '{"merge-bot":".github/workflows/merge.yaml"}', null, null);
+			('acme/bot-workflow', '7777777777777777777777777777777777777777', 'blob-self', 15368, '{}', '{}', '{"merge-bot":".github/workflows/merge.yaml"}', null, null),
+			('acme/verification-rename', '8888888888888888888888888888888888888888', 'blob-self', 15368, '{}', '{"test / test":["Dispatch verification"]}', '{}', null, null);
 		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
 			select repo, id, commit_sha, nextval('ci_check_map_read_seq') from ci_check_maps where blob_sha in ('blob-widgets-two', '', 'blob-self');
 		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
@@ -51,9 +52,9 @@ func seedVersions(t *testing.T, database *store.Store) {
 // lower-cased owner/name whatever case the caller wrote, with the Apps, the rename entries in the
 // file's order, the workflows and the status creator the row holds; a repository with versions and
 // no head row, one whose head row names no version, and one with neither, are absent. So is each
-// repository whose version names the window's or the bot's own check, in apps, in a rename or in
-// workflows, which Parse refuses and an importer that did not refuse it stored. A transaction reads
-// the same.
+// repository whose version names a check that Dispatch's or Legion's own processes post, in apps,
+// in a rename or in workflows, which Parse refuses and an importer that did not refuse it stored. A
+// transaction reads the same.
 func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,7 +72,7 @@ func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 		},
 		"acme/gadgets": {Apps: map[string]int64{}, Checks: map[string][]string{}, Workflows: map[string]string{}},
 	}
-	repos := []string{"Acme/Widgets", "acme/gadgets", "acme/sprockets", "acme/sprockets-retired", "acme/absent", "acme/window-app", "acme/bot-rename", "acme/bot-workflow"}
+	repos := []string{"Acme/Widgets", "acme/gadgets", "acme/sprockets", "acme/sprockets-retired", "acme/absent", "acme/window-app", "acme/bot-rename", "acme/bot-workflow", "acme/verification-rename"}
 
 	got, err := ReadHeads(ctx, database.Pool, repos)
 	if err != nil {
