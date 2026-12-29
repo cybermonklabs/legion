@@ -23,7 +23,6 @@
 # each main module: in workspace mode each module the go.work uses, whose require lines all feed
 # the one version selection the binary is built with, whether or not a package of it is linked.
 # link / linkd: test-link `./cmd/legion` or `./cmd/legiond` to `/dev/null` with placeholder flags.
-# The inspection modes read none of the build's seven variables, $LEGION_CONTRACT_ORDER among them.
 #
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion".
