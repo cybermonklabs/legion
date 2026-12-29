@@ -25,8 +25,7 @@ func KeepPublishedNoticeKey(ctx context.Context, pool TxPool, key string) error 
 // key that names no creation time is not pruned, since a report under it is taken at any age.
 func KeepPublishedNotice(ctx context.Context, pool TxPool, key string, offered []byte) error {
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < now() - make_interval(secs => $2)
-			and event_id !~ '^legion-outbox:[1-9][0-9]*$'`,
+		if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < now() - make_interval(secs => $2)`,
 			publishedNoticeKeySource, PublishedNoticeKeyRetention.Seconds()); err != nil {
 			return fmt.Errorf("delete the published notice keys past their retention: %w", err)
 		}
