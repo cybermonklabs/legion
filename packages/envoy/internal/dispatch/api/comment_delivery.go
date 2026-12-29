@@ -38,6 +38,9 @@ type ResolvedMention struct {
 	title            string
 	attemptSessionID string
 	redirect         *handoffRedirect[ResolvedMention]
+	// reachHeld carries deliveryTarget.reachHeld: the writer rule of a Legion role gave this
+	// ResolveError, so no path sends this post to the role.
+	reachHeld bool
 }
 
 func (s *server) resolveMentionTarget(ctx context.Context, writer postWriter, target, delivery string) ResolvedMention {
@@ -51,7 +54,7 @@ func (s *server) resolveMentionTarget(ctx context.Context, writer postWriter, ta
 func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMention {
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
-		title: found.title, attemptSessionID: found.sessionID,
+		title: found.title, attemptSessionID: found.sessionID, reachHeld: found.reachHeld,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
@@ -121,7 +124,10 @@ func (d preparedDelivery) sendLimitPassed() bool {
 func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (preparedDelivery, sendOutcome) {
 	target := d.target
 	throughRoleService := s.throughRoleService(d)
-	if target.ResolveError != "" && !throughRoleService {
+	// The role service takes a post whose target did not resolve, because it keeps what is for a
+	// role nobody holds. It does not take one the writer rule refused: that post reaches nobody of
+	// the role, and a read of that rule that did not answer leaves the attempt to the next pass.
+	if target.ResolveError != "" && (!throughRoleService || target.reachHeld) {
 		return preparedDelivery{}, sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
@@ -465,8 +471,15 @@ func (s *server) mentionResolutionFor(
 		resumed.ResolveError = *pending.ResolveError
 	}
 	if pending.SessionID != nil {
-		if refused, denied := s.pinnedRoleRefusal(ctx, writer, target.Target); denied {
-			return ResolvedMention{Target: target.Target, Delivery: pending.Delivery, ResolveError: refused}, &refused
+		refused, denied, err := s.pinnedRoleRefusal(ctx, writer, target.Target)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed on a pinned retry; the attempt is left to the next pass",
+				"target", target.Target, "writer", writer.author.ID, "error", err)
+			failure := storeReadPrefix + err.Error()
+			return ResolvedMention{Target: target.Target, Delivery: pending.Delivery, ResolveError: failure, reachHeld: true}, &failure
+		case denied:
+			return ResolvedMention{Target: target.Target, Delivery: pending.Delivery, ResolveError: refused, reachHeld: true}, &refused
 		}
 		recheck := s.resolveMentionTarget(ctx, writer, "session:"+*pending.SessionID, pending.Delivery)
 		resumed.SessionID = recheck.SessionID

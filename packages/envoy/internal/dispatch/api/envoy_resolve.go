@@ -55,9 +55,15 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, r
 	var known bool
 	if route.Kind == "role" {
 		var reached bool
-		role, known, reached = s.roleReach(ctx, writer, route.ID)
+		var reachErr error
+		role, known, reached, reachErr = s.roleReach(ctx, writer, route.ID)
+		if reachErr != nil {
+			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed; the attempt is left to the next pass",
+				"role", route.ID, "writer", writer.author.ID, "error", reachErr)
+			return deliveryTarget{resolveError: storeReadPrefix + reachErr.Error(), reachHeld: true}
+		}
 		if !reached {
-			return deliveryTarget{resolveError: listenerwire.NoRoleHolderError(route.ID)}
+			return deliveryTarget{resolveError: listenerwire.NoRoleHolderError(route.ID), reachHeld: true}
 		}
 		target, err = s.deps.Envoy.Role(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
@@ -100,6 +106,10 @@ type postWriter struct {
 type deliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[deliveryTarget]
+	// reachHeld marks a resolveError the writer rule of a Legion role gave: the writer may not
+	// reach the role's project, or a read that rule needs did not answer. Nothing of the post goes
+	// to the role, whichever path sends it (prepareDeliveryAudience).
+	reachHeld bool
 }
 
 type handoffRedirect[A any] struct {
@@ -125,34 +135,45 @@ func (s *server) unheldRoleTarget(ctx context.Context, role legionRole, known bo
 	return s.keptForRole(ctx, role, answer)
 }
 
-func (s *server) roleReach(ctx context.Context, writer postWriter, token string) (role legionRole, known, reached bool) {
+// roleReach says whether the writer may reach the role's project. A read it needs fails with an
+// error, which a caller tells apart from a refusal: a refusal is the role's no-holder answer and
+// ends the send, where a read that failed is a fault of this pass, so the attempt is left to the
+// next one (retryableDeliveryFailure over storeReadPrefix).
+func (s *server) roleReach(ctx context.Context, writer postWriter, token string) (role legionRole, known, reached bool, err error) {
 	role, ok := cutLegionRole(token)
 	if !ok {
-		return legionRole{}, false, true
+		return legionRole{}, false, true, nil
 	}
 	project, held, err := s.projectOfRole(ctx, role)
 	if err != nil {
-		slog.Warn("dispatch: read the project of a Legion role a delivery names", "role", token, "error", err)
-		return role, false, false
+		return role, false, false, fmt.Errorf("read the project of Legion role %s: %w", token, err)
 	}
 	known = held || role.issue != ""
 	if !held {
-		return role, known, true
+		return role, known, true, nil
 	}
-	return role, known, s.writerSeesProject(ctx, writer, token, project)
+	sees, err := s.writerSeesProject(ctx, writer, project)
+	if err != nil {
+		return role, known, false, fmt.Errorf("read whether the writer of a post to Legion role %s sees its project: %w", token, err)
+	}
+	return role, known, sees, nil
 }
 
 // pinnedRoleRefusal judges a role target whose attempt already names a session, so a retry asks
 // again what the first send asked: may this writer reach the role's project.
-func (s *server) pinnedRoleRefusal(ctx context.Context, writer postWriter, target string) (string, bool) {
+func (s *server) pinnedRoleRefusal(ctx context.Context, writer postWriter, target string) (string, bool, error) {
 	token, ok := strings.CutPrefix(target, "role:")
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
-	if _, _, reached := s.roleReach(ctx, writer, token); reached {
-		return "", false
+	_, _, reached, err := s.roleReach(ctx, writer, token)
+	if err != nil {
+		return "", false, err
 	}
-	return listenerwire.NoRoleHolderError(token), true
+	if reached {
+		return "", false, nil
+	}
+	return listenerwire.NoRoleHolderError(token), true, nil
 }
 
 type legionRole struct {
@@ -185,23 +206,19 @@ func (s *server) projectOfRole(ctx context.Context, role legionRole) (string, bo
 	return project, held, nil
 }
 
-func (s *server) writerSeesProject(ctx context.Context, writer postWriter, roleToken, project string) bool {
+func (s *server) writerSeesProject(ctx context.Context, writer postWriter, project string) (bool, error) {
 	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
 	if err != nil {
-		slog.Warn("dispatch: read what the writer of a post to a Legion role sees",
-			"role", roleToken, "writer", writer.author.ID, "error", err)
-		return false
+		return false, fmt.Errorf("read what writer %s sees: %w", writer.author.ID, err)
 	}
 	if viewer.All || slices.Contains(viewer.Sees, project) {
-		return true
+		return true, nil
 	}
 	posted, err := s.postProject(ctx, writer)
 	if err != nil {
-		slog.Warn("dispatch: read the project of a post to a Legion role",
-			"role", roleToken, "writer", writer.author.ID, "error", err)
-		return false
+		return false, fmt.Errorf("read the project of the post of writer %s: %w", writer.author.ID, err)
 	}
-	return posted == project
+	return posted == project, nil
 }
 
 func (s *server) postProject(ctx context.Context, writer postWriter) (string, error) {
@@ -264,6 +281,11 @@ const listenerAnsweredPrefix = "envoy listener answered: "
 
 const listenerAccountTokenPrefix = "envoy listener account token: "
 
+// storeReadPrefix begins the failure of an attempt that a read of Dispatch's own store did not
+// answer, so nothing is known of the target yet: the next pass asks again
+// (retryableDeliveryFailure).
+const storeReadPrefix = "dispatch store: "
+
 func deliveryErrorText(err error) string {
 	reason := strings.TrimPrefix(err.Error(), "envoy listener unavailable: ")
 	switch {
@@ -287,6 +309,7 @@ func retryableDeliveryFailure(failure string) bool {
 		failure == storeUnconfirmedText,
 		strings.HasPrefix(failure, listenerUnreachablePrefix),
 		strings.HasPrefix(failure, listenerAccountTokenPrefix),
+		strings.HasPrefix(failure, storeReadPrefix),
 		strings.HasPrefix(failure, contracts.NoLiveSession):
 		return true
 	}

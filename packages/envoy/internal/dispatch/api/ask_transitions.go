@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -292,20 +293,32 @@ func approvalAnswerRefusal(ask model.Ask, actor model.Actor) error {
 	return nil
 }
 
+// answerPartiesReached drops from named each Legion role whose project this answer's writer does
+// not see. A read it needs that fails drops nobody: the answer names the parties it named, as it
+// did before this rule, rather than taking a fault of one read for a refusal.
 func (s *server) answerPartiesReached(ctx context.Context, actor model.Actor, askID string, named []string) []string {
 	if len(named) == 0 {
 		return named
 	}
 	writer := postWriter{author: actor}
-	if ask, err := s.loadAsk(ctx, s.deps.Store.Pool, askID); err == nil {
-		writer.issueKey, writer.artifactID = ask.IssueKey, ask.ArtifactID
+	ask, err := s.loadAsk(ctx, s.deps.Store.Pool, askID)
+	if err != nil {
+		slog.Warn("dispatch: read the request an answer names its parties on; every party it names stands",
+			"ask", askID, "error", err)
+		return named
 	}
+	writer.issueKey, writer.artifactID = ask.IssueKey, ask.ArtifactID
 	reached := slices.DeleteFunc(named, func(target string) bool {
 		route, err := model.ParseRoute(target)
 		if err != nil || route.Kind != "role" {
 			return false
 		}
-		_, _, reached := s.roleReach(ctx, writer, route.ID)
+		_, _, reached, err := s.roleReach(ctx, writer, route.ID)
+		if err != nil {
+			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed; the party this answer names stands",
+				"ask", askID, "role", route.ID, "error", err)
+			return false
+		}
 		return !reached
 	})
 	if len(reached) == 0 {

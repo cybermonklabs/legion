@@ -110,8 +110,14 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 	route := messageTarget(m.message.Target)
 	if m.read.SessionID != "" {
-		if refused, denied := m.s.pinnedRoleRefusal(ctx, messageWriter(m.message), route); denied {
-			return ResolvedMention{Target: route, Delivery: m.read.Delivery, ResolveError: refused}
+		refused, denied, err := m.s.pinnedRoleRefusal(ctx, messageWriter(m.message), route)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed on a pinned retry; the attempt is left to the next pass",
+				"target", route, "message", m.message.ID, "error", err)
+			return ResolvedMention{Target: route, Delivery: m.read.Delivery, ResolveError: storeReadPrefix + err.Error(), reachHeld: true}
+		case denied:
+			return ResolvedMention{Target: route, Delivery: m.read.Delivery, ResolveError: refused, reachHeld: true}
 		}
 		route = "session:" + m.read.SessionID
 	}
