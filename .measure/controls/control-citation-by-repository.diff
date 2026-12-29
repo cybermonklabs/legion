@@ -1,0 +1,48 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
+@@ -355,12 +355,39 @@
+ 
+ create or replace function public.pull_request_item_cited_keys(text, text[]) returns text[]
+ language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
+--- Every issue that links a cited GitHub issue counts: whatever repository its project uses, whether GitHub's id of that
+--- repository is known or not, and for a pull request from a fork. A citation can only hide a pull request, so a condition
+--- that attribution needs to choose one issue would open it here.
+-select coalesce(array_agg(distinct l.issue_key order by l.issue_key), '{}'::text[])
+-from unnest($2) cited(url)
+-    join public.issue_external_links l on lower(l.url) = lower(cited.url)
++with recursive cited_held as materialized (
++		with recursive cited as (
++			select distinct $1::text as pr_repo, 0 as pr_number, u.n, l.issue_key as key
++			from  unnest($2::text[]) with ordinality u(url, n)
++				cross join lateral unnest(array[lower(u.url)]) s(spelling)
++				join issue_external_links l on lower(l.url) = s.spelling
++		), subjects as (select distinct key from cited), repo_chain as (
++		select i.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
++		from subjects s join issues i on i.key = s.key
++		union all
++		select c.start, c.project_key, p.parent_key, p.repo, c.depth + 1
++		from repo_chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
++		where c.repo is null and c.depth < 32
++	), repo as (
++		select c.start as key,
++		       max(c.repo) as owned,
++		       bool_or(c.depth = 32 and c.repo is null and c.parent_key is not null) as too_deep
++		from repo_chain c
++		group by c.start
++	)
++		select c.pr_repo, c.pr_number,
++			pg_catalog.array_agg(c.key order by c.n, c.key collate "C") as keys,
++			pg_catalog.array_agg(c.n order by c.n, c.key collate "C") as ns
++		from cited c
++			left join issues i on i.key = c.key
++			left join repo on repo.key = i.key
++	left join projects repo_default on repo_default.key = i.project_key
++		where coalesce(not coalesce(repo.too_deep, false) and lower(coalesce(repo.owned, repo_default.default_repo)) = lower(c.pr_repo), false)
++		group by c.pr_repo, c.pr_number
++	)
++select coalesce(array_agg(distinct k.key order by k.key), '{}'::text[])
++from cited_held h
++    cross join lateral unnest(h.keys) k(key)
+ $$;
+ 
+ create or replace function public.pull_request_item_claims(p_repo text, p_number integer)

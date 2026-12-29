@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
+@@ -421,10 +421,6 @@
+ 		from public.issue_external_links l
+ 		where substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null
+ 			and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[(n.repo)::text || '/pull/' || (p_number)::text, (n.repo)::text || '/issues/' || (p_number)::text, (n.repo)::text || '.git/pull/' || (p_number)::text, (n.repo)::text || '.git/issues/' || (p_number)::text])) lk
+-    union
+-    select b.issue_key
+-    from public.workflow_task_pull_requests b cross join norm n
+-    where b.repo = n.repo and b.number = p_number
+ ), decision as materialized (
+     select
+         exists (select from heads) as has_heads,

@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
+@@ -706,12 +706,12 @@
+             ),
+             -- A complete attribution without an issue proves nothing here: it passes over a key that it cannot hold, and reads no
+             -- commit where no project recorded GitHub's id of the repository.
+-            'own_unread', n.words_unread and not n.own_decided,
++            'own_unread', n.words_unread and not n.own_decided and not (coalesce(h.attribution_complete, false) and h.issue_key is null),
+             'own_words_unread', n.words_unread))
+         from (
+             select h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.read_inputs_digest, h.issue_key, h.attribution_source,
+         case when h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1 then h.commit_keys end as commit_keys,
+-        case when h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1 then h.commit_trailer_keys end as commit_trailer_keys, h.read_via
++        case when h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1 then h.commit_trailer_keys end as commit_trailer_keys, h.read_via, h.attribution_complete
+             from jsonb_populate_recordset(null::public.pull_request_heads, v_removed) h
+         ) h
+         cross join lateral (select regexp_replace(lower(h.repo), '\.git$', '') as repo) named
