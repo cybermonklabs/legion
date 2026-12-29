@@ -66,7 +66,6 @@ A live check with no program takes the repository's program-set key exclusively,
 Such a check has no standing pass when the repository has no program or several programs.
 The program keys exclude recorders that take only a program key until the close commits; the close still compares every sampled row's id, commit and deployment time.
 An older recorder's insert of a program never recorded before is outside this exclusion.
-A rerun recorded after a repository was renamed can update a deploy row under the old repository name; the close's keys do not exclude that write.
 Deploy fan-out changes only its progress fields and can hold a deploy row while waiting for an issue owner without making the close wait for that row.
 
 `issue-rank` comes before `document-room` and `spec-terms`.
