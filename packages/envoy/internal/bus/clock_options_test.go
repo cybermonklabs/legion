@@ -112,14 +112,14 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			})
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
 				return struct{}{}, err
 			})
 		}},
 		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
 				return struct{}{}, err
@@ -256,7 +256,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 				if row.freezes {
 					client, server = ownServerClient(t, options...)
 				} else {
-					client = sharedServerClient(t, options...)
+					client = testServerClient(t, options...)
 				}
 				lifeOf(client.Connection())
 				fake.AwaitArmedAt(t, "the connection's life check", start.Add(lifeCheckEvery))
@@ -315,7 +315,7 @@ func TestARecoverysBackOffRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
-	client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
+	client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
 	runs := make(chan int32, 4)
 	var count atomic.Int32
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
@@ -395,7 +395,7 @@ func TestAConnectionsLifeCheckRunsOnItsClientsClock(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	t.Cleanup(func() { fake.Advance(2 * lifeCheckEvery) })
-	client := sharedServerClient(t, WithClock(fake))
+	client := testServerClient(t, WithClock(fake))
 	life := lifeOf(client.Connection())
 	checked := make(chan struct{}, 4)
 	hook := func() { checked <- struct{}{} }
@@ -428,7 +428,7 @@ func ownServerClient(t *testing.T, options ...ConnectOption) (*Client, *testnats
 	return serverClient(t, uri, options...), server
 }
 
-func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
+func testServerClient(t *testing.T, options ...ConnectOption) *Client {
 	t.Helper()
 	return serverClient(t, testnats.URL(t), options...)
 }

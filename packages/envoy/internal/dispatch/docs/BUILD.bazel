@@ -285,6 +285,7 @@ go_test(
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
+        "block_text_reads_test.go",
         "caller_content_test.go",
         "check_branches_test.go",
         "ci_check_test.go",
@@ -340,6 +341,7 @@ go_test(
         "deleted_socket_test.go",
         "delivery_record_test.go",
         "disconnect_settlement_test.go",
+        "doc_updates_rule_test.go",
         "document_copy_plain_test.go",
         "document_copy_test.go",
         "dropped_keystroke_rows_test.go",
@@ -660,6 +662,7 @@ go_test(
     tags = [
         "resources:memory:3900",
     ],  # keep
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

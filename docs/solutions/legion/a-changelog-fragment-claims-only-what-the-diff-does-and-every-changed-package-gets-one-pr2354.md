@@ -7,7 +7,7 @@ tags:
   - claude-envoy
   - release-note
 date: 2026-10-28
-status: active
+status: superseded in part by cybermonklabs/legion#15086 — CONTRIBUTING.md:58-59 asks for a fragment, in each changed package that .github/changelog-packages lists, only for a change worth a changelog line; cybermonklabs/legion#2816 (8683e788a7a) had already removed main's Rebuild Claude Envoy plugin workflow and the committed bundle that step 2 names, and the claude_envoy_build job in .github/workflows/release.yaml now builds the published copies from the main commit it releases; checking each fragment's sentences against the diff at the head that merges stands
 module: packages
 ---
 
