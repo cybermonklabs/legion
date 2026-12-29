@@ -248,6 +248,35 @@
       }
     },
     {
+      "name": "a mailbox with a gap alone, which names no message of the log",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":5,\"log_seq\":0}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 5,
+              "log_seq": 0,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more": false,
+          "gaps": [
+            {
+              "kind": "lost",
+              "session": "ses_a",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100000
+            }
+          ],
+          "given_again": [],
+          "copies": []
+        }
+      }
+    },
+    {
       "name": "the first page, with the last copy that the host handled",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"host_handled\":{\"log_id\":\"lNOTIFICATIONS.ffff\",\"log_seq\":90177,\"message_id\":\"6666666666666666666666666666666666666666666666666666666666666666\"},\"copies\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}]}}",
       "decoded": {
@@ -569,8 +598,75 @@
       }
     },
     {
-      "name": "a message given again, whose copy has left the mailbox",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"session\":\"ses_a\",\"seq\":0,\"before\":0,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"yes\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
+      "name": "a gap that says to which session the mail went",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_id": "lNOTIFICATIONS.0a1b",
+              "log_seq": 90190
+            }
+          },
+          "more": false,
+          "gaps": [
+            {
+              "kind": "went_to",
+              "session": "ses_a",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100000,
+              "to": "ses_b"
+            }
+          ],
+          "given_again": [],
+          "copies": []
+        }
+      }
+    },
+    {
+      "name": "gaps of other kinds with a session to which mail went, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"to\":\"ses_b\"},{\"kind\":\"moved_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":7}],\"given_again\":[],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_id": "lNOTIFICATIONS.0a1b",
+              "log_seq": 90190
+            }
+          },
+          "more": false,
+          "gaps": [
+            {
+              "kind": "lost",
+              "session": "ses_a",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "last_lost": 48200,
+              "since": 1798387100000
+            },
+            {
+              "kind": "moved_2",
+              "session": "ses_a",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100000
+            }
+          ],
+          "given_again": [],
+          "copies": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"kind\":\"moved_2\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}"
+    },
+    {
+      "name": "gaps that name other sessions than the reader",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":7,\"since\":1798387100000},{\"kind\":\"went_back\",\"session\":\"ses_c\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_d\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_e\"}],\"given_again\":[],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -584,14 +680,118 @@
             }
           },
           "more": false,
+          "gaps": [
+            {
+              "kind": "lost",
+              "session": "ses_b",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "last_lost": 7,
+              "since": 1798387100000
+            },
+            {
+              "kind": "went_back",
+              "session": "ses_c",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100000
+            },
+            {
+              "kind": "went_to",
+              "session": "ses_d",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100000,
+              "to": "ses_e"
+            }
+          ],
+          "given_again": [],
+          "copies": []
+        }
+      }
+    },
+    {
+      "name": "a lost number beside kinds that lose nothing, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":0,\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_seq": 90190,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more": false,
+          "gaps": [
+            {
+              "kind": "went_back",
+              "session": "ses_b",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100000
+            },
+            {
+              "kind": "went_to",
+              "session": "ses_a",
+              "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+              "since": 1798387100000,
+              "to": "ses_b"
+            }
+          ],
+          "given_again": [],
+          "copies": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[],\"copies\":[]}}"
+    },
+    {
+      "name": "more mailboxes than a page can name",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_b\":{\"seq\":7,\"log_seq\":90100}},\"more_mailboxes\":3,\"more\":true,\"gaps\":[],\"given_again\":[],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_b": {
+              "seq": 7,
+              "log_seq": 90100,
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          },
+          "more_mailboxes": 3,
+          "more": true,
+          "gaps": [],
+          "given_again": [],
+          "copies": []
+        }
+      }
+    },
+    {
+      "name": "a message given again",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100,\"before\":48099,\"log_seq\":90100,\"list_seq\":90010,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"yes\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_id": "lNOTIFICATIONS.0a1b",
+              "log_seq": 90190
+            }
+          },
+          "more": false,
           "gaps": [],
           "given_again": [
             {
+              "given_at": 1798525100000,
               "session": "ses_a",
-              "seq": 0,
-              "before": 0,
-              "log_seq": 90190,
-              "list_seq": 90180,
+              "seq": 48100,
+              "before": 48099,
+              "log_seq": 90100,
+              "list_seq": 90010,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
               "kind": "message",
               "handled_elsewhere": "yes",
@@ -610,8 +810,44 @@
       }
     },
     {
-      "name": "a message given again that is its own predecessor, which the session judges",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48213,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
+      "name": "a copy given again of a kind that a later release adds, which is written by its name",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100,\"before\":48099,\"log_seq\":90100,\"list_seq\":90010,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"digest-2\",\"handled_elsewhere\":\"yes\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_id": "lNOTIFICATIONS.0a1b",
+              "log_seq": 90190
+            }
+          },
+          "more": false,
+          "gaps": [],
+          "given_again": [
+            {
+              "given_at": 1798525100000,
+              "session": "ses_a",
+              "seq": 48100,
+              "before": 48099,
+              "log_seq": 90100,
+              "list_seq": 90010,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "log_id": "lNOTIFICATIONS.0a1b",
+              "kind": "newer_format",
+              "word": "digest-2"
+            }
+          ],
+          "copies": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100,\"before\":48099,\"log_seq\":90100,\"list_seq\":90010,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"digest-2\"}],\"copies\":[]}}"
+    },
+    {
+      "name": "a message given again that is its own predecessor, which nobody compares",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48213,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -628,6 +864,7 @@
           "gaps": [],
           "given_again": [
             {
+              "given_at": 1798525100000,
               "session": "ses_a",
               "seq": 48213,
               "before": 48213,
@@ -652,7 +889,7 @@
     },
     {
       "name": "copies from the log before a restore, and one from the log of now",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48214,\"log_seq\":3},\"ses_b\":{\"seq\":17,\"log_id\":\"lNOTIFICATIONS.ffff\",\"log_seq\":90100}},\"more\":false,\"gaps\":[],\"given_again\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_id\":\"lNOTIFICATIONS.ffff\",\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[{\"session\":\"ses_b\",\"seq\":17,\"before\":0,\"log_id\":\"lNOTIFICATIONS.ffff\",\"log_seq\":90100,\"list_seq\":90180,\"message_id\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"kind\":\"message\",\"handled_elsewhere\":\"maybe\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"10\":\"k10\",\"9\":\"k9\",\"role.ACME.reviewer\":\"\",\"é\":\"k\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"\",\"body\":\"<a>&  \\u0001\\\"\\\\\\n\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_id\":\"lNOTIFICATIONS.ffff\",\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48214,\"before\":48213,\"log_seq\":3,\"list_seq\":2,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"project_removed\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190001,\"origin_project\":\"ACME\"}]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48214,\"log_seq\":3},\"ses_b\":{\"seq\":17,\"log_id\":\"lNOTIFICATIONS.ffff\",\"log_seq\":90100}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_id\":\"lNOTIFICATIONS.ffff\",\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[{\"session\":\"ses_b\",\"seq\":17,\"before\":0,\"log_id\":\"lNOTIFICATIONS.ffff\",\"log_seq\":90100,\"list_seq\":90180,\"message_id\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"kind\":\"message\",\"handled_elsewhere\":\"maybe\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{\"10\":\"k10\",\"9\":\"k9\",\"role.ACME.reviewer\":\"\",\"é\":\"k\"},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"\",\"body\":\"<a>&  \\u0001\\\"\\\\\\n\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_id\":\"lNOTIFICATIONS.ffff\",\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48214,\"before\":48213,\"log_seq\":3,\"list_seq\":2,\"message_id\":\"8888888888888888888888888888888888888888888888888888888888888888\",\"kind\":\"project_removed\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190001,\"origin_project\":\"ACME\"}]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -674,6 +911,7 @@
           "gaps": [],
           "given_again": [
             {
+              "given_at": 1798525100000,
               "session": "ses_a",
               "seq": 48213,
               "before": 48210,
@@ -707,8 +945,8 @@
               "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
               "publisher": "dispatch",
               "mention_dedupe_keys": {
-                "10": "k10",
                 "9": "k9",
+                "10": "k10",
                 "role.ACME.reviewer": "",
                 "é": "k"
               },
@@ -1091,10 +1329,10 @@
       "reason": "retry_after_ms beside more"
     },
     {
-      "name": "a place with one number of 0",
+      "name": "a place with a number in the log and none in its mailbox",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":0,\"log_seq\":5}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
-      "reason": "only one of seq and log_seq is 0"
+      "reason": "log_seq beside a seq of 0"
     },
     {
       "name": "a place without its number in the log",
@@ -1263,7 +1501,7 @@
     },
     {
       "name": "17 copies given again",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
       "refused": true,
       "reason": "17 copies given again, more than 16"
     },
@@ -1274,10 +1512,28 @@
       "reason": "65 mailboxes, more than 64"
     },
     {
+      "name": "0 mailboxes more than a page can name",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_b\":{\"seq\":7,\"log_seq\":90100}},\"more_mailboxes\":0,\"more\":true,\"gaps\":[],\"given_again\":[],\"copies\":[]}}",
+      "refused": true,
+      "reason": "more_mailboxes is not a whole number from 1 to 9007199254740991"
+    },
+    {
       "name": "a copy given again without its number in the log",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":0,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48213,\"before\":48210,\"log_seq\":0,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
       "refused": true,
       "reason": "log_seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a copy given again with a number of 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":0,\"before\":0,\"log_seq\":90100,\"list_seq\":90010,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"yes\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a copy given again without its time, which no receipt could name",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"session\":\"ses_a\",\"seq\":48100,\"before\":48099,\"log_seq\":90100,\"list_seq\":90010,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"yes\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}],\"copies\":[]}}",
+      "refused": true,
+      "reason": "given_at is not a whole number from 1 to 9007199254740991"
     },
     {
       "name": "a copy without a kind",
@@ -1769,7 +2025,7 @@
     },
     {
       "name": "a copy given again that cannot be read",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"session\":\"ses_a\",\"seq\":0,\"before\":0,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":1}],\"copies\":[]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100,\"before\":48099,\"log_seq\":90100,\"list_seq\":90010,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"yes\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":1}],\"copies\":[]}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1778,30 +2034,73 @@
           "through": {
             "ses_a": {
               "seq": 48213,
-              "log_seq": 90190,
-              "log_id": "lNOTIFICATIONS.0a1b"
+              "log_id": "lNOTIFICATIONS.0a1b",
+              "log_seq": 90190
             }
           },
           "more": false,
           "gaps": [],
           "given_again": [
             {
+              "given_at": 1798525100000,
               "session": "ses_a",
-              "seq": 0,
-              "before": 0,
-              "log_seq": 90190,
-              "list_seq": 90180,
+              "seq": 48100,
+              "before": 48099,
+              "log_seq": 90100,
+              "list_seq": 90010,
               "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "log_id": "lNOTIFICATIONS.0a1b",
               "kind": "unreadable",
-              "word": "message",
-              "log_id": "lNOTIFICATIONS.0a1b"
+              "word": "message"
             }
           ],
           "copies": []
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"session\":\"ses_a\",\"seq\":0,\"before\":0,\"log_seq\":90190,\"list_seq\":90180,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}],\"copies\":[]}}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100,\"before\":48099,\"log_seq\":90100,\"list_seq\":90010,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\"}],\"copies\":[]}}",
       "faults": ["body is not a string"]
+    },
+    {
+      "name": "a time in a copy that is not given again, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"given_at\":\"soon\",\"session\":\"ses_a\",\"seq\":48100,\"before\":48099,\"log_seq\":90100,\"list_seq\":90010,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "through": {
+            "ses_a": {
+              "seq": 48213,
+              "log_id": "lNOTIFICATIONS.0a1b",
+              "log_seq": 90190
+            }
+          },
+          "more": false,
+          "gaps": [],
+          "given_again": [],
+          "copies": [
+            {
+              "session": "ses_a",
+              "seq": 48100,
+              "before": 48099,
+              "log_seq": 90100,
+              "list_seq": 90010,
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "kind": "message",
+              "handled_elsewhere": "no",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "dispatch",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.dispatch.acme.issue.ACME-1",
+              "origin_project": "ACME",
+              "body": "{\"id\":\"e1\"}",
+              "log_id": "lNOTIFICATIONS.0a1b"
+            }
+          ]
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[],\"given_again\":[],\"copies\":[{\"session\":\"ses_a\",\"seq\":48100,\"before\":48099,\"log_seq\":90100,\"list_seq\":90010,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"kind\":\"message\",\"handled_elsewhere\":\"no\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"dispatch\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.dispatch.acme.issue.ACME-1\",\"origin_project\":\"ACME\",\"body\":\"{\\\"id\\\":\\\"e1\\\"}\"}]}}"
     },
     {
       "name": "a bad copy that is given twice",
@@ -1965,6 +2264,18 @@
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":0,\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
       "refused": true,
       "reason": "last_lost is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "mail that went to no session that is named",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[],\"copies\":[]}}",
+      "refused": true,
+      "reason": "to is not a session id of the native path"
+    },
+    {
+      "name": "mail that went to a name that is no session",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"through\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"more\":false,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"a.b\"}],\"given_again\":[],\"copies\":[]}}",
+      "refused": true,
+      "reason": "to is not a session id of the native path"
     },
     {
       "name": "a last handled copy from the log of the page",
@@ -3005,8 +3316,80 @@
       }
     },
     {
-      "name": "messages given again that the host has shown",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[],\"given_again\":[\"1111111111111111111111111111111111111111111111111111111111111111\",\"2222222222222222222222222222222222222222222222222222222222222222\"]}",
+      "name": "a mailbox with a gap alone, which names no message of the log",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{\"ses_a\":{\"seq\":48213,\"log_seq\":0}},\"handled\":{\"log_seq\":90190,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"gaps\":[],\"given_again\":[]}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+        "log_id": "lNOTIFICATIONS.0a1b",
+        "places": {
+          "ses_a": {
+            "seq": 48213,
+            "log_seq": 0,
+            "log_id": "lNOTIFICATIONS.0a1b"
+          }
+        },
+        "handled": {
+          "log_seq": 90190,
+          "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+          "log_id": "lNOTIFICATIONS.0a1b"
+        },
+        "gaps": [],
+        "given_again": []
+      }
+    },
+    {
+      "name": "a gap that says to which session the mail went",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[]}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+        "log_id": "lNOTIFICATIONS.0a1b",
+        "places": {},
+        "handled": null,
+        "gaps": [
+          {
+            "kind": "went_to",
+            "session": "ses_a",
+            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+            "since": 1798387100000,
+            "to": "ses_b"
+          }
+        ],
+        "given_again": []
+      }
+    },
+    {
+      "name": "a lost number beside kinds that lose nothing, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":0,\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[]}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+        "log_id": "lNOTIFICATIONS.0a1b",
+        "places": {},
+        "handled": null,
+        "gaps": [
+          {
+            "kind": "went_back",
+            "session": "ses_b",
+            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+            "since": 1798387100000
+          },
+          {
+            "kind": "went_to",
+            "session": "ses_a",
+            "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+            "since": 1798387100000,
+            "to": "ses_b"
+          }
+        ],
+        "given_again": []
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"went_back\",\"session\":\"ses_b\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000},{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000,\"to\":\"ses_b\"}],\"given_again\":[]}"
+    },
+    {
+      "name": "copies given again that the host has shown",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100},{\"given_at\":1798525100001,\"session\":\"ses_b\",\"seq\":7}]}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "mailbox_id": "mENVOY_MAILBOXES.0a1b",
@@ -3015,10 +3398,38 @@
         "handled": null,
         "gaps": [],
         "given_again": [
-          "1111111111111111111111111111111111111111111111111111111111111111",
-          "2222222222222222222222222222222222222222222222222222222222222222"
+          {
+            "given_at": 1798525100000,
+            "session": "ses_a",
+            "seq": 48100
+          },
+          {
+            "given_at": 1798525100001,
+            "session": "ses_b",
+            "seq": 7
+          }
         ]
       }
+    },
+    {
+      "name": "a copy given again with a field that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"}]}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+        "log_id": "lNOTIFICATIONS.0a1b",
+        "places": {},
+        "handled": null,
+        "gaps": [],
+        "given_again": [
+          {
+            "given_at": 1798525100000,
+            "session": "ses_a",
+            "seq": 48100
+          }
+        ]
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100}]}"
     },
     {
       "name": "a gap of a kind that the library does not know",
@@ -3142,22 +3553,46 @@
       "reason": "not a JSON object"
     },
     {
-      "name": "a place with one number of 0",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{\"ses_a\":{\"seq\":48213,\"log_seq\":0}},\"handled\":{\"log_seq\":90190,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"gaps\":[],\"given_again\":[]}",
+      "name": "a place with a number in the log and none in its mailbox",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{\"ses_a\":{\"seq\":0,\"log_seq\":90190}},\"handled\":{\"log_seq\":90190,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"gaps\":[],\"given_again\":[]}",
       "refused": true,
-      "reason": "only one of seq and log_seq is 0"
+      "reason": "log_seq beside a seq of 0"
     },
     {
-      "name": "a message given again by no id",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"handled\":{\"log_seq\":90190,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"gaps\":[],\"given_again\":[\"1111111111111111111111111111111111111111111111111111111111111111\",\"x\"]}",
+      "name": "a copy given again by the id of its message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100},\"1111111111111111111111111111111111111111111111111111111111111111\"]}",
       "refused": true,
-      "reason": "given_again 1 is not 64 lowercase hexadecimal characters"
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "a copy given again without its time",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100},{\"session\":\"ses_a\",\"seq\":48100}]}",
+      "refused": true,
+      "reason": "given_at is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a copy given again of no session",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100},{\"given_at\":1798525100000,\"session\":\"a.b\",\"seq\":48100}]}",
+      "refused": true,
+      "reason": "session is not a session id of the native path"
+    },
+    {
+      "name": "a copy given again with a number of 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[],\"given_again\":[{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":48100},{\"given_at\":1798525100000,\"session\":\"ses_a\",\"seq\":0}]}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
     },
     {
       "name": "a gap by a number",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{\"ses_a\":{\"seq\":48213,\"log_seq\":90190}},\"handled\":{\"log_seq\":90190,\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\"},\"gaps\":[1],\"given_again\":[]}",
       "refused": true,
       "reason": "not a JSON object"
+    },
+    {
+      "name": "mail that went to no session that is named",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"places\":{},\"handled\":null,\"gaps\":[{\"kind\":\"went_to\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"since\":1798387100000}],\"given_again\":[]}",
+      "refused": true,
+      "reason": "to is not a session id of the native path"
     }
   ],
   "receipt_answers": [

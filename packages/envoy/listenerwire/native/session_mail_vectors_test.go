@@ -121,6 +121,7 @@ func plainGaps(gaps []native.SessionMailGap) []any {
 	for _, g := range gaps {
 		fields := map[string]any{"kind": g.Kind, "session": g.Session, "mailbox_id": g.MailboxID, "since": g.Since}
 		set(fields, "last_lost", g.LastLost)
+		set(fields, "to", g.To)
 		list = append(list, fields)
 	}
 	return list
@@ -130,6 +131,16 @@ func plainSessionCopies(copies []native.SessionMailCopy) []any {
 	list := []any{}
 	for _, c := range copies {
 		list = append(list, plainSessionCopy(c))
+	}
+	return list
+}
+
+func plainGivenCopies(copies []native.SessionGivenCopy) []any {
+	list := []any{}
+	for _, c := range copies {
+		fields := plainSessionCopy(c.SessionMailCopy)
+		fields["given_at"] = c.GivenAt
+		list = append(list, fields)
 	}
 	return list
 }
@@ -225,8 +236,9 @@ func plainMailAnswer(a native.SessionCallAnswer[native.SessionMailPage]) map[str
 	p := a.Result
 	fields := map[string]any{
 		"mailbox_id": p.MailboxID, "log_id": p.LogID, "through": plainPlaces(p.Through), "more": p.More,
-		"gaps": plainGaps(p.Gaps), "given_again": plainSessionCopies(p.GivenAgain), "copies": plainSessionCopies(p.Copies),
+		"gaps": plainGaps(p.Gaps), "given_again": plainGivenCopies(p.GivenAgain), "copies": plainSessionCopies(p.Copies),
 	}
+	set(fields, "more_mailboxes", p.MoreMailboxes)
 	set(fields, "retry_after_ms", p.RetryAfterMs)
 	if h := p.HostHandled; h != nil {
 		fields["host_handled"] = map[string]any{"log_id": h.LogID, "log_seq": h.LogSeq, "message_id": h.MessageID}
@@ -235,9 +247,13 @@ func plainMailAnswer(a native.SessionCallAnswer[native.SessionMailPage]) map[str
 }
 
 func plainSessionReceipt(c native.SessionReceiptRequest) map[string]any {
+	given := []any{}
+	for _, id := range c.GivenAgain {
+		given = append(given, map[string]any{"given_at": id.GivenAt, "session": id.Session, "seq": id.Seq})
+	}
 	fields := map[string]any{
 		"request_id": c.RequestID, "mailbox_id": c.MailboxID, "log_id": c.LogID, "places": plainPlaces(c.Places),
-		"handled": nil, "gaps": plainGaps(c.Gaps), "given_again": c.GivenAgain,
+		"handled": nil, "gaps": plainGaps(c.Gaps), "given_again": given,
 	}
 	if h := c.Handled; h != nil {
 		fields["handled"] = map[string]any{"log_id": h.LogID, "log_seq": h.LogSeq, "message_id": h.MessageID}
@@ -347,7 +363,20 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		})
 		return err
 	}
-	if err := receipt(func(*native.SessionReceiptRequest) {}); err != nil {
+	again := func(id native.SessionGivenID) error {
+		return receipt(func(c *native.SessionReceiptRequest) { c.GivenAgain = []native.SessionGivenID{id} })
+	}
+	wentTo := native.SessionMailGap{Kind: native.SessionMailGapKindWentTo, Session: "ses_a", MailboxID: "m", Since: 1, To: "ses_b"}
+	wentBack := native.SessionMailGap{Kind: native.SessionMailGapKindWentBack, Session: "ses_a", MailboxID: "m", Since: 1}
+	nowhere, lost, numberedTo, numberedBack := wentTo, wentTo, wentTo, wentBack
+	nowhere.To, lost.Kind = "", native.SessionMailGapKindLost
+	numberedTo.LastLost, numberedBack.LastLost = 1, 1
+	later := native.SessionMailGap{Kind: "moved_2", Session: "ses_a", MailboxID: "m", LastLost: 1, Since: 1}
+	told := func(g native.SessionMailGap) error {
+		return receipt(func(c *native.SessionReceiptRequest) { c.Gaps = []native.SessionMailGap{g} })
+	}
+	behindGap := receipt(func(c *native.SessionReceiptRequest) { c.Places["ses_a"] = native.SessionPlace{Seq: 1, LogID: "l"} })
+	if err := errors.Join(receipt(func(*native.SessionReceiptRequest) {}), again(native.SessionGivenID{GivenAt: 1, Session: "ses_a", Seq: 1}), told(wentTo), told(wentBack), told(later), behindGap); err != nil {
 		t.Fatal(err)
 	}
 	if err := errors.Join(reason(native.RefuseKindNewerFormat, "", 3), reason(native.AgentInputRefused, "a_later_one", 0)); err != nil {
@@ -370,20 +399,32 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		_, _, err := native.EncodeSessionLiveCopy(c)
 		return err
 	}
+	answer := func(p native.SessionMailPage) error {
+		p.MailboxID, p.LogID, p.Through = "m", "l", map[string]native.SessionPlace{"ses_a": {Seq: 1, LogID: "l", LogSeq: 1}}
+		_, err := native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: sessionCallID, Result: &p})
+		return err
+	}
 	page := func(change func(*native.SessionMailCopy)) error {
 		c := message
 		c.HandledElsewhere = native.SessionHandledElsewhereNo
 		change(&c)
-		_, err := native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: sessionCallID, Result: &native.SessionMailPage{
-			MailboxID: "m", LogID: "l", Through: map[string]native.SessionPlace{"ses_a": {Seq: 1, LogID: "l", LogSeq: 1}}, Copies: []native.SessionMailCopy{c},
-		}})
-		return err
+		return answer(native.SessionMailPage{Copies: []native.SessionMailCopy{c}})
 	}
-	for name, write := range map[string]func(func(*native.SessionMailCopy)) error{"live": live, "page": page} {
+	givenAt := func(at uint64, change func(*native.SessionMailCopy)) error {
+		c := native.SessionGivenCopy{GivenAt: at, SessionMailCopy: message}
+		c.HandledElsewhere = native.SessionHandledElsewhereNo
+		change(&c.SessionMailCopy)
+		return answer(native.SessionMailPage{GivenAgain: []native.SessionGivenCopy{c}})
+	}
+	if err := answer(native.SessionMailPage{Gaps: []native.SessionMailGap{wentTo}}); err != nil {
+		t.Fatal(err)
+	}
+	given := func(change func(*native.SessionMailCopy)) error { return givenAt(1, change) }
+	for name, write := range map[string]func(func(*native.SessionMailCopy)) error{"live": live, "page": page, "given": given} {
 		if err := write(func(*native.SessionMailCopy) {}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if err := write(func(c *native.SessionMailCopy) { c.Fault = "no text" }); (err == nil) != (name == "page") {
+		if err := write(func(c *native.SessionMailCopy) { c.Fault = "no text" }); (err == nil) != (name != "live") {
 			t.Errorf("%s: a copy that could not be read is answered with %v", name, err)
 		}
 	}
@@ -397,13 +438,28 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 			c.Places["ses_a"] = native.SessionPlace{Seq: 1 << 53, LogID: "l", LogSeq: 1}
 		}),
 		"a place with no log":             receipt(func(c *native.SessionReceiptRequest) { c.Places["ses_a"] = native.SessionPlace{Seq: 1, LogSeq: 1} }),
-		"an id that is not UTF-8":         receipt(func(c *native.SessionReceiptRequest) { c.GivenAgain = []string{"\xff"} }),
+		"a place in the log alone":        receipt(func(c *native.SessionReceiptRequest) { c.Places["ses_a"] = native.SessionPlace{LogID: "l", LogSeq: 1} }),
+		"an id that is not UTF-8":         again(native.SessionGivenID{GivenAt: 1, Session: "\xff", Seq: 1}),
+		"a receipt of no time":            again(native.SessionGivenID{Session: "ses_a", Seq: 1}),
+		"a receipt of no number":          again(native.SessionGivenID{GivenAt: 1, Session: "ses_a"}),
+		"a gap that went nowhere":         told(nowhere),
+		"a lost gap that went somewhere":  told(lost),
+		"a page's gap that went nowhere":  answer(native.SessionMailPage{Gaps: []native.SessionMailGap{nowhere}}),
+		"a page's lost gap that went":     answer(native.SessionMailPage{Gaps: []native.SessionMailGap{lost}}),
+		"a number lost where mail went":   told(numberedTo),
+		"a number lost where one is back": told(numberedBack),
+		"a page's number where mail went": answer(native.SessionMailPage{Gaps: []native.SessionMailGap{numberedTo}}),
+		"a page's number where one is":    answer(native.SessionMailPage{Gaps: []native.SessionMailGap{numberedBack}}),
+		"more mailboxes than 2^53 - 1":    answer(native.SessionMailPage{MoreMailboxes: 1 << 53}),
 		"a wait beside no_list":           refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, RetryAfterMs: 1}),
 		"a mailbox beside no_list":        refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, MailboxID: "m"}),
 		"another mailbox without its id":  refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalOtherMailbox}),
 		"a status beside a refusal":       both,
 		"neither a page nor a refusal":    neither,
 		"a copy with a short digest":      page(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
+		"a copy given with a bad digest":  given(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
+		"a copy given with no number":     given(func(c *native.SessionMailCopy) { c.Seq = 0 }),
+		"a copy given at no time":         givenAt(0, func(*native.SessionMailCopy) {}),
 		"a copy with no kind":             page(func(c *native.SessionMailCopy) { c.Kind = "" }),
 		"a later copy past 2^53 - 1":      page(func(c *native.SessionMailCopy) { c.Kind, c.ListSeq = "digest-2", 1<<53 }),
 		"a later copy of no word":         page(func(c *native.SessionMailCopy) { c.Kind = "Later" }),
