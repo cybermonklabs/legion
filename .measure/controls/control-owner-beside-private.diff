@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/rls_write_compatibility_test.go b/packages/envoy/internal/dispatch/api/rls_write_compatibility_test.go
+index 8c740b5..2b7ff74 100644
+--- a/packages/envoy/internal/dispatch/api/rls_write_compatibility_test.go
++++ b/packages/envoy/internal/dispatch/api/rls_write_compatibility_test.go
+@@ -1044,7 +1044,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
+ 								missingID = uuid.NewString()
+ 							}
+ 							callerWorlds := worlds
+-							needsPublicBaseline := private && compatibilityNeedsPublicBaseline(drive.route, caller)
++							needsPublicBaseline := false && compatibilityNeedsPublicBaseline(drive.route, caller)
+ 							if caller == "restricted-member" {
+ 								callerWorlds = restricted()
+ 							} else if needsPublicBaseline {

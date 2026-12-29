@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/rls_write_compatibility_test.go b/packages/envoy/internal/dispatch/api/rls_write_compatibility_test.go
+index 8c740b5..302024c 100644
+--- a/packages/envoy/internal/dispatch/api/rls_write_compatibility_test.go
++++ b/packages/envoy/internal/dispatch/api/rls_write_compatibility_test.go
+@@ -1021,7 +1021,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
+ 			var baselineWorlds []*compatibilityWorld
+ 			publicBaseline := func() []*compatibilityWorld {
+ 				if baselineWorlds == nil {
+-					baselineWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
++					baselineWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, false)}
+ 					phase.enter(t, baselineWorlds[1])
+ 				}
+ 				return baselineWorlds

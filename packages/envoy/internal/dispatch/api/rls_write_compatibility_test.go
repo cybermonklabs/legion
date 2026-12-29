@@ -966,6 +966,10 @@ var compatibilityPhases = []struct {
 		enter: func(t *testing.T, world *compatibilityWorld) { world.makeUnrelatedPrivate(t) }},
 }
 
+func compatibilityNeedsPublicBaseline(route apiRoute, caller string) bool {
+	return caller == "broker-named" && route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/result-carries")
+}
+
 func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 	t.Helper()
 	t.Parallel()
@@ -1014,6 +1018,14 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 				}
 				return restrictedWorlds
 			}
+			var baselineWorlds []*compatibilityWorld
+			publicBaseline := func() []*compatibilityWorld {
+				if baselineWorlds == nil {
+					baselineWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
+					phase.enter(t, baselineWorlds[1])
+				}
+				return baselineWorlds
+			}
 			counted := map[string]int{}
 			for _, drive := range drives {
 				t.Run(drive.name, func(t *testing.T) {
@@ -1032,10 +1044,14 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								missingID = uuid.NewString()
 							}
 							callerWorlds := worlds
+							needsPublicBaseline := private && compatibilityNeedsPublicBaseline(drive.route, caller)
 							if caller == "restricted-member" {
 								callerWorlds = restricted()
+							} else if needsPublicBaseline {
+								callerWorlds = publicBaseline()
 							}
 							for index, world := range callerWorlds {
+								private := private && !(needsPublicBaseline && index == 0)
 								var previousProjects []string
 								if caller == "restricted-member" {
 									previousProjects = world.projects(t, private)
@@ -1113,7 +1129,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 							if !slices.Equal(fixtureProjects[0], fixtureProjects[1]) {
 								t.Fatalf("owner/request target fixture projects differ: %v / %v", fixtureProjects[0], fixtureProjects[1])
 							}
-							if !sessions && caller == "as-the-drive" && answers[0].Code != drive.status {
+							if (needsPublicBaseline || !sessions && caller == "as-the-drive") && answers[0].Code != drive.status {
 								t.Fatalf("the owner pool answers %d %s, want the drive's %d", answers[0].Code, cutBody(answers[0].Body.String()), drive.status)
 							}
 							for index, answer := range answers {
@@ -1162,6 +1178,10 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 			if restrictedWorlds != nil {
 				restrictedWorlds[0].roles.Require(t, phase.name+", on the owner's server beside a limited member", login)
 				restrictedWorlds[1].roles.Require(t, phase.name+", beside a limited member", store.RequestRole)
+			}
+			if baselineWorlds != nil {
+				baselineWorlds[0].roles.Require(t, phase.name+", on the owner's server with every project public", login)
+				baselineWorlds[1].roles.Require(t, phase.name+", beside the owner's server with every project public", phase.role)
 			}
 			t.Logf("%s part %d/%d, %s: %d driven route cases, %d successful pairs, %d refused pairs",
 				family, part, counts[mode], phase.name, len(drives), counted["successful pairs"], counted["refused pairs"])
