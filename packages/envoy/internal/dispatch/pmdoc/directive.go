@@ -30,6 +30,7 @@ type typedDirective struct {
 	indent      int
 	written     bool
 	values      Attrs
+	converted   *Node
 }
 
 func (n *typedDirective) Dump(source []byte, level int) {
