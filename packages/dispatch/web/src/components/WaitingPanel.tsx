@@ -10,7 +10,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
-import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { card } from "../theme/shell-classes";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
@@ -23,6 +23,7 @@ const GAP = 4;
 const WORDS_AFTER_MS = 300;
 
 const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
+const WAITING_MARK = { [WAITING_PANEL_ATTRIBUTE]: "" };
 
 interface Failure {
   readonly error: unknown;
@@ -111,8 +112,10 @@ export function WaitingPanel({
   }, [anchorRef, box]);
 
   useLayoutEffect(() => {
-    if (failure !== undefined && focusOnOpen) box?.focus({ preventScroll: true });
-  }, [box, failure, focusOnOpen]);
+    if (failure === undefined) return;
+    if (focusOnOpen || document.activeElement === anchorRef.current)
+      box?.focus({ preventScroll: true });
+  }, [anchorRef, box, failure, focusOnOpen]);
 
   const words = failure === undefined ? "rounded-lg border p-3 text-sm" : "rounded-xl";
   return createPortal(
@@ -124,6 +127,7 @@ export function WaitingPanel({
       style={place}
       tabIndex={-1}
       {...PANEL_MARK}
+      {...(focusOnOpen ? WAITING_MARK : undefined)}
     >
       <ErrorBoundary region={label === undefined ? "this panel" : `the ${label} panel`}>
         <Words failure={failure} late={late} />

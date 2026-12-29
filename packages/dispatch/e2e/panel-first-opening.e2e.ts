@@ -3,8 +3,12 @@
 import type { Locator, Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
+import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject } from "./api";
 import { control, controlRow } from "./filters";
+import { paneScroller, selectRow } from "./inbox-pane";
+import { agentRowId, holdReadMarks, seedAgentThread, THREAD_SESSION } from "./inbox-threads";
+import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -54,6 +58,14 @@ const presses: readonly {
       await page.keyboard.press("Enter");
     },
   },
+  {
+    by: "the Space key",
+    hasTouch: false,
+    press: async (page, trigger) => {
+      await trigger.focus();
+      await page.keyboard.press("Space");
+    },
+  },
   { by: "a finger", hasTouch: true, press: (_page, trigger) => trigger.tap() },
 ];
 
@@ -94,6 +106,73 @@ for (const { by, hasTouch, press } of presses) {
     }
   });
 }
+
+// SLOW(>=2s): an issue is drawn in a window of one column, and its menu opened before its script.
+test("ArrowDown on the view chooser of an issue before the panels' script has come opens the menu as it comes, with the focus on the chosen view @webkit @firefox", async ({
+  browser,
+}) => {
+  const issue = await createIssue({ project: "CORE", title: "View chooser row" });
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1000 } });
+  try {
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    await gotoIssue(page, `/issues/${issue.key}/spec`);
+    const chooser = presetChooser(page);
+    await expect(chooser).toBeVisible();
+    await panels.asked;
+    await chooser.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(chooser).toHaveAttribute("aria-expanded", "true");
+    await expect(presetMenu(page)).toHaveCount(0);
+
+    panels.release();
+    await expect(presetMenu(page)).toBeVisible();
+    await expect(presetMenu(page).getByRole("radio", { checked: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(presetMenu(page)).toHaveCount(0);
+    await expect(chooser).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a thread is read in the Inbox, and its key pressed before and after the script comes.
+test("the Inbox's own keys wait while its Filter panel waits for the panels' script @webkit @firefox", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  const body = "What is the rollout status?";
+  const thread = agentRowId(await seedAgentThread({ body, replies: ["Green."] }));
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    await holdReadMarks(page);
+    let dismissed = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/v1/me/inbox/dismiss") dismissed += 1;
+    });
+    await page.goto("/");
+    await selectRow(page, thread);
+    const row = controlRow(page.getByTestId("main-content"));
+    const trigger = control(row, CONTROL.panelTrigger);
+    await trigger.click();
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("e");
+
+    panels.release();
+    const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
+    await expect(panel).toBeVisible();
+    expect(dismissed, "the key dismissed the thread behind the waiting panel").toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await paneScroller(page).focus();
+    await page.keyboard.press("e");
+    await expect.poll(() => dismissed, "UNKNOWN: the key dismisses nothing here").toBe(1);
+  } finally {
+    await context.close();
+  }
+});
 
 // SLOW(>=2s): the project page and the Inbox drawer over it, each drawn before the held press.
 test("Escape while the panels' script is on its way closes the panel and not the drawer around it @webkit @firefox", async ({

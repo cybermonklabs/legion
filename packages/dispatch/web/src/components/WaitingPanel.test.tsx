@@ -5,6 +5,9 @@ import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { KeymapProvider } from "../features/shell/KeymapProvider";
+import { useKeymap } from "../features/shell/keymap";
+import { ContextRing } from "./ContextRing";
 import { PanelTrigger } from "./PanelTrigger";
 import * as loader from "./panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "./panel-parts-store";
@@ -176,6 +179,88 @@ test("a failed load says so with a way to reload, takes the focus, and the next 
     await arrives();
     expect(screen.getByRole("dialog", { name: "Columns" })).toBeVisible();
     expect(load).toHaveBeenCalledTimes(2);
+  } finally {
+    quiet.mockRestore();
+  }
+});
+
+function Shortcuts({ ran }: { ran: string[] }) {
+  useKeymap("global", [
+    {
+      effect: "moves the reader",
+      id: "dismiss",
+      keys: "e",
+      label: "Dismiss",
+      run: () => ran.push("e"),
+    },
+    {
+      effect: "moves the reader",
+      id: "search",
+      inEditable: true,
+      keys: "$mod+k",
+      label: "Search",
+      run: () => ran.push("mod+k"),
+    },
+  ]);
+  return null;
+}
+
+test("the page's plain keys wait while a panel waits for its code, as they do while it is open", async () => {
+  const ran: string[] = [];
+  render(
+    <KeymapProvider>
+      <Shortcuts ran={ran} />
+      <Page />
+    </KeymapProvider>,
+    { wrapper: MemoryRouter }
+  );
+  const user = userEvent.setup();
+  const trigger = screen.getByRole("button", { name: "Columns" });
+  await user.click(trigger);
+  await user.keyboard("e");
+  trigger.blur();
+  await user.keyboard("e{Control>}k{/Control}");
+  expect(ran).toEqual(["mod+k"]);
+
+  await arrives();
+  await user.keyboard("e{Escape}");
+  expect(ran).toEqual(["mod+k"]);
+  await user.keyboard("e");
+  expect(ran).toEqual(["mod+k", "e"]);
+});
+
+function Ring() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <ContextRing
+        onOpenChange={setOpen}
+        open={open}
+        usage={{ contextWindow: 200_000, tokens: 68_000 }}
+      />
+      <button type="button">Elsewhere</button>
+    </>
+  );
+}
+
+test("the words of a failed load take the focus from the context ring, so the keyboard reaches the reload", async () => {
+  const quiet = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    render(<Ring />, { wrapper: MemoryRouter });
+    const user = userEvent.setup();
+    const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
+    ring.focus();
+    await user.keyboard("{Enter}");
+    expect(ring).toHaveFocus();
+    await act(async () => {
+      fail(new Error("the script did not come"));
+      await code.catch(() => undefined);
+    });
+    await user.tab();
+    expect(await screen.findByRole("button", { name: "Reload Dispatch" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(ring).toHaveFocus();
   } finally {
     quiet.mockRestore();
   }
