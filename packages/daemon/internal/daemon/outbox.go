@@ -1360,9 +1360,9 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 			r.log.Warn("outbox could not drop the row of a status write Dispatch refused; the issue's next event past its reading takes it",
 				"row", row.ID, "issue", row.Issue, "sequence", read.LastSeq, "error", err)
 		},
-		Send: func(held record.OwnWriteAsker, recorded bool) (bool, error) {
+		Send: func(held record.OwnWriteAsker, _ bool) (bool, error) {
 			err := write(held)
-			return err != nil && recorded && unlanded(err), err
+			return err != nil && unlanded(err), err
 		},
 	})
 	var held *intake.OwnWriteHeld
