@@ -1,0 +1,419 @@
+name: Native surface proof
+run-name: INFRA-8612 native records rollback and selector broker surface
+on:
+  push:
+    branches: [scratch/INFRA-8612-native-surface-proof]
+permissions:
+  contents: read
+cache-mode: read
+jobs:
+  records:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: "849f0460ce6228cbf9494acb9ce1f9b083369460"
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Run scoped proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts
+          git fetch --no-tags --depth=1 origin 0d96bd3e0125782a022e0cae9ad1ede678e35a84
+          proof=$(mktemp -d "$RUNNER_TEMP/native-n1.XXXXXXXX")
+          trap 'rm -rf -- "$proof"' EXIT
+          cat >"$proof/older.ts" <<'N1_PROOF'
+          import assert from "node:assert/strict";
+          import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join, resolve } from "node:path";
+          
+          const BASE = "0d96bd3e0125782a022e0cae9ad1ede678e35a84";
+          const OLD = "notifications.team.old";
+          const NEW = "notifications.team.new";
+          const THIRD = "notifications.team.third";
+          
+          const root = resolve(process.argv[2] ?? ".");
+          const client = join(root, "packages/envoy-client");
+          const scratch = mkdtempSync(join(tmpdir(), "older-build-"));
+          
+          try {
+            const olderHost = join(scratch, "src/host");
+            mkdirSync(olderHost, { recursive: true });
+            symlinkSync(join(client, "node_modules"), join(scratch, "node_modules"));
+            for (const file of ["records.ts", "identity.ts", "saved-follows.ts"]) {
+              const path = `packages/envoy-client/src/host/${file}`;
+              const shown = Bun.spawnSync(["git", "show", `${BASE}:${path}`], { cwd: root });
+              assert.equal(shown.exitCode, 0, shown.stderr.toString());
+              writeFileSync(join(olderHost, file), shown.stdout);
+            }
+            // The checkout is an argument, so its modules have no path before the script runs.
+            const load = async (host: string) => ({
+              ...(await import(join(host, "records.ts"))),
+              ...(await import(join(host, "saved-follows.ts"))),
+            });
+            const newerHost = join(client, "src/host");
+            const [older, newer] = [await load(olderHost), await load(newerHost)];
+            type Build = typeof older;
+            const { ANSWER, BINDING, completion, EFFECT, PERSON, T0 } = await import(
+              join(newerHost, "records-test-fixtures.ts")
+            );
+          
+            const line = (record: unknown): string => `${JSON.stringify(record)}\n`;
+            const record = (id: string, kind: string, payload: unknown, required: boolean): string =>
+              line({ format: 1, required, ...BINDING, id, recordedAt: T0, kind, payload });
+            const read = (build: Build, lines: readonly string[]) => {
+              const answer = build.projectRecords(BINDING, lines);
+              assert.equal(answer.kind, "found", answer.reason);
+              return answer.value;
+            };
+            const topics = (build: Build, lines: readonly string[]): readonly string[] =>
+              build.savedFollows(read(build, lines)).state.topics;
+          
+            const before = [
+              record("before", "follow-change", { operation: "replace", topics: [OLD] }, true),
+              record("asked", "native-session", { changes: [{ id: "a", topic: NEW, kind: "follow" }] }, false),
+            ];
+            const list = { topics: [NEW], at: { logId: "log-a", listSeq: "9007199254740993" } };
+            const step = record(
+              "step",
+              "follow-change",
+              {
+                operation: "change",
+                added: { topics: [NEW] },
+                removed: { topics: [OLD] },
+                native: {
+                  answered: ["a"],
+                  list,
+                  projectRecord: "a value that only the library reads",
+                  notices: [{ id: "told", text: "one" }, { id: "waits", text: "two" }],
+                },
+              },
+              true
+            );
+            const whole = [...before, step];
+          
+            for (const build of [older, newer]) {
+              assert.deepEqual(topics(build, before), [OLD]);
+              assert.deepEqual(topics(build, whole), [NEW]);
+            }
+            assert.equal(read(newer, before).native.list, undefined);
+            assert.deepEqual([...read(newer, before).native.changes.keys()], ["a"]);
+            assert.deepEqual(read(newer, whole).native.list, list);
+            assert.equal(read(newer, whole).native.changes.size, 0);
+          
+            const delivery = {
+              resource: "comment",
+              id: "post",
+              attempt: 1,
+              mode: "steer",
+              replyFields: {},
+              issueKey: null,
+              body: "!make",
+            };
+            const command = completion(
+              PERSON,
+              { kind: "answered-command", shown: false, answer: ANSWER },
+              "command"
+            );
+            const native = [
+              ...whole,
+              record("line", "notice-shown", { noticeId: "told", effect: EFFECT }, false),
+              record("replay", "operator-replay", { messageId: "m", givenAt: T0, effect: EFFECT }, false),
+              record("gap", "gap", { gapId: "g", effect: EFFECT, detail: "a loss", followsSlept: true }, true),
+              line({
+                ...command,
+                payload: {
+                  ...command.payload,
+                  messageId: "m",
+                  logStoredAt: T0,
+                  owes: { id: "answer", delivery, result: { body: "made", command_outcome: "ran" } },
+                },
+              }),
+            ];
+            assert.equal(older.encodeRecords(read(older, native)), native.join(""));
+          
+            const byTheOlderBuild = [
+              line(
+                completion(
+                  { sessionId: BINDING.sessionId, source: "dispatch", eventId: "later" },
+                  { kind: "passed-over", shown: false, reason: "late" },
+                  "later"
+                )
+              ),
+              record(
+                "third",
+                "follow-change",
+                { operation: "change", added: { topics: [THIRD] }, removed: {} },
+                true
+              ),
+            ];
+            const saved = older.encodeRecords(read(older, [...native, ...byTheOlderBuild]));
+            assert.equal(saved, [...native, ...byTheOlderBuild].join(""));
+            const back = saved.trimEnd().split("\n");
+            assert.deepEqual(read(newer, back).native, read(newer, native).native);
+            assert.deepEqual([...read(newer, back).native.owed.keys()], ["answer"]);
+            assert.deepEqual([...read(newer, back).native.notices.keys()], ["waits"]);
+            assert.deepEqual(topics(newer, back), [NEW, THIRD]);
+          
+            const required = [record("required", "native-session", { list }, true)];
+            assert.equal(older.projectRecords(BINDING, required).kind, "unavailable");
+            assert.equal(newer.projectRecords(BINDING, required).kind, "unavailable");
+          
+            console.log(
+              `The build at ${BASE} read ${native.length} records of this build, added ${byTheOlderBuild.length} of its own and lost none.`
+            );
+          } finally {
+            rmSync(scratch, { recursive: true, force: true });
+          }
+          
+          N1_PROOF
+          bun "$proof/older.ts" "$PWD"
+          bunx biome check --diagnostic-level=warn --max-diagnostics=none packages/envoy-client/src/host/records.ts packages/envoy-client/src/host/records-conformance.ts packages/envoy-client/src/host/records-conformance.test.ts packages/envoy-client/src/host/records-test-fixtures.ts packages/envoy-client/src/host/records-native.test.ts
+          bun scripts/semantic-line-breaks.ts packages/envoy-client/ARCHITECTURE.md
+  selector:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: "4879c960a8c687c0516060794afdf10393e7b62c"
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Run scoped proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts
+          bun --cwd packages/envoy-client run typecheck
+          bun --cwd packages/envoy-client test src/__tests__/dispatch-http.test.ts -t "only an authenticated exact report read"
+          proof=$(mktemp -d "$RUNNER_TEMP/native-n3.XXXXXXXX")
+          trap 'rm -rf -- "$proof"' EXIT
+          ln -s "$PWD" "$proof/n3"
+          cat >"$proof/surface.ts" <<'N3_PROOF'
+          import assert from "node:assert/strict";
+          import { createTransportPath } from "./n3/packages/envoy-client/src/host/transport-path";
+          import type {
+            PathToken,
+            TransportConnection,
+          } from "./n3/packages/envoy-client/src/host/transport-path";
+          
+          const authority = {
+            scope: "",
+            read_only: false,
+            approve_only: false,
+            projects: ["EXAMPLE"],
+            binding_generation: 0,
+            on_behalf_of: "service:example",
+          };
+          const answers: (PathToken | Error)[] = [
+            { token: { path: "native", pathProblem: "", authority } },
+            new Error("a renewal did not answer"),
+            { token: { path: "legacy", pathProblem: "", authority: null } },
+          ];
+          const events: string[] = [];
+          const takes: unknown[] = [];
+          const frames: string[] = [];
+          const errors: unknown[] = [];
+          const notices: string[] = [];
+          let live = 0;
+          let mostLive = 0;
+          
+          function connection(path: string): TransportConnection<PathToken> {
+            const ended = Promise.withResolvers<void>();
+            live++;
+            mostLive = Math.max(mostLive, live);
+            let closed = false;
+            return {
+              ready: Promise.resolve(),
+              closed: ended.promise,
+              close: async () => {
+                if (closed) return;
+                closed = true;
+                events.push(`closed ${path}`);
+                live--;
+                ended.resolve();
+              },
+              updateToken: () => {},
+              sendFrame: (frame) => {
+                frames.push(`${path}:${[...frame].join(",")}`);
+                return true;
+              },
+              onOrder: () => {},
+            };
+          }
+          
+          const selector = createTransportPath({
+            context: { session: "ses_surface", roles: [{ project: "EXAMPLE", role: "builder" }] },
+            capabilities: {
+              host: "claude",
+              durableRecords: true,
+              confirmsDurableWrites: true,
+              removalRequestsAndReports: true,
+              library: { roleMail: true, sessionMailR7ToR11: true },
+              listenerSocket: false,
+              codexTakeBackApproved: false,
+            },
+            firstConnectionStands: false,
+            replaced: [{ session: "ses_before" }],
+            deliveryModes: { kind: "pending" },
+            broker: {
+              read: async () => {
+                const answer = answers.shift();
+                if (answer === undefined) throw new Error("the scenario exhausted its token answers");
+                if (answer instanceof Error) throw answer;
+                return answer;
+              },
+              admitted: () => events.push("admitted"),
+            },
+            startRelay: async () => {
+              events.push("start relay");
+              return connection("relay");
+            },
+            startNative: async (input) => {
+              takes.push(input.takes);
+              events.push("start native");
+              return connection("native");
+            },
+            listener: { listSessions: async () => [] },
+            isNativeSession: () => false,
+            tell: (notice) => notices.push(notice.text),
+            onError: (error) => errors.push(error),
+          });
+          
+          await selector.start();
+          assert.deepEqual(selector.status(), { kind: "waiting-modes", path: "native" });
+          assert.deepEqual(events, []);
+          answers.unshift({ token: { path: "native", pathProblem: "", authority } });
+          await selector.setDeliveryModes({ kind: "known", takes: ["aside", "btw", "steer"] });
+          assert.deepEqual(selector.status(), { kind: "connected", path: "native" });
+          selector.sendFrame(Uint8Array.of(1));
+          await selector.renew();
+          assert.deepEqual(selector.status(), { kind: "connected", path: "native" });
+          assert.equal(errors.length, 1);
+          await selector.renew();
+          assert.deepEqual(selector.status(), { kind: "connected", path: "relay" });
+          selector.sendFrame(Uint8Array.of(2));
+          assert.equal(mostLive, 1);
+          assert.deepEqual(takes, [["aside", "btw", "steer"]]);
+          assert.deepEqual(frames, ["native:1", "relay:2"]);
+          assert.deepEqual(notices, []);
+          await selector.close();
+          assert.equal(live, 0);
+          console.log("surface: pending modes, native start, failed renewal kept, serialized relay switch");
+          
+          const wrong = createTransportPath({
+            context: {},
+            capabilities: {
+              host: "pi",
+              durableRecords: true,
+              confirmsDurableWrites: true,
+              removalRequestsAndReports: true,
+              library: { roleMail: true, sessionMailR7ToR11: true },
+              listenerSocket: false,
+              codexTakeBackApproved: false,
+            },
+            firstConnectionStands: false,
+            replaced: [],
+            deliveryModes: { kind: "known", takes: ["aside"] },
+            broker: {
+              read: async () => ({ token: { path: "native", pathProblem: "", authority: null } }),
+              admitted: () => { throw new Error("an unknown path was admitted"); },
+            },
+            startRelay: async () => { throw new Error("unknown selected relay"); },
+            startNative: async () => { throw new Error("unknown selected native"); },
+            listener: { listSessions: async () => [] },
+            isNativeSession: () => false,
+            tell: (notice) => notices.push(notice.text),
+            onError: (error) => errors.push(error),
+          });
+          await wrong.start();
+          assert.equal(wrong.status().kind, "unknown");
+          assert.equal(notices.length, 1);
+          await wrong.close();
+          console.log("wrong input: native without authority stayed unknown; neither factory started");
+          
+          N3_PROOF
+          cat >"$proof/request.ts" <<'N3_REQUEST_PROOF'
+          import assert from "node:assert/strict";
+          import { newDpopKey } from "./n3/packages/cipher-client/src/dpop";
+          import { BrokerTokenClient } from "./n3/packages/cipher-client/src/token-client";
+          import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "./n3/packages/cipher-client/src/wire";
+          import { fixtureSecret } from "./n3/packages/test-fixtures/src/fixture-secret";
+          import { tokenPathRequest } from "./n3/packages/envoy-client/src/host/transport-path";
+          
+          const forms: URLSearchParams[] = [];
+          const server = Bun.serve({
+            port: 0,
+            hostname: "127.0.0.1",
+            fetch: async (request) => {
+              forms.push(new URLSearchParams(await request.text()));
+              return Response.json({
+                access_token: fixtureSecret("access"),
+                issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+                token_type: "DPoP",
+                expires_in: 900,
+                credential_id: "cred-1",
+                envoy_path: "legacy",
+              });
+            },
+          });
+          const client = new BrokerTokenClient({
+            brokerUrl: `http://127.0.0.1:${server.port}`,
+            key: await newDpopKey(),
+            session: "ses_current",
+            subject: {
+              read: async () => ({
+                token: fixtureSecret("subject"),
+                tokenType: SUBJECT_TOKEN_TYPE_KUBERNETES,
+              }),
+              describe: () => "the test pod's identity",
+            },
+            ...tokenPathRequest({
+              capabilities: {
+                host: "claude",
+                durableRecords: true,
+                confirmsDurableWrites: true,
+                removalRequestsAndReports: true,
+                library: { roleMail: true, sessionMailR7ToR11: true },
+                listenerSocket: false,
+                codexTakeBackApproved: false,
+              },
+              firstConnectionStands: false,
+              replaced: [
+                { session: "ses_newest" },
+                { session: "ses_answered", answer: { answer: "taken" } },
+                ...Array.from({ length: 17 }, (_, i) => ({ session: `ses_${17 - i}` })),
+              ],
+            }),
+            log: () => {},
+          });
+          try {
+            await client.token();
+            client.drop();
+            await client.token();
+            client.admitted();
+            client.drop();
+            const answer = await client.token();
+            assert.deepEqual(forms.map((form) => form.getAll("envoy_paths")), [
+              ["legacy native"], ["legacy native"], ["legacy native"],
+            ]);
+            const replacements = "ses_newest ses_17 ses_16 ses_15 ses_14 ses_13 ses_12 ses_11 " +
+              "ses_10 ses_9 ses_8 ses_7 ses_6 ses_5 ses_4 ses_3";
+            assert.deepEqual(forms.map((form) => form.getAll("envoy_replaces")), [
+              [replacements], [replacements], [],
+            ]);
+            assert.deepEqual([answer.path, answer.pathProblem, answer.authority], ["legacy", "", null]);
+            console.log("broker surface: envoy_paths and newest sixteen unanswered envoy_replaces sent; admission cleared replacements");
+          } finally {
+            client.close();
+            server.stop(true);
+          }
+          
+          N3_REQUEST_PROOF
+          bun "$proof/surface.ts"
+          bun "$proof/request.ts"
+          bunx biome check --diagnostic-level=warn --max-diagnostics=none packages/envoy-client/src/host/transport-path.ts packages/envoy-client/src/host/transport-path.test.ts packages/envoy-client/src/host/transport-path-lifetime.test.ts packages/envoy-client/src/__tests__/dispatch-http.test.ts
+          bun scripts/semantic-line-breaks.ts packages/envoy-client/ARCHITECTURE.md
