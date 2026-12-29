@@ -77,7 +77,7 @@ func (e *blockEditor) breakIDs(doc *Node) {
 	} else {
 		block.Attrs.BlockID = doc.Children[0].Attrs.BlockID
 	}
-	if doc.Validate() != nil {
+	if _, _, _, err := RenderWithLayout(doc); err != nil {
 		block.Attrs.BlockID = id
 	}
 }
