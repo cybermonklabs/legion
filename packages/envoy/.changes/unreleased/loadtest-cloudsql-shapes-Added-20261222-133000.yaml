@@ -292,6 +292,7 @@ body: |-
   A copy records which privacy rules, seed and private projects scrubbed it, and is refused on a resume or a reuse with others.
   A campaign's `-first-auto` runs the first shape alone up to a review time at which every other run still fits the copy, fixed once that run's Job exists; a pass starts the others sooner, and a repair or a common defect can hold them.
   A shapes report accepts, as the host of a prepared copy's recall check, a run on a copy derived from it.
+  On an image-migrated copy, `--fleet` starts every build, and the timed arms after `--rollout-at` fire, because the check before a server starts no longer reads the rest of their list.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

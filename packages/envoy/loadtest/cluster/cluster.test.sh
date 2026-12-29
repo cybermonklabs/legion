@@ -1543,6 +1543,7 @@ case $verb in
         exit 0
         ;;
       *"/work/loadgen copy-fills "*"-mark-serving"*)
+        [[ $* != *" exec -i "* ]] || cat >/dev/null
         if [ "${FAKE_SEARCH_SERVING_FAIL:-}" = 1 ]; then
           echo 'loadgen copy-fills: copy has no search-fill success' >&2
           exit 1

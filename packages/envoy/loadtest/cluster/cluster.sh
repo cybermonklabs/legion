@@ -5255,7 +5255,7 @@ copy_mark_serving() {
   script=$(printf '%s\nDSN_DBNAME=%s\n%s\n/work/loadgen copy-fills -mark-serving %s -image-migrated -after-copy-fill search_items\n' \
     "$at" "$db" "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET")
   runner_check "checking database $db before a Dispatch server starts" \
-    "copy-fills refused database $db" ", so no Dispatch server was started" "$script"
+    "copy-fills refused database $db" ", so no Dispatch server was started" "$script" </dev/null
 }
 
 copy_server_change() {
