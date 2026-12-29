@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    The skill-scenario rig uses the current PostgreSQL image with pgvector and pg_textsearch
-    instead of an older build.
-time: 2026-12-23T02:11:51Z
-custom:
-    Issue: INFRA-8091

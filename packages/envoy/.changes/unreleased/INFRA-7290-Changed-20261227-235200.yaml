@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch's issue pages load without counting every link to the issue. "Referenced by" names no
-  number until its list is opened, and then the length of that list, "Referenced by (3)".
-time: 2026-12-27T23:52:00Z
-custom:
-  Issue: INFRA-7290

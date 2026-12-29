@@ -354,6 +354,18 @@ A fact passes through one pipeline:
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
   A failed forward or receipt timeout queues the notice again at most three times.
+  `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
+<<<<<<< conflict 1 of 1
+%%%%%%% diff from: munuwmuv 3503f5d0, rtrrnymk 517786ed
+\\\\\\\        to: wxlkvwxt 75223ff3 "merge: main with #15350, which acts on each answer of the role service"
+-  Only Envoy's services write that lane, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
++  Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
++++++++ osnrsokx d22ce682 "refactor(daemon): one loop opens every consumer, and each read of one asks again"
+  Only Envoy's services write `notifications.envoy.kept.daemon.<PROJECT>.>`, where that word comes, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
+>>>>>>> conflict 1 of 1 ends
+  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that it named, even where the daemon had already recorded them as told.
+  A decision stays away while the approval that replaced it stands in its gate.
+  The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
 
 - Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
   The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.

@@ -1353,10 +1353,23 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+<<<<<<< conflict 1 of 2
+%%%%%%% diff from: munuwmuv 3503f5d0, rtrrnymk 517786ed
+\\\\\\\        to: wxlkvwxt 75223ff3 "merge: main with #15350, which acts on each answer of the role service"
+-- **`consumer_names`** (optional) is how the daemon names its five durable consumers,
+-  `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept` and the hand-off consumer
+-  `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
++- **`consumer_names`** (optional) is how the daemon names its durable consumers,
++  `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept`, the five more that
++  `scoped_nats_intake` opens and the hand-off consumer `legion-go-<token>-answers`, `<token>` the
++  project's letters and digits in lower case: `fixed` (the default) keeps those names,
++++++++ osnrsokx d22ce682 "refactor(daemon): one loop opens every consumer, and each read of one asks again"
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
-  `legion-go-<project>-dispatch`, `-github`, `-wake`, the five more that `scoped_nats_intake` opens
-  and the hand-off consumer `legion-go-<token>-answers`, `<token>` the project's letters and digits
-  in lower case: `fixed` (the default) keeps those names,
+  `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept`, the five more that
+  `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`, `-private-project`
+  and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers`, `<token>` the
+  project's letters and digits in lower case: `fixed` (the default) keeps those names,
+>>>>>>> conflict 1 of 2 ends
   and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
   `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
   empty string or any other value is refused. Set `fresh` once the operator's
@@ -1370,7 +1383,7 @@ What each part is for:
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
   the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
-  `daemon/-/-` with `scoped_nats_intake: true`. A scoped daemon still reads public Dispatch and GitHub events and the shared wake. It reads private intake only for its account's exchange projects.
+  `daemon/-/-` with `scoped_nats_intake: true`. A scoped daemon still reads public Dispatch and GitHub events, the shared wake and the notices Envoy stores for it. It reads private intake only for its account's exchange projects.
   The scoped grant does not let the daemon delete either name of its project wake consumer.
   The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
@@ -2188,6 +2201,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   consumer legion-go-WIDGETS-dispatch: 0 waiting
   consumer legion-go-WIDGETS-github: 3 waiting, oldest 2s
   consumer legion-go-WIDGETS-wake: 0 waiting
+  consumer legion-go-WIDGETS-kept: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
@@ -2459,7 +2473,22 @@ Closing the terminal leaves the project without one, and the daemon logs
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
   `legion-go-<project>-github` (the GitHub events of the project's
-  repositories) and `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
+  repositories), `legion-go-<project>-wake` (the Envoy listener's wake reports) and
+  `legion-go-<project>-kept` (the notices Envoy stores for the project's daemon on
+  `notifications.envoy.kept.daemon.<project>.>`, each saying that a message Envoy kept for one of
+  the project's roles ended undelivered; nothing publishes them yet, and
+  [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they
+<<<<<<< conflict 2 of 2
+%%%%%%% diff from: munuwmuv 3503f5d0, rtrrnymk 517786ed
+\\\\\\\        to: wxlkvwxt 75223ff3 "merge: main with #15350, which acts on each answer of the role service"
+-  carry and what the daemon does with each). Each says how
++  carry and what the daemon does with each). With `scoped_nats_intake` there is a line for each of
++  the five more that the daemon then opens. Each says how
++++++++ osnrsokx d22ce682 "refactor(daemon): one loop opens every consumer, and each read of one asks again"
+  carry and what the daemon does with each). With `scoped_nats_intake` there is a line for each of
+  the five more that the daemon then opens (`-project`, `-project-access`, `-private-dispatch`,
+  `-private-project` and `-private-wake`). Each says how
+>>>>>>> conflict 2 of 2 ends
   many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
   events the daemon will acknowledge without acting on included, and how long ago the oldest of
   them was stored (`oldest unknown` when that message is not known). A message is handled
@@ -2555,7 +2584,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
-  `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
+  `consumers` (one entry for each durable consumer that has a `consumer` line, in the order of those
+  lines: its `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
   stream time of the oldest waiting message and its age in whole seconds, never an estimate: both
   are null when nothing waits or that message is not known; `lastHandledAt`, null before the first;
   `stalled`; and `unavailable`, present only when a NATS read failed or the oldest waiting message

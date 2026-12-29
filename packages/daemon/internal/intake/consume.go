@@ -179,6 +179,8 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		}
 	}()
 
+<<<<<<< conflict 1 of 5
++++++++ wxlkvwxt 75223ff3 "merge: main with #15350, which acts on each answer of the role service"
 	dispatch := dispatchConsumerConfig(spec, nil)
 	github := githubConsumerConfig(spec, spec.Repositories)
 	if spec.Scoped {
@@ -190,11 +192,49 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		for i, config := range []jetstream.ConsumerConfig{dispatch, github, {
 			Durable: WakeConsumerName(spec.Project), FilterSubject: legionWakeSubject,
 			AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait,
+		}, {
+			Durable: keptConsumerName(spec.Project), FilterSubject: keptNoticeFilter(spec.Project),
+			AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait,
 		}} {
 			if err := consumers.openLane(ctx, config, i == 0); err != nil {
 				return nil, err
 			}
 		}
+%%%%%%% diff from: munuwmuv 3503f5d0, rtrrnymk 517786ed
+\\\\\\\        to: osnrsokx d22ce682 "refactor(daemon): one loop opens every consumer, and each read of one asks again"
+-	consumers.dispatch, err = consumers.open(ctx, dispatchConsumerConfig(spec, nil))
+-	if err != nil {
+-		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
+-	}
+-	consumers.github, err = names.open(ctx, githubConsumerConfig(spec, spec.Repositories), true)
+-	if err != nil {
+-		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
+-	}
+-	consumers.wake, err = consumers.open(ctx, jetstream.ConsumerConfig{
+-		Durable:       WakeConsumerName(spec.Project),
+-		FilterSubject: legionWakeSubject,
+-		AckPolicy:     jetstream.AckExplicitPolicy,
+-		AckWait:       spec.AckWait,
+-	})
+-	if err != nil {
+-		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
+-	}
+-	consumers.kept, err = consumers.open(ctx, jetstream.ConsumerConfig{
+-		Durable:       keptConsumerName(spec.Project),
+-		FilterSubject: keptNoticeFilter(spec.Project),
+-		AckPolicy:     jetstream.AckExplicitPolicy,
+-		AckWait:       spec.AckWait,
+-	})
+-	if err != nil {
+-		return nil, fmt.Errorf("open the stored notices' durable consumer: %w", err)
++	dispatch := dispatchConsumerConfig(spec, nil)
++	github := githubConsumerConfig(spec, spec.Repositories)
++	if spec.Scoped {
++		consumers.dispatchTopics, consumers.githubTopics = dispatch.FilterSubjects, github.FilterSubjects
++	}
++	if err := consumers.openLanes(ctx, dispatch, github); err != nil {
++		return nil, err
+>>>>>>> conflict 1 of 5 ends
 	}
 	now := spec.Clock.Now()
 	for i := range consumers.lanes {
@@ -205,6 +245,104 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	return consumers, nil
 }
 
+<<<<<<< conflict 2 of 5
+%%%%%%% diff from: munuwmuv 3503f5d0, rtrrnymk 517786ed
+\\\\\\\        to: wxlkvwxt 75223ff3 "merge: main with #15350, which acts on each answer of the role service"
++func (c *Consumers) openLane(ctx context.Context, config jetstream.ConsumerConfig, dispatch bool) error {
++	consumer, err := c.names.open(ctx, config, config.Durable == githubConsumerName(c.spec.Project))
++	if err != nil {
++		return fmt.Errorf("open the %s durable consumer: %w", config.Durable, err)
++	}
++	c.lanes = append(c.lanes, intakeLane{
++		consumer: consumer, progress: newConsumerProgress(config.Durable), dispatch: dispatch,
++	})
++	return nil
++}
++
++func (c *Consumers) openScoped(ctx context.Context) error {
++	rows, err := natsgrant.DaemonConsumers(c.spec.Project)
++	if err != nil {
++		return err
++	}
++	for _, split := range []bool{true, false} {
++		for _, row := range rows {
++			if !row.Intake || (row.StartsAfter != "") != split {
++				continue
++			}
++			config := jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter,
++				AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait}
++			if split {
++				before := rows[slices.IndexFunc(rows, func(other natsgrant.DaemonConsumer) bool { return other.Name == row.StartsAfter })]
++				if err := c.seedScopedLane(ctx, &config, before); err != nil {
++					return err
++				}
++			}
++			if err := c.openLane(ctx, config, row.Dispatch); err != nil {
++				return err
++			}
++			if row.MoveFailures {
++				if err := c.moveRankFailures(ctx, row); err != nil {
++					return err
++				}
++			}
++		}
++	}
++	return nil
++}
++
++func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.ConsumerConfig, predecessor natsgrant.DaemonConsumer) error {
++	_, err := c.infoAtOpen(ctx, config.Durable)
++	switch {
++	case err == nil, errors.Is(err, errSelectedConsumerMissing):
++		return nil
++	case errors.Is(err, errNoConsumerSelection), errors.Is(err, jetstream.ErrConsumerNotFound):
++	default:
++		return fmt.Errorf("read %s before seeding its cursor: %w", config.Durable, err)
++	}
++	before, err := c.infoAtOpen(ctx, predecessor.Name)
++	switch {
++	case err == nil:
++		start := before.AckFloor.Stream + 1
++		if predecessor.Dispatch && before.Config.FilterSubject == predecessor.Filter {
++			start = 1
++		}
++		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start
++	case errors.Is(err, errSelectedConsumerMissing):
++		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, 1
++	case errors.Is(err, errNoConsumerSelection), errors.Is(err, jetstream.ErrConsumerNotFound):
++	default:
++		return fmt.Errorf("read %s before opening %s: %w", predecessor.Name, config.Durable, err)
++	}
++	return nil
++}
++
++func (c *Consumers) infoAtOpen(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
++	if c.spec.Names != consumernames.ModeFixed {
++		return c.names.info(ctx, name)
++	}
++	return readEachTry(ctx, c.spec.Clock, func(ctx context.Context) (*jetstream.ConsumerInfo, error) { return c.names.info(ctx, name) })
++}
++
++func (c *Consumers) moveRankFailures(ctx context.Context, row natsgrant.DaemonConsumer) error {
++	pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(row.Filter), `\*`, `[^.]+`) + "$"
++	if err := store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
++		return record.NewStore().MoveOpenIntakeFailures(ctx, tx, c.spec.Project, row.StartsAfter, row.Name, pattern, c.created)
++	}); err != nil {
++		return err
++	}
++	return readRemadeFailures(ctx, c.pool, c.spec.Project, row.Name, c.remade)
++}
++
++func (c *Consumers) replaceLane(name string, consumer jetstream.Consumer) {
++	for i := range c.lanes {
++		if c.lanes[i].progress.name == name {
++			c.lanes[i].consumer = consumer
++			return
++		}
++	}
++}
++
++++++++ osnrsokx d22ce682 "refactor(daemon): one loop opens every consumer, and each read of one asks again"
 func (c *Consumers) openLane(ctx context.Context, config jetstream.ConsumerConfig, dispatch bool) error {
 	consumer, err := c.names.open(ctx, config, config.Durable == githubConsumerName(c.spec.Project))
 	if err != nil {
@@ -216,23 +354,32 @@ func (c *Consumers) openLane(ctx context.Context, config jetstream.ConsumerConfi
 	return nil
 }
 
-func (c *Consumers) openScoped(ctx context.Context) error {
+// openLanes opens a consumer for each intake row of the daemon's grant. A scoped daemon opens one
+// for each row, and first those that start where another ends. Any other daemon opens the rows that
+// start on their own, with the filters of its Dispatch and GitHub consumers.
+func (c *Consumers) openLanes(ctx context.Context, dispatch, github jetstream.ConsumerConfig) error {
 	rows, err := natsgrant.DaemonConsumers(c.spec.Project)
 	if err != nil {
 		return err
 	}
 	for _, split := range []bool{true, false} {
 		for _, row := range rows {
-			if !row.Intake || (row.StartsAfter != "") != split {
+			if !row.Intake || (row.StartsAfter != "") != split || split && !c.spec.Scoped {
 				continue
 			}
 			config := jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter,
 				AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait}
-			if split {
+			switch {
+			case split:
 				before := rows[slices.IndexFunc(rows, func(other natsgrant.DaemonConsumer) bool { return other.Name == row.StartsAfter })]
 				if err := c.seedScopedLane(ctx, &config, before); err != nil {
 					return err
 				}
+			case c.spec.Scoped:
+			case row.Name == dispatch.Durable:
+				config = dispatch
+			case row.Name == github.Durable:
+				config = github
 			}
 			if err := c.openLane(ctx, config, row.Dispatch); err != nil {
 				return err
@@ -292,6 +439,7 @@ func (c *Consumers) replaceLane(name string, consumer jetstream.Consumer) {
 	}
 }
 
+>>>>>>> conflict 2 of 5 ends
 func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, logical string) (jetstream.Stream, consumerNaming, error) {
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, nil, fmt.Errorf("open the intake consumers: %w", err)
@@ -301,7 +449,7 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 			return nil, nil, err
 		}
 	}
-	stream, err := readNotificationStream(ctx, js)
+	stream, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}
@@ -450,8 +598,64 @@ func (c *Consumers) Records() Records {
 	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created}
 }
 
+const jetStreamTry = 5 * time.Second
+
+func tryOnce[T any](ctx context.Context, clk Clock, call func(context.Context) (T, error)) (T, bool, error) {
+	_, ends := ctx.Deadline()
+	try, cancel := clk.WithTimeout(ctx, jetStreamTry)
+	defer cancel()
+	value, err := call(try)
+	return value, ends && err != nil && try.Err() != nil && ctx.Err() == nil, err
+}
+
+func readEachTry[T any](ctx context.Context, clk Clock, call func(context.Context) (T, error)) (T, error) {
+	for {
+		value, unanswered, err := tryOnce(ctx, clk, call)
+		if !unanswered {
+			return value, err
+		}
+	}
+}
+
+func writeEachTry(ctx context.Context, clk Clock, stream jetstream.Stream, config jetstream.ConsumerConfig, write func(context.Context) (jetstream.Consumer, error)) (jetstream.Consumer, error) {
+	for {
+		consumer, unanswered, err := tryOnce(ctx, clk, write)
+		if !unanswered {
+			return consumer, err
+		}
+		stored, err := readEachTry(ctx, clk, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
+		switch {
+		case fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone:
+		case err != nil:
+			return nil, err
+		case consumerHolds(stored.CachedInfo().Config, config):
+			return stored, nil
+		}
+	}
+}
+
+func consumerHolds(stored, written jetstream.ConsumerConfig) bool {
+<<<<<<< conflict 3 of 5
+%%%%%%% diff from: munuwmuv 3503f5d0, rtrrnymk 517786ed
+\\\\\\\        to: wxlkvwxt 75223ff3 "merge: main with #15350, which acts on each answer of the role service"
+-	return stored.Durable == written.Durable && slices.Equal(filtersOf(stored), filtersOf(written)) &&
++	return stored.Durable == written.Durable && stored.FilterSubject == written.FilterSubject &&
++		slices.Equal(filtersOf(stored), filtersOf(written)) &&
++++++++ osnrsokx d22ce682 "refactor(daemon): one loop opens every consumer, and each read of one asks again"
+	return stored.Durable == written.Durable && stored.FilterSubject == written.FilterSubject &&
+		slices.Equal(slices.Sorted(slices.Values(consumerFilters(stored))), slices.Sorted(slices.Values(consumerFilters(written)))) &&
+>>>>>>> conflict 3 of 5 ends
+		stored.AckPolicy == written.AckPolicy && stored.AckWait == written.AckWait &&
+		stored.DeliverPolicy == written.DeliverPolicy && stored.OptStartSeq == written.OptStartSeq &&
+		sameTime(stored.OptStartTime, written.OptStartTime)
+}
+
+func sameTime(a, b *time.Time) bool {
+	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
+}
+
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
-	existing, err := stream.Consumer(ctx, config.Durable)
+	existing, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return createConsumer(ctx, js, stream, pool, spec, remade, config)
 	}
@@ -459,21 +663,21 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 		return nil, err
 	}
 	if checkExistingGap && spec.GitHubGap != nil && config.Durable == githubConsumerName(spec.Project) {
-		if err := recoverExistingGitHubGap(ctx, js, pool, config.Durable, existing.CachedInfo(), spec.GitHubGap); err != nil {
+		if err := recoverExistingGitHubGap(ctx, spec.Clock, js, pool, config.Durable, existing.CachedInfo(), spec.GitHubGap); err != nil {
 			return nil, err
 		}
 	}
 	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
-	return stream.UpdateConsumer(ctx, config)
+	return writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.UpdateConsumer(ctx, config) })
 }
 
-func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
+func recoverExistingGitHubGap(ctx context.Context, clk Clock, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
 	position, stored, err := storedStreamTime(ctx, pool, durable)
 	if err != nil {
 		return err
 	}
-	fresh, err := readNotificationStream(ctx, js)
+	fresh, err := readEachTry(ctx, clk, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
 	if err != nil {
 		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
 	}
@@ -506,7 +710,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 			}
 			config.DeliverPolicy = jetstream.DeliverNewPolicy
 		}
-		consumer, err := stream.CreateConsumer(ctx, config)
+		consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
 		if err == nil && config.DeliverPolicy == jetstream.DeliverNewPolicy {
 			spec.toldOfGap(config.Durable)
 		}
@@ -515,7 +719,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 		return nil, err
 	}
-	fresh, err := readNotificationStream(ctx, js)
+	fresh, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
 	if err != nil {
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
@@ -528,7 +732,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		}
 	}
 	config.DeliverPolicy, config.OptStartTime, config.OptStartSeq = jetstream.DeliverByStartTimePolicy, &start, 0
-	consumer, err := stream.CreateConsumer(ctx, config)
+	consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
 	if err != nil {
 		return nil, err
 	}
@@ -906,16 +1110,16 @@ func (c *Consumers) oldestWaiting(ctx context.Context, progress *consumerProgres
 	if err != nil {
 		return time.Time{}, fmt.Errorf("read the oldest waiting message: %w", err)
 	}
-	if !slices.ContainsFunc(consumerFilters(info), func(filter string) bool { return filterTakes(filter, message.Subject) }) {
+	if !slices.ContainsFunc(consumerFilters(info.Config), func(filter string) bool { return filterTakes(filter, message.Subject) }) {
 		return time.Time{}, errOldestNotHeld
 	}
 	return message.Time, nil
 }
 
-func consumerFilters(info *jetstream.ConsumerInfo) []string {
-	filters := slices.Clone(info.Config.FilterSubjects)
-	if info.Config.FilterSubject != "" {
-		filters = append(filters, info.Config.FilterSubject)
+func consumerFilters(config jetstream.ConsumerConfig) []string {
+	filters := slices.Clone(config.FilterSubjects)
+	if config.FilterSubject != "" {
+		filters = append(filters, config.FilterSubject)
 	}
 	return filters
 }
@@ -938,10 +1142,19 @@ func filterTakes(filter, subject string) bool {
 }
 
 func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
+<<<<<<< conflict 4 of 5
+%%%%%%% diff from: munuwmuv 3503f5d0, rtrrnymk 517786ed
+\\\\\\\        to: wxlkvwxt 75223ff3 "merge: main with #15350, which acts on each answer of the role service"
++	if c.spec.Scoped {
++		return c.scopedReads.firstStoredAfter(ctx, c.js, info, after)
++	}
+ 	filters := consumerFilters(info)
++++++++ osnrsokx d22ce682 "refactor(daemon): one loop opens every consumer, and each read of one asks again"
 	if c.spec.Scoped {
 		return c.scopedReads.firstStoredAfter(ctx, c.js, info, after)
 	}
-	filters := consumerFilters(info)
+	filters := consumerFilters(info.Config)
+>>>>>>> conflict 4 of 5 ends
 	var (
 		mu     sync.Mutex
 		first  *jetstream.RawStreamMsg
@@ -1186,7 +1399,7 @@ func skipMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
+	decoded, err := decodeDelivery(message.Subject(), message.Headers(), message.Data(), spec.Project, run.repositories, run.links, spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1662,11 +1875,30 @@ func dispatchConsumerName(project string) string {
 }
 
 func githubConsumerName(project string) string {
+<<<<<<< conflict 5 of 5
++++++++ wxlkvwxt 75223ff3 "merge: main with #15350, which acts on each answer of the role service"
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonGitHub)
 }
 
 func WakeConsumerName(project string) string {
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
+}
+
+func keptConsumerName(project string) string {
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonKept)
+%%%%%%% diff from: munuwmuv 3503f5d0, rtrrnymk 517786ed
+\\\\\\\        to: osnrsokx d22ce682 "refactor(daemon): one loop opens every consumer, and each read of one asks again"
+-	return "legion-go-" + project + "-github"
+-}
+-
+-func WakeConsumerName(project string) string {
+-	return "legion-go-" + project + "-wake"
+-}
+-
+-func keptConsumerName(project string) string {
+-	return "legion-go-" + project + "-kept"
++	return consumernames.DaemonConsumerName(project, consumernames.DaemonGitHub)
+>>>>>>> conflict 5 of 5 ends
 }
 
 func previousConsumerNames(project string) []string {

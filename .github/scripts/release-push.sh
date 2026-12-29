@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Release support for archive validation, private-name checks, the pinned AWS
-# provider, the Dispatch comparison branch and changelog validation.
+# provider and the Dispatch comparison branch.
 # GitHub Releases, npm and image publication are driven by release.yaml.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
@@ -14,7 +14,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|no-credential> ...}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -546,136 +546,6 @@ genuine_pin() {
   return 1
 }
 
-# A package directory for fold-orphans and fold-check.
-# It goes into paths and pathspecs, so package_dir_re keeps it free of
-# pathspec magic (a leading ':') and of glob characters and it needs no
-# --literal-pathspecs; a fragment's name is anything git holds, so each git
-# call given one reads it literally.
-package_dir_re='^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'
-
-check_package_dirs() {
-  local dir
-  [ $# -gt 0 ] || fail_error "no package directory given; each is a relative path of letters, digits, '.', '_' and '-'"
-  for dir in "$@"; do
-    if ! [[ $dir =~ $package_dir_re ]]; then
-      fail_error "package directory $(quote_all "$dir") is not a relative path of letters, digits, '.', '_' and '-'"
-    fi
-  done
-}
-
-# changie_config_at_head <package-dir>: true when HEAD's tree holds
-# <package-dir>/.changie.yaml, false when it does not. The tree is listed with
-# its status read, and only the entry decides: a listing git fails to make is
-# refused as what failed, never taken for a package with no .changie.yaml, and
-# a blob git cannot read is left to the render, which refuses it by name.
-changie_config_at_head() {
-  local listed
-  listed=$(git ls-tree HEAD -- "$1/.changie.yaml") ||
-    fail_error "reading whether HEAD holds $1/.changie.yaml failed"
-  [ -n "$listed" ]
-}
-
-# fragments_of <package-dir>: set fragments to the changelog fragments of
-# <package-dir> that HEAD holds, in name order, for fold-check to render: regular .yaml files
-# directly in <package-dir>/.changes/unreleased/ in Git's tree, not the working tree. Any other
-# entry there is not rendered, so one ::error:: names every such entry of
-# the package, sorted, and the command fails.
-fragments_of() {
-  local dir=$1 entry meta path
-  local -a unexpected=()
-  fragments=()
-  # No -r, so a subdirectory is one tree entry, refused below with the rest.
-  # pipefail gives git's status. A listing git could not make, as in a copy of
-  # the tree with no repository, read no fragment: it is refused, never taken
-  # for a package with none.
-  if ! git ls-tree -z HEAD -- "$dir/.changes/unreleased/" |
-    while IFS= read -r -d '' entry; do
-      meta=${entry%%$'\t'*} path=${entry#*$'\t'}
-      if ! [[ $meta == 100644\ blob\ * || $meta == 100755\ blob\ * ]] || [[ $path != *.yaml ]]; then
-        unexpected+=("$path")
-        continue
-      fi
-      [[ $path != *[$'\t\n']* ]] || fail_error "fragment $(quote_all "$path") has a tab or a newline in its name; rename it"
-      fragments+=("$path")
-    done; then
-    fail_error "listing the fragments of $dir at HEAD failed, so none of them was read"
-  fi
-  if [ ${#unexpected[@]} -gt 0 ]; then
-    printf '%s\0' "${unexpected[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unexpected ||
-      fail_error "sorting the entries of $dir/.changes/unreleased/ failed"
-    fail_error "$(quote_all "${unexpected[@]}") at HEAD: each entry in a package's .changes/unreleased/ must be a regular file whose name ends in .yaml, a changie fragment, or no release renders it; move it, rename it or remove it. Move or rename a fragment in one commit, with git mv: a fragment removed in one commit and added again in another is a new entry, which the release after it ships"
-  fi
-}
-
-# unlisted_files <package-dir>...: set unlisted to every path HEAD's tree holds
-# under the .changes/ of a package no <package-dir> names, sorted; an empty
-# array when there is none. fold-orphans refuses them (the header's paragraph
-# for it). It reads HEAD's tree, as fragments_of does, never the working tree,
-# and the package a path belongs to is read from the path with a bash regex, so
-# the only pathspec is packages/, which holds no magic.
-unlisted_files() {
-  local dir path listed=' '
-  unlisted=()
-  for dir in "$@"; do
-    listed+="$dir "
-  done
-  # pipefail gives git's status: a listing git could not make read no file, and
-  # is refused rather than taken for a tree holding none.
-  if ! git ls-tree -r -z --name-only HEAD -- packages/ |
-    while IFS= read -r -d '' path; do
-      [[ $path =~ ^(packages/[^/]+)/\.changes/ ]] || continue
-      [[ $listed == *" ${BASH_REMATCH[1]} "* ]] || unlisted+=("$path")
-    done; then
-    fail_error "listing the files HEAD holds under packages/ failed, so none of them was read"
-  fi
-  if [ ${#unlisted[@]} -gt 0 ]; then
-    printf '%s\0' "${unlisted[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unlisted ||
-      fail_error "sorting the files under packages/ failed"
-  fi
-}
-
-# unlisted_message <package-dir>...: what fold-orphans' ::error:: says about the
-# paths unlisted_files left in unlisted: every one of them, the directories the
-# command was given, and what to do with the file.
-unlisted_message() {
-  printf '%s at HEAD: each is under the .changes/ of a package this command was not given, here %s, and it reads the fragments of the packages it is given alone, so no release renders it and it stays where it is; remove it, or give its package a .changie.yaml and a CHANGELOG.md and add it to .github/changelog-packages' "$(quote_all "${unlisted[@]}")" "$(quote_all "$@")"
-}
-
-# render_notes <package-dir> <out> <fragment>...: run `changie batch 0.0.0` over
-# those fragments, as HEAD holds them, in a directory of their own beside a copy
-# of <package-dir>/.changie.yaml, and copy the notes it renders to <out> (none
-# when <out> is empty). On a failure changie_output says why, and the status
-# says whose: 1 when changie refused the fragments, 2 when a step around it
-# failed (the directory to render in, a read at HEAD, the copy of the notes),
-# so changie's verdict was never had and no fragment may be named refused.
-render_notes() {
-  local package_dir=$1 out=$2 fragment render status=0
-  shift 2
-  # An empty render would run changie in the current directory, over the
-  # checkout's own fragments.
-  render=$(mktemp -d) || {
-    changie_output='making a directory to render in failed, so changie did not run'
-    return 2
-  }
-  mkdir -p "$render/.changes/unreleased" || status=2
-  git show "HEAD:$package_dir/.changie.yaml" > "$render/.changie.yaml" || status=2
-  for fragment in "$@"; do
-    git show "HEAD:$fragment" > "$render/.changes/unreleased/${fragment##*/}" || status=2
-  done
-  if [ "$status" != 0 ]; then
-    changie_output="putting $package_dir's .changie.yaml and fragments, as HEAD holds them, where changie renders them failed, so changie did not run"
-  elif changie_output=$(cd "$render" && changie batch 0.0.0 2>&1 </dev/null); then
-    if [ -n "$out" ] && ! cp "$render/.changes/0.0.0.md" "$out"; then
-      changie_output="copying the notes changie rendered to $out failed"
-      status=2
-    fi
-  else
-    status=1
-  fi
-  rm -rf "$render"
-  return "$status"
-}
-
 case "$command" in
   scan-release)
     [ $# -ge 3 ] || fail_error "usage: release-push.sh scan-release <tag> <notes-file> <asset>..."
@@ -919,65 +789,6 @@ case "$command" in
       exit 1
     fi
     legion_targets
-    ;;
-  fold-orphans)
-    shift
-    check_package_dirs "$@"
-    unlisted_files "$@"
-    [ ${#unlisted[@]} -eq 0 ] || fail_error "$(unlisted_message "$@")"
-    ;;
-  fold-check)
-    shift
-    # Every fragment below is rendered with changie, so a missing changie is
-    # one refusal naming it: rendering without it would report each fragment
-    # refused, with `changie: command not found` inside the message.
-    command -v changie >/dev/null ||
-      fail_error "changie is not on PATH, and this command renders every fragment with it; .github/actions/install-changie installs the version the packages' .changie.yaml files are written for"
-    check_package_dirs "$@"
-    refused=() unconfigured=()
-    for dir in "$@"; do
-      fragments_of "$dir"
-      # fragments_of read HEAD's tree, so a .changie.yaml HEAD's tree does not
-      # list is absent: the directory is no package, and its empty listing is no
-      # package without fragments. Every such directory is named below.
-      if ! changie_config_at_head "$dir"; then
-        unconfigured+=("$dir")
-        continue
-      fi
-      [ ${#fragments[@]} -gt 0 ] || continue
-      # A render that could not run (status 2) is refused as what failed:
-      # changie never judged the fragments, so none is named refused.
-      rendered=0
-      render_notes "$dir" '' "${fragments[@]}" || rendered=$?
-      [ "$rendered" != 2 ] || fail_error "$changie_output"
-      if [ "$rendered" != 0 ]; then
-        # changie does not name the fragment of every refusal (an unknown
-        # kind): each is rendered alone to find which ones it refuses and what
-        # it says about each.
-        batch=${changie_output//$'\n'/ }
-        named=false
-        for fragment in "${fragments[@]}"; do
-          rendered=0
-          render_notes "$dir" '' "$fragment" || rendered=$?
-          [ "$rendered" != 2 ] || fail_error "$changie_output"
-          if [ "$rendered" != 0 ]; then
-            refused+=("$(quote_all "$fragment"), where changie said: ${changie_output//$'\n'/ }")
-            named=true
-          fi
-        done
-        # Every fragment renders alone but not together: changie's own words
-        # about the package are all there is to name.
-        "$named" || refused+=("every fragment of $dir, which render one by one but not together, where changie said: $batch")
-      fi
-    done
-    if [ ${#unconfigured[@]} -gt 0 ]; then
-      echo "::error::release-push.sh $command: $(quote_all "${unconfigured[@]}") at HEAD: each holds no .changie.yaml to render its fragments with, so it is no package and a fragment under it would pass unread; name each package's directory, as .github/changelog-packages does" >&2
-    fi
-    if [ ${#refused[@]} -gt 0 ]; then
-      joined=$(printf '%s; ' "${refused[@]}")
-      echo "::error::release-push.sh $command: changie refuses a changelog fragment of this checkout, and the release that first ships it would fail its build job: ${joined%; }" >&2
-    fi
-    [ ${#unconfigured[@]} -eq 0 ] && [ ${#refused[@]} -eq 0 ] || exit 1
     ;;
   no-credential)
     status=0

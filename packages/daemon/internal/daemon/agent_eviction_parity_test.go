@@ -69,10 +69,16 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 	rt.HoldResume(func() { <-gate })
+<<<<<<< conflict 1 of 1
++++++++ wxlkvwxt 75223ff3 "merge: main with #15350, which acts on each answer of the role service"
 	rt.OnSpawn = func(context.Context) error {
 		<-gate
 		return nil
 	}
+%%%%%%% diff from: munuwmuv 3503f5d0, rtrrnymk 517786ed
+\\\\\\\        to: osnrsokx d22ce682 "refactor(daemon): one loop opens every consumer, and each read of one asks again"
++	rt.OnSpawn = func(context.Context) error { <-gate; return nil }
+>>>>>>> conflict 1 of 1 ends
 	defer gateOnce.Do(func() { close(gate) })
 	grants := credential.New(nil)
 	grant, err := grants.MintOperatorController(0)
