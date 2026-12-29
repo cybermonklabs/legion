@@ -171,6 +171,19 @@ export function RequestDocumentList({
   );
 }
 
+export function HeldApprove(): ReactNode {
+  return (
+    <button
+      aria-disabled={true}
+      className={`${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+      data-approval-request-approve=""
+      type="button"
+    >
+      {APPROVAL_REQUEST_WORDS.approve}
+    </button>
+  );
+}
+
 export function ApprovalRequestReview({
   artifact,
   ask,
@@ -263,7 +276,9 @@ export function ApprovalRequestReview({
   return (
     <>
       {look === "foot" ? null : <RequestDocumentList documents={documents} />}
-      {awaitsReview(documents) ? (
+      {look === "foot" && documents.some(({ state }) => state === "pending") ? (
+        <HeldApprove />
+      ) : awaitsReview(documents) ? (
         <button
           className={`${look === "foot" ? `${dsControlBox} font-semibold` : "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1"} ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""

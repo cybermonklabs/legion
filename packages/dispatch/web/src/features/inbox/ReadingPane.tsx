@@ -28,6 +28,7 @@ import { useAgentText } from "../refs/AgentName";
 import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
 import {
   ApprovalRequestReview,
+  HeldApprove,
   RequestDocumentList,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
@@ -342,7 +343,11 @@ function ApprovalBody({
   return (
     <PaneFrame content={content} head={null} scroller={scroller}>
       <AskCard
-        approvalFoot={approvalFoot({ artifact, ask, onAnswered })}
+        approvalFoot={
+          artifact === undefined
+            ? () => <HeldApprove />
+            : approvalFoot({ artifact, ask, onAnswered })
+        }
         approvalState={
           <ApprovalLines
             after={documents.length === 0 ? null : <RequestDocumentList documents={documents} />}
@@ -354,7 +359,10 @@ function ApprovalBody({
           <div data-inbox-approval-content="">
             <ApprovalDocumentFloor per={ask.id} settled={drawn}>
               {opening ? (
-                <LoadingSkeleton label={`Opening ${approval.name}`} />
+                // The least height of the drawn document: its editor's 24rem and its version and marking lines.
+                <div className="min-h-[calc(24rem+3.5rem)]">
+                  <LoadingSkeleton label={`Opening ${approval.name}`} />
+                </div>
               ) : (
                 <>
                   <MarkingLine
