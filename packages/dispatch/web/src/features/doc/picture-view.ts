@@ -9,7 +9,8 @@ import {
 
 import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
-import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
+import { openPictureLightbox, type PictureLightbox } from "../refs/PictureViewer";
+import { isPlainClick } from "../refs/picture-lightbox";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -70,7 +71,7 @@ export function pictureView(
   const dom = document.createElement("span");
   dom.dataset.dispatchDocPicture = buildDispatchReference(route);
   let link: HTMLAnchorElement | undefined;
-  let lightbox: HTMLDialogElement | undefined;
+  let lightbox: PictureLightbox | undefined;
   let shown: string | undefined;
   const showLink = () => {
     shown = undefined;

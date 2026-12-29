@@ -2,7 +2,8 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
 import { borderDefault } from "../../theme/shell-classes";
-import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
+import { openPictureLightbox, type PictureLightbox } from "./PictureViewer";
+import { isPlainClick } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
@@ -49,7 +50,7 @@ function BlockPicture({
   useEffect(() => {
     const element = picture.current;
     if (element === null) return;
-    let lightbox: HTMLDialogElement | undefined;
+    let lightbox: PictureLightbox | undefined;
     const open = (event: MouseEvent) => {
       if (!isPlainClick(event)) return;
       event.preventDefault();

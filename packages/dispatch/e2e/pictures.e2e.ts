@@ -447,3 +447,52 @@ test("a long-named picture in a comment draws, its link to a long-named document
     await alice.close();
   }
 });
+
+test("a picture open at full size keeps the page's keys from the page behind it, and Escape closes it and gives the focus back to its link", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Full-size pictures" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const upload = await page.request.post(`/api/v1/issues/${issue.key}/artifacts`, {
+      headers: { Origin: dashboardOrigin },
+      multipart: {
+        file: {
+          buffer: Buffer.from(ONE_PIXEL_PNG, "base64"),
+          mimeType: "image/png",
+          name: "shot.png",
+        },
+        name: "shot.png",
+      },
+    });
+    expect(upload.status(), await upload.text()).toBeLessThan(300);
+    const slug = ((await upload.json()) as ArtifactUploadResponse).artifact.slug;
+    const comment = await createComment(issue.key, {
+      body: `![shot.png](dispatch://${issue.key}/artifact/${slug}@v1)`,
+    });
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const src = `/api/v1/issues/${issue.key}/artifacts/${slug}/versions/1`;
+    const thread = page.locator(`[data-turn="comment:${comment.id}"]`);
+    await thread.getByRole("button", { name: "Expand thread" }).click();
+    const shot = thread.getByRole("img", { name: "shot.png" });
+    await expectDrawn(shot, src);
+    const keys = page.getByRole("dialog", { includeHidden: true, name: "Keyboard shortcuts" });
+
+    await shot.click();
+    const lightbox = await expectFullSize(page, "shot.png", src);
+    await page.keyboard.press("?");
+    await expect(keys).toHaveCount(0);
+    await expect(lightbox).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(lightbox).toHaveCount(0);
+    await expect(shot.locator("xpath=ancestor::a[1]")).toBeFocused();
+    await page.keyboard.press("?");
+    await expect(keys).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
