@@ -310,9 +310,9 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		pull.Stop()
 		waitForAckFloor(t, consumers, session, written)
 		publishStored(t, owner, contracts.LegacyAgentSubject("ses_start_listed_other"), "another session's")
-		listed, err := consumers.ListSessionConsumers(ctx)
-		if err != nil {
-			t.Fatalf("list: %v", err)
+		listed, complete, err := consumers.ListSessionConsumers(ctx)
+		if err != nil || !complete {
+			t.Fatalf("list: complete=%t, err=%v", complete, err)
 		}
 		if listed[session] == nil {
 			t.Fatalf("the list holds no consumer for %s", session)
