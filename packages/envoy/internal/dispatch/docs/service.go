@@ -1928,17 +1928,20 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	if !s.roomHeld(artifactID) {
 		return nil
 	}
-	tx, err := s.store.Pool.Begin(ctx)
+	var owner artifactOwner
+	var gone bool
+	tx, err := s.store.Pool.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) (err error) {
+		owner, _, err = lockArtifactOwner(ctx, tx, artifactID)
+		if gone = errors.Is(err, pgx.ErrNoRows); gone {
+			return nil
+		}
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return err
-	case !owner.Removed && !owner.Retired:
+	if !gone && !owner.Removed && !owner.Retired {
 		return nil
 	}
 	if err := store.AllowIdle(ctx, tx, deletedRoomCloseTimeout); err != nil {
