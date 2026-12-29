@@ -363,7 +363,7 @@ func seedCVFixture(t *testing.T, project string) cvFixture {
 
 var cvFixtureOrder = []string{
 	"ask1", "ask1-reply", "r1", "ch1", "r2", "ch2", "ask2",
-	"c1", "c1-r1", "c1-r2", "c1-r3", "c1-r4", "r3", "ch3",
+	"c1", "c1-r1", "c1-r2", "c1-r3", "r3", "ch3", "c1-r4",
 	"m1", "m1-r1", "r4", "k1", "r5", "d1-r1", "r6",
 }
 
@@ -495,11 +495,11 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 
 	f.restate("requirement", f.ids["withdrawn"], graphstore.StateProposed, cvProvenAgent, cvAt(32))
 	restored := f.read("alice", "", false)
-	wantRestored := slices.Concat(cvFixtureOrder[:13], []string{"withdrawn"}, cvFixtureOrder[13:])
+	wantRestored := slices.Concat(cvFixtureOrder[:12], []string{"withdrawn"}, cvFixtureOrder[12:])
 	if got := cvIDs(restored.Nodes); !slices.Equal(got, cvNamed(f.ids, wantRestored...)) {
 		t.Fatalf("after the restore of its requirement: nodes = %v, want %v", cvNames(f.ids, got), wantRestored)
 	}
-	back, moved, post := restored.Nodes[13], restored.Nodes[14], restored.Nodes[7]
+	back, moved, post := restored.Nodes[12], restored.Nodes[13], restored.Nodes[7]
 	if back.Parent.ID != f.ids["c1"] || back.ChildCount != 1 || moved.Parent.ID != f.ids["withdrawn"] || post.ChildCount != 4 {
 		t.Fatalf("after the restore: the requirement stands under %+v with %d children, ch3 under %+v, c1 has %d children; want c1, 1, the requirement and 4",
 			back.Parent, back.ChildCount, moved.Parent, post.ChildCount)
@@ -607,21 +607,19 @@ func TestConversationHoldsWhatStandsUnderTheIssueAndEachThreadARequirementStands
 		text: "A requirement deep in a thread holds the whole thread."})
 	ids["m"] = c.message(cvAgent, "An agent's message.", cvAt(14), "")
 	ids["m-1"] = c.message(cvPerson, "The person's answer.", cvAt(15), ids["m"])
-	ids["m-ch"] = c.node(cvNode{kind: "check", parentKind: graphstore.KindMessage, parentID: ids["m-1"], at: cvAt(16),
-		text: "A check under a message's reply holds the message."})
-	format := c.ask("Which format should the export use?", cvAt(17), "CSV", "JSON")
+	ids["m-r"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindMessage, parentID: ids["m-1"], at: cvAt(16),
+		text: "A requirement under a message's reply holds the message."})
+	ids["m-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["m-r"], at: cvAt(17),
+		text: "Its check.", serves: []string{ids["m-r"]}})
+	format := c.ask("Which format should the export use?", cvAt(18), "CSV", "JSON")
 	ids["ask"] = format.ID
-	ids["ask-1"] = c.askReply(cvPerson, "CSV, please.", cvAt(18), format.ID)
-	ids["ask-r"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["ask-1"], at: cvAt(19),
+	ids["ask-1"] = c.askReply(cvPerson, "CSV, please.", cvAt(19), format.ID)
+	ids["ask-r"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["ask-1"], at: cvAt(20),
 		text: "The export writes CSV."})
-	ids["direct"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindIssue, parentID: c.issue, at: cvAt(20),
-		text: "A requirement that stands under the issue itself."})
-	ids["direct-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["direct"], at: cvAt(21),
-		text: "Its check."})
 
 	page := c.read("alice", "", false)
-	order := []string{"placed", "placed-1", "deep", "deep-1", "deep-2", "deep-r", "deep-side", "m", "m-1", "m-ch",
-		"ask", "ask-1", "ask-r", "direct", "direct-ch"}
+	order := []string{"placed", "placed-1", "deep", "deep-1", "deep-2", "deep-r", "deep-side", "m", "m-1", "m-r", "m-ch",
+		"ask", "ask-1", "ask-r"}
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
 		t.Fatalf("nodes = %v, want %v", cvNames(ids, got), order)
 	}
@@ -633,9 +631,6 @@ func TestConversationHoldsWhatStandsUnderTheIssueAndEachThreadARequirementStands
 		if got := page.Nodes[index].Under; got != wantUnder {
 			t.Errorf("%s under = %q, want %q", name, got, wantUnder)
 		}
-	}
-	if parent := page.Nodes[slices.Index(order, "direct")].Parent; parent == nil || parent.Kind != graphstore.KindIssue || parent.ID != c.issue {
-		t.Errorf("the requirement under the issue stands under %+v, want the issue", parent)
 	}
 }
 
@@ -947,24 +942,29 @@ func TestConversationMarksWhatAPersonRejectedAndLeavesOutWhatItsWriterWithdrew(t
 	ids := map[string]string{}
 	ids["post"] = c.comment(cvPerson, "The export must be resumable.", cvAt(1), "")
 	c.place(graphstore.KindComment, ids["post"], graphstore.KindIssue, c.issue)
-	ids["rejected"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(2),
+	ids["kept"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(2),
+		by: cvProvenAgent, text: "A run can stop at any file.", rank: "a"})
+	ids["rejected"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(3),
 		by: cvProvenAgent, text: "A stopped run starts again from its first file.", rank: "a0"})
-	ids["rejected-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["rejected"], at: cvAt(3),
-		by: cvProvenAgent, text: "A killed run writes its first file again.", rank: "a0"})
-	ids["withdrawn"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(4),
+	ids["rejected-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["rejected"], at: cvAt(4),
+		by: cvProvenAgent, text: "A killed run writes its first file again.", rank: "a0", serves: []string{ids["rejected"]}})
+	ids["withdrawn"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(5),
 		by: cvProvenAgent, text: "A run keeps a marker of its last file.", rank: "a1"})
-	ids["withdrawn-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["withdrawn"], at: cvAt(5),
-		by: cvProvenAgent, text: "A killed run starts after its marker.", rank: "a0"})
-	ids["unproven"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(6),
+	ids["withdrawn-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["withdrawn"], at: cvAt(6),
+		by: cvProvenAgent, text: "A killed run starts after its marker.", rank: "a0", serves: []string{ids["withdrawn"], ids["kept"]}})
+	ids["unproven"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(7),
 		text: "A run writes each file once.", rank: "a2"})
 	person := model.BrowserActor("alice")
-	c.restate("requirement", ids["rejected"], graphstore.StateGone, person, cvAt(10))
-	c.restate("check", ids["rejected-ch"], graphstore.StateGone, person, cvAt(11))
+	c.restate("check", ids["rejected-ch"], graphstore.StateGone, person, cvAt(10))
+	c.restate("requirement", ids["rejected"], graphstore.StateGone, person, cvAt(11))
 	c.restate("requirement", ids["withdrawn"], graphstore.StateGone, cvProvenAgent, cvAt(12))
-	c.restate("requirement", ids["unproven"], graphstore.StateGone, cvAgentActor, cvAt(13))
+	seedExec(t, c.database, "a delete its own session wrote, which no proof ties to the session that made the requirement", `
+		with gone as (update graph_nodes set state = 'gone' where kind = 'requirement' and id = $1 returning id)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'requirement', gone.id, 'state', 'value', 'gone', $2, $3::jsonb, 0, true from gone`, ids["unproven"], cvAt(13), cvAgent)
 
 	page := c.read("alice", "", false)
-	order := []string{"post", "rejected", "rejected-ch", "withdrawn-ch", "unproven"}
+	order := []string{"post", "kept", "rejected", "rejected-ch", "withdrawn-ch", "unproven"}
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
 		t.Fatalf("nodes = %v, want %v", cvNames(ids, got), order)
 	}
@@ -977,8 +977,8 @@ func TestConversationMarksWhatAPersonRejectedAndLeavesOutWhatItsWriterWithdrew(t
 		by           model.Actor
 		at           time.Time
 	}{
-		{"rejected", "post", person, cvAt(10)},
-		{"rejected-ch", "rejected", person, cvAt(11)},
+		{"rejected", "post", person, cvAt(11)},
+		{"rejected-ch", "rejected", person, cvAt(10)},
 		{"unproven", "post", cvAgentActor, cvAt(13)},
 	} {
 		node := byName[row.name]
@@ -996,8 +996,8 @@ func TestConversationMarksWhatAPersonRejectedAndLeavesOutWhatItsWriterWithdrew(t
 		t.Errorf("the check of the withdrawn requirement reads as %s (rejected by %+v at %v) under %+v, want proposed under the post",
 			node.State, node.RejectedBy, node.RejectedAt, node.Parent)
 	}
-	if got := byName["post"].ChildCount; got != 3 {
-		t.Errorf("the post has %d children, want 3: the rejected requirement, the withdrawn one's check and the unproven one", got)
+	if got := byName["post"].ChildCount; got != 4 {
+		t.Errorf("the post has %d children, want 4: the kept requirement, the rejected one, the withdrawn one's check and the unproven one", got)
 	}
 }
 
@@ -1057,7 +1057,7 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 	ids["c-r"] = c.comment(cvPerson, "A post under the requirement.", cvAt(9), "")
 	c.place(graphstore.KindComment, ids["c-r"], "requirement", ids["m-r"])
 	ids["m-r-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["m-r"], at: cvAt(10),
-		text: "Each file's name parses as a date.", rank: "a0"})
+		text: "Each file's name parses as a date.", rank: "a0", serves: []string{ids["m-r"]}})
 	ask("a-ch", "An ask under the check?", 11, "check", ids["m-r-ch"])
 	ids["private"] = c.privateComment("A note only its author sees.", cvAt(12), "")
 	c.place(graphstore.KindComment, ids["private"], graphstore.KindIssue, c.issue)
@@ -1107,6 +1107,39 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestConversationPutsTheChildrenOfANodeInOneOrder(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVONE", "One order under each node")
+	ids := map[string]string{}
+	rank := func(kind, name, value string) {
+		t.Helper()
+		seedExec(t, c.database, "give a node its place", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, 'rank', 'value', $3, statement_timestamp(), $4::jsonb, 0, true)`, kind, ids[name], value, cvAgent)
+	}
+	read := func(when string, names ...string) {
+		t.Helper()
+		if got := cvIDs(c.readAll("alice")); !slices.Equal(got, cvNamed(ids, names...)) {
+			t.Fatalf("%s: nodes = %v, want %v", when, cvNames(ids, got), names)
+		}
+	}
+	ids["post"] = c.comment(cvPerson, "Which format should the export write?", cvAt(1), "")
+	c.place(graphstore.KindComment, ids["post"], graphstore.KindIssue, c.issue)
+	ids["answer"] = c.comment(cvAgent, "CSV, which the reporting job reads.", cvAt(2), ids["post"])
+	ids["requirement"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(3),
+		by: cvProvenAgent, text: "The export writes CSV."})
+	ids["question"] = c.ask("Should the CSV have a header row?", cvAt(4), "Yes", "No").ID
+	c.place(graphstore.KindAsk, ids["question"], graphstore.KindComment, ids["post"])
+	read("an answer, a requirement and a later question", "post", "answer", "requirement", "question")
+
+	ids["first"] = c.comment(cvPerson, "Before the rest: the files are UTF-8.", cvAt(5), ids["post"])
+	rank(graphstore.KindComment, "first", "1")
+	ids["top"] = c.comment(cvPerson, "A post placed before the first post.", cvAt(6), "")
+	c.place(graphstore.KindComment, ids["top"], graphstore.KindIssue, c.issue)
+	rank(graphstore.KindComment, "top", "1")
+	ids["late"] = c.comment(cvAgent, "A later reply with no place of its own.", cvAt(7), ids["post"])
+	read("a comment placed first and a later one with no place", "top", "post", "first", "answer", "requirement", "question", "late")
 }
 
 func TestTheConversationNamesOnlyADocumentTheReaderSees(t *testing.T) {
