@@ -786,7 +786,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "comments_one_owner and comments_one_owner_or_session, an issue's comment and an artifact's, each with no session; " +
 			"comments_turn_value, a turn on a comment of an ask",
 		rows: []map[string]string{
-			{"artifact_id": "null", "direct_session_id": "null", "turn": "'human'"},
+			{"artifact_id": "null", "direct_session_id": "null", "answer_target": "null", "turn": "'human'"},
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
@@ -931,8 +931,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"message_deliveries.state": {meets: "message_deliveries_state_check", literal: "'sent'"},
 	"messages": {
-		meets: "messages_issue_or_target, an issue's message and a target's",
-		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
+		meets: "messages_issue_or_target, and 20261227170104_message_bridge, which refuses a message with neither an issue nor a " +
+			"session: an issue's message and a session's",
+		rows: []map[string]string{{}, {"target": "'session:seed-target'"}},
 	},
 	"near_copy_checks": {
 		meets: "near_copy_checks_check, near_copy_checks_check1 and near_copy_checks_check2, a check that passed and made its issue, and one refused " +

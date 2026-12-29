@@ -1513,8 +1513,6 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
-// ───── (8) the keyword fill pauses at a direct post on the base ─────────────
-
 // releaseOneEventOf is the id of the newest event whose payload names post.
 func releaseOneEventOf(t *testing.T, database *store.Store, post string) int64 {
 	t.Helper()
@@ -1525,10 +1523,7 @@ func releaseOneEventOf(t *testing.T, database *store.Store, post string) int64 {
 	})
 }
 
-// TestTheKeywordFillPausesAtADirectPostOnTheBase: while a base process holds the keyword fill, it
-// stops at release 1's first direct post's event and writes no later version; once a release-1
-// process holds it, every version from that cursor is written and the direct post has none.
-func TestTheKeywordFillPausesAtADirectPostOnTheBase(t *testing.T) {
+func TestTheKeywordFillPassesADirectPostOnEitherBuild(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
 	defer roll.logActions(t)
@@ -1538,37 +1533,28 @@ func TestTheKeywordFillPausesAtADirectPostOnTheBase(t *testing.T) {
 	head := roll.startHead(t)
 	issue := roll.makeIssue(t, base, "RKF")
 	s := releaseOneSessionID()
-	post := releaseOneDirectPost(t, head, s, "A direct post the base's keyword fill pauses at.", "steer", nil)
-	event := releaseOneEventOf(t, roll.database, post)
-	later := releaseOneMention(t, base, issue, "A comment after the direct post.")
-	laterEvent := releaseOneEventOf(t, roll.database, later)
-	before := int64(releaseOneCount(t, roll.database, "read the newest event before the direct post's", `select coalesce(max(id), 0) from events where id < $1`, event))
-	testwait.Until(t, "the base's keyword fill to read up to the event before the direct post's", func() (int64, bool) {
-		cursor := textversionstest.Cursor(t, roll.database)
-		return cursor, cursor >= before
-	})
-	testwait.Span(t, 3*releaseOneSweep, "a fill stopped at the direct post's event writes no version and moves no cursor, so no state changes to wait on, and its ticks run in the base process, which synctest does not reach; so only a span of its ticks once it reached the event before shows it stays there")
-	if cursor := textversionstest.Cursor(t, roll.database); cursor >= event {
-		t.Errorf("the base's keyword fill moved its cursor to %d, at or past the direct post's event %d", cursor, event)
+	check := func(holder string, writer *dispatchProcess) {
+		t.Helper()
+		post := releaseOneDirectPost(t, head, s, "A direct post "+holder+"'s keyword fill passes over.", "steer", nil)
+		later := releaseOneMention(t, writer, issue, "A comment after the direct post, indexed by "+holder+".")
+		laterEvent := releaseOneEventOf(t, roll.database, later)
+		testwait.Until(t, holder+"'s keyword fill to pass the direct post and reach the later comment", func() (int64, bool) {
+			cursor := textversionstest.Cursor(t, roll.database)
+			return cursor, cursor >= laterEvent
+		})
+		if rows := releaseOneCount(t, roll.database, "count the later comment's versions",
+			`select count(*) from search_text_versions where kind = 'comment' and id = $1`, later); rows == 0 {
+			t.Errorf("%s's keyword fill wrote no version of the comment after the direct post", holder)
+		}
+		if rows := releaseOneCount(t, roll.database, "count the direct post's versions",
+			`select count(*) from search_text_versions where id = $1`, post); rows != 0 {
+			t.Errorf("after %s's keyword fill the direct post has %d keyword versions, want none", holder, rows)
+		}
 	}
-	if rows := releaseOneCount(t, roll.database, "count the later versions",
-		`select count(*) from search_text_versions where event_id >= $1`, event); rows != 0 {
-		t.Errorf("the base's keyword fill wrote %d versions at or after the direct post's event %d", rows, event)
-	}
+	check("the base", base)
 	stop(t, base)
 	head.awaitLog(t, keywordFillTookLine)
-	testwait.Until(t, "release 1's keyword fill to write every version from the base's cursor", func() (int64, bool) {
-		cursor := textversionstest.Cursor(t, roll.database)
-		return cursor, cursor >= laterEvent
-	})
-	if rows := releaseOneCount(t, roll.database, "count the later comment's versions",
-		`select count(*) from search_text_versions where kind = 'comment' and id = $1`, later); rows == 0 {
-		t.Errorf("release 1's keyword fill wrote no version of the comment after the direct post")
-	}
-	if rows := releaseOneCount(t, roll.database, "count the direct post's versions",
-		`select count(*) from search_text_versions where id = $1`, post); rows != 0 {
-		t.Errorf("the direct post has %d keyword versions, want none", rows)
-	}
+	check("release 1", head)
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 

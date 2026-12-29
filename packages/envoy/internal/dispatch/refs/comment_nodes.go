@@ -77,32 +77,65 @@ func CommentsNamingNoNode(ctx context.Context, q store.Queryer, ids []string, ca
 	return commentWriteOf(batch), nil
 }
 
+// LockCommentOwnersWithin is LockCommentOwners with bound for every lock together. The server ends the
+// statement that waits past it, and the error is a store.ErrLockBound.
+func LockCommentOwnersWithin(ctx context.Context, tx pgx.Tx, ids []string, bound time.Duration) error {
+	deadline := time.Now().Add(bound)
+	left := func() error {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); err != nil {
+			return fmt.Errorf("bound the locks of %d comments: %w", len(ids), err)
+		}
+		return nil
+	}
+	if err := lockCommentOwners(ctx, tx, ids, left); err != nil {
+		return store.PastLockBound(ctx, err)
+	}
+	if _, err := tx.Exec(ctx, `set local statement_timeout to default`); err != nil {
+		return fmt.Errorf("lift the bound of the locks of %d comments: %w", len(ids), err)
+	}
+	return nil
+}
+
 func LockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
+	return lockCommentOwners(ctx, tx, ids, func() error { return nil })
+}
+
+func lockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string, beforeLock func() error) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	rows, err := tx.Query(ctx, `
-		select distinct issue_key, artifact_id::text from comments where id = any($1::uuid[])
+		select distinct issue_key, artifact_id::text, direct_session_id from comments where id = any($1::uuid[])
 	`, ids)
 	if err != nil {
 		return fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
 	}
 	var owners []store.Owner
+	var sessions []string
 	for rows.Next() {
-		var issueKey, artifactID *string
-		if err := rows.Scan(&issueKey, &artifactID); err != nil {
+		var issueKey, artifactID, session *string
+		if err := rows.Scan(&issueKey, &artifactID, &session); err != nil {
 			rows.Close()
 			return fmt.Errorf("read the owner of a comment: %w", err)
 		}
 		if owner := store.OwnerOf(issueKey, artifactID); owner != nil {
 			owners = append(owners, *owner)
 		}
+		if session != nil {
+			sessions = append(sessions, *session)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
 	}
+	if err := beforeLock(); err != nil {
+		return err
+	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return fmt.Errorf("lock comments %v: %w", ids, err)
+	}
+	if err := beforeLock(); err != nil {
 		return err
 	}
 	if err := store.ExecLockWait(ctx, tx, `
@@ -110,7 +143,7 @@ func LockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
 		where id = any($1::uuid[]) and issue_key is null and artifact_id is null
 		order by id for no key update
 	`, ids); err != nil {
-		return fmt.Errorf("lock the rows of the comments of %d that no owner holds: %w", len(ids), err)
+		return fmt.Errorf("lock comments %v owned by sessions %v: %w", ids, sessions, err)
 	}
 	return nil
 }

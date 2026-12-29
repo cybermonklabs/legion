@@ -5,6 +5,8 @@
 --
 -- From the message to the comment. message_comments_make makes the comments of messages, for the
 -- copy (store.CopyMovedPosts), a batch at a time, and for a write of a message that has none yet.
+-- A session's answer keeps messages.target in comments.answer_target, even with no delivery.
+-- This target is neither a mention nor a request to deliver.
 -- After that a trigger carries the act, and only what the statement changed:
 --
 --   an edit       puts the comment's own text in its history and takes the message's new text.
@@ -84,7 +86,7 @@ $$;
 -- split a body.
 create table comment_block_texts_owed (
   comment_id uuid not null references comments (id) on delete cascade,
-  revision integer not null,
+  revision bigint not null,
   body_sha256 text not null,
   blocks jsonb not null,
   primary key (comment_id, revision)
@@ -111,6 +113,20 @@ begin
     end if;
     v_head := v_parent;
   end loop;
+end;
+$$;
+
+-- A mirrored comment records no second reply, so the message's trigger must find the same head.
+create or replace function user_threads_message() returns trigger language plpgsql as $$
+begin
+  if new.issue_key is null then
+    return null;
+  end if;
+  perform public.user_threads_record(
+    public.message_thread_head(new.id), 'message', new.author->>'kind', new.author->>'id',
+    new.created_at, new.id, true, new.issue_key, null
+  );
+  return null;
 end;
 $$;
 
@@ -147,11 +163,12 @@ begin
   with made as (
   insert into public.comments (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id,
                                broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
-                               replies_to_quote, replies_to_occurrence, moved)
+                               replies_to_quote, replies_to_occurrence, moved, answer_target)
   select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(h.head, m.id),
          public.message_thread_session(h.head), m.broadcast_id, m.broadcast_position,
          pg_catalog.regexp_replace(m.replies_to_block, '^message/', 'comment/'), m.edited_at, m.deleted_at, m.deleted_by,
-         m.replies_to_quote, m.replies_to_occurrence, true
+         m.replies_to_quote, m.replies_to_occurrence, true,
+         case when m.in_reply_to is not null and m.author->>'kind' = 'session' then m.target end
   from public.messages m cross join lateral (select public.message_thread_head(m.id) as head) h
   where m.id = any (v_ids)
   order by m.in_reply_to is not null, m.created_at, m.id
