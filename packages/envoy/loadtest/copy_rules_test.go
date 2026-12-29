@@ -539,6 +539,19 @@ func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 		if err := checkCopyComplete(ctx, database, opts.CopyID, nil); err != nil {
 			t.Errorf("%s: %v", when, err)
 		}
+		steps, err := readCopySteps(ctx, database.Pool, opts.CopyID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shards := 0
+		for _, step := range steps.Steps {
+			if step.Step == copyStepSearch && step.Table != "" {
+				shards++
+			}
+		}
+		if shards != len(searchKinds) {
+			t.Errorf("%s the steps record holds %d rows of the shards, want one for each of the %d kinds", when, shards, len(searchKinds))
+		}
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
 		t.Fatalf("copyDatabase: %v", err)

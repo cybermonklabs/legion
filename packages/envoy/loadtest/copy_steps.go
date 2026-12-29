@@ -40,8 +40,9 @@ func readCopySteps(ctx context.Context, pool *store.Pool, copyID string) (copySt
 	if restored && restore.Stages != nil {
 		out.RestoreStages = restore.Stages
 	}
-	rows, err := pool.Query(ctx, `select step, table_name, replica, done_at from public.loadtest_copy_progress
-		where copy_id = $1 order by done_at, step, table_name, replica`, copyID)
+	rows, err := pool.Query(ctx, `select step, table_name, r, max(done_at) from public.loadtest_copy_progress
+		cross join lateral (values (case when step = $2 then 0 else replica end)) shards (r)
+		where copy_id = $1 group by 1, 2, 3 order by 4, 1, 2, 3`, copyID, copyStepSearch)
 	if err != nil {
 		return out, fmt.Errorf("read public.loadtest_copy_progress: %w", err)
 	}
