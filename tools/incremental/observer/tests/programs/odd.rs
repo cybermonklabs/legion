@@ -301,11 +301,11 @@ unsafe fn hears(from: &str) {
                 signal(SIGALRM, SIG_IGN);
                 let sender = before.next().unwrap_or_else(|| {
                     let sender = fork();
-                    while sender == 0 {
-                        if getppid() != me || kill(me, SIGALRM) != 0 {
-                            _exit(0);
+                    if sender == 0 {
+                        while getppid() == me && kill(me, SIGALRM) == 0 {
+                            usleep(50);
                         }
-                        usleep(50);
+                        _exit(0);
                     }
                     sender
                 });
