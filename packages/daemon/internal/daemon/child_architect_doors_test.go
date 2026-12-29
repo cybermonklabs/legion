@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"os"
 	"reflect"
 	"slices"
 	"sync"
@@ -133,7 +135,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	admission.UseTaskAdmission(rig.workflowSnapshot, func(string) {})
 	rig.board = &childArchitectBoard{rig: rig, event: 5000, events: map[string][]json.RawMessage{}}
 	work := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, dispatch: rig.board, dispatchProject: "LEGION",
-		projectID: "legion", bootStore: st, outbox: rig.runner, log: quietLogger(), now: time.Now}
+		projectID: "legion", bootStore: st, outbox: rig.runner, log: slog.New(slog.NewTextHandler(os.Stderr, nil)).With("rig", t.Name()), now: time.Now}
 	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		return work.applyTaskSnapshot(ctx, snapshot, rig.board, nil)
 	})
