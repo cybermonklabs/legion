@@ -25,9 +25,8 @@ func windowEvidenceRequest(t *testing.T, pool *store.Pool) (*store.Pool, context
 		t.Fatal(err)
 	}
 	request := storetest.Request(t, &store.Store{Pool: pool}).Pool
-	// The rules that the route of the window's tail declares.
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Open: true}), t.Name(), []store.OwnerRule{
-		store.OwnerReadsRepositoryReferences, store.OwnerReadsMergeBatches,
+		store.OwnerReadsRepositoryReferences, store.OwnerReadsMergeBatches, store.OwnerReadsMergeReports,
 	})
 	return request, ctx
 }
@@ -173,9 +172,6 @@ func TestWindowFilesReadHiddenInvalidationWithoutElevatingContent(t *testing.T) 
 	}
 }
 
-// TestTheWindowAnswersTheSameOnceItsServerTablesClose reads the window through the request pool, whose reads of the merge
-// queue run as the owner, and the window's views under two roles: a request's role that no policy takes for one, and the
-// read login. The control gives the closed tables back.
 func TestTheWindowAnswersTheSameOnceItsServerTablesClose(t *testing.T) {
 	t.Parallel()
 	w := newEventWindowTest(t)

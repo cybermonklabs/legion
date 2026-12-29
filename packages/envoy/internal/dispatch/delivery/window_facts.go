@@ -626,6 +626,8 @@ func windowReviewer(login string) string {
 // Raw CI candidates are materialized before freshness checks so malformed historical or
 // unselected payloads cannot fail a current head's read. A second materialization keeps the
 // selected projection and its freshness checks from being produced again during outer rescans.
+// The open heads are read of every repository, through their partial index, and the head of a check by
+// its number, since a row policy keeps lower(repo) out of a request's search.
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
 }
@@ -655,6 +657,16 @@ func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*W
 }
 
 func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
+	read, err := readWindowBesideQueue(ctx, q, pulls, repo, check, every)
+	if err != nil {
+		return read, err
+	}
+	queue, err := lastWindowQueue(ctx, q, repo)
+	read.Queue, read.QueueReadAt = queue.Entries, queue.ReadAt
+	return read, err
+}
+
+func readWindowBesideQueue(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
 	read := WindowRead{ApprovalCheck: check, claimsOnly: every}
 	repository, err := ReadWindowRepository(ctx, q, repo)
 	if err != nil {
@@ -694,21 +706,23 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	if err := readWindowCodeOwners(ctx, q, &read, repo); err != nil {
 		return read, err
 	}
-	if err := q.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		select array(select head_sha from merge_window_merge_groups
-			where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, repo).Scan(&read.MergeGroups, &read.EventCIEvidence); err != nil {
-		return read, err
-	}
+			where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, repo).Scan(&read.MergeGroups, &read.EventCIEvidence)
+	return read, err
+}
+
+func lastWindowQueue(ctx context.Context, q store.Queryer, repo string) (WindowQueue, error) {
 	var entries []windowQueueEntry
-	queueReadAt, found, err := mergebotstore.NewReader(q).LastQueueRead(ctx, repo, &entries)
+	readAt, found, err := mergebotstore.NewReader(q).LastQueueRead(ctx, repo, &entries)
 	if err != nil || !found {
-		return read, err
+		return WindowQueue{}, err
 	}
-	read.QueueReadAt = &queueReadAt
+	queue := WindowQueue{ReadAt: &readAt}
 	for _, e := range entries {
-		read.Queue = append(read.Queue, mergewindow.QueueEntry{Number: e.Number, Position: e.Position, Head: e.Head, Group: e.Group, State: e.State, AgainstHeld: e.AgainstHeld})
+		queue.Entries = append(queue.Entries, mergewindow.QueueEntry{Number: e.Number, Position: e.Position, Head: e.Head, Group: e.Group, State: e.State, AgainstHeld: e.AgainstHeld})
 	}
-	return read, nil
+	return queue, nil
 }
 
 func windowLayers(all []WindowPullRequest) map[string]int {
@@ -930,8 +944,6 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 	return all, nil
 }
 
-// windowPullRequestsQuery reads the open heads of every repository through their partial index, and the head of a check by
-// its number: a policy keeps lower(repo) out of a request's search.
 func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 	claim := `null::text, false`
 	if claims {

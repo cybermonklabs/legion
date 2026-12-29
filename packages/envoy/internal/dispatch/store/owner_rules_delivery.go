@@ -31,3 +31,10 @@ const OwnerAnswersReceivedMessage OwnerRule = "answer a message that the caller'
 // and one pull request stands in thousands of rows, so the rows store no keys and no request may read them. The read
 // gives the caller the rows whose every pull request it may read (PullRequestSight), and no trace of another row.
 const OwnerReadsMergeBatches OwnerRule = "read the merge batches whose every pull request the caller may read"
+
+// OwnerReadsMergeReports reads the server-only facts of the merge window that a report of it is made from. It serves two
+// reports: the tail of a merge queue, whose reader is given the answer for a queue that was never read where the recorded
+// queue lists a pull request hidden from them, and the decision journal, whose recorded passes only a reader who sees
+// every project may be given. The route admits the reader and the repository first. The read decides nothing of what is
+// hidden, so the route judges each pull request before it answers.
+const OwnerReadsMergeReports OwnerRule = "read the merge window's own records for its tail and its decisions"
