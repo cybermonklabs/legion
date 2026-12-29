@@ -420,7 +420,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	consumers, err := intake.OpenConsumers(ctx, receiving, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
 		HandoffIssue: queue.offer, DispatchGap: queue.requestRoster,
 	})
@@ -478,7 +478,7 @@ func testConnectedTaskStreamGap(t *testing.T, firstMissing bool) {
 	gap := make(chan struct{}, 1)
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	consumers, err := intake.OpenConsumers(ctx, r.js, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
 		HandoffIssue: func(_ context.Context, _ intake.IssueHint, applied func(error)) bool {
 			applied(nil)
@@ -685,7 +685,7 @@ func TestTaskReadinessNotificationRetriesAfterSnapshotFailure(t *testing.T) {
 func startTaskQueueReceiver(t *testing.T, ctx context.Context, r *busRig, client *dispatch.HTTPClient, handoff func(context.Context, intake.IssueHint, func(error)) bool, tune ...func(*intake.ConsumerSpec)) *intake.Consumers {
 	t.Helper()
 	spec := intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent, HandoffIssue: handoff,
 	}
 	for _, change := range tune {
@@ -961,7 +961,6 @@ func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := openOutboxStore(t, isolatedOutboxPool(t))
-			// Each issue holds itself through its own backlog at its own 14, the event stop_seq records.
 			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_seq)
 				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'backlog', 'B', 14, $1, 14)`, root); err != nil {
 				t.Fatal(err)

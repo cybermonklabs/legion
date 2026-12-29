@@ -21,18 +21,6 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 		return Record{Start: 3, Op: &Op{Kind: OpReplace, Old: old, Candidate: prefix + "~C", ReservedAt: testEpoch}}
 	}
 	for _, c := range []struct{ name, family, logical string }{
-		{"the listener's durable in a daemon's store", "daemon/p", "listener-m"},
-		{"another project's durable in a daemon's store", "daemon/p", "legion-go-q-wake"},
-		{"another project's stored-notice durable in a daemon's store", "daemon/p", "legion-go-q-kept"},
-		{"a durable of a project that ends in the project's name", "daemon/p", "legion-go-xp-wake"},
-		{"private dispatch is not the public durable of a suffixed project", "daemon/ACME-private", "legion-go-ACME-private-dispatch"},
-		{"project wake is not the rank durable of a suffixed project", "daemon/ACME-wake", "legion-go-ACME-wake-project"},
-		{"another project's access consumer", "daemon/PEER", "legion-go-ACME-project-access"},
-		{"a durable of no daemon kind", "daemon/p", "legion-go-p-other"},
-		{"another project's hand-off durable in a daemon's store", "daemon/p", "legion-go-q-answers"},
-		{"a hand-off durable under the project key, not its token, in a daemon's store", "daemon/A-B", "legion-go-A-B-answers"},
-		{"a session's id in a daemon's store", "daemon/p", "ses-A"},
-		{"Dispatch's durable in a daemon's store", "daemon/p", "delivery-events"},
 		{"no key in Dispatch's store", DispatchFamily, ""},
 		{"the listener's durable in Dispatch's store", DispatchFamily, "listener-m"},
 		{"a daemon's durable in Dispatch's store", DispatchFamily, "legion-go-p-wake"},
@@ -59,17 +47,6 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	for _, c := range []struct{ family, logical string }{
 		{DispatchFamily, "delivery-events"},
 		{DispatchFamily, "delivery-jobs"},
-		{"daemon/p", "legion-go-p-dispatch"},
-		{"daemon/p", "legion-go-p-github"},
-		{"daemon/p", "legion-go-p-wake"},
-		{"daemon/p", "legion-go-p-ready"},
-		{"daemon/p", "legion-go-p-kept"},
-		{"daemon/a-b", "legion-go-a-b-wake"},
-		{"daemon/ACME", "legion-go-ACME-private-dispatch"},
-		{"daemon/ACME", "legion-go-ACME-wake-project"},
-		{"daemon/ACME", "legion-go-ACME-project-access"},
-		{"daemon/p", "legion-go-p-answers"},
-		{"daemon/A-B", "legion-go-ab-answers"},
 		{SessionFamily, "ses-A"},
 		{SessionFamily, DurableKey("listener-m")},
 		{SessionFamily, DurableKey("listener-m a")},
@@ -110,7 +87,6 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 	for _, c := range []struct {
 		name, family, planted, plantedFixed, own, ownFixed string
 	}{
-		{"daemon/p keyed by the listener's durable", "daemon/p", "listener-m", "listener-m", "legion-go-p-wake", "legion-go-p-wake"},
 		{"the session store keyed by a daemon's durable", SessionFamily, DurableKey("legion-go-q-wake"), "legion-go-q-wake", DurableKey("listener-m"), "listener-m"},
 		{"the session store keyed by Dispatch's durable", SessionFamily, DurableKey("delivery-events"), "delivery-events", DurableKey("listener-m"), "listener-m"},
 	} {

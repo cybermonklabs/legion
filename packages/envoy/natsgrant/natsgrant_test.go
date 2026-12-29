@@ -176,8 +176,6 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	}
 }
 
-// subscribes is admitsPlain for a grant none of whose subscribe entries carries a queue group, which
-// admitsPlain skips and a grant that must not hold one would then hide.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
@@ -186,10 +184,6 @@ func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool 
 	return admitsPlain(grant, subject)
 }
 
-// admitsPlain reports whether grant lets a connection make a subscription of subject with no queue
-// group. nats-server admits one only through an allow entry with no queue group that covers it; a
-// deny entry with no queue group that overlaps it refuses it here, which is stricter than the
-// server, whose deny refuses only a subscription it covers.
 func admitsPlain(grant natsgrant.Permissions, subject string) bool {
 	plain := func(entries []string, matches func(subject, entry string) bool) bool {
 		return slices.ContainsFunc(entries, func(entry string) bool {
@@ -933,14 +927,11 @@ func TestNamesSystemSubject(t *testing.T) {
 
 var tableProjects = []string{"PRIV"}
 
-const (
-	tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
-	tableGeneration    = "0123456789abcdefghijkl"
-)
+const tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
 
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, tableDaemonAccount)
 	require.NoError(t, err)
 	return grants
 }
