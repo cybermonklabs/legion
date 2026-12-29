@@ -625,7 +625,7 @@ This applies to a new build, a change of `roles`, or smaller `poolSizes`.
 The component calculates per-pod demand from the new configuration.
 Old pods keep their old build, roles and pool sizes until they stop.
 Lower the budget only in a later apply, after the old pods have stopped.
-When splitting an all-role Deployment into separate API/rooms and worker Deployments, budget the old all-role pods at about 140 connections each until they stop, not at the new API pods' 78.
+When splitting an all-role Deployment into separate API/rooms and worker Deployments, budget the old all-role pods at their old build's `dispatchConnectionsPerPod` and configured pool sizes until they stop, not at the new API pods' demand.
 
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
