@@ -18,17 +18,17 @@ func SessionFrom(key *ecdsa.PrivateKey, current func(context.Context) (string, e
 			return nil, err
 		}
 		return &cipherclient.Token{AccessToken: token}, nil
-	}, now: time.Now}
+	}, now: time.Now, drop: func(*cipherclient.Token) {}, admitted: func() {}}
 	return credential.option(), credential.sign
 }
 
 func SessionKeeper(run func(context.Context, func(context.Context, *cipherclient.Token) error) error,
 	renewal func(*cipherclient.Token) time.Time, presented *cipherclient.Token) Keeper {
-	return &sessionCredential{run: run, renewal: renewal, presented: presented.AccessToken, expiry: presented.Expiry}
+	return &sessionCredential{run: run, renewal: renewal, presented: presented}
 }
 
 func SessionDecision(renewal func(*cipherclient.Token) time.Time, presented *cipherclient.Token, conn reconnector) func(context.Context, *cipherclient.Token) error {
-	credential := &sessionCredential{renewal: renewal, presented: presented.AccessToken, expiry: presented.Expiry}
+	credential := &sessionCredential{renewal: renewal, presented: presented}
 	return credential.onToken(conn)
 }
 
