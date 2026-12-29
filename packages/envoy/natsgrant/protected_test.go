@@ -118,7 +118,7 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 			return call == "create" || call == "pull" || call == "ack"
 		}
 		if name.family == "provisioned" {
-			return call == "pull" || call == "ack"
+			return call == "create" || call == "reset" || call == "pull" || call == "ack"
 		}
 		return protectedTestKeeps("listener-pair", key, name, call, current)
 	case "daemon":

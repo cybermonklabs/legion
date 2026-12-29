@@ -127,7 +127,11 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
+					"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci.envoy.ci.copies.>",
+					"$JS.API.CONSUMER.RESET.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
+					"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.envoy.ci.receipts.>",
+					"$JS.API.CONSUMER.RESET.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
 				}
 			case config.NATSTopology:
 				owner = natsgrant.TopologyOwner()
@@ -391,6 +395,33 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 			_, err := adminJS.CreateStream(t.Context(), jetstream.StreamConfig{Name: row.stream, Subjects: []string{row.subjects}})
 			require.NoError(t, err)
 			_, err = js.CreateConsumer(t.Context(), row.stream, jetstream.ConsumerConfig{Durable: row.durable, FilterSubject: row.subjects, AckPolicy: jetstream.AckExplicitPolicy})
+			require.NoError(t, err)
+		}
+	})
+	// Dispatch's CI intake makes a provisioned durable the hub lost again from its topology row and
+	// resets it to its stored position: the issued grant admits the create with the row's filter in
+	// its subject and the reset, and still refuses the delete, the create with no filter and the
+	// stream's create.
+	t.Run("dispatch makes a lost provisioned durable again", func(t *testing.T) {
+		client := connect(t, "dispatch")
+		for _, store := range topology.Declared() {
+			if store.Stream == nil || store.Name() != topology.CICopiesStream && store.Name() != topology.CIReceiptsStream {
+				continue
+			}
+			stream, consumer := store.Name(), store.Consumers[0].Config
+			_, err := adminJS.CreateOrUpdateStream(t.Context(), jetstream.StreamConfig{Name: stream, Subjects: store.Stream.Subjects})
+			require.NoError(t, err)
+			if err := adminJS.DeleteConsumer(t.Context(), stream, consumer.Durable); err != nil {
+				require.ErrorIs(t, err, jetstream.ErrConsumerNotFound)
+			}
+			durable := stream + "." + consumer.Durable
+			client.refused(t, "$JS.API.CONSUMER.CREATE."+durable, map[string]any{"stream_name": stream, "config": consumer, "action": "create"})
+			succeeds(t, client.Conn, "$JS.API.CONSUMER.CREATE."+durable+"."+consumer.FilterSubject,
+				map[string]any{"stream_name": stream, "config": consumer, "action": "create"})
+			succeeds(t, client.Conn, "$JS.API.CONSUMER.RESET."+durable, map[string]any{"seq": 1})
+			client.refused(t, "$JS.API.CONSUMER.DELETE."+durable, nil)
+			client.refused(t, "$JS.API.STREAM.CREATE."+stream, map[string]any{"name": stream, "subjects": store.Stream.Subjects})
+			_, err = adminJS.Consumer(t.Context(), stream, consumer.Durable)
 			require.NoError(t, err)
 		}
 	})
