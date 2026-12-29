@@ -68,7 +68,8 @@ func (w *watching) settled() {
 			return
 		}
 	}
-	w.t.Fatalf("with no edit the engine does not keep all:\n%s", strings.Join(w.words(said), "\n"))
+	_, warned, _ := w.try("run", w.program, w.store)
+	w.t.Fatalf("with no edit the engine does not keep all:\n%s\n%s", strings.Join(w.words(said), "\n"), warned)
 }
 
 func (w *watching) words(said map[string]string) (out []string) {
@@ -410,6 +411,63 @@ func TestATestThatResolvesItsTemporaryDirectoryIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.expect("a file of another program in the directory for temporary files")
+}
+
+// An earlier record counts only if it holds each question that a later run asked. So nothing that this plug-in does for a
+// test may ask of a name that is new in each run.
+func TestAnEditThatIsTakenBackKeepsTheTests(t *testing.T) {
+	w := lookersIn(t)
+	w.settled()
+	w.write("program.txt", "two")
+	w.write("raw.txt", "two")
+	if ran := w.ran(); !slices.Contains(ran, "TestProgram") || !slices.Contains(ran, "TestRaw") {
+		t.Fatalf("after an edit to the files that two tests read %v ran", ran)
+	}
+	w.write("program.txt", "one")
+	w.write("raw.txt", "one")
+	w.expect("the edit was taken back")
+}
+
+func TestTwoProcessesOfOneTestHaveTwoHomes(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	units := []string{"example.com/project TestOne"}
+	first, leave, err := claim(units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.make(); err != nil {
+		t.Fatal(err)
+	}
+	second, leaveSecond, err := claim(units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second || !first.holds(first.temp()) || first.holds(string(second)) {
+		t.Errorf("while one process has %s, another gets %s", first, second)
+	}
+	if _, err := os.Stat(first.temp()); err != nil {
+		t.Errorf("the second took what the first has: %v", err)
+	}
+	leaveSecond()
+	leave()
+	// As after a process that was killed.
+	if err := os.MkdirAll(first.marks(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	third, leave, err := claim(units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third != first {
+		t.Errorf("the first run has %s, and a later one %s", first, third)
+	}
+	if err := third.make(); err != nil {
+		t.Errorf("what a killed process left is in the way: %v", err)
+	}
+	leave()
+	if left, err := os.ReadDir(os.Getenv("TMPDIR")); err != nil || len(left) > 0 {
+		t.Errorf("left behind: %v, %v", left, err)
+	}
 }
 
 // The engine closes the input of a plug-in when it is gone or has all it wants, and the next one works in the same tree.

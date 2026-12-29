@@ -58,12 +58,25 @@ What another build put into the cache counts as right, as it does for `go test`:
 
 A compiler that is a script makes each test of such a binary run each time, and the plug-in names the script: what a script runs and reads stands in its text alone.
 A program that starts the compiler, as `ccache` does, is followed to the one that it starts.
+If there is a third program between the two, nobody sees it, and a change of that program alone keeps the tests.
 
 ## A test that takes another way each time
 
 A test that goes by the clock, by chance or by which goroutine is first does not use the same code in each run.
 It rests on what its last 10 runs used besides the newest one (`earlierRuns`), so an edit of what only an earlier run used makes it run.
+After a step back to an earlier state of the project it can run once more than its own files ask for: the record of that state may not know what a later run used.
 A way that none of these runs took is not known, and an edit there keeps the test.
+
+## A test that starts the go command
+
+Each go command counts itself in files that all go commands of the user share, and `go build` writes the time of its link step into the cache.
+So a test that starts `go` finds another file each time and is never kept, unless you say that these files are no input:
+
+```sh
+--accept "file: $(go env GOTELEMETRYDIR)" --accept "file: $(go env GOCACHE)"
+```
+
+Then what is in the cache counts as right, as it does for `go build`.
 
 ## Another checkout
 

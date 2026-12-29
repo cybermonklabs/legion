@@ -237,7 +237,8 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 		again(want...)
 	}
 
-	// Another checkout of the same commit: only a test that was given a path sees that.
+	// Another checkout of the same commit: only a test that was given a path sees that, or one that started a program, which
+	// can have been given one.
 	before := h.root
 	h.root = t.TempDir()
 	if err := os.CopyFS(h.root, os.DirFS(before)); err != nil {
@@ -245,7 +246,7 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 	}
 	t.Log("a checkout in another directory")
 	again("TestHere", "TestAgain", "TestChild", "TestSub", "TestValue", "TestInterface", "TestLogs", "TestSlogs", "TestOfAnother", "TestInlined", "TestLiteral", "TestGeneric",
-		"TestElsewhere", "TestSubtest", "TestText", "TestProfile", "TestEntry", "TestFrameEntry")
+		"TestElsewhere", "TestSubtest", "TestText", "TestProfile", "TestEntry", "TestFrameEntry", "TestProgram")
 }
 
 // A test that knows where the project is can look there from another checkout too. The others are kept there.
@@ -267,7 +268,8 @@ func TestInAnotherCheckoutOnlyATestRunsThatKnowsWhereTheProjectIs(t *testing.T) 
 			"func TestToldSyscall(t *testing.T) { open(t, read(t, \"where.txt\")) }\n\n" +
 			"func TestToldLink(t *testing.T) { link(t, read(t, \"where.txt\")) }\n\n" +
 			"func TestToldProgram(t *testing.T) {\n\tif err := exec.Command(\"cat\", read(t, \"where.txt\")).Run(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\n" +
-			"func TestAsks(t *testing.T) {\n\tif _, err := os.Getwd(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+			"func TestAsks(t *testing.T) {\n\tif _, err := os.Getwd(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\n" +
+			"func TestVariable(t *testing.T) {\n\tif os.Getenv(\"PWD\") == \"\" {\n\t\tt.Fatal()\n\t}\n}\n",
 	})
 	if err := os.Symlink(h.root, link); err != nil {
 		t.Fatal(err)
@@ -284,7 +286,7 @@ func TestInAnotherCheckoutOnlyATestRunsThatKnowsWhereTheProjectIs(t *testing.T) 
 		t.Fatal(err)
 	}
 	ran := slices.Sorted(maps.Keys(h.settle()))
-	if want := []string{"TestAsks", "TestGone", "TestLinked", "TestTold", "TestToldLink", "TestToldProgram", "TestToldSyscall"}; !slices.Equal(ran, want) {
+	if want := []string{"TestAsks", "TestGone", "TestLinked", "TestTold", "TestToldLink", "TestToldProgram", "TestToldSyscall", "TestVariable"}; !slices.Equal(ran, want) {
 		t.Errorf("in another checkout %v ran, want %v", ran, want)
 	}
 }

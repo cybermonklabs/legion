@@ -92,9 +92,17 @@ type runner struct {
 
 // start runs these tests in one process.
 func (r *runner) start(ctx context.Context, names []string) (process, error) {
-	p := process{asked: names, home: newHome(), binary: r.binary, dir: r.named, limits: r.limits, holdsC: r.holdsC}
-	// A test can leave a file there that nobody but it may remove.
-	defer func() { _ = os.RemoveAll(string(p.home)) }()
+	p := process{asked: names, binary: r.binary, dir: r.named, limits: r.limits, holdsC: r.holdsC}
+	units := make([]string, len(names))
+	for i, name := range names {
+		units[i] = r.unitOf(name)
+	}
+	at, leave, err := claim(units)
+	if err != nil {
+		return p, err
+	}
+	defer leave()
+	p.home = at
 	quoted := make([]string, len(names))
 	for i, name := range names {
 		quoted[i] = regexp.QuoteMeta(name)
@@ -105,11 +113,7 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	if err != nil {
 		return p, err
 	}
-	starter := []string{self, "marked", string(p.home)}
-	for _, name := range names {
-		starter = append(starter, r.unitOf(name))
-	}
-	command = slices.Concat(starter, []string{"--"}, command)
+	command = slices.Concat([]string{self, "marked", string(p.home)}, units, []string{"--"}, command)
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
 	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+p.home.marks(), "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)

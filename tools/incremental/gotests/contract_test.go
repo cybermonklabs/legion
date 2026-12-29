@@ -188,6 +188,32 @@ func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 	}
 }
 
+// Go hashes the flag that leads to a header and not the header, where that is outside the module. CC and its program stay as they
+// are, so only what the analysis notes besides them shows the change.
+func TestAnotherHeaderOutsideTheModuleRunsTheTest(t *testing.T) {
+	needsCompiler(t)
+	dir := t.TempDir()
+	header := func(word string) {
+		if err := os.WriteFile(filepath.Join(dir, "count.h"), []byte("#define COUNT "+word+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	header("2")
+	w := watch(t, foreign)
+	w.env = append(w.env, "CGO_ENABLED=1", "CPATH="+dir, "GOCACHE="+t.TempDir())
+	withC("#include <count.h>\nstatic int count(void) { return COUNT; }\n")(w.host)
+	w.settled()
+	header("1")
+	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
+		t.Errorf("the test fails with another header, and the engine says %q", lines)
+	}
+	was := w.goTest("TestForeign")
+	w.env = append(w.env, "GOCACHE="+t.TempDir())
+	if now := w.goTest("TestForeign"); was != "PASS" || now != "FAIL" {
+		t.Errorf("go test says %s, and %s from an empty cache; want PASS and FAIL", was, now)
+	}
+}
+
 // Number 34 for what a program loads as it runs: a library comes that is found before the one that was loaded.
 func TestDoubtALibraryThatIsFoundFirst(t *testing.T) {
 	needsCompiler(t)

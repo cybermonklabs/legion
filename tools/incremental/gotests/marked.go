@@ -1,14 +1,15 @@
 package main
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 // markVariable tells where the marks of the engine's recorder are (tools/incremental/engine/README.md). It is not set
@@ -22,9 +23,60 @@ const readyVariable = "LEGION_RECORD_READY"
 // home is a directory that one test process has for itself. It stands right below the directory for temporary files. So
 // no directory above it is one that is gone after the run, and a test that looks at each of them, as
 // filepath.EvalSymlinks(t.TempDir()) does, finds the same the next time.
+//
+// The name says what runs in it and is the same in each run. The record holds that nothing was at that path before, and an
+// earlier record counts only if it holds all that a later run asked, which it could not with another name each time.
 type home string
 
-func newHome() home { return home(filepath.Join(os.TempDir(), "gotest-"+rand.Text()[:12])) }
+// claim gives the home for these units, with what takes it away again. While another process has it, it is the next free one.
+func claim(units []string) (h home, leave func(), err error) {
+	name := digest(append([]string{strconv.Itoa(os.Getuid())}, units...)...)[:12]
+	for n := range 1000 {
+		h = home(filepath.Join(os.TempDir(), "gotest-"+name+"-"+strconv.Itoa(n)))
+		free, err := lock(string(h) + ".lock")
+		if err != nil {
+			return "", nil, err
+		}
+		if free == nil {
+			continue
+		}
+		// A process that was killed can have left it, and a test can leave a file there that nobody but it may remove.
+		if err := os.RemoveAll(string(h)); err != nil {
+			free()
+			continue
+		}
+		return h, func() { _ = os.RemoveAll(string(h)); free() }, nil
+	}
+	return "", nil, fmt.Errorf("each of the 1000 directories %s-* is in use or cannot be removed", strings.TrimSuffix(string(h), "-999"))
+}
+
+// lock makes this file and holds it until free, which takes it away. Where another process holds it, free is nil.
+func lock(name string) (free func(), err error) {
+	for {
+		f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
+		if errors.Is(err, os.ErrPermission) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			_ = f.Close()
+			if errors.Is(err, syscall.EINTR) {
+				continue
+			}
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		// Who held it before can have taken it away since it was opened here, and then it locks nothing.
+		mine, err := f.Stat()
+		if there, thereErr := os.Stat(name); err == nil && thereErr == nil && os.SameFile(mine, there) {
+			return func() { _ = os.Remove(name); _ = f.Close() }, nil
+		}
+		_ = f.Close()
+	}
+}
 
 // temp is empty as the tests start.
 func (h home) temp() string { return filepath.Join(string(h), "tmp") }
