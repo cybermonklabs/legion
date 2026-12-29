@@ -26,8 +26,8 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepSchema`, which keeps the schema and empties every table that holds rows.
   The one-record cases run in two targets, because together they take most of one target's limit on a slow machine: `TestOneRecord` alone in `telemetry_containers_one_record_test`, and `TestOneRecordPart2` to `TestOneRecordPart5` in `telemetry_containers_github_rate_contract_test`.
   Each of the five may take 60 seconds, the default for one test, so do not join any two of them.
-  `TestOneRecordPart4` holds the github-rate case alone: its 14 publishes each wait about a second for the insert that the test holds, so the case takes about 25 seconds by itself.
-  They are in that target for its limit, not its subject: its own two tests need about 10 of the 300 seconds, and a new target may have only 60 for the store's start and its tests together.
+  `TestOneRecordPart4` holds the github-rate case alone: for each of its 14 publishes, the test holds the first insert for a second so that the stream delivers the message again, so the case takes about 25 seconds by itself.
+  Parts 2 to 5 are in that target for its limit, not its subject: its own two tests need about 10 of the 300 seconds, and a new target may have only 60 for the store's start and its tests together.
   The standalone rig (`packages/envoy/scripts/telemetry-rig.sh`) runs both, and the other targets that take recorded events.
 
 - In a script, `docker run` takes `--cpus` and `--memory` before the image.
