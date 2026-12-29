@@ -2175,9 +2175,12 @@ are: a hold is the registration's only where the binding names that holder, whic
 registration writes from this release on. A binding an earlier release registered names none
 until its registrar registers the same generation and key again, which holds the name with no
 expiry itself; until then no pass gives its hold back its lack of an expiry.
-A pass whose own settings fix the name for another account does not take it while the binding is
-live, whatever has become of the hold: not a hold that has lapsed, and not a name whose hold the
-sweep deleted. It leaves the name and logs `broker: the token exchange left a session name the
+A setting that moves a session name from the pilot to another account takes effect only after the
+pilot's binding ends: a name a live registration holds is not the settings' to give away. So a
+pass whose own settings fix the name for another account does not take it while the binding is
+live, whatever has become of the hold, neither a hold that has lapsed nor a name whose hold the
+sweep deleted, and that account's own token exchange under the name is refused too, with
+`400 invalid_grant`, while the binding names its own holder. It leaves the name and logs `broker: the token exchange left a session name the
 configuration fixes with its holder until the entry claims it`, with the holder it read and an
 empty `holder` where no hold row is left. A binding that names no holder is left alone too, since
 it cannot say the name is that account's. Settings that move a session name from the pilot to

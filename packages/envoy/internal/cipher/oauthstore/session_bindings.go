@@ -220,9 +220,29 @@ func (s *Store) BindExchangeSession(ctx context.Context, claim ExchangeClaim) (S
 	return take, nil
 }
 
+// bindSession takes the name for claim's principal in the transaction ctx carries, as the claim's
+// kind allows: a claim the settings fix (Fixed) takes it whatever holds it, every other claim only
+// where the name is free, has lapsed, or the pair, hand-over, sign-in or same-person rules below
+// allow the take. A claim the settings fix is refused where a live actor binding of the name names
+// another holder: a registration took the name for that holder, and settings do not take it from
+// it while the binding is live. A binding that names no holder, as a release before migration 0075
+// wrote, refuses nothing here, since it does not say whose the name is; its registrar's next
+// registration names the holder.
 func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
+	if fixed {
+		var registered string
+		err := db.QueryRow(ctx, `select actor.holder from oauth_actor_bindings actor
+			where actor.session = $1 and actor.ended_at is null and actor.holder is not null and actor.holder <> $2`,
+			session, principal).Scan(&registered)
+		if err == nil {
+			return SessionTake{}, &SessionHeldError{Session: session, Holder: registered, Fixed: true}
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return SessionTake{}, fmt.Errorf("bind session name: read the name's actor binding: %w", err)
+		}
+	}
 	handover, listed := s.sessionHandovers[session]
 	declared := listed && !fixed && handover.To == principal && (handover.Registrar == "" || handover.Registrar == claim.Registrar)
 	from := ""

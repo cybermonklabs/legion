@@ -316,3 +316,70 @@ func TestAReservationLeavesANameALiveBindingHoldsForAnother(t *testing.T) {
 		})
 	}
 }
+
+// TestAFixedClaimTakesNoNameALiveBindingHoldsForAnother trades a name the settings fix for
+// another principal while a live actor binding names its own holder. The claim the settings fix
+// takes any name, so without this rule the other principal's trade would hold the name with no
+// expiry while the registration's binding is live, whatever the reservation pass did. A binding
+// that names no holder refuses nothing, since it does not say whose the name is.
+func TestAFixedClaimTakesNoNameALiveBindingHoldsForAnother(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	const registered, claiming = accountPrincipal, "account:system:serviceaccount:example-ns:example-claiming"
+	for _, row := range []struct {
+		name, session, holder string
+		ended, swept, taken   bool
+	}{
+		{name: "a live binding of another holder", session: "claim-under-binding", holder: registered},
+		{name: "a live binding of another holder with no hold row", session: "claim-under-swept-binding", holder: registered, swept: true},
+		{name: "a live binding that names no holder", session: "claim-under-legacy-binding", holder: "", taken: true},
+		{name: "a live binding of the claiming principal", session: "claim-under-own-binding", holder: claiming, taken: true},
+		{name: "an ended binding", session: "claim-under-ended-binding", holder: registered, ended: true, taken: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var holder *string
+			if row.holder != "" {
+				holder = &row.holder
+			}
+			if _, err := pool.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, holder, ended_at)
+				values (gen_random_uuid(), $1, 'actor-uid', 1, $2, 'example-session', 'key-thumbprint', 'ada@example.com', 'named', '{ACME}', $3, case when $4 then now() else null end)`,
+				row.session, registrarA, holder, row.ended); err != nil {
+				t.Fatalf("write the binding of %s: %v", row.session, err)
+			}
+			if !row.swept {
+				if _, err := pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() - interval '1 second')`,
+					row.session, registered); err != nil {
+					t.Fatalf("write the lapsed hold of %s: %v", row.session, err)
+				}
+			}
+			_, err := s.BindSession(ctx, row.session, claiming, true, time.Now().Add(time.Hour))
+			var principal string
+			var forever bool
+			read := pool.QueryRow(ctx, `select principal, expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1`, row.session).Scan(&principal, &forever)
+			if row.taken {
+				if err != nil {
+					t.Fatalf("the claim the settings fix = %v; want it to take %s", err, row.session)
+				}
+				if read != nil || principal != claiming || !forever {
+					t.Fatalf("after the claim %s is held by %q with no expiry = %t (%v); want %s with no expiry", row.session, principal, forever, read, claiming)
+				}
+				return
+			}
+			if !errors.Is(err, oauthstore.ErrSessionHeld) {
+				t.Fatalf("the claim the settings fix = %v; want ErrSessionHeld, since a live binding holds %s for %s", err, row.session, registered)
+			}
+			if !strings.Contains(err.Error(), row.session) {
+				t.Errorf("the refusal %q does not name the session %s", err, row.session)
+			}
+			if row.swept {
+				if !errors.Is(read, pgx.ErrNoRows) {
+					t.Fatalf("after the refused claim %s is held by %q (%v); want no hold row at all", row.session, principal, read)
+				}
+				return
+			}
+			if read != nil || principal != registered || forever {
+				t.Fatalf("after the refused claim %s is held by %q with no expiry = %t (%v); want %s with its lapsed expiry", row.session, principal, forever, read, registered)
+			}
+		})
+	}
+}
