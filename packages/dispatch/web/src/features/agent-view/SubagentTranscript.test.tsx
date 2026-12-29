@@ -479,6 +479,23 @@ describe("a subagent's transcript", () => {
     expect(bar).not.toHaveTextContent(/running|1m/u);
   });
 
+  test("a subagent opened again from the list on its own entry, after a reload, closes the list", async () => {
+    const view = openLiveView(
+      () => page([CHILD_PROMPT, CHILD_ANSWER]),
+      [
+        ...ENTRIES,
+        {
+          pathname: `/agents/${SESSION}/live`,
+          state: { agentSubagent: [{ id: "Scout", session: SESSION }] },
+        },
+      ]
+    );
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    await within(child).findByText("The relay passes pages through.");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Subagents" })).toBeNull());
+  });
+
   test("a subagent whose session sends no cursor is a plain row, as before", async () => {
     const view = openLiveView(() => page([]));
     view.frame(subagents(1, scout({ transcriptCursor: undefined })));

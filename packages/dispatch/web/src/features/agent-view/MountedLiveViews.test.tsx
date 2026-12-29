@@ -37,6 +37,7 @@ import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { focusPageMain } from "../shell/roving";
 import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
 import { liveViewsOf } from "./live-views";
@@ -213,7 +214,7 @@ function Shell({ login }: { login: string }): ReactNode {
         <Route element={<LiveViewRoute />} path="/agents/:sessionId/live" />
         <Route element={<LiveViewRoute />} path="/agents/workspace" />
       </Routes>
-      <main>
+      <main tabIndex={-1}>
         <MountedLiveViews
           collapsed={false}
           compact={false}
@@ -947,11 +948,6 @@ async function settleAll(): Promise<void> {
   await act(async () => promise);
 }
 
-function focusNow(): string {
-  const at = document.activeElement;
-  return `${at?.tagName.toLowerCase()} ${at?.getAttribute("data-testid") ?? at?.getAttribute("aria-label") ?? ""}`;
-}
-
 async function oneView(): Promise<HTMLElement> {
   wideColumns();
   mockDispatch();
@@ -971,6 +967,18 @@ describe("a subagent's transcript in the workspace", () => {
     const child = await oneView();
     await within(child).findByText("The relay passes pages through.");
     await userEvent.click(within(viewOf(PLANNER)).getByRole("heading", { level: 1 }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(childOf(PLANNER)).toBeNull());
+  });
+
+  test("Escape goes back after a link in the page's navigation and the browser's Back put focus on the page's main region", async () => {
+    const child = await oneView();
+    await within(child).findByText("The relay passes pages through.");
+    await userEvent.click(screen.getByRole("link", { name: "Leave for Agents" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await settleAll();
+    expect(childOf(PLANNER)).not.toBeNull();
+    act(() => focusPageMain(screen.getByRole("main")));
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(childOf(PLANNER)).toBeNull());
   });
@@ -1007,6 +1015,28 @@ describe("a subagent's transcript in the workspace", () => {
     await userEvent.click(within(right).getByRole("button", { name: /^Back to/u }));
     await waitFor(() => expect(childOf(REVIEWER)).toBeNull());
     await settleAll();
+    expect(childOf(PLANNER)).not.toBeNull();
+  });
+
+  test("with a subagent open in each of two views, Escape on the page's main region goes back only in the view pressed last", async () => {
+    areaWidth = 2_000;
+    wideColumns();
+    mockDispatch();
+    answerChild();
+    renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+    await waitFor(() => expect(screen.getAllByTestId("agent-conversation")).toHaveLength(2));
+    const socket = openSocket();
+    tell(socket, PLANNER);
+    tell(socket, REVIEWER);
+    await openChild(PLANNER);
+    const right = await openChild(REVIEWER);
+    await userEvent.click(within(right).getByText("The relay passes pages through."));
+    await userEvent.click(screen.getByRole("link", { name: "Leave for Agents" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await settleAll();
+    act(() => focusPageMain(screen.getByRole("main")));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(childOf(REVIEWER)).toBeNull());
     expect(childOf(PLANNER)).not.toBeNull();
   });
 });
