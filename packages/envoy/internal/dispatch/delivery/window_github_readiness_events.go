@@ -234,6 +234,7 @@ type windowReadinessFence struct {
 	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
 	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
 	Retry      bool                           `json:"retry,omitempty"`
+	Incomplete bool                           `json:"incomplete,omitempty"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {
@@ -425,8 +426,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
-				source.repo, MergeWindowRefreshChannel)
+			_, err := tx.Exec(ctx, `select pg_notify($2, $1)`, source.repo, MergeWindowRefreshChannel)
 			return err
 		}
 	case "checks":

@@ -191,8 +191,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 				delete from merge_window_event_gaps g where g.recorded_at < clock_timestamp() - $1::interval
 					and not exists (
 						select from merge_window_repositories w
-						where w.repo = any($2) and (g.repo is null or g.repo = w.repo)
-							and g.recorded_at > coalesce(greatest(w.github_readiness_complete_at, w.github_readiness_empty_at), '-infinity')
+						where w.repo = any($2) and `+windowReadinessGapOwed+`
 					)
 			)
 			delete from merge_window_readiness_check_runs

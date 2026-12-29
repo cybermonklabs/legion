@@ -258,12 +258,11 @@ const (
 //     until a repair pass reads it; another read waits for the next wake or pass.
 //   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
 //     later, even without a wake. A repair pass due sooner takes precedence.
-//   - With readiness enabled and the event feed wired, splitReadinessWake gives each wake to
-//     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
-//     subjects without waiting for the ordinary census and never advances the coverage clock.
-//   - The readiness backstop wakes for initial coverage or a recorded event gap. An empty census
-//     records an attempt, and only a complete census that names a pull request advances coverage.
-//     The backstop uses sweepLeases independently of the named-subject repair.
+//   - With readiness enabled, a separate bounded reader uses repairLeases and tracks the next
+//     deadline for named pull requests. It can run without the event feed.
+//   - The readiness backstop lists for initial coverage, recorded gaps, and hourly recovery.
+//     An empty listing records an attempt and leaves known open heads to the named reader.
+//     Only a complete listing that names a pull request advances coverage.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
@@ -276,9 +275,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
-		if r.events != nil && wake != nil {
-			wake = r.splitReadinessWake(ctx, repairLeases, wake)
-		}
+		wake = r.splitReadinessWake(ctx, repairLeases, wake)
 		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.readinessGapWake)
 	}
 	var passFailed bool

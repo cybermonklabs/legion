@@ -153,10 +153,8 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	start = clock.Now()
 	err = r.sweepGitHubReadiness(ctx)
 	elapsed := clock.Now().Sub(start)
-	if err != nil || elapsed >= windowReadinessSweepTimeout ||
-		max(windowReadinessRetry, elapsed)+elapsed >= 15*time.Minute {
-		t.Errorf("readiness census took %v (attempt bound %v; two healthy sweeps must fit 15 minutes): %v",
-			elapsed, windowReadinessSweepTimeout, err)
+	if err != nil || elapsed >= windowReadinessSweepTimeout {
+		t.Errorf("readiness census took %v (attempt bound %v): %v", elapsed, windowReadinessSweepTimeout, err)
 	}
 	if elapsed < 3*time.Minute {
 		t.Errorf("readiness census took %v; the simulated GitHub reads and their pacing should take at least three minutes", elapsed)

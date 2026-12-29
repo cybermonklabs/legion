@@ -115,12 +115,14 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 ### GitHub readiness observations
 
 GitHub's review aggregate, effective rules and check rollup can lag a delivery.
-Dispatch records which pull requests need another read and wakes the readiness repair when the delivery commits.
-When GitHub still needs to compute a candidate's mergeability, Dispatch schedules another read for that candidate.
-Dispatch lists the repository's open pull requests for readiness when it starts coverage or when the event intake records a gap.
-When a listing fails, Dispatch stores a five-minute retry deadline that every worker uses.
-It logs the interval and the number of pull requests it read.
-An empty list records an attempt with outcome `UNKNOWN` and leaves the coverage timestamp unchanged.
+Dispatch wakes the readiness repair when an event invalidates a pull request's observation.
+It reads that pull request again five minutes after the event if the earlier read started before that deadline.
+The repair also reads open pull requests with pending mergeability, missing or incomplete evidence, or evidence for a previous head or base.
+These reads work with or without the notification stream.
+Dispatch lists the repository's open pull requests for initial coverage, after a recorded event gap, and once an hour to recover changes that have no event.
+Workers share a five-minute retry deadline after a failed listing.
+Each listing logs its start, end, and number of pull requests read.
+An empty listing reports `UNKNOWN`, leaves the coverage timestamp unchanged, and makes known open pull requests due for a by-number read if their evidence predates the listing.
 
 ### The `merge-window` check run
 

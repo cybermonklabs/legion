@@ -36,7 +36,7 @@ func newReadinessTestReconcileWithClock(t *testing.T, clock clock.Clock, repos .
 
 func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	for _, repo := range r.readiness {
-		if err := r.readGitHubReadinessScope(ctx, windowReadinessScope{repo: repo}, "test census"); err != nil {
+		if _, err := r.readGitHubReadinessScope(ctx, windowReadinessScope{repo: repo}, "test census"); err != nil {
 			return err
 		}
 	}
@@ -62,7 +62,7 @@ func TestGitHubReadinessEmptyCensusLeavesCoverageUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	listed := fake.listReads
-	err := r.sweepGitHubReadiness(ctx)
+	complete, err := r.readGitHubReadinessScope(ctx, windowReadinessScope{repo: "acme/widgets"}, "test census")
 	if fake.listReads != listed+1 {
 		t.Fatalf("the readiness census made %d open pull listings, want 1", fake.listReads-listed)
 	}
@@ -74,8 +74,8 @@ func TestGitHubReadinessEmptyCensusLeavesCoverageUnread(t *testing.T) {
 	if covered {
 		t.Error("the readiness census advanced coverage without enumerating a pull request")
 	}
-	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") {
-		t.Errorf("the empty readiness census reported %v, want UNKNOWN", err)
+	if err != nil || complete {
+		t.Errorf("the empty readiness census reported complete=%t, error=%v, want an empty attempt", complete, err)
 	}
 	if _, err := r.readOwedGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
