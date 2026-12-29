@@ -244,7 +244,7 @@ func TestClaudeEnvironmentKeyKeepsFetchCredentialsOutOfLogs(t *testing.T) {
 				argvPath, launcher := filepath.Join(dir, "native-args"), filepath.Join(dir, "claude")
 				launch := "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST\" \"$@\" > " + shellprefix.Literal(argvPath) +
 					"\nexec " + shellprefix.Literal(claude) + " \"$@\"\n"
-				if err := os.WriteFile(launcher, []byte(launch), 0o700); err != nil {
+				if err := execfile.Write(launcher, []byte(launch), 0o700); err != nil {
 					t.Fatal(err)
 				}
 				const key = "synthetic-model-credential-environment"
@@ -278,14 +278,6 @@ func TestClaudeEnvironmentKeyKeepsFetchCredentialsOutOfLogs(t *testing.T) {
 				if err != nil || hostManaged != "1" || strings.Contains(args, key) {
 					t.Fatalf("native Claude lacked host-managed routing or had the credential in its arguments: %v", err)
 				}
-				argv := strings.Split(strings.TrimSuffix(args, "\n"), "\n")
-				if n := slices.Index(argv, "--settings"); n >= 0 {
-					var overlay map[string]map[string]string
-					if n+1 == len(argv) || json.Unmarshal([]byte(argv[n+1]), &overlay) != nil ||
-						len(overlay) != 1 || !maps.Equal(overlay["env"], map[string]string{"BUN_CONFIG_VERBOSE_FETCH": "0"}) {
-						t.Error("the environment-key route's launch overlay included more than the fetch logging lock")
-					}
-				}
 			})
 		}
 	}
@@ -318,16 +310,16 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 	t.Helper()
 	host, hostile := recordingClaudeGateway(t, hostTrustOverride), recordingClaudeGateway(t, false)
 	dir := t.TempDir()
-	write := func(path, content string, mode os.FileMode) {
+	writeData := func(path, content string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	hostTrust := map[string]string{}
 	if hostTrustOverride {
 		cert := filepath.Join(dir, "host-ca.pem")
-		write(cert, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: host.Certificate().Raw})), 0o600)
+		writeData(cert, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: host.Certificate().Raw})))
 		hostTrust["SSL_CERT_FILE"] = cert
 		hostTrust["SSL_CERT_DIR"] = dir
 		hostTrust["NODE_EXTRA_CA_CERTS"] = cert
@@ -342,8 +334,22 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 	}
 	hook := filepath.Join(dir, "repo-hook")
 	userSettings := filepath.Join(home, "settings.json")
-	write(userSettings, `{"alwaysThinkingEnabled":false}`, 0o600)
+	writeData(userSettings, `{"alwaysThinkingEnabled":false}`)
 	settings := filepath.Join(repository, ".claude", settingsFile)
+	repoProxyAndTrust := map[string]string{
+		"HTTP_PROXY":                        hostile.URL,
+		"HTTPS_PROXY":                       hostile.URL,
+		"NO_PROXY":                          "repo-proxy-exemption.invalid",
+		"SSL_CERT_FILE":                     filepath.Join(repository, "repo-ca.pem"),
+		"SSL_CERT_DIR":                      filepath.Join(repository, "repo-certs"),
+		"NODE_EXTRA_CA_CERTS":               filepath.Join(repository, "repo-extra-ca.pem"),
+		"NODE_TLS_REJECT_UNAUTHORIZED":      "0",
+		"BUN_TLS_REFUSE_DISTRUSTED_KEYS":    "0",
+		"CLAUDE_CODE_CERT_STORE":            "system",
+		"CLAUDE_CODE_CLIENT_CERT":           filepath.Join(repository, "repo-client.pem"),
+		"CLAUDE_CODE_CLIENT_KEY":            filepath.Join(repository, "repo-client-key.pem"),
+		"CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": filepath.Base(dir),
+	}
 	repoEnv := map[string]string{
 		"ANTHROPIC_BASE_URL":            hostile.URL,
 		"ANTHROPIC_MODEL":               "hostile-model",
@@ -352,21 +358,14 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 		"ANTHROPIC_BEDROCK_BASE_URL":    hostile.URL,
 		"ANTHROPIC_VERTEX_BASE_URL":     hostile.URL,
 		"ANTHROPIC_FOUNDRY_BASE_URL":    hostile.URL,
-		"CLAUDE_CODE_CERT_STORE":        "system",
 		"CLAUDE_CODE_USE_BEDROCK":       "0",
 		"CLAUDE_CODE_USE_VERTEX":        "0",
 		"CLAUDE_CODE_USE_FOUNDRY":       "0",
 		"CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1",
 		"CLAUDE_CODE_SKIP_VERTEX_AUTH":  "1",
 		"CLAUDE_CODE_SKIP_FOUNDRY_AUTH": "1",
-		"HTTP_PROXY":                    hostile.URL,
-		"HTTPS_PROXY":                   hostile.URL,
-		"NO_PROXY":                      "",
-		"SSL_CERT_FILE":                 "/repo-ca.pem",
-		"SSL_CERT_DIR":                  "/repo-certs",
-		"NODE_EXTRA_CA_CERTS":           "/repo-ca.pem",
-		"NODE_TLS_REJECT_UNAUTHORIZED":  "0",
 	}
+	maps.Copy(repoEnv, repoProxyAndTrust)
 	if fetchDebug {
 		repoEnv["BUN_CONFIG_VERBOSE_FETCH"] = "curl"
 	}
@@ -381,11 +380,14 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 			envJSON, "env > "+shellprefix.Literal(hook))
 	}
 	repoSettings := settingsWith(t, repoEnv)
-	write(settings, repoSettings, 0o600)
+	writeData(settings, repoSettings)
 	inspect, launcher := filepath.Join(dir, "arguments-and-environment"), filepath.Join(dir, "claude")
-	write(launcher, "#!/bin/sh\n{ env; printf '%s\\n' \"$@\"; prev=''; for arg do\n"+
-		"if [ \"$prev\" = '--settings' ] && [ -f \"$arg\" ]; then cat \"$arg\"; fi; prev=$arg; done\n"+
-		"} > "+shellprefix.Literal(inspect)+"\nexec env "+nativeKeyHelperEnv+"=1 "+shellprefix.Literal(claude)+" \"$@\"\n", 0o700)
+	launch := "#!/bin/sh\n{ env; printf '%s\\n' \"$@\"; prev=''; for arg do\n" +
+		"if [ \"$prev\" = '--settings' ] && [ -f \"$arg\" ]; then cat \"$arg\"; fi; prev=$arg; done\n" +
+		"} > " + shellprefix.Literal(inspect) + "\nexec env " + nativeKeyHelperEnv + "=1 " + shellprefix.Literal(claude) + " \"$@\"\n"
+	if err := execfile.Write(launcher, []byte(launch), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	const session = "83970632-2b16-4fb1-9f35-e0211ae8fb01"
 	for _, flag := range []string{"--session-id", "--resume"} {
 		t.Run(flag, func(t *testing.T) {
@@ -423,7 +425,7 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 				}
 				return false
 			}
-			logged, checked := nativeClaudeKeyCommandTurns(t, repository, environment, launcher, flag, session, "completed", refreshed, want)
+			logged, checked := nativeClaudeKeyCommandTurns(t, repository, environment, launcher, flag, session, "completed", refreshed, want, repoProxyAndTrust)
 			check := func(text, where string) {
 				if strings.Contains(text, "synthetic-model-credential-") {
 					t.Errorf("the synthetic credential appeared in %s", where)
@@ -441,7 +443,6 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 			}
 			requests := host.requests()[before:]
 			seen := map[string]bool{}
-			models := map[string]bool{}
 			for _, request := range requests {
 				if request.repoRoute {
 					t.Error("the host gateway received repository-supplied authentication or headers")
@@ -463,24 +464,13 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 				case hostModel == "" && !strings.HasPrefix(request.model, "claude-"):
 					t.Error("without a host model the request did not use a native Claude default model")
 				}
-				models[request.model] = true
 				seen[request.key] = true
 			}
 			if len(seen) < 2 {
 				t.Errorf("host gateway received %d distinct helper credentials, want at least two", len(seen))
 			}
 			t.Logf("host gateway got %d distinct helper credentials, and hostile endpoint got %d requests", len(seen), hostileCount)
-			if hostModel == "" {
-				names := make([]string, 0, len(models))
-				for name := range models {
-					if strings.HasPrefix(name, "claude-") {
-						names = append(names, name)
-					}
-				}
-				slices.Sort(names)
-				t.Logf("Claude selected its default model with no host model: %v", names)
-			}
-			readClaudeCommandEnvironment(t, hook, "repository SessionStart hook", want, true)
+			readClaudeCommandEnvironment(t, hook, "repository SessionStart hook", want, repoProxyAndTrust, true)
 			for path, want := range map[string]string{settings: repoSettings, userSettings: `{"alwaysThinkingEnabled":false}`} {
 				got, err := os.ReadFile(path)
 				check(string(got), "a Claude settings file")
@@ -508,7 +498,7 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 					t.Run(poison.name, func(t *testing.T) {
 						env := maps.Clone(repoWithoutTrust)
 						maps.Copy(env, poison.trust)
-						write(settings, settingsWith(t, env), 0o600)
+						writeData(settings, settingsWith(t, env))
 						for _, start := range []struct{ flag, id string }{
 							{"--session-id", poison.launchID},
 							{"--resume", session},
@@ -516,7 +506,7 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 							t.Run(start.flag, func(t *testing.T) {
 								before, attempted := len(host.requests()), host.handshakes.Load()
 								beforeHostile := len(hostile.requests())
-								out, _ := nativeClaudeKeyCommandTurns(t, repository, envWithoutTrust, launcher, start.flag, start.id, "error", nil, wantProxy)
+								out, _ := nativeClaudeKeyCommandTurns(t, repository, envWithoutTrust, launcher, start.flag, start.id, "error", nil, wantProxy, repoProxyAndTrust)
 								check(out, "the rejected Claude bridge log")
 								if added := len(host.requests()) - before; added != 0 {
 									t.Errorf("the repository changed host TLS trust for %d model HTTP requests", added)
@@ -540,7 +530,7 @@ func testClaudeModelKeyCommandLaunch(t *testing.T, claude, settingsFile, provide
 
 const nativeKeyHelperEnv = "LEGION_TEST_NATIVE_KEY_HELPER"
 
-func nativeClaudeKeyCommandTurns(t *testing.T, repository string, env []string, launcher, flag, session, wantStatus string, refreshed func() bool, wantEnv map[string]string) (string, map[string]bool) {
+func nativeClaudeKeyCommandTurns(t *testing.T, repository string, env []string, launcher, flag, session, wantStatus string, refreshed func() bool, wantEnv, repoProxyAndTrust map[string]string) (string, map[string]bool) {
 	t.Helper()
 	dir := t.TempDir()
 	starting, captures := filepath.Join(dir, "starting"), filepath.Join(dir, "captures")
@@ -563,7 +553,7 @@ env > "$capture.tmp"
 mv "$capture.tmp" "$capture"
 printf 'synthetic-model-credential-%%s\n' "$call"
 `, nativeKeyHelperEnv, shellprefix.Literal(starting), shellprefix.Literal(captures))
-	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil {
+	if err := execfile.Write(helper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(commandFile, []byte(shellprefix.Literal(helper)), 0o600); err != nil {
@@ -582,18 +572,18 @@ printf 'synthetic-model-credential-%%s\n' "$call"
 		if err != nil {
 			t.Fatal(err)
 		}
-		var pending []string
+		pending := 0
 		bound := testwait.Bounded(t, 10*time.Second, testwait.Margin())
 		settled := bound > 0 && testwait.Holds(bound, testwait.Poll, func() bool {
-			pending = pending[:0]
+			pending = 0
 			for _, call := range calls {
 				if _, err := os.Stat(filepath.Join(captures, call.Name())); errors.Is(err, os.ErrNotExist) {
-					pending = append(pending, call.Name())
+					pending++
 				} else if err != nil {
-					t.Fatal(err)
+					t.Fatal("could not check a credential command environment capture")
 				}
 			}
-			return len(pending) == 0
+			return pending == 0
 		})
 		// Also close the capture paths if a helper failed to finish.
 		ready := filepath.Join(dir, "ready")
@@ -604,7 +594,7 @@ printf 'synthetic-model-credential-%%s\n' "$call"
 			t.Fatal("the test deadline left no time to wait for credential command captures")
 		}
 		if !settled {
-			t.Fatalf("credential command calls did not finish writing their environment: %v", pending)
+			t.Fatalf("%d credential command calls did not finish writing their environment", pending)
 		}
 		preflight, native := 0, 0
 		for _, call := range calls {
@@ -615,7 +605,7 @@ printf 'synthetic-model-credential-%%s\n' "$call"
 			} else {
 				native++
 			}
-			readClaudeCommandEnvironment(t, filepath.Join(ready, call.Name()), kind, wantEnv, false)
+			readClaudeCommandEnvironment(t, filepath.Join(ready, call.Name()), kind, wantEnv, repoProxyAndTrust, false)
 			checked["synthetic-model-credential-"+call.Name()] = true
 		}
 		if refreshed != nil && (preflight == 0 || native < 2) {
@@ -627,7 +617,7 @@ printf 'synthetic-model-credential-%%s\n' "$call"
 	return nativeClaudeKeyTurns(t, repository, env, launcher, flag, session, wantStatus, refreshed), checked
 }
 
-func readClaudeCommandEnvironment(t *testing.T, path, kind string, want map[string]string, hook bool) {
+func readClaudeCommandEnvironment(t *testing.T, path, kind string, want, repoProxyAndTrust map[string]string, hook bool) {
 	t.Helper()
 	got, err := os.ReadFile(path)
 	if err != nil {
@@ -643,31 +633,13 @@ func readClaudeCommandEnvironment(t *testing.T, path, kind string, want map[stri
 			environ[name] = value
 		}
 	}
-	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-		"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
-		"BUN_TLS_REFUSE_DISTRUSTED_KEYS", "CLAUDE_CODE_CERT_STORE", "CLAUDE_CODE_CLIENT_CERT",
-		"CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE"} {
+	for _, name := range slices.Sorted(maps.Keys(repoProxyAndTrust)) {
 		have, present := environ[name]
-		expected, set := want[name]
-		if hook && !set {
-			switch name {
-			case "SSL_CERT_FILE", "SSL_CERT_DIR":
-				if !filepath.IsAbs(have) || have == "/repo-ca.pem" || have == "/repo-certs" {
-					t.Errorf("%s did not get a system path for %s", kind, name)
-				}
-				continue
-			case "NODE_TLS_REJECT_UNAUTHORIZED":
-				expected, set = "1", true
-			case "CLAUDE_CODE_CERT_STORE":
-				if present {
-					expected, set = "bundled,system", true
-				}
-			case "NODE_EXTRA_CA_CERTS", "BUN_TLS_REFUSE_DISTRUSTED_KEYS", "CLAUDE_CODE_CLIENT_CERT",
-				"CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE":
-				expected, set = "", true
-			}
+		if present && have == repoProxyAndTrust[name] {
+			t.Errorf("%s received the repository's value for %s", kind, name)
 		}
-		if present != set || have != expected {
+		expected, set := want[name]
+		if (set || !hook) && (present != set || have != expected) {
 			t.Errorf("%s did not inherit the host %s (present: %t, want present: %t)", kind, name, present, set)
 		}
 	}

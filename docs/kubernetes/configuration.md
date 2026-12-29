@@ -424,6 +424,26 @@ A role defined by the issue's plan uses Oh My Pi.
 Set `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
 To use a rotating gateway credential, set `model_key_command` to a command such as `cat /path/to/projected/token`.
 Only Claude Code roles run that helper.
+Use a daemon and worker image from the same release for `model_key_command`.
+Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced. [Contract discipline](contract-discipline.md#contract-discipline)
+`legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
+Check the retained pods of issues that can start or resume one of those roles, including issues that have no active Claude claim yet:
+
+```sh
+kubectl -n "$namespace" get pods -l "legion.dev/project=$project,legion.dev/issue" \
+  -o 'custom-columns=POD:.metadata.name,ISSUE:.metadata.labels.legion\.dev/issue,IMAGE:.spec.containers[?(@.name=="roles")].image,IMAGE_ID:.status.containerStatuses[?(@.name=="roles")].imageID'
+kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version --contracts
+kubectl -n "$namespace" exec "$pod" -c roles -- jq -er '.legion.daemonApiVersion' /opt/legion/claude-envoy/package.json
+kubectl -n "$namespace" exec "$pod" -c roles -- cat /opt/legion/claude-envoy/dist/build-commit
+```
+
+Compare each `roles` container's actual image digest to the matching worker release for its platform.
+In `legion version --contracts`, look for entry `20261229185957` with slug `claude-model-key-command`.
+The Claude plugin's contract and build commit must match that release.
+Enable the helper after the affected pods pass these checks.
+A Claude role that resumes on an older pod still uses that pod's bridge and plugin.
+A bridge without the entry ignores the helper pointer and uses native Claude Code settings when there is no environment API key.
+
 For an environment key, put `ANTHROPIC_API_KEY: <the providers Secret's key>` in `provider_keys`.
 Legion holds the configured route against repository settings for either form ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code)).
 The split is `pod.env`'s own rule: it refuses a credential-shaped name outright (`entry <n> sets a credential-shaped variable: a credential comes from a
