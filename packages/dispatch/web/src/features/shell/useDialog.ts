@@ -495,11 +495,16 @@ function useFocusBackFromOutsidePress(container: HTMLElement | null): void {
       if (event.target instanceof HTMLElement) inside = event.target;
     };
     const clicked = (event: MouseEvent) => {
-      if (!(event.target instanceof Node) || container.contains(event.target)) return;
+      const pressed = event.target;
+      if (!(pressed instanceof Node) || container.contains(pressed)) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        if (!focusOnDocument() || [...openDialogs].at(-1) !== container) return;
-        (inside?.isConnected ? inside : container).focus({ preventScroll: true });
+        if (pressed.isConnected || !focusOnDocument() || innermostOpenDialog() !== container) {
+          return;
+        }
+        const target = inside?.isConnected ? inside : container;
+        target.focus({ preventScroll: true });
+        if (document.activeElement !== target) container.focus({ preventScroll: true });
       });
     };
     container.addEventListener("focusin", focused);
