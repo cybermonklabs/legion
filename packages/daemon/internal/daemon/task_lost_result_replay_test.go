@@ -751,7 +751,8 @@ func TestNativeAcceptanceRetriesItsFirstBriefAfterPlanEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.sayReady(owner, machine)
-	session := machine.Claim().Session
+	architect := machine.Claim()
+	session, model := architect.Session, architect.SessionRun.WorkerModel
 	if err := client.PutRoleHolders(ctx, parent, []dispatch.RoleHolder{{Role: "architect", Session: session, Claim: string(owner)}}); err != nil {
 		t.Fatal(err)
 	}
@@ -846,13 +847,25 @@ Use the original child's verified result.
 	prompts := conn.Prompts()
 	launch, found, err := st.LatestTaskLaunch(ctx, parent, slot.Key, slot.Attempt)
 	if err != nil || !found || launch.Claim != owner || launch.Session != session || launch.ProcessGeneration == 0 ||
-		len(prompts) != 1 || prompts[0].DeliveryID != launch.BindingID || !strings.Contains(prompts[0].Message, firstText) ||
-		starts() != initialStarts {
+		launch.BindingID == "" || len(prompts) != 1 || prompts[0].DeliveryID != launch.BindingID ||
+		!strings.Contains(prompts[0].Message, firstText) || starts() != initialStarts {
 		t.Fatalf("the original acceptance was not first sent to the existing architect: launch %+v (%v), prompts %+v", launch, err, prompts)
 	}
 	first := prompts[0]
+	if got := lostResultIdentityOf(t, first); got != (lostResultIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID}) {
+		t.Fatalf("the first brief names report identity %+v, want the daemon's saved launch %+v", got, launch)
+	}
 	if c := machine.Claim(); c.Pending == nil || c.Pending.ID != first.DeliveryID || c.Pending.SendFailures != 1 || !c.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the lost first answer did not leave the same unread delivery: %+v", c.Pending)
+	}
+	original, found := taskAttemptOf(read(), launch.Attempt)
+	if !found || len(original.Launches) != 1 {
+		t.Fatalf("Dispatch did not confirm exactly one original launch: %+v", original.Launches)
+	}
+	confirmed := original.Launches[0]
+	if confirmed.Number != launch.Launch || confirmed.Session != session || confirmed.Agent != string(claim.RoleArchitect) ||
+		confirmed.Placement == nil || confirmed.ReportWriteRoute != report.DurableWriteRoute {
+		t.Fatalf("Dispatch did not confirm the original architect's placement and report route: %+v", confirmed)
 	}
 
 	var current struct {
@@ -896,6 +909,11 @@ Use the original child's verified result.
 		prompts[1].Message != first.Message || starts() != initialStarts {
 		t.Fatalf("the retried acceptance changed the delivery or first brief: first %+v, sends %+v", first, prompts)
 	}
+	replayed, found, err := st.LatestTaskLaunch(ctx, parent, slot.Key, slot.Attempt)
+	if err != nil || !found || replayed.TaskLaunch != launch.TaskLaunch || replayed.TaskLaunchProof != launch.TaskLaunchProof ||
+		replayed.Claim != owner || replayed.Session != session || replayed.ProcessGeneration != launch.ProcessGeneration {
+		t.Fatalf("the daemon replayed different launch custody: first %+v, replayed %+v (%v)", launch, replayed, err)
+	}
 	t.Logf("replayed launch %s/%d and binding %s with identical prompt bytes", launch.Attempt, launch.Launch, launch.BindingID)
 	if !strings.Contains(first.Message, "Dependency "+child+".") ||
 		!strings.Contains(first.Message, "](/api/v1/issues/"+child+"/events?ids="+evidence+")") {
@@ -907,20 +925,25 @@ Use the original child's verified result.
 		t.Fatal(err)
 	}
 	if begun := machine.Claim(); begun.State != supervise.StateWorking || begun.Session != session || begun.Pending == nil ||
-		begun.Pending.ID != launch.BindingID || begun.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the first accepted turn did not use the original binding and session: %+v", begun.Pending)
+		begun.Pending.ID != launch.BindingID || begun.Pending.ConfirmedAt.IsZero() || begun.SessionRun.WorkerModel != model {
+		t.Fatalf("the accepted turn changed the architect's binding, session or model: pending %+v, session %q, model %q",
+			begun.Pending, begun.Session, begun.SessionRun.WorkerModel)
 	}
-	attempt, _ := taskAttemptOf(read(), launch.Attempt)
-	placement := slices.IndexFunc(attempt.Launches, func(saved dispatch.WorkflowLaunch) bool {
-		return saved.Number == launch.Launch && saved.BindingID == launch.BindingID && saved.Session == session && saved.Placement != nil
+	attempt, found := taskAttemptOf(read(), launch.Attempt)
+	if !found || len(attempt.Launches) != 1 {
+		t.Fatalf("Dispatch did not keep just the original launch: %+v", attempt.Launches)
+	}
+	saved := attempt.Launches[0]
+	if saved.Number != confirmed.Number || saved.Session != confirmed.Session || saved.Agent != confirmed.Agent ||
+		saved.Placement == nil || *saved.Placement != *confirmed.Placement || saved.ReportWriteRoute != confirmed.ReportWriteRoute {
+		t.Fatalf("Dispatch changed the original confirmed launch: first %+v, after retry %+v", confirmed, saved)
+	}
+	facts := report.Facts{Summary: "The architect accepted the ledger.", Verdict: "pass", Commit: saved.Placement.Revision}
+	receipt, err := client.SubmitRunReport(ctx, parent, launch.Attempt, report.Submission{
+		Launch: launch.Launch, BindingID: launch.BindingID, Session: session, Facts: facts,
 	})
-	if placement < 0 {
-		t.Fatalf("Dispatch did not keep the original confirmed placement: %+v", attempt.Launches)
-	}
-	commit := attempt.Launches[placement].Placement.Revision
-	receipt, err := client.SubmitRunReport(ctx, parent, launch.Attempt, report.Submission{Launch: launch.Launch, BindingID: launch.BindingID, Session: session,
-		Facts: report.Facts{Summary: "The architect accepted the ledger.", Verdict: "pass", Commit: commit}})
-	if err != nil || !receipt.ForLaunch(parent, launch.Attempt, launch.Launch, session) || receipt.Status != report.Accepted {
+	if err != nil || !receipt.ForLaunch(parent, launch.Attempt, launch.Launch, session) || receipt.Status != report.Accepted ||
+		receipt.Summary != facts.Summary || receipt.Verdict != facts.Verdict || receipt.Commit != facts.Commit || receipt.Body != "" {
 		t.Fatalf("the accepted turn did not settle the original launch: %+v (%v)", receipt, err)
 	}
 	for _, event := range []supervise.Event{
@@ -943,5 +966,8 @@ Use the original child's verified result.
 		len(prompts) != 3 || prompts[2].DeliveryID != newLaunch.BindingID || !strings.Contains(prompts[2].Message, changedText) ||
 		!strings.Contains(prompts[2].Message, nextText) || starts() != initialStarts {
 		t.Fatalf("the architect did not receive just one new brief from version 2: launch %+v (%v), prompts %+v", newLaunch, err, prompts)
+	}
+	if current := machine.Claim().SessionRun.WorkerModel; current != model {
+		t.Fatalf("the later brief changed the architect's model from %q to %q", model, current)
 	}
 }
