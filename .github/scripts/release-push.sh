@@ -595,16 +595,14 @@ changelog_package_list() {
   printf '%s\n' "${packages[@]}"
 }
 
-# changie_config_at_head <package-dir>: true when HEAD's tree holds
-# <package-dir>/.changie.yaml, false when it does not. The tree is listed with
-# its status read, and only the entry decides: a listing git fails to make is
-# refused as what failed, never taken for a package with no .changie.yaml, and
-# a blob git cannot read is left to the render, which refuses it by name.
+# changie_config_at_head <package-dir>: true when HEAD holds a regular
+# <package-dir>/.changie.yaml. Preserve Git listing errors. The planner reads
+# the regular file's contents and Changie validates its configuration.
 changie_config_at_head() {
   local listed
   listed=$(git ls-tree HEAD -- "$1/.changie.yaml") ||
     fail_error "reading whether HEAD holds $1/.changie.yaml failed"
-  [ -n "$listed" ]
+  [[ $listed == '100644 blob '* || $listed == '100755 blob '* ]]
 }
 
 is_fragment() {
@@ -1005,7 +1003,7 @@ case "$command" in
       echo "::error::release-push.sh $command: $(misplaced_message)" >&2
     fi
     if [ ${#missing_configs[@]} -gt 0 ]; then
-      echo "::error::release-push.sh $command: HEAD is missing $(quote_all "${missing_configs[@]}"), so no release renders $(quote_all "${unconfigured_fragments[@]}")" >&2
+      echo "::error::release-push.sh $command: HEAD needs regular configuration files at $(quote_all "${missing_configs[@]}") to render $(quote_all "${unconfigured_fragments[@]}")" >&2
     fi
     [ ${#unlisted[@]} -eq 0 ] && [ ${#misplaced[@]} -eq 0 ] && [ ${#missing_configs[@]} -eq 0 ] || exit 1
     ;;
@@ -1020,9 +1018,8 @@ case "$command" in
     refused=() unconfigured=()
     for dir in "$@"; do
       fragments_of "$dir"
-      # fragments_of read HEAD's tree, so a .changie.yaml HEAD's tree does not
-      # list is absent: the directory is no package, and its empty listing is no
-      # package without fragments. Every such directory is named below.
+      # Render only from a regular configuration file at HEAD, even for a
+      # directory with no fragments. Report every unconfigured package below.
       if ! changie_config_at_head "$dir"; then
         unconfigured+=("$dir")
         continue
@@ -1054,7 +1051,7 @@ case "$command" in
       fi
     done
     if [ ${#unconfigured[@]} -gt 0 ]; then
-      echo "::error::release-push.sh $command: $(quote_all "${unconfigured[@]}") at HEAD: each holds no .changie.yaml to render its fragments with, so it is no package and a fragment under it would pass unread. $(changelog_registration)" >&2
+      echo "::error::release-push.sh $command: $(quote_all "${unconfigured[@]}") need a regular .changie.yaml at HEAD to render their fragments. $(changelog_registration)" >&2
     fi
     if [ ${#refused[@]} -gt 0 ]; then
       joined=$(printf '%s; ' "${refused[@]}")

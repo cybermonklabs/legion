@@ -177,6 +177,20 @@ fold_orphans
 check 'the same fragment passes once its package has a planned release and tracked config' \
   "$([ "$rc|$out" = '0|' ] && echo true)"
 
+at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml" "$extra_config/contents"
+fold_orphans
+check 'a tracked directory cannot supply the configuration used to render the fragment' \
+  "$([ "$rc" = 1 ] && names "$extra_config" "$unlisted" && echo true)"
+at_head "$daemon" "$plugin" "$unlisted" "${listed[0]}/.changie.yaml" "${listed[1]}/.changie.yaml" "$extra_config"
+
+jq '.envoy_infra = .extra | del(.extra)' "$inventory" > "$inventory.infra"
+mv "$inventory" "$inventory.normal"
+mv "$inventory.infra" "$inventory"
+fold_orphans
+check 'a changelog family cannot take the infrastructure plan key' \
+  "$([ "$rc" = 1 ] && names envoy_infra .github/scripts/changelog-families.jq && echo true)"
+mv "$inventory.normal" "$inventory"
+
 printf '%s\n' "${listed[@]}" > .github/changelog-packages
 fold_orphans
 check 'a planned package omitted from the list is refused by package and list path' \
