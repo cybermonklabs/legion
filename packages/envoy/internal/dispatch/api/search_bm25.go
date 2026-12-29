@@ -693,6 +693,9 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
+	if p.vectors != 0 {
+		meets = searchBM25Counted(projects, kinds, p)
+	}
 	unmatched := `(select count(*) from fused_lists f
     where not ` + fusedWithItem(meets) + `)`
 	return `counted as (select ` + count + ` as matched),
