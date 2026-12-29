@@ -503,6 +503,32 @@ def reserve_budget(index, candidates, owners):
     return False
 
 
+def match_moved_registrations(previous, groups, fallback_limits, process_moves):
+    """Keep the old budget when a retained registration crosses a default setter."""
+    declarations = defaultdict(lambda: ([], []))
+    for side, registrations in enumerate((previous, groups)):
+        for key in registrations:
+            *identity, (_, declaration) = key
+            declarations[(*identity, declaration)][side].append(key)
+    for old_keys, new_keys in declarations.values():
+        removed = [key for key in old_keys if len(previous[key]) > len(groups.get(key, ()))]
+        added = [key for key in new_keys if len(groups[key]) > len(previous.get(key, ()))]
+        if not removed or not added:
+            continue
+        old_key, new_key = removed[0], added[0]
+        if (len(old_keys) == len(new_keys) == len(previous[old_key]) == len(groups[new_key]) == 1
+                and old_key not in process_moves):
+            previous[new_key] = previous.pop(old_key)
+            continue
+        # Within a repeated declaration, phase populations show a move without identifying
+        # which prior occurrence moved. A spare slot can use only the smallest such budget.
+        limit = min(ceiling(row) for key in removed for row in previous[key])
+        for key in added:
+            for row in groups[key]:
+                identity = id(row)
+                fallback_limits[identity] = min(fallback_limits[identity], limit)
+
+
 def compare_target(prior, head, prior_default, head_default, before_anchors, head_anchors,
                    before_grants=None, head_grants=None, *, before_hooks=None, head_hooks=None,
                    fallback_limits=None, before_evidence=None, head_evidence=None):
@@ -575,6 +601,9 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
                 continue
         key = registration_key(row, path if path is not None else (None, scope_path(row)), head_hooks, head_evidence)
         groups[key].append(row)
+    if before_evidence or head_evidence:
+        fallback_limits = fallback_limits.copy()
+        match_moved_registrations(previous, groups, fallback_limits, process_moves)
     consumed = set()
     # Reserve the least sufficient declaration budget for each move before matching root rows.
     for root, moves in process_moves.items():

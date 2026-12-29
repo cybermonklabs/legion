@@ -1110,6 +1110,46 @@ class BunTimeoutTest(TestCase):
                 self.assertEqual(findings, [f"{entry}:2: Bun hook beforeAll in {target}: "
                                             "timeout rose from 5000 to 20000 ms"])
 
+    def test_retained_cases_keep_their_prior_budget_when_they_cross_a_setter(self):
+        entry = "pkg/phase.test.ts"
+        target = "//pkg:test"
+        args = ["./phase.test.ts"]
+        imports = 'import { setDefaultTimeout, test } from "bun:test";\n'
+        setter = "setDefaultTimeout(30000);\n"
+
+        def declaration(name, operand):
+            timeout = "" if operand is None else f", {operand}"
+            return f'test("{name}", () => {{}}{timeout});\n'
+
+        def row(line, name, limit, operand=None, occurrence=1):
+            return {"entry": entry, "site": [entry, line, 1], "caller": None, "kind": "row", "name": name,
+                    "suite": [], "occurrence": occurrence, "preload": False, "default": limit,
+                    "operand": operand, "timeout": limit if operand is None else operand}
+
+        def receipt(line, position, rows):
+            return {"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                    "entries": [entry], "scopes": [], "rows": rows,
+                    "defaults": [{"entry": entry, "worker": False, "setters": [
+                        {"site": [entry, line, 1], "preload": False, "position": position, "timeout": 30000},
+                    ]}]}
+
+        for operand, other, occurrence in ((None, "later", 1), (40000, "later", 1), (None, "retained", 2)):
+            with self.subTest(operand=operand, other=other):
+                first, last = declaration("retained", operand), declaration(other, None)
+                before, after = {entry: imports + first + setter + last}, {entry: imports + setter + first + last}
+                old = receipt(3, 1, [row(2, "retained", 5000, operand), row(4, other, 30000, occurrence=occurrence)])
+                current = receipt(2, 0, [row(3, "retained", 30000, operand), row(4, other, 30000, occurrence=occurrence)])
+                inputs, before_ids, after_ids = syntax_inputs({entry}, before, after)
+                launches = {target: (("pkg", args), ())}
+                findings = list(runtime_findings(({target: old}, {target: current}), {target: (5000, 5000)},
+                                                 (before_ids, launches), (after_ids, launches), self.parse(inputs)))
+                if operand is None:
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertIn("Bun case retained", findings[0])
+                    self.assertIn("timeout rose from 5000 to 30000 ms", findings[0])
+                else:
+                    self.assertEqual(findings, [])
+
     def test_default_phase_requires_all_eager_table_rows(self):
         entry = "pkg/phase.test.ts"
         target = "//pkg:test"
