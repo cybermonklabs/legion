@@ -909,7 +909,7 @@ test("author names a session by its title and never by its short id", async () =
     expect(authored("through an agent")).toBe(`alice, acting through ${AUTHOR_KIND_WORDS.agent}`);
     expect(authored("no actor")).toBe(CONTROL_LABELS.unknown_author);
     expect(await namelessSentences(inside)).toEqual([
-      `Unsubscribe ${CONTROL_LABELS.unnamed_author} from CORE-1? They will be told.`,
+      `Unsubscribe ${CONTROL_LABELS.unnamed_author} from CORE-1? The agent's program ends the subscription when it gets your request`,
       `. ${CONTROL_LABELS.unnamed_author} has missed its heartbeats without ending`,
       `. ${CONTROL_LABELS.unnamed_author} is not running right now`,
     ]);
@@ -947,7 +947,7 @@ test("author names a session by its title and never by its short id", async () =
       sessionText: "session:01234567…",
     });
     expect(await namelessSentences(outside)).toEqual([
-      "Unsubscribe session:01234567… from CORE-1? They will be told.",
+      "Unsubscribe session:01234567… from CORE-1? The agent's program ends the subscription when it gets your request",
       ". session:01234567… has missed its heartbeats without ending",
       ". session:01234567… is not running right now",
     ]);

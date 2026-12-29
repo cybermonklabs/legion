@@ -786,11 +786,17 @@ func TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConne
 	base := serveStartRoutes(t, start)
 
 	run.begin(cfg, edge, start, clock)
-	run.nextRead(t, clock)
+	read := run.nextRead(t, clock)
 	responder.awaitHeldBack(t, 1)
 	if err := rig.server.Reload(t, nkeyAuthorization(t, rig.fallback)); err != nil {
 		t.Fatalf("reload the server without the edge listener's user: %v", err)
 	}
+	testwait.Eventually(t, "the edge listener's connection to log that the server refused its next try", func() bool {
+		return slices.ContainsFunc(records.Records(), func(record slog.Record) bool {
+			return record.Message == "envoy nats reconnect attempt failed" && strings.Contains(strings.ToLower(recordAttr(record, "error")), "authorization violation")
+		})
+	})
+	read.end()
 	w, got := run.next(t, clock)
 	if got != nil {
 		t.Fatalf("the edge listener's start returned %v %s after its first try on its clock, want it to wait out the read's refusal", got.err, got.took)
