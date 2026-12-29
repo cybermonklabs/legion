@@ -374,7 +374,7 @@
 #   cluster.sh copy --namespace NS --private-projects KEYS|none
 #                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
 #                   [--recovery-point RFC3339-UTC [--build-start RFC3339-UTC]] [--resume] [--mix FILE]
-#                   [--title-check-accept LIST]
+#                   [--title-check-accept LIST] [--index-allowance DURATION]
 #       Makes production's data at a multiple on the run's database -- the copy's Postgres pod,
 #       which restore loaded, or the database outside the pod that up named -- and ranks both the
 #       source and the copy, in five steps, every loadgen step run in the runner pod, which
@@ -421,7 +421,10 @@
 #       the multiply's -title-check-accept: comma-separated table.column or schema.table.column
 #       entries, each a column the multiply's title check named, holding a person's own public
 #       text, which a resumed copy then goes on past (README.md, the title check); any other value,
-#       '*' among them, is refused by name before any step. The runner leaves copy.json,
+#       '*' among them, is refused by name before any step. --index-allowance DURATION (such as
+#       12h) is the time the multiply's index builds after its last replica may take together, which
+#       its check against the Job's deadline adds to the replicas left; without it the check leaves
+#       the builds out. The runner leaves copy.json,
 #       copy-steps.json, census-<snapshot>.md and the two rankings in its step directory /work/copy;
 #       the Job has no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
 #       them. --resume skips the source's ranking when it is already in /work/copy and runs the
@@ -835,8 +838,8 @@
 #       (503 SEARCH_ITEMS_NOT_FILLED).
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
 #                  (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ --dump-stage-gib N [restore's flags]
-#                    [--snapshot-class CLASS] [--hold-before-window] [--take-over RUN] | --from-snapshot NAME
-#                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --title-check-accept]
+#                    [--snapshot | --snapshot-class CLASS] [--hold-before-window] [--take-over RUN] | --from-snapshot NAME
+#                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --title-check-accept, --index-allowance]
 #                   | --seed [--seed-multiple 1] [--seed-image REF@sha256:DIGEST]
 #                   | --database cloudsql ... (--recovery-point RFC3339 --build-start RFC3339
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
@@ -907,7 +910,7 @@
 #       --webhook-rates or --webhook-no-record (replay-mix's help). tenfold --seed with no phase,
 #       a reduced run, may leave both out.
 #       A run on a dump has steps, each a process of its own whose start, end and tries state.json
-#       keeps (steps): load, finish, copy, snapshot (with --snapshot-class), start, window. A load that
+#       keeps (steps): load, finish, copy, snapshot (with --snapshot), start, window. A load that
 #       fails takes the run down. Where a later step fails, tenfold prints HOLD, keeps the copy, its
 #       pods and the lock, tries nothing by itself and waits for cluster.sh next. The hold takes the run
 #       down 20 minutes before the Job's deadline, or, once a snapshot of the copy is ready, after an
@@ -918,12 +921,16 @@
 #       has ended, gives the runner Job its own deadline and goes on at the first step that did not end.
 #       It refuses another --dispatch-commit; its image's loadgen and its --github-fake-image take the
 #       place of the first Job's.
-#       --snapshot-class CLASS (a VolumeSnapshotClass whose deletionPolicy is Delete) takes a snapshot of
-#       the finished copy's disk before its window: copy.json, the rankings and the stage logs are kept
-#       beside the database, Dispatch and Postgres stop, and the window waits until the snapshot is
-#       ready. down never deletes it. tenfold --from-snapshot NAME, in place of the dump's flags, makes
-#       the Postgres claim from it and goes on at the step start.
-#   cluster.sh next --namespace NS -- repeat | go-on | release | down | window NAME [replay-mix flags]
+#       --snapshot takes a snapshot of the finished copy's disk before its window, of the
+#       VolumeSnapshotClass dispatch-scratch-copy or of --snapshot-class CLASS, one whose deletionPolicy
+#       is Delete: copy.json, the rankings and the stage logs are kept beside the database, Dispatch and
+#       Postgres stop, and the window waits until the snapshot is ready. The step first reads that the
+#       Role dispatch-scratch-sql lets the namespace's sweep delete old snapshots, and fails where it does
+#       not, unless --snapshot-ends TIME --snapshot-ends-reason TEXT sets the snapshot's end by hand. down
+#       never deletes a snapshot. tenfold --from-snapshot NAME, in place of the dump's flags, makes the
+#       Postgres claim from it and goes on at the step start; it refuses a namespace that still holds
+#       another copy's claim.
+#   cluster.sh next --namespace NS -- repeat | go-on | release | down [--discard-copy] | window NAME [replay-mix flags]
 #                   | restore ... | copy ... | snapshot ... | start ... | replay-mix ...
 #       Gives a held tenfold, in its own pod, its next command: repeat runs the failed step again,
 #       go-on passes over it (or ends --hold-before-window), window NAME runs a window of the run's own
@@ -931,7 +938,8 @@
 #       --worker-replicas for that window alone (with --hold-before-window the hub's claim counts the
 #       run's --duration twice, for these windows), release ends the Job and leaves the run, down removes
 #       it; any other is that command of cluster.sh on the run. The Job's log holds its output.
-#   cluster.sh snapshot --namespace NS --snapshot-class CLASS [--name NAME] | --delete NAME
+#   cluster.sh snapshot --namespace NS [--snapshot-class CLASS] [--name NAME]
+#                       [--snapshot-ends TIME --snapshot-ends-reason TEXT] | --delete NAME
 #       Takes the snapshot of the run's finished copy, as tenfold's step does, under NAME (default
 #       copy-<run>), or deletes one that cluster.sh took.
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
@@ -1247,7 +1255,7 @@
 # rollout-<commit>.json is cluster.sh rollout's record, as replay-mix's rollout.json below.
 # cgroup.jsonl holds each container's samples every 5 s, and every second from the envoy-dispatch
 # container of an api pod, every Dispatch pod's of every replica: at, role, deployment (a Dispatch
-# pod's Deployment, "" for any other), pod, container, usage_usec, throttled_usec, cpu_max,
+# pod's Deployment, "" for any other), pod, container, usage_usec, throttled_usec, nr_periods, nr_throttled, cpu_max,
 # memory_current, inactive_file, memory_max, uptime_s and cpu_model (the node's /proc/uptime and
 # first model name of /proc/cpuinfo, read once as the exec stream starts; null and "" where they
 # were unread) and diskstats (device, writes and sectors_written of each whole disk in the node's
@@ -2667,7 +2675,7 @@ SAMPLE_SCRIPT='u=; [ ! -r /proc/uptime ] || read -r u _ </proc/uptime; echo "upt
 m=; [ ! -r /proc/cpuinfo ] || m=$(grep -m 1 "^model name" /proc/cpuinfo); echo "cpu_model ${m#*: }"
 while :; do
   for f in cpu.stat cpu.max memory.current memory.stat memory.max; do [ -r "/sys/fs/cgroup/$f" ] || echo "error /sys/fs/cgroup/$f is not readable"; done
-  grep -E "^(usage_usec|throttled_usec) " /sys/fs/cgroup/cpu.stat
+  grep -E "^(usage_usec|throttled_usec|nr_periods|nr_throttled) " /sys/fs/cgroup/cpu.stat
   echo "cpu_max $(cat /sys/fs/cgroup/cpu.max)"
   echo "memory_current $(cat /sys/fs/cgroup/memory.current)"
   grep "^inactive_file " /sys/fs/cgroup/memory.stat
@@ -2720,7 +2728,7 @@ emit_error() {
 }
 
 parse_samples() {
-  local role=$1 pod=$2 ctr=$3 out=$4 dep=${5:-} line usage="" thr="" cmax="" cur="" inact="" mmax="" disks="" err="" uptime=null model=""
+  local role=$1 pod=$2 ctr=$3 out=$4 dep=${5:-} line usage="" thr="" cmax="" cur="" inact="" mmax="" disks="" err="" uptime=null model="" periods=null throttled=null
   local disk_re='^diskstat ([^"\[:space:][:cntrl:]]+) (0|[1-9][0-9]*) (0|[1-9][0-9]*)$'
   while IFS= read -r -t 30 line; do
     case $line in
@@ -2733,6 +2741,8 @@ parse_samples() {
         ;;
       "usage_usec "*) usage=${line#* } ;;
       "throttled_usec "*) thr=${line#* } ;;
+      "nr_periods "*) [[ ! ${line#* } =~ ^[0-9]+$ ]] || periods=${line#* } ;;
+      "nr_throttled "*) [[ ! ${line#* } =~ ^[0-9]+$ ]] || throttled=${line#* } ;;
       "cpu_max "*) cmax=${line#* } ;;
       "memory_current "*) cur=${line#* } ;;
       "inactive_file "*) inact=${line#* } ;;
@@ -2746,12 +2756,12 @@ parse_samples() {
         if [ -z "$err" ] && [[ $usage =~ ^[0-9]+$ && $thr =~ ^[0-9]+$ && $cur =~ ^[0-9]+$ && $inact =~ ^[0-9]+$ ]] &&
           [[ $cmax =~ ^(max|[0-9]+)\ [0-9]+$ && $mmax =~ ^(max|[0-9]+)$ ]]; then
           sample_at
-          printf '{"at":"%s","role":"%s","deployment":"%s","pod":"%s","container":"%s","usage_usec":%s,"throttled_usec":%s,"cpu_max":"%s","memory_current":%s,"inactive_file":%s,"memory_max":"%s","uptime_s":%s,"cpu_model":"%s","diskstats":[%s],"error":""}\n' \
-            "$AT" "$role" "$dep" "$pod" "$ctr" "$usage" "$thr" "$cmax" "$cur" "$inact" "$mmax" "$uptime" "$model" "$disks" >>"$out"
+          printf '{"at":"%s","role":"%s","deployment":"%s","pod":"%s","container":"%s","usage_usec":%s,"throttled_usec":%s,"nr_periods":%s,"nr_throttled":%s,"cpu_max":"%s","memory_current":%s,"inactive_file":%s,"memory_max":"%s","uptime_s":%s,"cpu_model":"%s","diskstats":[%s],"error":""}\n' \
+            "$AT" "$role" "$dep" "$pod" "$ctr" "$usage" "$thr" "$periods" "$throttled" "$cmax" "$cur" "$inact" "$mmax" "$uptime" "$model" "$disks" >>"$out"
         else
           emit_error "$role" "$pod" "$ctr" "incomplete read: ${err:-usage_usec=$usage throttled_usec=$thr cpu.max=$cmax memory.current=$cur inactive_file=$inact memory.max=$mmax}" "$out" "$dep"
         fi
-        usage="" thr="" cmax="" cur="" inact="" mmax="" disks="" err=""
+        usage="" thr="" cmax="" cur="" inact="" mmax="" disks="" err="" periods=null throttled=null
         ;;
     esac
   done
@@ -4135,6 +4145,7 @@ copy_run() {
   note "copy: multiplying the copy ($(copy_multiple_flags), private projects: $private_count)"
   tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets"
   [ -z "${COPY_TITLE_CHECK_ACCEPT:-}" ] || tail+=" -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
+  [ -z "${COPY_INDEX_ALLOWANCE:-}" ] || tail+=" -index-allowance $COPY_INDEX_ALLOWANCE"
   if [ -n "$JOB_DEADLINE_SECONDS" ]; then
     [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
       die "copy: LOADTEST_JOB_DEADLINE_SECONDS '$JOB_DEADLINE_SECONDS' is not a whole number of seconds: the run-job Job's own deadline"
@@ -7106,6 +7117,9 @@ copy_check_opts() {
   column="^$column(,$column)*\$"
   [ -z "$COPY_TITLE_CHECK_ACCEPT" ] || [[ $COPY_TITLE_CHECK_ACCEPT =~ $column ]] ||
     die "$cmd: --title-check-accept '$COPY_TITLE_CHECK_ACCEPT' is not a comma-separated list of table.column or schema.table.column, the columns the copy's title check names; it takes no pattern such as '*'"
+  COPY_INDEX_ALLOWANCE=${OPT[index-allowance]:-}
+  [ -z "$COPY_INDEX_ALLOWANCE" ] || valid duration "$COPY_INDEX_ALLOWANCE" ||
+    die "$cmd: --index-allowance '$COPY_INDEX_ALLOWANCE' is not a duration such as 12h, 90m or 5400s: the time the multiply's index builds may take together"
 }
 
 copy_snapshot() {
@@ -7189,7 +7203,8 @@ claims_fit() {
   if [ -z "${lines[0]}" ]; then
     note "$cmd: no ResourceQuota of $NS sets requests.storage or $sc.storageclass.storage.k8s.io/requests.storage, so $claims meet no storage limit"
   elif [ -n "${lines[1]:-}" ]; then
-    die "$cmd: $claims do not fit ${lines[1]}; nothing was created$why"
+    die "$cmd: $claims do not fit ${lines[1]}; nothing was created$why. $NS holds now: $(kube_read get pvc -o json 2>/dev/null |
+      jq -r '[.items[]? | "\(.metadata.name) \(.spec.resources.requests.storage)"] | join(", ")')"
   else
     note "$cmd: $claims fit ${lines[0]}"
   fi
@@ -7224,7 +7239,7 @@ cmd_restore() {
 }
 
 cmd_copy() {
-  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix migrate-deadline title-check-accept" "resume" "$@"
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix migrate-deadline title-check-accept index-allowance" "resume" "$@"
   positional 0 "no positional arguments"
   local private=${OPT[private-projects]:-} resume=false snapshot build_start mix=${OPT[mix]:-} write_from="" write_to=""
   [ -z "${OPT[resume]:-}" ] || resume=true
@@ -7427,10 +7442,10 @@ replay_log_follows() {
 }
 
 replay_log_follow_end() {
-  local tries
+  local until=$((EPOCHSECONDS + REPLAY_LOG_STOP_SECONDS))
   [ -n "$follow" ] || return 0
   kill -TERM "$follow" 2>/dev/null
-  for ((tries = 0; tries < 10 * REPLAY_LOG_STOP_SECONDS; tries++)); do
+  while ((EPOCHSECONDS < until)); do
     kill -0 "$follow" 2>/dev/null || break
     sleep 0.1
   done
@@ -8030,6 +8045,11 @@ OUTBOX_DUMP_FILE=outbox-dump.json
 OUTBOX_DUMP_DONE=outbox-dump.step
 OUTBOX_DUMP_WAIT_SECONDS=120
 OUTBOX_DUMP_POLL_SECONDS=5
+OUTBOX_AGE_SECONDS=20
+OUTBOX_AGE_SQL="select coalesce(floor(greatest(extract(epoch from clock_timestamp() - least(
+    (select min(created_at) from public.events where published_at is null and next_attempt_at is null and (payload ->> 'pending') is distinct from 'true'),
+    (select min(created_at) from public.events where published_at is null and next_attempt_at is not null and (payload ->> 'pending') is distinct from 'true'))), 0)), 0),
+  pg_stat_get_tuples_updated('public.events'::regclass)"
 OUTBOX_HOLD_RE='dispatch outbox: (took|released|lost) the publisher hold"'
 
 # shellcheck disable=SC2016 # $1 and $2 are awk's fields
@@ -8091,16 +8111,30 @@ replay_outbox_healthz() {
 }
 
 outbox_watch_round() {
-  local dir=$1 at pod out
+  local dir=$1 at pod out rows
   at=$(now)
-  while IFS= read -r pod; do
+  rows=$(while IFS= read -r pod; do
     [ -n "$pod" ] || continue
     if out=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/metrics 2>&1); then
       awk -v at="$at" -v pod="$pod" "$OUTBOX_SERIES_AWK" <<<"$out"
     else
       jq -cn --argjson at "$at" --arg pod "$pod" --arg e "$out" '{at: $at, pod: $pod, error: ($e | .[-300:])}'
     fi
-  done < <(replay_dispatch_pods 2>/dev/null) >>"$dir/$OUTBOX_WATCH_FILE"
+  done < <(replay_dispatch_pods 2>/dev/null))
+  if [ "$(state '.database // "incluster"')" = incluster ] && ! jq -se 'any(.[]; .oldest_unsent_seconds | type == "number")' <<<"$rows" >/dev/null 2>&1; then
+    rows+=${rows:+$'\n'}$(outbox_age_row "$at")
+  fi
+  [ -z "$rows" ] || printf '%s\n' "$rows" >>"$dir/$OUTBOX_WATCH_FILE"
+}
+
+outbox_age_row() {
+  local out
+  if out=$(kube_read exec postgres-0 -c postgres -- "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 -qAt \
+    -c "set statement_timeout = '${OUTBOX_AGE_SECONDS}s'" -c "$OUTBOX_AGE_SQL" 2>&1) && [[ $out =~ ^([0-9]+)\|([0-9]+)$ ]]; then
+    printf '{"at":%s,"pod":"postgres-0","oldest_unsent_seconds":%s,"sent":null,"events_updated":%s,"windows":{}}\n' "$1" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  else
+    jq -cn --argjson at "$1" --arg e "$out" '{at: $at, pod: "postgres-0", error: ($e | .[-300:])}'
+  fi
 }
 
 outbox_watch() {
@@ -8151,8 +8185,8 @@ outbox_stall() {
   # shellcheck disable=SC2016 # $long, $rounds, $last, $moved and $since are jq's variables
   jq -sc --argjson long "$OUTBOX_STALL_SECONDS" '
     [group_by(.at)[] | {at: .[0].at, unsent: ([.[].oldest_unsent_seconds | numbers] | max),
-      sends: {sent: ([.[] | select(.sent | type == "number") | .sent] | add),
-        pods: ([.[] | select(.sent | type == "number") | .pod] | sort)}}] as $rounds
+      sends: ([.[] | . + {sent: (.sent // .events_updated)} | select(.sent | type == "number")]
+        | {sent: (map(.sent) | add), pods: (map(.pod) | sort)})}] as $rounds
     | ($rounds | last) as $last
     | select($last != null and $last.unsent != null and $last.unsent >= $long and $last.sends.sent != null)
     | ($rounds | map(.sends != $last.sends) | rindex(true)) as $moved
@@ -8202,7 +8236,7 @@ outbox_dump() {
   mapfile -t pods < <(replay_dispatch_pods 2>/dev/null)
   for pod in "${pods[@]}"; do [ -z "$pod" ] || [ "$pod" = "$holder" ] || order+=("$pod"); done
   [ -z "$holder" ] || order+=("$holder")
-  note "replay-mix $name: the outbox stands still ($(jq -r '"its oldest unsent event \(.oldest_unsent_seconds) s old and its sends unchanged at \(.sent) since \(.unchanged_since | todate)"' <<<"$why")), so each Dispatch pod's envoy-dispatch is sent SIGQUIT for its goroutines, standbys first and the holder last (${holder:-none: no pod log names one})"
+  note "replay-mix $name: the outbox stands still ($(jq -r '"its oldest unsent event \(.oldest_unsent_seconds) s old and its sends, or its updates of events where no pod serves the series, unchanged at \(.sent) since \(.unchanged_since | todate)"' <<<"$why")), so each Dispatch pod's envoy-dispatch is sent SIGQUIT for its goroutines, standbys first and the holder last (${holder:-none: no pod log names one})"
   listing=$(outbox_dispatch_listing)
   for pod in "${order[@]}"; do
     before[$pod]=$(outbox_restart_count "$listing" "$pod")
@@ -8708,9 +8742,9 @@ cmd_status() {
 }
 
 cmd_down() {
-  parse "namespace run" "" "$@"
+  parse "namespace run" "discard-copy" "$@"
   positional 0 "no positional arguments"
-  local lock lock_run="" run=${OPT[run]:-} holder
+  local lock lock_run="" run=${OPT[run]:-} holder why
   lock=$(kube_lock_get)
   [ -z "$lock" ] || lock_run=$(jq -r '.data.run // ""' <<<"$lock")
   if [ -z "$run" ]; then
@@ -8729,6 +8763,8 @@ cmd_down() {
   if [ -n "$lock_run" ] && [ "$lock_run" != "$run" ]; then
     note "down: the lock names run $lock_run, not $run; it stays, and only run $run's objects go"
   fi
+  why=$(held_copy_stays "${OPT[discard-copy]:-}") || exit 1
+  [ -z "$why" ] || die "down: nothing was removed: $why"
   down_run
 }
 
@@ -9048,8 +9084,11 @@ reuse_check_complete() {
 
 cmd_tenfold() {
   local args=("$@")
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept take-over snapshot-class from-snapshot dump-claim $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed hold-before-window" "$@"
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept index-allowance take-over snapshot-class snapshot-ends snapshot-ends-reason from-snapshot dump-claim $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed snapshot hold-before-window" "$@"
   positional 0 "no positional arguments"
+  [ -z "${OPT[snapshot]:-}" ] || OPT[snapshot-class]=${OPT[snapshot-class]:-$SNAPSHOT_CLASS_DEFAULT}
+  [ -n "${OPT[snapshot-class]:-}" ] || [ -z "${OPT[snapshot-ends]:-}${OPT[snapshot-ends-reason]:-}" ] ||
+    die "tenfold: --snapshot-ends and --snapshot-ends-reason are of the snapshot that --snapshot or --snapshot-class takes"
   [ -z "${LOADTEST_TENFOLD_WINDOW:-}" ] || held_window_options
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} build=${OPT[build-start]:-} snapshot build_start=""
@@ -9126,8 +9165,8 @@ cmd_tenfold() {
   fi
   if [ -n "$reuse" ]; then
     [ -f "$reuse" ] || die "tenfold: --reuse-copy '$reuse' is not a file"
-    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}" ] ||
-      die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --private-projects, --recovery-point, --build-start and --title-check-accept; give one or the other"
+    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}${OPT[index-allowance]:-}" ] ||
+      die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --private-projects, --recovery-point, --build-start, --title-check-accept and --index-allowance; give one or the other"
   else
     copy_check_opts tenfold true
     if [ "$database" = cloudsql ]; then

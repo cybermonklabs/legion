@@ -7,6 +7,7 @@ HELD_ARGS=() HELD_CHILD="" HELD_KEEP="" HELD_NEXT="" HELD_FAILED=0
 SNAPSHOT_KIND=volumesnapshots.snapshot.storage.k8s.io SNAPSHOT_COPY_LABEL=dispatch-loadtest/copy
 SNAPSHOT_TAKE_SECONDS=1800 SNAPSHOT_READY_SECONDS=21600 SNAPSHOT_LOOK_SECONDS=60
 SNAPSHOT_RECORDS=/var/lib/postgresql/copy/run-records.tar
+SNAPSHOT_CLASS_DEFAULT=dispatch-scratch-copy SNAPSHOT_SWEEP_ROLE=dispatch-scratch-sql
 
 snapshot_read() {
   kube get "$SNAPSHOT_KIND" "$1" --ignore-not-found -o json || die "$CMD: kubectl could not read the VolumeSnapshot $1 in $NS"
@@ -17,8 +18,24 @@ snapshot_right_check() {
     note "tenfold: this identity may not create a VolumeSnapshot in $NS now; where that stands when step snapshot starts, the step fails and the copy is held"
 }
 
+snapshot_end_check() {
+  local ends=${OPT[snapshot-ends]:-} reason=${OPT[snapshot-ends-reason]:-} role
+  if [ -n "$ends$reason" ]; then
+    valid rfc3339 "$ends" && (($(date -u -d "$ends" +%s) > EPOCHSECONDS)) || die "$CMD: --snapshot-ends '$ends' is not an RFC3339 UTC time that is still to come"
+    [ -n "$reason" ] || die "$CMD: --snapshot-ends needs --snapshot-ends-reason: why a person or an agent, and not the sweep, deletes this snapshot"
+    note "$CMD: this snapshot's end is set by hand: it is to be deleted by $ends with cluster.sh snapshot --delete ($reason)"
+    return 0
+  fi
+  role=$(kube get role "$SNAPSHOT_SWEEP_ROLE" -o json 2>/dev/null) &&
+    jq -e 'any(.rules[]?; (.apiGroups // [] | index("snapshot.storage.k8s.io")) and (.resources // [] | index("volumesnapshots")) and ((["list", "delete"] - (.verbs // [])) == []))' <<<"$role" >/dev/null ||
+    die "$CMD: the Role $SNAPSHOT_SWEEP_ROLE of $NS does not give its sweep list and delete on VolumeSnapshots, or could not be read, so nothing would end a snapshot of this copy; nothing was stopped or made. --snapshot-ends TIME --snapshot-ends-reason TEXT sets its end by hand"
+}
+
 snapshot_volume() {
-  local said size
+  local said size have
+  have=$(kube get pvc -o name) || die "up: --from-snapshot $1: kubectl could not list the claims of $NS; nothing was created"
+  ! grep -qxF persistentvolumeclaim/data-postgres-0 <<<"$have" ||
+    die "up: --from-snapshot $1: $NS still holds the claim data-postgres-0 of another copy, whose disk Postgres would take in place of the snapshot's; remove that run first with cluster.sh down. Nothing was created"
   said=$(snapshot_read "$1") || return 1
   [ -n "$said" ] || die "up: --from-snapshot $1: $NS holds no such VolumeSnapshot"
   [ "$(jq -r --arg l "$SNAPSHOT_COPY_LABEL" '.metadata.labels[$l] // ""' <<<"$said")" != "" ] ||
@@ -69,6 +86,8 @@ snapshot_take() {
   local class=$1 name=$2 copy_id said at="" why deadline
   said=$(snapshot_read "$name") || exit 1
   if [ -z "$said" ]; then
+    snapshot_end_check
+    state_set 'del(.copy_up)'
     postgres_up
     copy_id=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .copy_id) ||
       die "snapshot: reading the finished copy's id from $COPY_DIR/copy.json in the runner failed"
@@ -78,10 +97,10 @@ snapshot_take() {
     stop_copy
     psql_maintenance dispatch checkpoint >/dev/null || die "snapshot: the checkpoint before the snapshot failed"
     postgres_down
-    jq -n --arg n "$name" --arg c "$class" --arg r "$RUN" --arg l "$SNAPSHOT_COPY_LABEL" --arg s "$(state '.restore.snapshot // ""')" --arg d "$(state .dispatch_commit)" \
+    jq -n --arg n "$name" --arg c "$class" --arg r "$RUN" --arg l "$SNAPSHOT_COPY_LABEL" --arg s "$(state '.restore.snapshot // ""')" --arg d "$(state .dispatch_commit)" --arg e "${OPT[snapshot-ends]:-}" \
       '{apiVersion: "snapshot.storage.k8s.io/v1", kind: "VolumeSnapshot",
         metadata: {name: $n, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r},
-          annotations: {"dispatch-loadtest/dump-snapshot": $s, "dispatch-loadtest/dispatch-commit": $d}},
+          annotations: {"dispatch-loadtest/dump-snapshot": $s, "dispatch-loadtest/dispatch-commit": $d} + (if $e == "" then {} else {"dispatch-loadtest/ends": $e} end)},
         spec: {volumeSnapshotClassName: $c, source: {persistentVolumeClaimName: "data-postgres-0"}}}' |
       kube create -f - >/dev/null || die "snapshot: kubectl could not create the VolumeSnapshot $name"
   fi
@@ -148,7 +167,7 @@ snapshot_adopt() {
 }
 
 cmd_snapshot() {
-  parse "namespace run snapshot-class name delete" "" "$@"
+  parse "namespace run snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
   positional 0 "no positional arguments"
   local name=${OPT[name]:-} said
   if [ -n "${OPT[delete]:-}" ]; then
@@ -160,7 +179,8 @@ cmd_snapshot() {
     note "snapshot: deleted ${OPT[delete]}"
     return
   fi
-  valid pod "${OPT[snapshot-class]:-}" || die "snapshot: --snapshot-class CLASS is required: the VolumeSnapshotClass, one whose deletionPolicy is Delete"
+  OPT[snapshot-class]=${OPT[snapshot-class]:-$SNAPSHOT_CLASS_DEFAULT}
+  valid pod "${OPT[snapshot-class]}" || die "snapshot: --snapshot-class '${OPT[snapshot-class]}' is no name of a VolumeSnapshotClass"
   use_run
   require_own_issuer
   name=${name:-copy-$RUN}
@@ -185,6 +205,28 @@ run_samples_put() {
     [ -z "${OPT[$sample-sample]:-}" ] || install -m 600 -- "${OPT[$sample-sample]}" "$RUN_DIR/tmp/$sample-sample.json" ||
       die "$CMD: copying --$sample-sample into $RUN_DIR/tmp failed"
   done
+}
+
+held_copy_stays() {
+  local discard=$1 kept name said
+  [ -z "$discard" ] || return 0
+  if [ -f "$STATE" ]; then
+    kept=$(<"$STATE")
+  else
+    kept=$(kube get secret "$RUN_STATE_SECRET" --ignore-not-found -o json) || die "$CMD: kubectl could not read the Secret $RUN_STATE_SECRET, which says whether run $RUN holds a finished copy; nothing was removed"
+    # shellcheck disable=SC2016 # $l and $r are jq's variables
+    kept=$(jq -r --arg l "$RUN_LABEL" --arg r "$RUN" 'select(.metadata.labels[$l] == $r) | .data["state.json"] | @base64d' <<<"${kept:-null}") || return 1
+  fi
+  [ -n "$kept" ] && [ -n "$(jq -r '.steps.copy.ended_at // empty' <<<"$kept")" ] || return 0
+  name=$(jq -r '.snapshot.name // empty' <<<"$kept")
+  if [ -n "$name" ]; then
+    said=$(snapshot_read "$name") || return 1
+    [ "$(jq -r '.status.readyToUse // false' <<<"${said:-null}")" != true ] || return 0
+    printf 'the snapshot %s of the finished copy of run %s is not ready to use' "$name" "$RUN"
+  else
+    printf 'no snapshot holds the finished copy of run %s' "$RUN"
+  fi
+  printf ', and its load and multiply would be lost with it; down --discard-copy removes it all the same\n'
 }
 
 held_step_at() { state ".steps[\"$1\"].ended_at // empty"; }
@@ -243,7 +285,7 @@ held_wait() {
   rm -f -- "$RUN_DIR/next.json"
   : >"$RUN_DIR/held"
   note "HOLD: $why. Run $RUN's copy, its pods and the lock stay."
-  note "HOLD: the next command, given in this pod: cluster.sh next --namespace $NS -- ${repeat:+repeat | }go-on | window NAME [replay-mix flags] | restore --finish | copy ... | snapshot ... | release | down"
+  note "HOLD: the next command, given in this pod: cluster.sh next --namespace $NS -- ${repeat:+repeat | }go-on | window NAME [replay-mix flags] | restore --finish | copy ... | snapshot ... | release | down [--discard-copy]"
   [ -z "$end" ] || note "HOLD: it ends at $(hold_at "$end"), $HOLD_END_SLACK_SECONDS s before this Job's deadline, and takes the run down then"
   note "HOLD: once a snapshot of the copy is ready, the hold ends after $HOLD_IDLE_SECONDS s without a command"
   while :; do
@@ -268,6 +310,8 @@ held_wait() {
       die "tenfold: no command came in $HOLD_IDLE_SECONDS s, and the copy has a snapshot, so the hold ends and run $RUN goes down"
     fi
     if [ -n "$end" ] && ((EPOCHSECONDS >= end)); then
+      [ -z "$(state '.snapshot.name // empty')" ] || snapshot_ready ||
+        die "tenfold: this Job's deadline is $HOLD_END_SLACK_SECONDS s away and the snapshot $(state .snapshot.name) is not ready to use, so run $RUN stays for the next Job"
       HELD_KEEP=""
       die "tenfold: this Job's deadline is $HOLD_END_SLACK_SECONDS s away and no command came, so the hold ends and run $RUN goes down"
     fi
@@ -276,7 +320,7 @@ held_wait() {
 }
 
 held_command() {
-  local repeat=$1 rc=0
+  local repeat=$1 rc=0 why
   shift
   note "HOLD: the command is: $*"
   case $1 in
@@ -289,6 +333,11 @@ held_command() {
       exit 0
       ;;
     down)
+      why=$(held_copy_stays "${2:-}") || return 0
+      if [ -n "$why" ]; then
+        note "HOLD: run $RUN stays: $why"
+        return 0
+      fi
       HELD_KEEP=""
       exit "$HELD_FAILED"
       ;;
@@ -368,6 +417,7 @@ held_replicas() {
   want=$(jq -c --arg w "$DISPATCH_WORKER" --argjson a "${OPT[api-replicas]:-1}" --argjson n "${OPT[worker-replicas]:-1}" \
     '.deployments | map(.replicas = (if .name == $w then $n else $a end))' "$STATE") || die "tenfold: reading the run's Deployments from $STATE failed"
   [ "$want" != "$(state '.deployments | tojson')" ] || return 0
+  state_set 'del(.copy_up)'
   dispatch_stop
   # shellcheck disable=SC2016 # $d is jq's variable
   state_set '.deployments = $d' --argjson d "$want"
@@ -438,7 +488,7 @@ held_exit() {
     isolated run_state_keep
     rm -f -- "$RUN_DIR/held"
     for name in sampler heartbeat; do stop_daemon "$name"; done
-    note "tenfold: exiting with status $rc; run $RUN's copy, its pods and the lock stay. Go on from a new Job with tenfold --take-over $RUN and this run's flags, or remove it with cluster.sh down --namespace $NS --run $RUN"
+    note "tenfold: exiting with status $rc; run $RUN's copy, its pods and the lock stay. Go on from a new Job with tenfold --take-over $RUN and this run's flags, or remove it with cluster.sh down --namespace $NS --run $RUN (--discard-copy where no snapshot of it is ready to use)"
   elif [ -n "${RUN_TAKEN:-}" ]; then
     note "tenfold: exiting with status $rc; tearing run $RUN down"
     isolated down_run
@@ -517,7 +567,8 @@ cmd_next() {
   parse "namespace run" "" "${outer[@]}"
   positional 0 "no positional arguments before --"
   case ${inner[0]:-} in
-    repeat | go-on | release | down) ((${#inner[@]} == 1)) || die "next: ${inner[0]} takes no arguments" ;;
+    repeat | go-on | release) ((${#inner[@]} == 1)) || die "next: ${inner[0]} takes no arguments" ;;
+    down) [[ "${inner[*]}" =~ ^down(\ --discard-copy)?$ ]] || die "next: down takes no argument but --discard-copy" ;;
     window) valid step "${inner[1]:-}" || die "next: window needs a NAME of letters, digits, '.', '_' and '-'" ;;
     restore | copy | snapshot | start | replay-mix) ;;
     *) die "next: '${inner[0]:-}' is no command of a held tenfold: give repeat, go-on, window, restore, copy, snapshot, start, replay-mix, release or down after --" ;;

@@ -116,6 +116,11 @@ grep -qF 'HOLD: window one-pod ended with status 0' "$tmp/held-out" || fail "the
 { [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/one-pod/layout.json")" = "[1,1]" ] && [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/low/layout.json")" = "[2,2]" ]; } ||
   fail "the window one-pod did not run with one pod of each role after one with two: $(jq -c .deployments "$run_dir/steps/one-pod/layout.json")"
 jq -e '.report_notes | index("one pod of each role")' "$run_dir/state.json" >/dev/null || fail "the window one-pod's note is not kept: $(jq -c .report_notes "$run_dir/state.json")"
+run_cluster next --namespace "$ns" -- down
+wait_for "the hold to refuse to lose its copy" grep -qF "HOLD: run $run stays: no snapshot holds the finished copy of run $run" "$tmp/held-out"
+run_cluster down --namespace "$ns" --run "$run"
+{ ((RC != 0)) && grep -qF "down: nothing was removed: no snapshot holds the finished copy of run $run" "$tmp/out" && [ -f "$fake/lock.json" ]; } ||
+  fail "down removed a finished copy that no snapshot holds: exit $RC: $(tail -n 3 "$tmp/out")"
 run_cluster next --namespace "$ns" -- go-on
 held_ended
 ((RC == 0)) || fail "tenfold after its holds exited $RC: $(tail -n 8 "$tmp/held-out")"
@@ -195,10 +200,21 @@ rm -rf -- "$fake/pgdisk"
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-snapshot FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"
 held_args
+echo list >"$fake/sweep-verbs"
 FAKE_PG_UNCLEAN_ONCE=1 FAKE_SNAPSHOT_RIGHT=no held_start --snapshot-class example-delete
 held_until
+{ grep -qF 'HOLD: step snapshot failed' "$tmp/held-out" && grep -qF "does not give its sweep list and delete on VolumeSnapshots" "$tmp/held-out" && ! grep -qF 'scale statefulset postgres --replicas 0' "$fake/kubectl.log"; } ||
+  fail "tenfold went on to a snapshot that no sweep ends: $(tail -n 5 "$tmp/held-out")"
+run_cluster next --namespace "$ns" -- snapshot --snapshot-class example-delete --snapshot-ends 2026-01-01T00:00:00Z --snapshot-ends-reason "a trial"
+wait_for "a snapshot whose end has passed to be refused" grep -qF 'is not an RFC3339 UTC time that is still to come' "$tmp/held-out"
+wait_for "that command to end" grep -qF 'HOLD: snapshot ended with status 1' "$tmp/held-out"
+run_cluster next --namespace "$ns" -- snapshot --snapshot-class example-delete --snapshot-ends 2099-01-01T00:00:00Z --snapshot-ends-reason "a trial"
+wait_for "the snapshot with an end set by hand to go on" grep -qF "Postgres's log does not say that it shut down cleanly" "$tmp/held-out"
+wait_for "that command to end too" grep -qzE 'HOLD: snapshot ended with status 1.*HOLD: snapshot ended with status 1' "$tmp/held-out"
+grep -qF 'to be deleted by 2099-01-01T00:00:00Z with cluster.sh snapshot --delete (a trial)' "$tmp/held-out" || fail "the log does not give the end set by hand: $(tail -n 5 "$tmp/held-out")"
+echo list delete >"$fake/sweep-verbs"
 grep -qF 'this identity may not create a VolumeSnapshot' "$tmp/held-out" || fail "tenfold did not say that the right to take a snapshot is missing: $(head -n 5 "$tmp/held-out")"
-{ grep -qF 'HOLD: step snapshot failed' "$tmp/held-out" && grep -qF "Postgres's log does not say that it shut down cleanly" "$tmp/held-out" && ! compgen -G "$fake/snapshot.*" >/dev/null; } ||
+{ ! compgen -G "$fake/snapshot.*" >/dev/null; } ||
   fail "tenfold took a snapshot of a disk whose Postgres did not shut down cleanly: $(tail -n 5 "$tmp/held-out")"
 first=$run name=copy-$run
 line=$(wc -l <"$fake/kubectl.log")
@@ -225,6 +241,8 @@ for line in "early|it is not ready to use yet" "other|it holds no label dispatch
   run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "${line%%|*}"
   { ((RC != 0)) && grep -qF "${line#*|}" "$tmp/out" && [ ! -f "$fake/lock.json" ]; } || fail "tenfold took the snapshot ${line%%|*}: exit $RC: $(tail -n 3 "$tmp/out")"
 done
+FAKE_PVCS="data-postgres-0" run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name"
+{ ((RC != 0)) && grep -qF 'still holds the claim data-postgres-0 of another copy' "$tmp/out" && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --from-snapshot started beside another copy's claim: exit $RC: $(tail -n 3 "$tmp/out")"
 run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name"
 ((RC == 0)) || fail "tenfold --from-snapshot exited $RC: $(tail -n 8 "$tmp/out")"
 grep -qF "dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: $name}" "$fake/applied.yaml" || fail "the Postgres claim is not made from the snapshot: $(grep -n -A3 storageClassName "$fake/applied.yaml")"

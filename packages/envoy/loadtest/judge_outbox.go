@@ -52,12 +52,13 @@ type outboxHealthzPod struct {
 }
 
 type outboxWatchSample struct {
-	At           int64              `json:"at"`
-	Pod          string             `json:"pod"`
-	OldestUnsent *float64           `json:"oldest_unsent_seconds"`
-	Sent         *float64           `json:"sent"`
-	Windows      map[string]float64 `json:"windows"`
-	Error        string             `json:"error"`
+	At            int64              `json:"at"`
+	Pod           string             `json:"pod"`
+	OldestUnsent  *float64           `json:"oldest_unsent_seconds"`
+	Sent          *float64           `json:"sent"`
+	EventsUpdated *float64           `json:"events_updated"`
+	Windows       map[string]float64 `json:"windows"`
+	Error         string             `json:"error"`
 }
 
 type outboxReading struct {
@@ -89,16 +90,17 @@ type outboxDumpRecord struct {
 }
 
 type outboxUnsentRun struct {
-	Rounds   int             `json:"rounds"`
-	Samples  int             `json:"samples"`
-	From     time.Time       `json:"from"`
-	To       time.Time       `json:"to"`
-	Max      *float64        `json:"max,omitempty"`
-	MaxAt    time.Time       `json:"max_at"`
-	Gap      float64         `json:"longest_gap_seconds"`
-	GapFrom  time.Time       `json:"longest_gap_from"`
-	Long     []outboxEpisode `json:"long_values,omitempty"`
-	LongGaps []outboxEpisode `json:"long_gaps,omitempty"`
+	Rounds       int             `json:"rounds"`
+	Samples      int             `json:"samples"`
+	FromDatabase int             `json:"from_database,omitempty"`
+	From         time.Time       `json:"from"`
+	To           time.Time       `json:"to"`
+	Max          *float64        `json:"max,omitempty"`
+	MaxAt        time.Time       `json:"max_at"`
+	Gap          float64         `json:"longest_gap_seconds"`
+	GapFrom      time.Time       `json:"longest_gap_from"`
+	Long         []outboxEpisode `json:"long_values,omitempty"`
+	LongGaps     []outboxEpisode `json:"long_gaps,omitempty"`
 }
 
 type outboxEpisode struct {
@@ -177,6 +179,9 @@ func outboxUnsentOf(samples []outboxWatchSample) outboxUnsentRun {
 		}
 		if s.OldestUnsent == nil {
 			continue
+		}
+		if s.EventsUpdated != nil {
+			r.FromDatabase++
 		}
 		if p := byRound[s.At]; p == nil || *s.OldestUnsent > p.value {
 			byRound[s.At] = &point{at: time.Unix(s.At, 0).UTC(), value: *s.OldestUnsent}
@@ -383,6 +388,9 @@ func outboxHealthzMeasure(h outboxHealthzRecord) measure {
 
 func outboxUnsentMeasures(u outboxUnsentRun) []measure {
 	read := fmt.Sprintf("%s, read every Dispatch pod's /metrics from before the pre-window phase to the window's end (%s)", outbox.OldestUnsentMetric, outboxWatchFile)
+	if u.FromDatabase > 0 {
+		read += fmt.Sprintf(", and in %d rounds, where no pod served it, the same age read from the database", u.FromDatabase)
+	}
 	if u.Samples == 0 {
 		why := fmt.Sprintf("%s: no round of its %d read a value", read, u.Rounds)
 		return []measure{

@@ -99,12 +99,3 @@ func TestRestoreFinishTakesNoDump(t *testing.T) {
 		t.Fatalf("restore -finish -dump answers %v; want a refusal", err)
 	}
 }
-
-func recordRestoreSource(t *testing.T, conn *pgx.Conn, rec restoreRecord) {
-	t.Helper()
-	if err := pgx.BeginFunc(t.Context(), conn, func(tx pgx.Tx) error {
-		return writeRestoreRecord(t.Context(), tx, restoreRecordSource, rec)
-	}); err != nil {
-		t.Fatal(err)
-	}
-}

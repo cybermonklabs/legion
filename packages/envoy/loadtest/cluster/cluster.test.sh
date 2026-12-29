@@ -599,6 +599,14 @@ case $verb in
         fi
         if [ -n "${FAKE_QUOTA_JSON:-}" ]; then print_json_file "$FAKE_QUOTA_JSON"; else echo '{"apiVersion": "v1", "items": [], "kind": "List"}'; fi
         ;;
+      *" get pvc -o json")
+        for p in ${FAKE_PVCS:-}; do echo "$p"; done | jq -R '{metadata: {name: .}, spec: {resources: {requests: {storage: "100Gi"}}}}' | jq -s '{items: .}'
+        ;;
+      # snapshot_end_check's read: the verbs FAKE_DIR/sweep-verbs names, or list and delete.
+      *" get role dispatch-scratch-sql -o json")
+        jq -n --arg v "$(cat "$FAKE_DIR/sweep-verbs" 2>/dev/null || echo list delete)" \
+          '{rules: [{apiGroups: ["snapshot.storage.k8s.io"], resources: ["volumesnapshots"], verbs: ($v | split(" "))}]}'
+        ;;
       *" get pvc -o name")
         for p in ${FAKE_PVCS:-}; do echo "persistentvolumeclaim/$p"; done
         ;;
@@ -1447,6 +1455,7 @@ case $verb in
         cat "$FAKE_DIR/restore-source"
         ;;
       *"select pg_database_size('dispatch')"*) echo "${FAKE_RESTORED_BYTES:-10737418240}" ;;
+      *"pg_stat_get_tuples_updated('public.events'"*) echo "${FAKE_OUTBOX_DB:-0|0}" ;;
       psql* | "env PGOPTIONS=-c statement_timeout=0 psql "*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
@@ -3165,7 +3174,7 @@ grep -qxF -- "plan-docs -json -seed $run_dir/seed.json -sessions 400 -top 3 -eve
   fail "the step's typing documents are not the 3 plan-docs plans the most versions for: $(cat "$fake/runner/work/typing/10x-typing.docs" 2>/dev/null)"
 ! grep -q 'WARNING: step 10x-typing:' "$tmp/out" ||
   fail "a step whose 3rd typed document has 30 planned versions warned: $(grep 'WARNING: step 10x-typing:' "$tmp/out")"
-grep -qxF -- "typing-10x-typing /work/browsertype -url http://dispatch.$ns.svc:8766 -identity-header X-Dispatch-User -person browsertype -artifacts-file /work/typing/10x-typing.docs -peers 3 -rate 2.5 -duration 8810s -seed 1 -protect Revision token" \
+grep -qxF -- "typing-10x-typing /work/browsertype -url http://dispatch.$ns.svc:8766 -identity-header X-Dispatch-User -person browsertype -artifacts-file /work/typing/10x-typing.docs -peers 3 -rate 2.5 -duration 10610s -seed 1 -protect Revision token" \
   "$fake/runner-starts" || fail "browsertype did not start with the step's flags: $(grep '^typing-' "$fake/runner-starts")"
 bt_start=$(grep -F 'typing-10x-typing /work/browsertype ' "$fake/runner-starts")
 { [[ $bt_start != *-token-file* ]] && [[ $bt_start != *-session* ]]; } ||
@@ -3418,6 +3427,21 @@ for case_ in fail shape; do
 done
 pass "up stops before any manifest when loadgen oidc-mint fails or answers a token of another shape, leaving no answer file"
 
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns RUN=lt-20261028t120000-abcd CMD=down STATE=$tmp/held-state.json ready=false
+  snapshot_read() { printf '{"status": {"readyToUse": %s}}\n' "$ready"; }
+  echo '{"steps": {"load": {"ended_at": "2026-12-29T00:00:00Z"}}, "snapshot": {"name": "copy-a"}}' >"$STATE"
+  [ -z "$(held_copy_stays "")" ] || fail "down keeps a run whose copy is not finished"
+  echo '{"steps": {"copy": {"ended_at": "2026-12-29T00:00:00Z"}}, "snapshot": {"name": "copy-a", "ready": true}}' >"$STATE"
+  [[ $(held_copy_stays "") == "the snapshot copy-a of the finished copy of run $RUN is not ready to use, "* ]] || fail "down removes a finished copy whose snapshot is not ready: $(held_copy_stays "")"
+  [ -z "$(held_copy_stays --discard-copy)" ] || fail "down --discard-copy keeps the copy"
+  ready=true
+  [ -z "$(held_copy_stays "")" ] || fail "down keeps a finished copy whose snapshot is ready"
+)
+pass "down keeps a finished copy until its snapshot is ready to use, or --discard-copy says that it may go"
+
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -3431,7 +3455,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
-  values+=(PG_VOLUME=100Gi NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+  values+=(PG_VOLUME=100Gi NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "PUSH_VAPID_KEY=$(printf 'v%.0s' {1..43})"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
@@ -4637,12 +4661,14 @@ for accept in '*' session_titles session_titles.title, 'session_titles.title;id'
   { ((RC != 0)) && grep -qF -- "--title-check-accept '$accept' is not a comma-separated list of table.column or schema.table.column" "$tmp/out"; } ||
     fail "copy took --title-check-accept '$accept': $(cat "$tmp/out")"
 done
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --index-allowance 12
+{ ((RC != 0)) && grep -qF -- "--index-allowance '12' is not a duration" "$tmp/out"; } || fail "copy took --index-allowance 12 (exit $RC): $(cat "$tmp/out")"
 [ "$(cat "$fake/runner-starts" 2>/dev/null || true)" = "$runner_starts" ] ||
-  fail "a refused --title-check-accept started a runner step: $(cat "$fake/runner-starts")"
+  fail "a refused --title-check-accept or --index-allowance started a runner step: $(cat "$fake/runner-starts")"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
 
 rm -f "$fake/applied.yaml"
-run_cluster copy --namespace "$ns" "${copy_args[@]}" --title-check-accept session_titles.title,loadtest_restore.source.record
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --title-check-accept session_titles.title,loadtest_restore.source.record --index-allowance 12h
 ((RC == 0)) || fail "copy exited $RC: $(cat "$tmp/out")"
 
 [ "$(grep -c -- 'copy -check-target -target cloudsql' "$fake/guard-runs")" = 2 ] ||
@@ -4670,8 +4696,8 @@ grep -qE 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pp
   fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
 grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point $copy_recovery -build-start $copy_build_start( |$)" "$fake/runner-starts" ||
   fail "the multiply call lacks -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point and -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
-grep -qE "/work/loadgen copy -target cloudsql .* -build-start $copy_build_start -title-check-accept session_titles\.title,loadtest_restore\.source\.record( |$)" "$fake/runner-starts" ||
-  fail "the multiply call does not carry -title-check-accept session_titles.title,loadtest_restore.source.record after -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE "/work/loadgen copy -target cloudsql .* -build-start $copy_build_start -title-check-accept session_titles\.title,loadtest_restore\.source\.record -index-allowance 12h( |$)" "$fake/runner-starts" ||
+  fail "the multiply call does not carry -title-check-accept session_titles.title,loadtest_restore.source.record and -index-allowance 12h after -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
 [ "$(grep -c -- '-title-check-accept' "$fake/runner-starts")" = 1 ] ||
   fail "a call other than the multiply carries -title-check-accept: $(grep -- -title-check-accept "$fake/runner-starts")"
 grep -qxF 'cluster.sh: copy: multiplying the copy (-multiple 10, private projects: 2)' "$tmp/out" ||
@@ -6915,6 +6941,7 @@ local -A classes=(
   [dispatch_roll]=helper
   [apply_dispatch_rank]=helper
   [apply_dispatch_fleet]=helper
+  [postgres_up]="exempt: it scales the copy's Postgres, which holds no Dispatch server"
   [dispatch_start]=guarded
   [dispatch_rollout]=guarded
   [copy_run]=guarded
@@ -8364,6 +8391,8 @@ jq -n '{apiVersion: "v1", kind: "List", items: [{metadata: {name: "ssd"}, status
 FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4830Gi
 { ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 4830Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 4923Gi) do not fit quota dispatch-scratch's requests.storage: 7032Gi hard, 2110Gi used, 4922Gi free; nothing was created" "$tmp/out"; } ||
   fail "up took claims a Gi past the quota's room, or did not name each claim and the quota's hard, used and free (exit $RC): $(cat "$tmp/out")"
+FAKE_PVCS="other-copy" FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4830Gi
+{ ((RC == 1)) && grep -qF "$ns holds now: other-copy 100Gi" "$tmp/out"; } || fail "up did not name the claims that take the quota's room (exit $RC): $(cat "$tmp/out")"
 FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 1000 --claim-multiple 7
 { ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 10000Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 10093Gi) do not fit quota dispatch-scratch's" "$tmp/out"; } ||
   fail "up took a claim of 10000Gi for a 1000 GiB source at multiple 7 beside a quota with 4922Gi free (exit $RC): $(cat "$tmp/out")"
@@ -8548,11 +8577,13 @@ rm -f -- "$fake/podlog.dispatch-5d9c"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the outbox's pre-window checks exited $RC: $(cat "$tmp/out")"
 replay_mix_setup "$tmp/root-outbox-prewindow-unchecked"
-run_cluster replay-mix --namespace "$ns" older --mix "$replay_mix_file" "${embed_args[@]}" \
+FAKE_OUTBOX_DB='7|5' run_cluster replay-mix --namespace "$ns" older --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
 ((RC == 0)) || fail "replay-mix of a run given no --outbox-lane-window, on a build without the outbox's fields, exited $RC: $(tail -n 5 "$tmp/out")"
 jq -e '(.checked | not) and .lane_window == null and .problems == null and (.pods[0].healthz | has("outbox_one_at_a_time") | not)' \
   "$run_dir/steps/older/outbox-healthz.json" >/dev/null || fail "the unchecked run's outbox-healthz.json does not report the older build's answer unchecked: $(cat "$run_dir/steps/older/outbox-healthz.json" 2>/dev/null)"
+jq -se 'group_by(.at) | length >= 2 and all(any(.pod == "postgres-0" and .oldest_unsent_seconds == 7 and .events_updated == 5 and .sent == null))' "$run_dir/steps/older/outbox-watch.jsonl" >/dev/null ||
+  fail "the outbox watch of a build that serves no age did not read it from the database each round: $(cat "$run_dir/steps/older/outbox-watch.jsonl" 2>/dev/null)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the unchecked replay-mix exited $RC: $(cat "$tmp/out")"
 pass "replay-mix reads each Dispatch pod's /healthz and its log before any load into outbox-healthz.json; at DISPATCH_OUTBOX_LANE_WINDOW 200 it runs on outbox_inbox confirmed and outbox_one_at_a_time false and reads the pods' outbox series from then to Dispatch's stop into outbox-watch.jsonl, and stops before any load, naming what it read, on a pending inbox, outbox_one_at_a_time true, a build without the field or the log's no-fast-batch line; a run given no --outbox-lane-window reports an older build's answer and stops nothing"
@@ -8624,6 +8655,12 @@ run_cluster_fake_clock replay-mix --namespace "$ns" again --mix "$replay_mix_fil
 ((RC == 0)) || fail "a second replay-mix whose outbox stands still exited $RC: $(tail -n 5 "$tmp/out")"
 { [ "$(wc -l <"$fake/quits")" = 3 ] && [ ! -e "$run_dir/steps/again/outbox-dump.json" ]; } ||
   fail "a second step of the run sent SIGQUIT again: $(paste -sd' ' "$fake/quits")"
+rm -f -- "$run_dir/outbox-dump.step" "$fake/quits"
+for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do : >"$fake/metrics.$pod"; done
+FAKE_OUTBOX_DB='90|5' run_cluster_fake_clock replay-mix --namespace "$ns" database --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+{ ((RC == 0)) && [ "$(wc -l <"$fake/quits")" = 3 ] && jq -e '.why.oldest_unsent_seconds == 90 and .why.sent == 5' "$run_dir/steps/database/outbox-dump.json" >/dev/null; } ||
+  fail "an outbox that stands still by the database, on a build that serves no age, was not dumped: exit $RC: $(cat "$run_dir/steps/database/outbox-watch.jsonl" 2>/dev/null)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the outbox dumps exited $RC: $(cat "$tmp/out")"
 pass "replay-mix sends SIGQUIT to each Dispatch pod's envoy-dispatch, standbys first and the holder last (the pod whose newest hold line is the latest took, so a standby's later lost hides it not), once its outbox's oldest unsent event is 60 s old or more with the sends summed over the pods unchanged for 60 s, before it stops Dispatch; it saves each dumped container's log and outbox-dump.json into the step and the runner for job-files and names each pod, its role and time in its log; a gauge under 60 s or a moving send counter dumps nothing, and a run dumps once"

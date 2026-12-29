@@ -65,7 +65,7 @@ hooked=$(awk -v b="$base" 'NR > b && /DISPATCH_TEST_/' "$fake/kubectl.log")
   "PUT -H Content-Type: application/json --data {\"core\":250000} http://github-fake.$ns.svc:9022/_githubfake/limits" \
   "DELETE http://github-fake.$ns.svc:9022/_githubfake/limits")" ] ||
   fail "the switch did not stamp the fake's CI as made, raise the fake's core limit to 250000 and lower it back, once each: $(cat "$fake/github-fake-admin" 2>/dev/null)"
-grep -qF -- "exec dispatch-5d9c -c envoy-dispatch -- curl -fsS --max-time 30 -X PUT " "$fake/kubectl.log" ||
+grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- curl -fsS --max-time 30 -X PUT " "$fake/kubectl.log" ||
   fail "the fake's core limit was not raised from the copy's Dispatch pod: $(grep -F '_githubfake' "$fake/kubectl.log")"
 grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- /usr/local/bin/envoy-dispatch ci-lane activate --generation 3 --id loadtest-$run-lane1-activate --evidence -" "$fake/kubectl.log" ||
   fail "ci-lane activate did not run in the copy's Dispatch pod: $(grep -F 'ci-lane activate' "$fake/kubectl.log")"
@@ -388,7 +388,7 @@ created=$(awk '$1 == "create" { print $2; exit }' "$fake/ci-backfill-pod.log") d
 suspend=$(awk '$3 == "suspend" { print $1; exit }' "$fake/ci-lane-calls")
 activate=$(awk '$3 == "activate" { print $1; exit }' "$fake/ci-lane-calls") serve=$(awk '$3 == "serve" { print $1; exit }' "$fake/ci-lane-calls")
 # shellcheck disable=SC2016 # $1 is the backfill pod's sh's, as kubectl.log holds it
-backfill=$(cut -d' ' -f1 "$fake/ci-backfill-runs") exec_at=$(rline 'exec ci-backfill -c envoy-dispatch -- sh -c b=$1;')
+backfill=$(cut -d' ' -f1 "$fake/ci-backfill-runs") exec_at=$(rline 'exec -i ci-backfill -c envoy-dispatch -- sh -c b=$1;')
 { [ -n "$suspend" ] && [ -n "$created" ] && [ -n "$deleted" ] && [ -n "$exec_at" ] &&
   ((suspend < created && created < activate && activate < exec_at && exec_at <= backfill && backfill < deleted && deleted < serve)); } ||
   fail "the restored copy's switch did not suspend, then run the backfill in its own pod, made before the activation and deleted after the backfill and before the serve (kubectl.log lines: suspend ${suspend:-none}, created ${created:-none}, activate $activate, exec ${exec_at:-none}, backfill $backfill, deleted ${deleted:-none}, serve $serve)"

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -160,5 +162,14 @@ func writeResumeCopySource(t *testing.T, database *store.Store) {
 		if _, err := database.Pool.Exec(ctx, `insert into session_owners (session_id, login, first_at) values ($1, 'alice', now())`, sid); err != nil {
 			t.Fatalf("insert session_owners: %v", err)
 		}
+	}
+}
+
+func recordRestoreSource(t *testing.T, conn *pgx.Conn, rec restoreRecord) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), conn, func(tx pgx.Tx) error {
+		return writeRestoreRecord(t.Context(), tx, restoreRecordSource, rec)
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

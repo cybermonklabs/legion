@@ -595,6 +595,21 @@ func TestTheOutboxLinesReportTheHealthzReadTheLaneRunsAndTheOldestUnsent(t *test
 	if _, named := reportExit(ms); slices.ContainsFunc(named, func(id string) bool { return strings.HasPrefix(id, "outbox.") }) {
 		t.Errorf("the verdict names an outbox line: %v", named)
 	}
+	database := fmt.Sprintf(`{"at":%[1]d,"pod":"dispatch-a1","oldest_unsent_seconds":null,"sent":null,"windows":{}}
+{"at":%[1]d,"pod":"postgres-0","oldest_unsent_seconds":4,"sent":null,"events_updated":12,"windows":{}}
+{"at":%[2]d,"pod":"postgres-0","oldest_unsent_seconds":6,"sent":null,"events_updated":15,"windows":{}}
+`, t0, t0+10)
+	if err := os.WriteFile(filepath.Join(dir, outboxWatchFile), []byte(database), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	if in, _, err = readJudgeInput(dir); err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), measureOutboxUnsentRunMax); m.Value == nil || *m.Value != 6 ||
+		!strings.Contains(m.Reason, ", and in 2 rounds, where no pod served it, the same age read from the database: 2 samples in 2 rounds") {
+		t.Errorf("the run's oldest-unsent line over the database's rows is %+v, want 6 with the words that they are the database's", m)
+	}
 	if err := os.Remove(filepath.Join(dir, outboxWatchFile)); err != nil {
 		t.Fatal(err)
 	}
