@@ -228,6 +228,7 @@ func walkDealtKeyedWrites(t *testing.T) {
 			if keyedRestore(route) {
 				for _, input := range requireKeyedInputs(t, route, inputs) {
 					requireRestoreRefused(t, route, input, plain)
+					requireRestoreRefused(t, route, input, twin)
 					requireRestoreRefused(t, route, input, failing)
 				}
 				visits.add(route)
@@ -445,7 +446,8 @@ func (failed *failedCommit) step(ctx context.Context, tx pgx.Tx) error {
 	}
 	var markedHere bool
 	if err := tx.QueryRow(ctx, `
-		select committed_at is not null and xmin::text::bigint = (txid_current() % 4294967296)
+		select committed_at is not null
+		  and txid_status(((txid_current() >> 32) << 32) + xmin::text::bigint) is not distinct from 'in progress'
 		from request_keys
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
 	`, claim.login, claim.key, claim.attempt, claim.createdAt).Scan(&markedHere); err != nil {
@@ -795,7 +797,10 @@ func (change keyedChange) variesFrom(twin keyedChange) map[string]bool {
 func (before keyedState) change(t *testing.T, after keyedState) keyedChange {
 	t.Helper()
 	change := keyedChange{tables: map[string]keyedRowChange{}, counts: map[string]int{}, broker: map[string]string{}}
-	names := keyedNames{before: before, after: after, objects: map[string]string{}, places: map[keyedColumn]map[string]int{}}
+	names := keyedNames{
+		before: before, after: after, objects: map[string]string{}, places: map[keyedColumn]map[string]string{},
+		asks: keyedAskOrderOf(t, slices.Concat(before.rows["events"], after.rows["events"])),
+	}
 	for table, rows := range after.rows {
 		if slices.Contains(besideKeyedWrites, table) {
 			continue
@@ -819,6 +824,20 @@ func (before keyedState) change(t *testing.T, after keyedState) keyedChange {
 
 type keyedColumn struct{ table, name string }
 
+var keyedMeasured = []keyedColumn{
+	{"related_checks", "keyword_ms"},
+	{"related_checks", "meaning_ms"},
+	{"related_checks", "total_ms"},
+	{"near_copy_checks", "read_ms"},
+	{"ask_rewrites", "queued_ms"},
+	{"ask_rewrites", "elapsed_ms"},
+	{"definitions", "queued_ms"},
+	{"definitions", "elapsed_ms"},
+	{"going_runs", "queued_ms"},
+}
+
+var keyedEventReferences = []string{"event_id", "event_ids", "_event", "source_seq"}
+
 func keyedSerials(t *testing.T, database *store.Store) map[keyedColumn]keyedColumn {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -841,7 +860,8 @@ func keyedSerials(t *testing.T, database *store.Store) map[keyedColumn]keyedColu
 		t.Fatalf("read the columns that a sequence fills: %v", err)
 	}
 	defer rows.Close()
-	serials := map[keyedColumn]keyedColumn{}
+	readSeq := keyedColumn{"ci_check_map_heads", "read_seq"}
+	serials := map[keyedColumn]keyedColumn{readSeq: readSeq}
 	for rows.Next() {
 		var held, of keyedColumn
 		if err := rows.Scan(&held.table, &held.name, &of.table, &of.name); err != nil {
@@ -916,27 +936,117 @@ func keyedRowDifference(before, after []string) (removed, added []string) {
 	return removed, added
 }
 
+type keyedAskEvent struct {
+	id, seq    int64
+	ask, issue string
+	write      string
+}
+
+type keyedAskOrder struct{ issues, writes, seqs map[string]string }
+
+func keyedAskOrderOf(t *testing.T, rows []string) keyedAskOrder {
+	t.Helper()
+	written, asked := map[int64]keyedAskEvent{}, map[string]int64{}
+	for _, row := range rows {
+		var event struct {
+			ID        int64
+			Seq       int64
+			Type      string
+			Issue     string `json:"issue_key"`
+			CreatedAt string `json:"created_at"`
+			Payload   json.RawMessage
+		}
+		if err := json.Unmarshal([]byte(row), &event); err != nil {
+			t.Fatalf("read an event for the order of its asks: %v", err)
+		}
+		if event.Issue == "" || event.Type != "ask.opened" && event.Type != "ask.resolved" {
+			continue
+		}
+		var ask struct{ ID string }
+		if err := json.Unmarshal(event.Payload, &ask); err != nil {
+			t.Fatalf("read the ask of event %d: %v", event.ID, err)
+		}
+		written[event.ID] = keyedAskEvent{
+			id: event.ID, seq: event.Seq, ask: ask.ID, issue: event.Issue,
+			write: strings.Join([]string{event.Issue, event.Type, event.CreatedAt}, " "),
+		}
+		if first, held := asked[ask.ID]; !held || event.ID < first {
+			asked[ask.ID] = event.ID
+		}
+	}
+	together := map[string][]keyedAskEvent{}
+	for _, event := range written {
+		if event.id != asked[event.ask] {
+			together[event.write] = append(together[event.write], event)
+		}
+	}
+	order := keyedAskOrder{issues: map[string]string{}, writes: map[string]string{}, seqs: map[string]string{}}
+	for write, events := range together {
+		if len(events) == 1 {
+			continue
+		}
+		seqs := make([]int64, len(events))
+		for at, event := range events {
+			seqs[at] = event.seq
+		}
+		slices.Sort(seqs)
+		for _, event := range events {
+			id := strconv.FormatInt(event.id, 10)
+			order.issues[event.ask] = event.issue
+			order.writes[id] = write
+			order.seqs[id] = fmt.Sprintf("<events.seq %d>", seqs)
+		}
+	}
+	return order
+}
+
+func (order keyedAskOrder) sharedBy(table string, row map[string]json.RawMessage) string {
+	switch table {
+	case "events":
+		return order.writes[string(row["id"])]
+	case "graph_tuples":
+		return order.writes[string(row["source_event"])]
+	case "search_items_queue", "search_term_queue":
+		var ask string
+		if json.Unmarshal(row["item_id"], &ask) == nil {
+			return order.issues[ask]
+		}
+	}
+	return ""
+}
+
 type keyedNames struct {
 	before, after keyedState
 	objects       map[string]string
-	places        map[keyedColumn]map[string]int
+	places        map[keyedColumn]map[string]string
+	asks          keyedAskOrder
 }
 
 func (names *keyedNames) rows(t *testing.T, table string, rows []string) []keyedRow {
 	t.Helper()
 	named := make([]keyedRow, len(rows))
 	for at, row := range rows {
-		row = readerUUIDPattern.ReplaceAllStringFunc(row, func(id string) string { return names.object(t, id) })
-		row = readerTimePattern.ReplaceAllString(row, "<time>")
-		decoder := json.NewDecoder(strings.NewReader(row))
-		decoder.UseNumber()
-		var value any
-		if err := decoder.Decode(&value); err != nil {
-			t.Fatalf("read a changed row of %s: %v", table, err)
-		}
-		names.fields(table, "", "", value, &named[at])
+		named[at] = names.row(t, table, readerUUIDPattern.ReplaceAllStringFunc(row, func(id string) string { return names.object(t, id) }))
 	}
 	return named
+}
+
+func (names *keyedNames) row(t *testing.T, table, text string) keyedRow {
+	t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(readerTimePattern.ReplaceAllString(text, "<time>")))
+	decoder.UseNumber()
+	var value map[string]any
+	if err := decoder.Decode(&value); err != nil {
+		t.Fatalf("read a row of %s: %v", table, err)
+	}
+	if table == "events" {
+		if seqs, shared := names.asks.seqs[fmt.Sprint(value["id"])]; shared {
+			value["seq"] = seqs
+		}
+	}
+	var row keyedRow
+	names.fields(table, "", "", value, &row)
+	return row
 }
 
 func (names *keyedNames) fields(table, path, member string, value any, row *keyedRow) {
@@ -968,39 +1078,42 @@ func (names *keyedNames) fields(table, path, member string, value any, row *keye
 }
 
 func (names *keyedNames) number(table, path, member, value string) string {
-	if table == "related_checks" && strings.HasSuffix(member, "_ms") {
+	if slices.Contains(keyedMeasured, keyedColumn{table, member}) {
 		return "<measured>"
 	}
 	column, serial := names.after.serials[keyedColumn{table, strings.TrimPrefix(path, ".")}]
-	if !serial && (strings.HasSuffix(member, "event_id") || strings.HasSuffix(member, "event_ids")) {
+	if !serial && slices.ContainsFunc(keyedEventReferences, func(suffix string) bool { return strings.HasSuffix(member, suffix) }) {
 		column, serial = keyedColumn{"events", "id"}, true
 	}
 	if serial {
 		if place, held := names.place(column)[value]; held {
-			return fmt.Sprintf("<%s.%s %d>", column.table, column.name, place)
+			return fmt.Sprintf("<%s.%s %s>", column.table, column.name, place)
 		}
 	}
 	return value
 }
 
-func (names *keyedNames) place(column keyedColumn) map[string]int {
+func (names *keyedNames) place(column keyedColumn) map[string]string {
 	if places, read := names.places[column]; read {
 		return places
 	}
-	var values []int64
+	shares := map[int64]string{}
 	for _, row := range slices.Concat(names.before.rows[column.table], names.after.rows[column.table]) {
 		var members map[string]json.RawMessage
 		if json.Unmarshal([]byte(row), &members) != nil {
 			continue
 		}
-		if value, err := strconv.ParseInt(string(members[column.name]), 10, 64); err == nil {
-			values = append(values, value)
+		if value, err := strconv.ParseInt(string(members[column.name]), 10, 64); err == nil && value > 0 {
+			shares[value] = cmp.Or(names.asks.sharedBy(column.table, members), strconv.FormatInt(value, 10))
 		}
 	}
-	slices.Sort(values)
-	places := map[string]int{}
-	for at, value := range slices.Compact(values) {
-		places[strconv.FormatInt(value, 10)] = at + 1
+	taken := map[string][]int{}
+	for at, value := range slices.Sorted(maps.Keys(shares)) {
+		taken[shares[value]] = append(taken[shares[value]], at+1)
+	}
+	places := map[string]string{}
+	for value, share := range shares {
+		places[strconv.FormatInt(value, 10)] = strings.Trim(fmt.Sprint(taken[share]), "[]")
 	}
 	names.places[column] = places
 	return places
@@ -1018,18 +1131,8 @@ func (names *keyedNames) object(t *testing.T, id string) string {
 			}
 			for _, row := range rows {
 				if strings.Contains(row, id) {
-					row = strings.ReplaceAll(row, id, "<self>")
-					row = readerUUIDPattern.ReplaceAllString(row, "<uuid>")
-					row = readerTimePattern.ReplaceAllString(row, "<time>")
-					decoder := json.NewDecoder(strings.NewReader(row))
-					decoder.UseNumber()
-					var value any
-					if err := decoder.Decode(&value); err != nil {
-						t.Fatalf("read a row that holds %s: %v", id, err)
-					}
-					var fields keyedRow
-					names.fields(table, "", "", value, &fields)
-					holders = append(holders, table+" "+fmt.Sprint(fields))
+					row = readerUUIDPattern.ReplaceAllString(strings.ReplaceAll(row, id, "<self>"), "<uuid>")
+					holders = append(holders, table+" "+fmt.Sprint(names.row(t, table, row)))
 				}
 			}
 		}
