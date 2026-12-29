@@ -219,7 +219,6 @@ export function useEventFeed({
           if (
             event.type === "ask.answered" &&
             event.issue_key !== null &&
-            event.payload.anchor === null &&
             event.payload.state === "answered" &&
             event.payload.answer !== null &&
             queryClient instanceof DispatchQueryClient

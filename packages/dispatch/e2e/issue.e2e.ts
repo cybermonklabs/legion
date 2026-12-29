@@ -733,7 +733,7 @@ test("a later-started document read keeps the pending question that an earlier r
 test("an externally answered anchored question stays out after an overlapping issue read", async ({
   browser,
 }) => {
-  await expectExternalAnswerStaysOut(browser, { artifact: "spec", quote: "ready for review" });
+  await expectExternalAnswerStaysOut(browser, "spec");
 });
 
 test("an externally answered unanchored question stays out after an overlapping issue read", async ({
@@ -742,25 +742,41 @@ test("an externally answered unanchored question stays out after an overlapping 
   await expectExternalAnswerStaysOut(browser);
 });
 
-async function expectExternalAnswerStaysOut(
-  browser: Browser,
-  anchor?: { artifact: string; quote: string }
-) {
+// SLOW(>=2s): real Spec and issue reads overlap a write by another viewer.
+test("an externally answered plan question stays out after an overlapping issue read", async ({
+  browser,
+}) => {
+  await expectExternalAnswerStaysOut(browser, "plan");
+});
+
+async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "spec" | "plan") {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
     spec: "The release is ready for review.",
     title: "Release",
   });
+  const plan =
+    anchorDocument === "plan"
+      ? (await createIssueArtifact(issue.key, { content: "The rollout is ready.", name: "plan.md" }))
+          .artifact
+      : undefined;
   const question = await createAsk(
     issue.key,
     {
-      anchor,
+      anchor:
+        anchorDocument === undefined
+          ? undefined
+          : { artifact: plan?.slug ?? "spec", quote: plan ? "rollout is ready" : "ready for review" },
       options: [{ label: "Ship" }, { label: "Hold" }],
       question: "Ship the reviewed release?",
     },
     session
   );
+  if (plan !== undefined) {
+    expect(plan.role).toBe("plan");
+    expect(question.anchor?.artifact_id).toBe(plan.id);
+  }
   const driver = await createAsk(
     issue.key,
     { options: [{ label: "Publish" }, { label: "Wait" }], question: "Who publishes the notes?" },
@@ -840,11 +856,11 @@ async function expectExternalAnswerStaysOut(
     expect(freshRows).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: driver.id, state: "open" })])
     );
-    if (anchor === undefined) {
-      expect(freshRows.some((row) => row.id === question.id)).toBe(false);
-    } else {
+    if (anchorDocument === "spec") {
       expect(freshRows).toEqual(expect.arrayContaining([answeredRow]));
       await expect(answeredCard).toContainText("Ship");
+    } else {
+      expect(freshRows.some((row) => row.id === question.id)).toBe(false);
     }
     await expect(staleCard).toHaveCount(0);
 
@@ -857,7 +873,8 @@ async function expectExternalAnswerStaysOut(
     expect(await stale.json()).toEqual(staleRows);
     await expectQueriesSettled(page, traffic, () => expect(pendingCard).toBeVisible());
     await expect(staleCard).toHaveCount(0, { timeout: 2000 });
-    if (anchor !== undefined) await expect(answeredCard).toContainText("Ship");
+    if (anchorDocument === "spec") await expect(answeredCard).toContainText("Ship");
+    if (plan !== undefined) expect(new URL(page.url()).pathname).toBe(`/issues/${issue.key}/spec`);
   } finally {
     readSpec.resolve();
     releaseWhole.resolve();
