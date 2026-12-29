@@ -44,6 +44,41 @@ func (s *modeStepStore) ClaimStagingStep(context.Context, string, time.Duration)
 	return false, nil
 }
 
+func TestMergeBotDoesNotRereadTheLastGroupWithoutAWindowPass(t *testing.T) {
+	t.Parallel()
+	s := &modeStepStore{}
+	ready := true
+	reads := 0
+	bot := &mergebot.Bot{
+		Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
+		Now: func() time.Time { return botPassAt },
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			reads++
+			return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: ready}, nil
+		},
+	}
+	input := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
+	input.Evaluation.Judgement = 1
+	bot.OnEvaluation(t.Context(), botRepo, input.Snapshot, input.Evaluation)
+	bot.Step(t.Context())
+	if reads != 1 || len(s.groups) != 1 || len(s.groups[0].Members) != 1 {
+		t.Fatalf("first judgement read results %d times and recorded %v, want one group with one member", reads, s.groups)
+	}
+
+	bot.Step(t.Context())
+	if reads != 1 {
+		t.Errorf("an idle timer step increased the result-read count to %d, want 1", reads)
+	}
+
+	ready = false
+	bot.OnPass(t.Context(), botRepo)
+	bot.Step(t.Context())
+	last := s.groups[len(s.groups)-1]
+	if reads != 2 || len(last.Members) != 0 || len(last.LeftOut) != 1 || last.LeftOut[0].Reason != mergebot.LeftOutIssueAcceptanceNotPassed {
+		t.Errorf("the next window pass left %v after %d reads, want 2 reads and a group held for acceptance", last, reads)
+	}
+}
+
 func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {

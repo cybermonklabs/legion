@@ -181,6 +181,7 @@ type Teller interface {
 type evaluated struct {
 	at         time.Time
 	sequence   uint64
+	refresh    bool
 	snapshot   mergewindow.Snapshot
 	evaluation mergewindow.Evaluation
 }
@@ -273,8 +274,8 @@ func (b *Bot) Run(ctx context.Context) {
 }
 
 // Step records pending judged passes in order, retaining a pass on any failed record.
-// It also rechecks the latest evaluation's issue results while this process is active,
-// because a retracted result need not trigger a new window judgement.
+// It rechecks the latest evaluation's issue results after a lease-held window
+// pass, which can see a retracted result without issuing a new judgement.
 // Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
@@ -294,8 +295,12 @@ func (b *Bot) Step(ctx context.Context) {
 	}
 	for repo, at := range passes {
 		b.lastSeen[repo] = at
+		if seen, held := b.latest[repo]; held {
+			seen.refresh = true
+			b.latest[repo] = seen
+		}
 	}
-	processed, blocked := map[string]bool{}, map[string]bool{}
+	blocked := map[string]bool{}
 	for _, repo := range repos {
 		for {
 			b.mu.Lock()
@@ -314,7 +319,7 @@ func (b *Bot) Step(ctx context.Context) {
 				blocked[repo] = true
 				break
 			}
-			b.latest[repo], processed[repo] = seen, true
+			b.latest[repo] = seen
 			b.mu.Lock()
 			queue = b.pending[repo]
 			if len(queue) != 0 && queue[0].sequence == seen.sequence {
@@ -329,9 +334,10 @@ func (b *Bot) Step(ctx context.Context) {
 		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
-		if !processed[repo] && !blocked[repo] {
-			if seen, held := b.latest[repo]; held {
-				b.recordGroup(ctx, repo, seen)
+		if !blocked[repo] {
+			if seen, held := b.latest[repo]; held && seen.refresh && b.recordGroup(ctx, repo, seen) {
+				seen.refresh = false
+				b.latest[repo] = seen
 			}
 		}
 		claimed, err := b.Store.ClaimOutcomeStep(ctx, repo, OutcomeInterval)
