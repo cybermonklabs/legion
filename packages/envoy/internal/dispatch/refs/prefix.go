@@ -126,10 +126,13 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		table, column = "comments", "body"
 	}
 	var args queryArgs
-	documents := ""
+	documents, body := "", `item.`+column
 	if viewer.Documents {
 		args.reader(who)
 		documents = `, ` + candidateScopeColumns()[kind]
+	}
+	if kind == "comment" && !access.SeesEveryRow(viewer.Projects) {
+		body = StatusCommentBodySQL(body, "item.author", args.viewer(viewer.Projects))
 	}
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
@@ -142,7 +145,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	visible := ItemKind(kind).andOwned("item") + args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound)
 	})
-	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
+	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), `+body+`,
 		       `+ItemKind(kind).postMarkColumns("item")+documents+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
@@ -345,22 +348,17 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	var rows pgx.Rows
 	var err error
 	if scope.Version > 0 {
-		visible := args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(viewer.Projects, func(bound string) string {
+		visible := args.andVisible(who, "block", `a.ref_key || '#' || newest.block_id`) + args.andReads(viewer.Projects, func(bound string) string {
 			return access.DocumentClause("a", bound)
 		})
 		version := args.param(scope.Version)
-		rows, err = q.Query(ctx, `select t.block_id, t.text, `+documentColumns("a")+`
+		rows, err = q.Query(ctx, `select t.block_id, held.text, `+documentColumns("a")+`
 			from artifacts a
-			cross join lateral (
-				select distinct on (b.block_id) b.block_id, b.text
-				from document_block_texts b
-				where b.artifact_id = a.id and b.version <= `+version+` and starts_with(lower(b.block_id), `+written+`)
-				order by b.block_id, b.version desc
-			) t
-			where a.ref_key = `+document+` and t.text is not null
-			  and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = `+version+`)`+
-			visible+`
-			order by t.block_id limit `+prefixLimit, args.values...)
+			`+blocksAtVersionLateral(version, written, visible)+`
+			join document_block_history held on held.artifact_id = a.id and held.block_id = t.block_id and held.version = t.version
+			where a.ref_key = `+document+`
+			  and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = `+version+`)
+			order by t.block_id`, args.values...)
 	} else {
 		visible := args.andVisible(who, "block", `d.node_id`) + args.andReads(viewer.Projects, func(bound string) string {
 			return access.DocumentClause("a", bound)
@@ -392,8 +390,28 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	return found, rows.Err()
 }
 
+func blocksAtVersionLateral(version, prefix, visible string) string {
+	return `cross join lateral (
+				select newest.block_id, newest.version
+				from (
+					select distinct on (b.block_id) b.block_id, b.version, b.present
+					from document_block_history b
+					where b.artifact_id = a.id and b.version <= ` + version + ` and starts_with(lower(b.block_id), ` + prefix + `)
+					order by b.block_id, b.version desc
+				) newest
+				where newest.present` + visible + `
+				order by newest.block_id limit ` + prefixLimit + `
+			) t`
+}
+
 func blockCandidate(blockID, body string, document documentParent, origins text.Origins) Candidate {
-	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: firstLineOfPiece(body, origins), FirstLinePiece: true}
+	candidate := blockNamed(blockID, document)
+	candidate.FirstLine, candidate.FirstLinePiece = firstLineOfPiece(body, origins), true
+	return candidate
+}
+
+func blockNamed(blockID string, document documentParent) Candidate {
+	candidate := Candidate{Kind: "block", ID: blockID}
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = BlockRef(parent.Ref, blockID)
 		if document.issueKey != nil {
@@ -441,10 +459,14 @@ func (a *queryArgs) andReads(reads model.Viewer, clause func(viewerParam string)
 	if reads.All {
 		return ""
 	}
+	return ` and ` + clause(a.viewer(reads))
+}
+
+func (a *queryArgs) viewer(reads model.Viewer) string {
 	if a.reads == "" {
 		a.reads = a.param(access.VisibilityArgument(reads))
 	}
-	return ` and ` + clause(a.reads)
+	return a.reads
 }
 
 func uuidRange(prefix string) (lower, upper string, ok bool) {

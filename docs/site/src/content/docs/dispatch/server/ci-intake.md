@@ -5,8 +5,22 @@ title: CI intake
 A Dispatch process whose roles include `worker` reads CI copies from `ENVOY_CI_COPIES` through the `dispatch-ci` durable consumer, the listener's receipt of each copy from `ENVOY_CI_RECEIPTS` through `dispatch-ci-receipts`, and Dispatch's repair messages on GitHub's lane from `ENVOY_NOTIFICATIONS` through `dispatch-ci-notifications`.
 The copies cover GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses, merge groups, and pull requests that enter or leave a merge queue (`enqueued`, `dequeued`).
 Check runs, check suites, workflow runs, commit statuses and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
-A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`.
+A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`, and the intake replays the rows it parked as `lock_conflict` (below) the same way.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
+From its fifth delivery the intake applies a message alone, and an error of its handlers then parks it as poison, unless a handler holds the message, a handler asks for a later retry, or the error is a lock conflict.
+While the stream has held a message less than an hour, the intake never parks it for a lock conflict, which is a deadlock, a serialization failure, a lock Postgres could not take, or a statement Postgres ended while the intake was still waiting for it (SQLSTATE 57014, which Postgres answers both where the `statement_timeout` in force ended the statement and where a cancel request did): it hands the message back unacknowledged, and the apply is tried again when the message is delivered again.
+Once the stream has held it an hour, counted from the time the stream stored it, as the stream's age limit is, a lock conflict that ends its apply alone parks it as `lock_conflict`, and the intake acknowledges it: the parked row, not the stream, then holds it until a replay applies it.
+The hour is longer than a deploy waits for the Dispatch Deployment's roll, during which two builds run side by side, so a conflict between them normally ends first.
+The intake reads one error of what the handlers answer and decides by it: the first PostgreSQL error of that error's tree, skipping a 25P02, since Postgres answers 25P02 to every statement a handler runs after an error aborted its transaction.
+It is a reading, not a fact Postgres gives: an error tree carries no mark of which of its errors ended the apply, so a handler that keeps a PostgreSQL error of a write it recovered from, in front of the one that ended the apply, is read by that first error.
+No handler of this build keeps one.
+Where a 25P02 is the only PostgreSQL error of the tree, the handler dropped the error that ended the apply, and the message is no lock conflict: applied alone it parks as poison, as it does in the release before.
+A statement that ends because the intake's own context ended, at its stop, is no lock conflict.
+The `dispatch-ci` durable sets no delivery limit, so a message whose apply ends under 57014 on every delivery for a reason that is no lock wait is handed back every time until the stream has held it an hour, and is then parked as `lock_conflict`; while it is handed back, it is counted by the durable's acknowledgement-pending count, not by its pending count, which counts the messages the durable has not yet delivered.
+A `lock_conflict` row whose apply a lock conflict or such a statement still ends is left as it was, and rolls back the replay batch it is in each time, so it can delay the parked rows after it; it is never dropped.
+The intake tries that batch again at its first fetch that comes 30 seconds or more after the try failed (`ciReplayRetryPause`), until the row applies.
+An empty fetch waits at most 5 seconds (`ciFetchWait`) and a fetch that brings messages returns at once, so without that pause a try could follow a failed one within a second.
+Each try runs in the intake's loop before its next fetch, so a live delivery waits for it as long as the try takes, once in 30 seconds at most.
 
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
@@ -67,6 +81,15 @@ The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest
 A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
+
+While the readers use this record, `envoy_dispatch_ci_oldest_unread_head_seconds` is the age of the oldest receipt whose message the record lacks and can still get, from the intake or from a [repair](/legion/dispatch/server/ci-repair/).
+A healthy server often reads a little above 0, because every message waits a moment between its receipt and its application.
+`envoy_dispatch_ci_receipts_set_aside` counts the receipts that no message and no repair will cover any more; it stops at 100,000, which means that many or more.
+The age leaves them out, since one lost message would otherwise raise it for days and hide a real delay.
+A receipt whose repair request is under way is in that count until its answer is applied.
+Every process reads both in one read, apart from its other database samples, and serves neither once its last good read is more than 3 minutes old.
+While the legacy readers answer, the age comes from the [CI reconcile](/legion/dispatch/server/ci-reconcile/) passes instead, and the count has no sample.
+That same read finds which of the two applies, so without a good one the age has no sample then either.
 
 `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_CI_COPIES` by stream sequence, not by subject, under a writer hold, which no command of this build of `envoy-infra` starts: a purge is a rare operator act.
 The hub refuses it, also under a hold, where the broker's `BROKER_NATS_HOLD_READ` is not `true` or the hub has a layout step.

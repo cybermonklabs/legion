@@ -39,12 +39,15 @@ Change the source and regenerate; never edit these by hand.
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
+  `internal/dispatch/webcaps/generated.go` (the page capability that Dispatch's server alone reads),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds), `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
   inventory of the issue tree's members at a stored version, from
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
-  `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
+  `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
+  `listenerwire/delivery_ready_generated.go` (the `delivery_ready` wake report, `DeliveryReady`,
+  and its reader `DecodeDeliveryReady`, from `src/legion-wake-report.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
   `role_calls_generated.go`, `role_chain_generated.go`, `marks_generated.go` and
   `roles_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
@@ -52,6 +55,8 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
+  `listenerwire/native/role_service_generated.go`, `token_generated.go` and
+  `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
@@ -154,21 +159,54 @@ Its Go twin is `SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint
 An absent or empty message id selects the position with no refusal; invalid UTF-8 selects the position with the refusal flag set for `msg_id_refused`.
 TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone-surrogate strings instead of replacing their bytes.
 
+`decodeHeartbeatRequest` and `decodeHeartbeatAnswer` read a session's heartbeat to the read service, on the subject that `sessionServiceSubject` builds with `ENVOY_HEARTBEAT_VERB`, and its answer.
+Their Go twins are in `listenerwire/native/heartbeat.go`, and `scripts/gen-go.ts` writes the words into `heartbeat_generated.go` beside it.
+The answer arrives at `sessionServiceReplyPrefix` of the calling session and context, with `.` and the `request_id` behind it.
+A request carries a `request_id`, new for each try, and exactly one of `presence` and `end`, the `client_instance_id` of a process that ends.
+A process without that id sends no `end`: its presence has the key of every other process without one, so an `end` could remove the presence of the next.
+A heartbeat and the `end` after it can be written in either order.
+So a process that ends while a heartbeat has no answer yet sends `end` at once, and once more after that answer, within its bound for the end.
+An answer says that the presence `stands` as it was sent or is `ended`, or it carries a `refusal`; no answer counts as `unavailable`.
+`unavailable` means that the write is not confirmed, and it may be stored all the same: the session asks again after `retry_after_ms`.
+A session counts a heartbeat without an answer as lost after `HEARTBEAT_ANSWER_WAIT_MS`.
+`HEARTBEAT_PAUSE_MAX_MS` bounds each pause before its next try, also the one that an answer names: a session takes a `retry_after_ms` above it as `HEARTBEAT_PAUSE_MAX_MS`.
+`bad_request` means that the request itself is wrong: the session does not repeat it, and its next regular heartbeat goes all the same.
+A new `protocol` number of `presence` goes to every reader first, the read service among them, and only then into a library: a service that does not know it answers `bad_request`.
+A new field may go into a library first: a service that does not know it ignores it, and stores the presence without it.
+A decoder keeps a code that this release does not know, since a service deployed later can answer one, and the session treats it as `bad_request`; an encoder refuses it.
+Go's `DecodeHeartbeatRequest` gives the request's id beside a refusal, since the service names it in the answer.
+
+`decodeReadServiceRecord` reads the record that the read service writes of itself at `ENVOY_READ_SERVICE_KEY` of the presence bucket, a key of one part, which a read of all presences by `*.*` does not meet.
+`since` is the time from which the service writes the presences without a break, and `previous` the time at which the server stored the record that this one rests on; a record carries both, or neither where it rests on none.
+`since` counts only if the server stored the record at most 90 seconds after `previous`, and not before it.
+Otherwise there was a break between the two, and the record counts from its own stored time.
+
 `decodeDeadLetter` and `encodeDeadLetter` share the session, role and inherited forms with Go's `DeadLetter` codec.
 Every record carries `form`, `identity`, `recipient`, `mailbox_stream_id`, `reason` and `sender_routing`, never the refused payload.
-A role-form record also carries the holder pair of its refusal, `holder` (a session id of the native path), `holder_generation` and `holder_epoch`, each required; a session-form or inherited-form record that carries any of them is refused.
+A role-form record also carries the role's holder at its refusal, `holder` (a session id of the native path), and that holder's epoch, `holder_epoch`, each required; a session-form or inherited-form record that carries either of them is refused.
 `identity` names `mailbox_subject` and `mailbox_seq`, plus the refusing `context` for session and inherited forms.
 A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`, which both codecs hold to `roleDeadLetterSubject` (`notifications.envoy.deadletter.r.<project>.<role>`).
 `reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
 Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
 `deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity of the refused copy.
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
-A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
+A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with neither the holder nor its epoch, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
-Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+`decodeRolePush` and `encodeRolePush`, with Go's `DecodeRolePush` and `EncodeRolePush`, are the codec of the push that tells the holder of a role that mail waits: `{"protocol":1,"role":"<role>","holder_epoch":<epoch>}`.
+The role is one subject token of at most `ENVOY_ROLE_MAX_BYTES`, and the epoch a whole number from 1 to `JSON_SEQUENCE_MAX`.
+The reader passes over each field that it does not know.
+A push is the body of a message on the session's live subject, which also carries the session's frames.
+A frame always has the header `Nats-Stream`, and a push has no header, so `Nats-Stream` alone tells them apart.
+A client reads a message with `Nats-Stream` as a frame (`decodeFrame`) and any other as a push.
+It never gives the push reader a message that has this header, not even one that `decodeFrame` refused: the push reader sees the body alone, and a session's mail can hold `role` and `holder_epoch` too, as `session_frames` in `role-push.json` shows.
+`Envoy-Frame` does not tell the two apart, because a republished frame has none.
+
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, role pushes, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
-The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
+A presence is not refused for such a field: both languages' decoders ignore it, in the record and in its `tmux_place`, whatever its value, so a field that a later release adds stops no older reader.
+They still refuse a presence with a field missing or wrong.
+The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal, or stands anywhere in it where the file's description says that the refusals hold it.
 
 ## Browser snippet authority and accounts
 
@@ -233,7 +271,8 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 ### GitHub's body on the envelope
 
 With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
-`pull_request_review` and `push` envelopes, including any mention copies:
+`pull_request_review` and `push` envelopes, including any mention copies. A `repository_ruleset`
+readiness envelope carries `github_event` and GitHub's whole body as `github_body` too:
 
 - `github_event`: the delivery's `X-GitHub-Event`.
 - `github_body`: a JSON object encoded as a string. It keeps only the fields the event's decoder
@@ -244,17 +283,29 @@ With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
   (the incoming webhook size). It identifies the delivery and its object using the repository,
   pull request number, review ID or push ref, as applicable.
 
-The capped `payload` is unchanged. Other events and listeners with the setting off do not add
-these fields. Go readers use `githubbody.Of` to check the body against the envelope's subject.
+The capped `payload` is unchanged. With the setting on, a `repository_ruleset` delivery from the
+readiness App also carries `github_event` and, as `github_body`, GitHub's ruleset body whole, on its
+`notifications.github.{owner}.{repo}.readiness` envelope. Other events, and listeners with the
+setting off, do not add these fields. Go readers use `githubbody.Of` to check the body against the
+envelope's subject.
 The separate CI copies do not use these fields.
 
-Each delivery that carries these fields is published once more, after its own envelopes, on
-`notifications.github.{owner}.{repo}.body`: its own envelope, with the same `event_id`,
-`dedupe_key`, `payload`, `github_event` and `github_body` or `github_body_omitted`. A reader of the
-whole projection takes that one copy. Only a topic that names the `body` kind receives it. A copy
-that would not fit goes as the `github_body_omitted` marker, under the hub's limit with its
-headers, so its reader knows to read the object from GitHub; the listener logs
-`github body copy omitted` with the delivery, the topic, `body_bytes` and the reason.
+Each `pull_request`, `pull_request_review` and `push` delivery that carries these fields is
+published once more, last, after its own envelopes and its CI copy records, on
+`notifications.github.{owner}.{repo}.body` under the repository's current name alone: the envelope
+the stream holds for the delivery, with the same `event_id`, `trace_id`, `issued_at`,
+`dedupe_key`, `payload`, `github_event` and `github_body` or `github_body_omitted`, also when
+GitHub sends the delivery again. A `repository_ruleset` readiness envelope gets no copy. A reader
+of the whole projection takes that one copy. Only a topic that names `body` in the kind position
+receives it; the owner and repository may be wildcards. Where the delivery's envelope did not fit
+and went as the `github_body_omitted` marker, under the hub's limit with its headers, its copy is
+that marker, so its reader knows to read the object from GitHub; the listener logs
+`github body copy omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes`
+and the reason when it stores the copy. A copy write that fails for any other cause than its size
+fails the delivery, so a redelivery can store the copy. A retry's copy that no longer fits the hub
+is left out, the delivery still goes, and after the delivery's required work the listener logs
+`github body copy omitted` (`copy=left_out`) once, unless the stream already holds the copy, when
+it sends nothing.
 
 ### Subscription granularity
 
@@ -273,7 +324,11 @@ The `*` wildcard matches exactly one level.
 A session's topic reaches `ci`, `stream`, `readiness` or `body` subjects only when it names that kind as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
 A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`, and `notifications.github.acme.*.stream.>` its Event Streams events.
 The Legion daemon names `stream.>` for each repository it reads and excludes raw CI copies.
-Dispatch's narrowed intake filters exclude both kinds.
+Dispatch's narrowed intake leaves out `ci`, `stream`, `readiness` and `body`, and names two of
+those subjects itself: `notifications.github.*.*.stream.*.merge_conflict` and
+`notifications.github.*.*.readiness`. While its NATS grant refuses those filters, Dispatch's intake
+uses the one filter `notifications.github.>`; it then receives the `body` copies too and
+acknowledges each without decoding it.
 
 `{owner}` and `{repo}` are each one level:
 a dot in either is written `_`, as `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under `notifications.github.sjawhar._github`.

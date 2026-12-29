@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  No layer of an API route's request chain that admits, hides or refuses a request chooses by the
+  route's name any more. The hidden-target layer holds each route to the ask, the thread or the mark
+  that its path or IDs name. A route that creates a comment on an issue, a caller's own or the Legion
+  daemon's notice, states so (`TargetsPathIssue`) and is held to the issue in its path. The server
+  refuses at start any other route that states this. The service-token admission reads the
+  service-account setting from the route's caller kind in place of four lists of route names, and
+  the server refuses at start a caller kind that refuses accounts by a setting it does not name. The
+  privacy stores' reach is held to the read of the privacy state and the write of an acknowledgement,
+  on a route whose caller kind is the privacy store's. The four `/agents/{session_id}/artifacts`
+  routes, two reads and two writes, state the session whose project they belong to (`ProjectOf`), and
+  a refused past-time answer takes its error's version from the route the request is mounted on. The
+  access log still chooses by the route's pattern which query keys its line records and which answers
+  name their line to a browser. `envoy-dispatch mounted-paths` names `github` as the module of the
+  four GitHub link routes, which it named `identity`, and of the GitHub REST proxy, which it named
+  `platform`. No answer, OpenAPI document or route index changes.
+time: 2026-12-28T07:00:00Z
+custom:
+    Issue: INFRA-7486

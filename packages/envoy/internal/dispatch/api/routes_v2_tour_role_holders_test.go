@@ -5,6 +5,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -190,4 +191,23 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 	if answer := decodeBody[issueRoleHolderSet](t, again); !sameRoleHolderSetAnswer(answer, stored) {
 		t.Fatalf("the stored by-session set again answered %+v, want the set as it was stored, %+v", answer, stored)
 	}
+}
+
+var tourHolders = []issueRoleHolder{
+	{Role: "implementer", Session: "ses-tour-implementer"},
+	{Role: "tester", Session: "ses-tour-tester"},
+}
+
+func tourSessionHolders(issue tourIssue) []issueRoleHolderSetEntry {
+	return []issueRoleHolderSetEntry{
+		{Role: "implementer", Session: "ses-tour-implementer"},
+		{Role: "tester", Session: "ses-tour-tester-a", Claim: claimTokenOf(issue.Key, "tester"), WorksStep: true},
+		{Role: "tester", Session: "ses-tour-tester-z"},
+	}
+}
+
+func reversedTour[T any](holders []T) []T {
+	turned := slices.Clone(holders)
+	slices.Reverse(turned)
+	return turned
 }

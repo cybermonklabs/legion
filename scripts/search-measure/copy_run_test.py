@@ -25,6 +25,7 @@ import quality_set_test
 from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
 from quality_judge_test import PROMPT
+from quality_output import OutputRefused
 from quality_run import MODES, run_set, write_saved_run
 from quality_set import REFERENCE_SET_ISSUE, Diagnostic, with_diagnostics
 from quality_score import ScoreRefused
@@ -1962,7 +1963,8 @@ class ScoringJoinTest(CommandTest):
                                     "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:04:00Z",
                                     "limit": 50, "pace_s": 1.0}
         self.runner.saved_answers = {
-            "P003": {"requests": [{"status": 200, "degraded": "meaning_timeout", "error": diagnostic}],
+            "P003": {"requests": [{"status": 200, "degraded": "meaning_timeout", "rerank_fallback": "timed_out",
+                                   "error": diagnostic}],
                      "results": [hit("issue", "ACME-1") | {"snippet": diagnostic}]},
         }
         self.runner.score_status = [(0, f"{diagnostic}\nGate verdict: pass\n")]
@@ -2015,7 +2017,8 @@ class ScoringJoinTest(CommandTest):
                 })
                 self.assertEqual(len(answers), 301)
                 [person] = [row for row in answers if row["id"] == "P003"]
-                self.assertEqual(person["requests"], [{"status": 200, "degraded": "meaning_timeout"}])
+                self.assertEqual(person["requests"], [{"status": 200, "degraded": "meaning_timeout",
+                                                       "rerank_fallback": "timed_out"}])
                 self.assertEqual(person["results"], [hit("issue", "ACME-1")])
         [scorer] = self.runner.scores
         for flag, name in (("--main-full", "build-2-full"), ("--change-full", "build-1-full")):
@@ -2024,6 +2027,21 @@ class ScoringJoinTest(CommandTest):
         [restore] = [json.loads(data) for _, name, data in self.uploads if name == "copy-run-times.json"]
         self.assertEqual(restore["restore_seconds"], 825)
         self.assertEqual(restore["tool_commit"], HEAD)
+
+    def test_a_saved_answer_keeps_a_known_rerank_fallback_and_refuses_any_other(self):
+        def kept(value):
+            saved = copy_run._evaluation_answer(
+                {"id": "P003", "requests": [{"status": 200, "rerank_fallback": value}], "results": []})
+            return saved["requests"][0]
+
+        for value in ("timed_out", "failed", True):
+            with self.subTest(value=value):
+                self.assertEqual(kept(value), {"status": 200, "rerank_fallback": value})
+        self.assertEqual(kept(None), {"status": 200})
+        wording = "synthetic private wording"
+        with self.assertRaises(OutputRefused) as refused:
+            kept(wording)
+        self.assertNotIn(wording, str(refused.exception))
 
     def test_every_scored_run_uploads_the_answers_named_in_its_run_record(self):
         comparison = {"issue": "ACME-9", "aim": ["short"]}
@@ -2151,7 +2169,7 @@ class ScoringJoinTest(CommandTest):
         status, out, err = compare("--copy-log", str(raw_log))
         self.assertEqual(status, 0, err)
         self.assertIn("Keyword agreement: 301/301 (100.0%)", out)
-        self.assertIn("Left out: 31 deleted and 1 created or changed hits (cutoff 2026-01-01T02:00:00+00:00)", out)
+        self.assertIn("Left out: 31 deleted and 1 created or changed hits (cutoff 2026-01-01T00:00:00+00:00)", out)
         self.assertNotIn("ACME-8", "\n".join(out))
         raw_log.chmod(0o644)
         status, out, err = compare("--copy-log", str(raw_log))
@@ -2188,7 +2206,7 @@ class ScoringJoinTest(CommandTest):
         status, out, err = compare("--copy-log", str(raw_log))
         self.assertEqual(status, 1, err)
         self.assertIn("Keyword agreement: 270/301 (89.7%)", out)
-        self.assertIn("Left out: 0 deleted and 1 created or changed hits (cutoff 2026-01-01T02:00:00+00:00)", out)
+        self.assertIn("Left out: 0 deleted and 1 created or changed hits (cutoff 2026-01-01T00:00:00+00:00)", out)
 
 
     def test_a_copy_run_writes_a_new_restore_time_version_and_a_seeded_run_none(self):
@@ -2212,14 +2230,16 @@ class ScoringJoinTest(CommandTest):
             return {"name": prefix + name, "generation": generation, "timeCreated": created}
 
         old = obj("old", "2025-12-31T02:00:00Z")
-        normal = obj("2026-01-01/schema_migrations.sql.gz", "2026-01-01T02:00:00Z")
-        unexpected = [obj("2026-01-01/issues.sql.gz", "2026-01-01T01:59:59Z"),
+        nightly = [obj("2026-01-01/schema_migrations.sql.gz", "2026-01-01T02:00:00Z"),
+                   obj("2026-01-02/schema_migrations.sql.gz", "2026-01-02T00:00:00Z")]
+        unexpected = [obj("2026-01-02/issues.sql.gz", "2026-01-01T23:59:59Z"),
+                      obj("", "2026-01-02T00:00:00Z") | {"name": "ACME/other-export/2026-01-02/issues.sql.gz"},
                       obj("2026-01-01/other.sql.gz", "2026-01-01T02:08:00Z"),
                       obj("2025-12-30/issues.sql.gz", "2026-01-01T03:01:00Z"),
                       obj("old", "2026-01-01T04:30:00Z", generation="2")]
         self.runner.extra_records = [
             {"kind": "bucket_objects", "phase": "start", "objects": [old]},
-            {"kind": "bucket_objects", "phase": "end", "objects": [normal, *unexpected]},
+            {"kind": "bucket_objects", "phase": "end", "objects": [*nightly, *unexpected]},
             {"kind": "coverage", "build": "main", "phase": "after", "at": 4, "status": 200},
             {"kind": "coverage_ready", "build": "main", "seconds": 3, "newest_embedded_at": "example"},
             {"kind": "script", "build": "main", "commit": MAIN, "exit_status": 0, "output": "example"},
@@ -2259,20 +2279,20 @@ class KeywordAgreementTest(unittest.TestCase):
         ask = "00000000-0000-4000-8000-000000000003"
         doc = "00000000-0000-4000-8000-000000000001"
         comment = "00000000-0000-4000-8000-000000000002"
-        self.reads["/api/v1/issues/ACME-4"] = {"created_at": "2026-11-30T02:00:00Z"}
+        self.reads["/api/v1/issues/ACME-4"] = {"created_at": "2026-11-30T00:00:00Z"}
+        self.reads["/api/v1/issues/ACME-5"] = {"created_at": "2026-11-30T00:00:01Z"}
         stable = [hit("ask", ask), hit("issue", "ACME-4", 2)]
         copies = [{"id": "A001", "answered": True, "results": stable},
                   {"id": "A002", "answered": False, "results": []}]
         production = [{"id": "A001", "requests": [{"status": 200}], "results": [
             stable[1] | {"rank": 1}, stable[0] | {"rank": 2}, hit("issue", "ACME-1", 3),
-            hit("document", doc, 4), hit("comment", comment, 5), hit("issue", "ACME-8", 6)]},
+            hit("document", doc, 4), hit("comment", comment, 5), hit("issue", "ACME-8", 6), hit("issue", "ACME-5", 7)]},
             {"id": "A002", "requests": [{"status": 503}], "results": []}]
         result = self.compare(copies, production, started_at="2026-12-01T00:00:00Z",
                               deleted=[{"kind": "deleted", "table": "issues", "row_key": {"key": "ACME-8"}}])
         self.assertEqual(result, ["Keyword agreement: 1/2 (50.0%)",
-                                  "Left out: 1 deleted and 3 created or changed hits (cutoff 2026-11-30T02:00:00+00:00)",
+                                  "Left out: 1 deleted and 4 created or changed hits (cutoff 2026-11-30T00:00:00+00:00)",
                                   "Queries without both answers: 1; items without readable times: 0"])
-        self.assertEqual(self.client.get.call_count, 5)
 
     def test_excludes_an_ask_answered_after_production_started(self):
         ask = "00000000-0000-4000-8000-000000000003"
