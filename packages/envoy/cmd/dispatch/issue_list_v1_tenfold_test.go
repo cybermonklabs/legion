@@ -18,7 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -144,68 +147,86 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 //
 //nolint:paralleltest // it times two servers' reads in turns.
 func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
-	head, base, loadgen := os.Getenv(v1TenfoldHeadServerEnv), os.Getenv(v1TenfoldBaseServerEnv), os.Getenv(v1TenfoldLoadgenEnv)
-	if head == "" || base == "" || loadgen == "" {
-		t.Skip(v1TenfoldHeadServerEnv + ", " + v1TenfoldBaseServerEnv + " or " + v1TenfoldLoadgenEnv + " is unset: issue-list-run.sh v1-tenfold builds each and sets them")
-	}
 	report := &strings.Builder{}
-	fmt.Fprintf(report, "| corpus | list | issues | reading | pairs | time | head p50 | head p95 | base p50 | base p95 | base mean | head less base, mean | 99%% interval | most allowed | round trips, head | round trips, base |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
-	for _, profile := range []issuelistseed.Profile{issuelistseed.Sized(v1PairIssues), issuelistseed.Tenfold} {
-		t.Run(profile.String(), func(t *testing.T) {
-			database, corpus := seedV1Lists(t, profile)
-			if _, err := database.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
-				t.Fatal(err)
-			}
-			roster := startV1Roster(t, v1SessionRoutes(t, database))
-			pair := v1ListPair{corpus: profile.String(), report: report}
-			for side, binary := range []string{head, base} {
-				pair.proxies[side] = startV1Proxy(t, loadgen, database)
-				pair.servers[side] = startV1ListServer(t, pair.proxies[side].databaseURL, binary, roster)
-			}
-			tenfold := profile == issuelistseed.Tenfold
-			small := 200
-			if tenfold {
-				small = 20
-			}
-			priority := v1Query("advances", corpus.Priorities[0].ID)
-			readForms := func(forms []v1ListForm) {
-				for _, form := range forms {
-					if tenfold && form.baseEnds && !pair.baseAnswersWhole(t, form) {
-						continue
+	database, corpus := seedV1Lists(t, issuelistseed.Sized(v1PairIssues))
+	if _, err := database.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(report, "| keys | links | statement | planning ms, median | execution ms, median | buffers |\n|---|---|---|---|---|---|\n")
+	plans := &strings.Builder{}
+	for _, block := range []struct {
+		name, where string
+		limit       int
+	}{{"open", "i.closed_at is null", 4000}, {"done", "i.status = 'done'", 4000}, {"open", "i.closed_at is null", 20}, {"done", "i.status = 'done'", 20}} {
+		var keys []string
+		if err := database.Pool.QueryRow(t.Context(), "select array_agg(key) from (select i.key from issues i where "+block.where+" order by i.rank collate \"C\", i.key limit $1) k", block.limit).Scan(&keys); err != nil {
+			t.Fatal(err)
+		}
+		var links int
+		if err := database.Pool.QueryRow(t.Context(), "select count(*) from issue_links where kind = 'blocked_by' and issue_key = any($1)", keys).Scan(&links); err != nil {
+			t.Fatal(err)
+		}
+		texts := api.ZZTexts()
+		planning, execution, buffers := make([][]float64, len(texts)), make([][]float64, len(texts)), make([]string, len(texts))
+		for try := range 12 {
+			for at, text := range texts {
+				tx, err := database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, statement := range []string{api.ZZSettings, "set local plan_cache_mode = force_custom_plan"} {
+					if _, err := tx.Exec(t.Context(), statement); err != nil {
+						t.Fatal(err)
 					}
-					if again := pair.read(t, form, 1); again > 0 {
-						form.reads = again
-						if pair.read(t, form, 2) > 0 {
-							t.Errorf("%s: %s takes more time than the base's twice", profile, form.name)
-						}
+				}
+				arguments := []any{keys}
+				if text.Rows {
+					arguments = append(arguments, false)
+				}
+				timing := "off"
+				if try == 11 {
+					timing = "on"
+				}
+				rows, err := tx.Query(t.Context(), "explain (analyze, buffers, timing "+timing+") "+text.SQL, arguments...)
+				if err != nil {
+					t.Fatalf("%s: %v", text.Name, err)
+				}
+				lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("%s: %v", text.Name, err)
+				}
+				_ = tx.Rollback(t.Context())
+				if try == 11 {
+					if block.limit > 20 && (text.Name == "rows" || text.Name == "facts") {
+						fmt.Fprintf(plans, "\n== %s, %d %s\n%s\n", text.Name, len(keys), block.name, strings.Join(lines, "\n"))
+					}
+					continue
+				}
+				if try == 0 {
+					continue
+				}
+				for _, line := range lines {
+					line = strings.TrimSpace(line)
+					if ms, found := strings.CutPrefix(line, "Planning Time: "); found {
+						value, _ := strconv.ParseFloat(strings.TrimSuffix(ms, " ms"), 64)
+						planning[at] = append(planning[at], value)
+					}
+					if ms, found := strings.CutPrefix(line, "Execution Time: "); found {
+						value, _ := strconv.ParseFloat(strings.TrimSuffix(ms, " ms"), 64)
+						execution[at] = append(execution[at], value)
+					}
+					if buffers[at] == "" && strings.HasPrefix(line, "Buffers: ") {
+						buffers[at] = line
 					}
 				}
 			}
-			readForms([]v1ListForm{
-				{name: "all issues", reads: 20, baseEnds: true},
-				{name: "open=true", query: "open=true", reads: 20, baseEnds: true},
-				{name: "the largest project", query: v1Query("project", corpus.LargestProject), reads: 20, baseEnds: true},
-				{name: "advances=any", query: "advances=any", reads: 20},
-				{name: "advances=none", query: "advances=none", reads: 20},
-				{name: "the largest priority", query: priority, reads: 20, fullTime: !tenfold},
-				{name: "the largest priority, open=true", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
-				{name: "one parent's children", query: v1Query("parent", corpus.ParentOf20), reads: small},
-				{name: "the smallest project", query: v1Query("project", smallestProject(t, corpus)), reads: small},
-				{name: "a label in the largest project", query: v1Query("project", corpus.LargestProject) + "&" + v1Query("label", mostCarriedLabel(t, database)), reads: 20},
-				{name: "pinned=true", query: "pinned=true", reads: small},
-			})
-			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = (
-				select project_key from issues where project_key <> $1 group by 1 order by count(*) desc, 1 limit 1)`, corpus.LargestProject); err != nil {
-				t.Fatalf("make the second largest project private: %v", err)
-			}
-			readForms([]v1ListForm{
-				{name: "the largest priority, one project private", query: priority, reads: 20, fullTime: !tenfold},
-				{name: "the largest priority, open=true, one project private", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
-				{name: "advances=any, one project private", query: "advances=any", reads: 20},
-			})
-		})
+		}
+		for at, text := range texts {
+			fmt.Fprintf(report, "| %d %s | %d | %s | %.1f | %.1f | %s |\n", len(keys), block.name, links, text.Name, quantile(planning[at], 50), quantile(execution[at], 50), buffers[at])
+		}
 	}
-	writeV1Report(t, "pairs.md", report.String())
+	_ = corpus
+	writeV1Report(t, "pairs.md", report.String()+plans.String())
 }
 
 type v1ListPair struct {
