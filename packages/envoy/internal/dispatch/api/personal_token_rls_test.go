@@ -35,8 +35,6 @@ func newPersonalTokenRig(t *testing.T) personalTokenRig {
 	for _, person := range []string{accessOwner, accessFull} {
 		seedMember(t, database, deps, person, "full", "")
 	}
-	seedExec(t, database, "close the token tables to requests",
-		`revoke all on agent_tokens, agent_read_tokens from dispatch_app`)
 	return personalTokenRig{accessFixture: accessFixture{handler: handler, database: database, deps: deps}, served: served}
 }
 

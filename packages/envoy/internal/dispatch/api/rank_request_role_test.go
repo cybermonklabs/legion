@@ -268,7 +268,8 @@ func TestARequestsMergePublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	}{
 		{"with the function's owner's rights", "", true},
 		{"with the writer's rights", `alter function delivery_rank_queue_inputs() security invoker;
-			grant execute on function delivery_rank_order_projects(text[]) to dispatch_app`, false},
+			grant execute on function delivery_rank_order_projects(text[]) to dispatch_app;
+			grant select, insert, update, delete on delivery_rank_order_wakes to dispatch_app`, false},
 	} {
 		t.Run(rights.name, func(t *testing.T) {
 			t.Parallel()

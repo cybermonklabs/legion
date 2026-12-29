@@ -266,6 +266,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
   The check of a command-bar run's credential brings its own rule, because a row of the run's plan goes through the route of its tool, which does not declare that rule.
   The snippet route reads, as the request, whether a project or an issue that its caller sees names the repository, before a rule of its own reaches the cached GitHub files.
+  `dispatch_app` holds no right on the tables that only the server's own work uses, so a request's statement that names one without a rule fails and does not answer an empty result.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
@@ -284,7 +285,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
   Where an answer needs a token's name or scopes that its own record lacks, its route reads them from the reader's own rows in the same way, so a record that names another person's token gives neither.
-  A token's list names private projects, so a request that the person does not make at their own sign-in reads and changes only its own token and those whose listed projects it all sees, and gets the stored answer of a repeated write only for these.
+  A token's list names private projects, so a request that the person does not make at their own sign-in reads and changes only its own token and those whose listed projects it all sees, and gets the stored success of a repeated write only for these.
   The person's own sign-in reaches every token, so that they can revoke one that lists a project they have lost.
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.

@@ -425,6 +425,10 @@ They run only under an `OwnerRule` that the route declares, and a transaction th
 A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's role and runs a rule without switching to the owner.
 `dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
 
+Take from `dispatch_app` every right on a table that only the server's own work uses, in the migration that makes it: the default privileges of schema `public` give a request each new table, and no row policy judges the rows (`20261229095245_server_tables_closed_to_requests`).
+A request's statement that names such a table fails with SQLSTATE `42501`; run the server's own work on the system pool or under `WithSystemWork`, and read or write a row for a request under an `OwnerRule` that its route declares.
+Before a migration takes such a right away, make each trigger function that names the table run as its owner, or the writes that fire the trigger fail.
+
 Set `security_invoker` on each view, also on one that a later migration replaces, because a view otherwise reads its tables as its owner, past every policy.
 In a migration that makes a `security definer` function, revoke `EXECUTE` from `PUBLIC`, which PostgreSQL grants on each new function, and pin `search_path` to `pg_catalog, public, pg_temp`.
 `create or replace function` drops `security definer` and the fixed `search_path` and keeps the revoked `EXECUTE`, so a migration that replaces such a function states those two again.

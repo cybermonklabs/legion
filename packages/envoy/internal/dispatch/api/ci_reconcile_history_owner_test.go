@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -17,17 +19,18 @@ func TestARequestReadsTheCIReconcileHistoryFromTablesClosedToIt(t *testing.T) {
 	abandoned := openCIPass(t, database, seedServerProcess(t, database, 2*time.Hour), 3*time.Minute)
 	running := openCIPass(t, database, live, time.Minute)
 	holdCIReconcileLease(t, database)
-	seedExec(t, database, "close the passes and the processes to requests", `
-		alter table ci_reconcile_passes enable row level security;
-		alter table server_processes enable row level security`)
+	seedExec(t, database, "let row security withhold the processes from requests", `alter table server_processes enable row level security`)
 	requests, err := store.OpenRequestPoolForTest(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
+	if _, err := requests.Exec(ctx, `select from ci_reconcile_passes`); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Fatalf("a request's own read of the passes: %v, want SQLSTATE %s", err, pgerrcode.InsufficientPrivilege)
+	}
 	var visible int
-	if err := requests.QueryRow(ctx, `select (select count(*) from ci_reconcile_passes) + (select count(*) from server_processes)`).Scan(&visible); err != nil || visible != 0 {
-		t.Fatalf("a request reads %d passes and processes itself: %v, want none", visible, err)
+	if err := requests.QueryRow(ctx, `select count(*) from server_processes`).Scan(&visible); err != nil || visible != 0 {
+		t.Fatalf("a request reads %d processes itself: %v, want none", visible, err)
 	}
 	want := []passRecord{{ID: running, State: ciPassRunning}, {ID: abandoned, State: ciPassAbandoned}, {ID: ended, State: "complete"}}
 	for name, read := range map[string]func(context.Context) ([]passRecord, error){

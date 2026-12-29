@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func closeNewIssueSettingsToRequests(t *testing.T, database *store.Store) {
-	t.Helper()
-	seedExec(t, database, "let row security withhold the settings from requests", `alter table new_issue_settings enable row level security`)
-}
-
 func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 	t.Parallel()
 	const administrator = "administrator@example.com"
@@ -29,7 +24,6 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		requireTaken(t, "name HIDDEN's session", saved, http.StatusOK)
 	})
 	seedMember(t, f.rig.database, f.rig.deps, administrator, "full", "")
-	closeNewIssueSettingsToRequests(t, f.rig.database)
 	named := newIssueSettings{Label: "intake", Session: sightHiddenSession}
 	withheld := newIssueSettings{Label: "intake"}
 	asPerson := func(login string) func(string) *httptest.ResponseRecorder {
@@ -87,7 +81,6 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 	t.Parallel()
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{newIssueLabel: "environment", newIssueSession: sightHiddenSession}), nil)
-	closeNewIssueSettingsToRequests(t, f.rig.database)
 	const seenSession = "session-of-SEEN-0001"
 	seedExec(t, f.rig.database, "place another session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, seenSession, sightSeen)
 	for _, version := range []string{"v1", "v2"} {
@@ -138,7 +131,6 @@ func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 func TestNewIssueSettingsReachTheirRowOnlyUnderTheirOwnerRules(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	closeNewIssueSettingsToRequests(t, database)
 	served := directServer(Deps{Store: storetest.Request(t, database), issuesDeps: issuesDeps{NewIssueLabel: "environment", NewIssueSession: "environment-session"}})
 	request := func(method string, set newIssueSettings, rules ...store.OwnerRule) *http.Request {
 		t.Helper()
@@ -146,14 +138,7 @@ func TestNewIssueSettingsReachTheirRowOnlyUnderTheirOwnerRules(t *testing.T) {
 		ctx = store.WithViewer(ctx, store.Viewer{Person: "alice", Open: true})
 		ctx = store.WithOwnerRules(ctx, "a route of this test", rules)
 		ctx = store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			var role string
-			var rows int
-			if err := tx.QueryRow(ctx, `select current_user::text, (select count(*) from new_issue_settings)`).Scan(&role, &rows); err != nil {
-				return err
-			}
-			if role != store.RequestRole || rows != 0 {
-				t.Errorf("the %s commits as %s and reads %d settings, want %s and none", method, role, rows, store.RequestRole)
-			}
+			requireClosedToTheRequest(t, ctx, tx, "at the commit of its "+method, "new_issue_settings")
 			return nil
 		})
 		ctx = context.WithValue(ctx, admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true})

@@ -165,9 +165,10 @@ func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 				closeDeliveryRankTables(t, tx)
 				asOutsiderOfThePrivateProject(t, tx)
 				deliveryRankExec(t, tx, test.write, "set constraints all immediate")
-				if visible := deliveryRankRows(t, tx); visible != "" {
-					t.Errorf("the request reads %q itself, want nothing", visible)
-				}
+				wantDeliveryRankRefusal(t, "the request's own read of the orders", pgx.BeginFunc(t.Context(), tx, func(read pgx.Tx) error {
+					_, err := read.Exec(t.Context(), deliveryRankRowsSQL)
+					return err
+				}))
 				deliveryRankExec(t, tx, "reset role")
 				if stored := deliveryRankRows(t, tx); stored != test.stored {
 					t.Errorf("the write stores %q, want %q", stored, test.stored)
@@ -184,6 +185,7 @@ func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 				return
 			}
 			inDeliveryRankTx(t, database, test.before, func(tx pgx.Tx) {
+				deliveryRankExec(t, tx, "grant select, insert, update, delete on delivery_rank_order_wakes to dispatch_app")
 				giveCallersRights(t, tx, test.function)
 				asOutsiderOfThePrivateProject(t, tx)
 				deliveryRankExec(t, tx, test.write, "set constraints all immediate", "reset role")
@@ -200,7 +202,8 @@ func TestAnOrderIsCountedAtTheCommitWhoeverStagedIt(t *testing.T) {
 	database := openTestStore(t)
 	seedDeliveryRankRows(t, database)
 	stage := func(tx pgx.Tx) error {
-		deliveryRankExec(t, tx, "alter table delivery_rank_project_revisions enable row level security")
+		deliveryRankExec(t, tx, "alter table delivery_rank_project_revisions enable row level security",
+			"grant insert on delivery_rank_order_wakes to dispatch_app")
 		asOutsiderOfThePrivateProject(t, tx)
 		deliveryRankExec(t, tx, "insert into delivery_rank_order_wakes (project_key) values ('PRIV')")
 		_, err := tx.Exec(t.Context(), "set constraints all immediate")

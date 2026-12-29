@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type githubAgeInput struct {
@@ -98,15 +99,16 @@ func (s *server) ageGitHubState(w http.ResponseWriter, r *http.Request) {
 		invalid()
 		return
 	}
-	tx, err := s.begin(r.Context())
+	ctx := store.WithSystemWork(r.Context())
+	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
-	tag, err := tx.Exec(r.Context(), statement, args...)
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, statement, args...)
 	if err == nil {
-		err = tx.Commit(r.Context())
+		err = tx.Commit(ctx)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -125,7 +127,7 @@ func (s *server) getGitHubAuthority(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	query := r.URL.Query()
+	ctx, query := store.WithSystemWork(r.Context()), r.URL.Query()
 	repository, kind := query.Get("repository"), query.Get("kind")
 	if repository == "" {
 		writeError(w, r, apicode.InvalidQuery, "repository is required")
@@ -133,7 +135,7 @@ func (s *server) getGitHubAuthority(w http.ResponseWriter, r *http.Request) {
 	}
 	if kind == "generation" {
 		var generation string
-		err := pool.QueryRow(r.Context(), `select coalesce((select generation from github_repository_generations where repository = $1), 0)::text`, repository).Scan(&generation)
+		err := pool.QueryRow(ctx, `select coalesce((select generation from github_repository_generations where repository = $1), 0)::text`, repository).Scan(&generation)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -144,14 +146,14 @@ func (s *server) getGitHubAuthority(w http.ResponseWriter, r *http.Request) {
 	var validated time.Time
 	switch kind {
 	case "visibility":
-		err = pool.QueryRow(r.Context(), `select validated_at from github_repository_visibility where repository = $1`, repository).Scan(&validated)
+		err = pool.QueryRow(ctx, `select validated_at from github_repository_visibility where repository = $1`, repository).Scan(&validated)
 	case "proof":
 		id, parseErr := strconv.ParseInt(query.Get("github_user_id"), 10, 64)
 		if parseErr != nil || id <= 0 {
 			writeError(w, r, apicode.InvalidQuery, "github_user_id must be a positive decimal id")
 			return
 		}
-		err = pool.QueryRow(r.Context(), `select p.validated_at from github_reader_proofs p
+		err = pool.QueryRow(ctx, `select p.validated_at from github_reader_proofs p
 			join github_connections c on c.issuer = p.issuer and c.subject = p.subject and c.github_user_id = p.github_user_id
 			and c.connection_generation = p.connection_generation and c.token_generation = p.token_generation
 			where p.repository = $1 and p.github_user_id = $2 and p.granted order by p.validated_at desc limit 1`, repository, id).Scan(&validated)

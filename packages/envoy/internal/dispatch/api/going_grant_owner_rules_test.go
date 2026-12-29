@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func closeRunCredentialsToRequests(t *testing.T, database *store.Store) {
-	t.Helper()
-	seedExec(t, database, "let row security withhold the runs' grants from requests", `alter table going_run_grants enable row level security`)
-	seedExec(t, database, "let row security withhold every personal token from requests", `alter table agent_tokens enable row level security`)
-}
-
 func TestARunsGrantIsReadOnlyUnderItsOwnerRule(t *testing.T) {
 	t.Parallel()
 	for _, start := range []struct {
@@ -44,7 +38,6 @@ func TestARunsGrantIsReadOnlyUnderItsOwnerRule(t *testing.T) {
 			} else {
 				run = startCommandBarRun(t, handler, "alice")
 			}
-			closeRunCredentialsToRequests(t, database)
 			budgetEnds := time.Now().Add(time.Minute)
 			ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
 			ctx = store.WithOwnerRules(ctx, "a route of this test", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
@@ -55,12 +48,7 @@ func TestARunsGrantIsReadOnlyUnderItsOwnerRule(t *testing.T) {
 			defer tx.Rollback(ctx)
 			requireWithheld := func(when string) {
 				t.Helper()
-				var role string
-				var rows int
-				if err := tx.QueryRow(ctx, `select current_user::text, (select count(*) from going_run_grants) + (select count(*) from agent_tokens)`).Scan(&role, &rows); err != nil ||
-					role != store.RequestRole || rows != 0 {
-					t.Fatalf("%s the request runs as %q and reads %d credentials, %v; want %s and none", when, role, rows, err, store.RequestRole)
-				}
+				requireClosedToTheRequest(t, ctx, tx, when, "going_run_grants", "agent_tokens")
 			}
 			requireWithheld("before the check")
 			caller, err := served.goingGrantCallerOn(ctx, tx, run, budgetEnds, true)
@@ -124,7 +112,6 @@ func TestACommandBarPlanRunsWhereNoRequestReadsItsCredential(t *testing.T) {
 	w := newCommandWitness(t)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
 	token := mintPersonalToken(t, w.alice, "", "chart publisher", []string{model.ScopePerson})
-	closeRunCredentialsToRequests(t, w.db)
 	requireRenamed(t, w, token.Token, issue, "Published chart")
 }
 

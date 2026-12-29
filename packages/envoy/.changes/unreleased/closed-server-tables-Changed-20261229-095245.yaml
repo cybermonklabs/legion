@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Requests that run as the database role `dispatch_app` hold no right any more on 70 tables that only the server's own
+  work uses, among them those of personal tokens, linked GitHub accounts, cached GitHub files and the merge window's
+  own records. Such a request reaches one only where its route declares a rule for it. No answer changes.
+time: 2026-12-29T09:52:45Z
+custom:
+  Issue: closed-server-tables
