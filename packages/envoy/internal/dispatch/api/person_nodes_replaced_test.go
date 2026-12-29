@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var replacedPersonNodeTies = `
@@ -193,7 +195,7 @@ func replacedPersonNodesHandler(t *testing.T, served *server) http.Handler {
 			writeError(w, r, apicode.NotFound, "not found")
 			return
 		}
-		personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
+		personNodeTitleTrees(read.Rows, texttrees.Wanted(r))
 		if enveloped {
 			WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, page))
 			return
@@ -202,7 +204,7 @@ func replacedPersonNodesHandler(t *testing.T, served *server) http.Handler {
 	}
 	handlers := map[string]http.HandlerFunc{
 		"/api/v1/people/{login}/nodes": func(w http.ResponseWriter, r *http.Request) {
-			limit, offset, err := parseMyAnswersPage(r)
+			limit, offset, err := ownhistory.Page(r)
 			if err != nil {
 				served.writeHandlerError(w, r, err)
 				return
@@ -387,7 +389,7 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		send := func(to http.Handler) *httptest.ResponseRecorder {
 			request := newDispatchRequest(t, http.MethodGet, target, nil, reader)
 			if trees {
-				request.Header.Set(displayTreesHeader, "1")
+				request.Header.Set(texttrees.Header, "1")
 			}
 			response := httptest.NewRecorder()
 			to.ServeHTTP(response, request)

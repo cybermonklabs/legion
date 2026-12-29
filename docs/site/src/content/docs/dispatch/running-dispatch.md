@@ -1590,6 +1590,8 @@ If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it d
 After that, upgrade, or start the auto-deployer's service again, which does it for you.
 Give `legion-envoy-v51.1.1` only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
+That release, like every later one before this version, also gives the asks and followers of older releases their nodes before it serves.
+This version no longer does.
 A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
 A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches can fail once this version's migrations have dropped them.
 Stop that release before this version's migrations run, or roll out `legion-envoy-v51.5.9` in between: it reads none of the tables and keeps them.
@@ -1768,16 +1770,16 @@ Migration `20261224031500_role_statement_timeout` gives the server's database ro
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
 A release that carries it sets the timeout again.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
+Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
-server is registered. Three run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
+server is registered. Two run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens` and `fill-review-content-hashes`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. What a repair committed
-stays written (tokens, ask wordings, review hashes in batches of 500), so a
+stays written (tokens, review hashes in batches of 500), so a
 server that takes over after another dies starts from what is left.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,

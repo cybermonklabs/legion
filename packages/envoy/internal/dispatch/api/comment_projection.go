@@ -9,9 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -67,6 +69,7 @@ func withWrittenReply(replies []model.Comment, written model.Comment) []model.Co
 }
 
 func commentMarkRecord(comment model.Comment, replies []model.Comment, suggestionKind string) docs.MarkRecord {
+	timestampValue := apiform.Timestamp
 	record := docs.MarkRecord{
 		Kind:      "comment",
 		By:        docs.MarkAuthorOf(comment.Author),
@@ -79,7 +82,7 @@ func commentMarkRecord(comment model.Comment, replies []model.Comment, suggestio
 		record.Replies = append(record.Replies, docs.MarkReply{
 			By:   docs.MarkAuthorOf(reply.Author),
 			Text: reply.Body,
-			At:   timestampValue(reply.CreatedAt),
+			At:   apiform.Timestamp(reply.CreatedAt),
 		})
 	}
 	if comment.Suggestion != nil {
@@ -105,7 +108,7 @@ type commentEventThread struct {
 }
 
 type commentWriteResponse struct {
-	shapedComment
+	displaymodel.ShapedComment
 	AskWaitingOn string   `json:"ask_waiting_on,omitempty"`
 	People       []string `json:"people,omitempty"`
 	JoinedThread string   `json:"joined_thread,omitempty" description:"The first comment of a thread this write made the calling session follow, so a person's later replies there reach it: the new comment where it starts a thread, else the thread's first comment where the session had neither written in it nor followed it, or had left it since. Absent otherwise, on a reply to an ask, on the answer to a mention's delivery and for a person's write."`

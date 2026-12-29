@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -115,8 +116,8 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 			wantStatus(t, "cancel the review's launch", f.call(t, http.MethodDelete,
 				"/runs/"+review+"/launches/1?cancel=true", f.daemon, nil), http.StatusOK)
 			err := gate.recordTaskCarry(t.Context(), f.issue.Key, repo, settlementPull, base, head, evidence, true)
-			var refusal *apiError
-			if !errors.Is(err, errReportStale) || !errors.As(err, &refusal) || refusal.code.Name() != "RUN_REPORT_CONFLICT" {
+			var refusal *apicode.Refused
+			if !errors.Is(err, errReportStale) || !errors.As(err, &refusal) || refusal.Code.Name() != "RUN_REPORT_CONFLICT" {
 				t.Fatalf("the carry after the %s: err=%v, want 409 RUN_REPORT_CONFLICT", change, err)
 			}
 			if got := carriedHeads(); got != 0 {

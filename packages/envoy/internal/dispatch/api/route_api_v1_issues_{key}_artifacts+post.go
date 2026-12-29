@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -72,7 +73,7 @@ var routePostV1IssuesKeyArtifacts = declareRoute(routeDecl{
 	WritesContent:      true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: artifactUploadResponse{},
-		Request: jsonArtifactUpload{}, Multipart: true, Advice: writeAdvice{},
+		Request: jsonArtifactUpload{}, Multipart: true, Advice: displaymodel.WriteAdvice{},
 	},
 })
 

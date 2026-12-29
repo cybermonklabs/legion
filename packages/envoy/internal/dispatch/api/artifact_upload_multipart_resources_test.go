@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
@@ -80,11 +82,11 @@ func TestArtifactMultipartEligibilityStopsAtOrdinaryMetadataBudget(t *testing.T)
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentSession+"/artifacts", body)
 	r.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
 	_, err := repeatedUploadActor(r, artifactUploadMediaType(r))
-	var refusal *apiError
+	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {
 		t.Fatalf("metadata inspection error=%v, want an ordinary parser refusal", err)
 	}
-	code, status, _ := codePair(apiV1, refusal.code)
+	code, status, _ := codePair(apiV1, refusal.Code)
 	if status != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" {
 		t.Errorf("metadata inspection=%d %s, want 413 CAP_EXCEEDED", status, code)
 	}

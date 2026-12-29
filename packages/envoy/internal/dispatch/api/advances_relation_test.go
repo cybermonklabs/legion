@@ -289,15 +289,15 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 	defer tx.Rollback(ctx)
 	err = writeIssueAdvances(ctx, tx, "CORE-9999", nil, []string{priority},
 		model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())
-	var refusal *apiError
+	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {
 		t.Fatalf("a relation on an issue nobody has answered %v, want a refusal", err)
 	}
-	if refusal.code.V1Name() != apicode.AdvancesInput.V1Name() || refusal.code.V1Status() != http.StatusBadRequest {
-		t.Fatalf("the refusal = %d %s %q, want 400 %s", refusal.code.V1Status(), refusal.code.V1Name(), refusal.message, apicode.AdvancesInput.V1Name())
+	if refusal.Code.V1Name() != apicode.AdvancesInput.V1Name() || refusal.Code.V1Status() != http.StatusBadRequest {
+		t.Fatalf("the refusal = %d %s %q, want 400 %s", refusal.Code.V1Status(), refusal.Code.V1Name(), refusal.Message, apicode.AdvancesInput.V1Name())
 	}
-	if !strings.Contains(refusal.message, "CORE-9999") {
-		t.Fatalf("the refusal %q does not name the issue", refusal.message)
+	if !strings.Contains(refusal.Message, "CORE-9999") {
+		t.Fatalf("the refusal %q does not name the issue", refusal.Message)
 	}
 }
 

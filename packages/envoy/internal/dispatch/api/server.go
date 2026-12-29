@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -706,8 +707,8 @@ type server struct {
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
-// several statements at once queues them in one batch on it (loadArtifactDetails,
-// loadAskDetails) rather than spending a round trip on each.
+// several statements at once queues them in one batch on it (loadArtifactDetails)
+// rather than spending a round trip on each.
 type queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
@@ -1004,10 +1005,10 @@ func (s meaningSlots) waitInteractive(ctx context.Context, wait time.Duration) e
 // long the server wants it to wait, and no reader takes the empty keyword page for "nothing
 // matches". The message says what happened and what the answer means, and asks for no retry: a
 // refusal that tells every caller to try again multiplies the load that caused it.
-func searchBusyError() *apiError {
+func searchBusyError() *apicode.Refused {
 	refusal := errorf(apicode.SearchBusy,
 		"every meaning-search slot was held, so the meaning half of this search never ran, and a search by keywords alone found nothing: its result is unknown, and this is not an empty result")
-	refusal.retryAfter = searchBusyRetryAfterSeconds
+	refusal.RetryAfter = searchBusyRetryAfterSeconds
 	return refusal
 }
 
@@ -1871,89 +1872,13 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 // checks, which judge the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
 
-// apiError is a refusal a handler returns rather than writes: its code, which carries the name
-// and the status each version answers it with, and its message. writeHandlerError writes it for
-// the version of the request it answers.
-type apiError struct {
-	code           apicode.Code
-	message        string
-	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
-	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
-	// that carries none. Only a refusal that knows when the caller may come back sets it, as
-	// brokerTokenActor's 503 PROOF_STORE_UNAVAILABLE does with 1. writeHandlerError writes the
-	// header.
-	retryAfter int
-	// scope is the OAuth scope a missing-scope refusal names, and is empty for every other
-	// refusal. Only missingScopeError sets it; writeHandlerError writes the challenge header
-	// from it, so a refusal a handler returns as an error is the same answer refuseMissingScope
-	// writes directly.
-	scope string
-}
-
-func (e *apiError) Error() string { return e.message }
-
-// statusFor is the status e answers r with, in the version r's route serves.
-func (e *apiError) statusFor(r *http.Request) int {
-	_, status, _ := codePair(requestAPIVersion(r), e.code)
+func refusedStatus(refused *apicode.Refused, r *http.Request) int {
+	_, status, _ := codePair(requestAPIVersion(r), refused.Code)
 	return status
 }
 
-func errorf(code apicode.Code, format string, args ...any) *apiError {
-	return &apiError{code: code, message: fmt.Sprintf(format, args...)}
-}
-
-// parseQueryInt reads one query parameter as an integer within [min, max]. present is false
-// when the caller did not supply the parameter at all; a parameter repeated, not an integer, or
-// outside the bound is present with valid false. issue_page.go's parseIssuePage and search.go's
-// handler each format their own code and message around a false valid, since the two routes
-// disagree on them.
-func parseQueryInt(query url.Values, field string, min, max int) (value int, present, valid bool) {
-	values, ok := query[field]
-	if !ok {
-		return 0, false, false
-	}
-	parsed, err := strconv.Atoi(values[0])
-	if len(values) != 1 || err != nil || parsed < min || parsed > max {
-		return 0, true, false
-	}
-	return parsed, true, true
-}
-
-// parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
-// integer: present is false when the request carried no value the route reads, and a value that
-// is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. Four handlers read such a parameter, in three ways: search's
-// ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
-// /api/v1/projects/{key}/related, the ?planned_or_rated= of GET /api/v1/projects/{key}/plans, and
-// the /api/v1 document lists' ?include_deleted= (includeDeletedQuery). Every reading is carried
-// here rather than one being changed to match another: trim cuts the value's surrounding
-// whitespace before it is read, which search does and the related, plans and document-list routes
-// do not; readFirst reads the parameter as url.Values.Get does - the first value, however many
-// were sent, and a blank one as no value at all - which the related and plans routes do where
-// search and the document-list routes refuse a repeated or a blank one.
-func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
-	values, ok := query[field]
-	if !ok {
-		return false, false, false
-	}
-	first := values[0]
-	if trim {
-		first = strings.TrimSpace(first)
-	}
-	if readFirst {
-		if first == "" {
-			return false, false, false
-		}
-	} else if len(values) != 1 {
-		return false, true, false
-	}
-	switch first {
-	case "false":
-		return false, true, true
-	case "true":
-		return true, true, true
-	}
-	return false, true, false
+func errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
+	return apicode.Refuse(code, format, args...)
 }
 
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
@@ -2293,7 +2218,7 @@ func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, 
 	if err := s.refuseSessionOfAnotherPerson(r.Context(), authenticated.Owner, supplied.ID); err != nil {
 		return model.Actor{}, err
 	}
-	warnOfALoneCR(r, "actor.id", supplied.ID)
+	apiform.WarnLoneCR(r.Context(), "actor.id", supplied.ID)
 	accesslog.Note(r.Context(), accesslog.KindSession, supplied.ID)
 	return model.Actor{
 		Kind:    "session",
@@ -2333,20 +2258,15 @@ func (s *server) refuseSessionOfAnotherPerson(ctx context.Context, person *strin
 	return nil
 }
 
-// pathSessionOfThePerson holds a session a route names in its path, one whose follow or
-// subscription a credential holding the person scope changes for a session other than its own, to
-// the person rule (refuseSessionOfAnotherPerson): acting is the person actingPerson answered, by
-// canonical login. A browser's cookie names no session to act as and is not judged here. It
-// answers false once it has written the refusal.
-func (s *server) pathSessionOfThePerson(w http.ResponseWriter, r *http.Request, acting model.Actor, session string) bool {
-	if acting.Act == nil {
-		return true
+// mayNameSession holds a session that a person names, in a body's actor or in the path of a follow
+// or a subscription, to the person rule (refuseSessionOfAnotherPerson). person is the person
+// actingPerson answered, by canonical login. A browser's cookie names no session to act as and is
+// not judged here.
+func (s *server) mayNameSession(ctx context.Context, person model.Actor, session string) error {
+	if person.Act == nil {
+		return nil
 	}
-	if err := s.refuseSessionOfAnotherPerson(r.Context(), &acting.ID, session); err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	return true
+	return s.refuseSessionOfAnotherPerson(ctx, &person.ID, session)
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -2428,11 +2348,11 @@ func refuseMissingScope(w http.ResponseWriter, r *http.Request, scope, message s
 }
 
 // missingScopeError is refuseMissingScope as an error, for a check that cannot run at the gate
-// because what it reads is known only once a row is loaded (recordAnswer's approval asks).
+// because what it reads is known only once a row is loaded (the kind of an ask, for its answer).
 // writeHandlerError writes the challenge header from the error's scope, so such a refusal is the
 // gate's own answer in every part a caller can see.
-func missingScopeError(scope, message string) *apiError {
-	return &apiError{code: apicode.OAuthScopeRequired, message: message, scope: scope}
+func missingScopeError(scope, message string) *apicode.Refused {
+	return &apicode.Refused{Code: apicode.OAuthScopeRequired, Message: message, Scope: scope}
 }
 
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -2469,7 +2389,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 		}
 		if delegatedRequest(r) && !delegationAdmitted {
 			refusal := delegationRefusal("this route is not a session read or a permitted text answer operation")
-			return refusal.code, refusal.message, true
+			return refusal.Code, refusal.Message, true
 		}
 		if createsCredential && signInApproveRequest(r) {
 			return apicode.BrowserSignInRequired, credentialNeedsBrowserRefusal, true
@@ -2752,37 +2672,42 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return model.Actor{}, false
+	person, err := s.personOf(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 	}
-	if !actor.Credential.Holds(model.ScopePerson) {
-		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
-			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
-		return model.Actor{}, false
-	}
-	return s.actingPersonOf(w, r, actor)
+	return person, err == nil
 }
 
-func (s *server) actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
+func (s *server) personOf(r *http.Request) (model.Actor, error) {
+	actor, _, ok := admittedCallerOf(r)
+	if !ok {
+		return model.Actor{}, errNoAdmittedCaller
+	}
+	if !actor.Credential.Holds(model.ScopePerson) {
+		return model.Actor{}, missingScopeError(model.ScopePerson, fmt.Sprintf(
+			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
+	}
+	return s.actingPersonOf(r, actor)
+}
+
+func (s *server) actingPersonOf(r *http.Request, actor model.Actor) (model.Actor, error) {
 	session := actor.Credential.Session
 	if actor.Credential.TokenID != "" || session != "" {
 		sent := requestSessionSent(r)
-		warnOfALoneCR(r, "session", sent)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
-				writeError(w, r, apicode.ActorSessionMismatch,
+				return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
-				return model.Actor{}, false
 			}
 			if session == "" {
 				// A personal token's `?session=` is its person's word: it may name no session of
 				// another person (refuseSessionOfAnotherPerson).
-				person, _ := personLogin(actor)
+				person, _ := apiform.PersonLogin(actor)
 				if err := s.refuseSessionOfAnotherPerson(r.Context(), &person, named); err != nil {
-					s.writeHandlerError(w, r, err)
-					return model.Actor{}, false
+					return model.Actor{}, err
 				}
 			}
 			session = named
@@ -2793,7 +2718,7 @@ func (s *server) actingPersonOf(w http.ResponseWriter, r *http.Request, actor mo
 		personWithCredential.Act = actor.Act
 	}
 	personWithCredential.Credential = actor.Credential
-	return personWithCredential, true
+	return personWithCredential, nil
 }
 
 // personActor is the actor of the person caller's credential acts for, as actingPerson answers
@@ -2824,27 +2749,13 @@ func personActor(caller model.Actor, session string) model.Actor {
 	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}
 }
 
-// personLogin is the person a credential acts for, as actingPerson records them: the cookie
-// caller's own login, else the owner the credential names, in canonical form
-// (model.CanonicalLogin); false for a credential that does not hold the person scope.
-func personLogin(actor model.Actor) (string, bool) {
-	if !actor.Credential.Holds(model.ScopePerson) {
-		return "", false
-	}
-	person := actor.ID
-	if actor.Owner != nil {
-		person = *actor.Owner
-	}
-	return model.CanonicalLogin(person), true
-}
-
 func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		return s.actingPerson(w, r)
 	}
 	if !actorNamesWriter(supplied) {
 		sent := requestSessionSent(r)
-		warnOfALoneCR(r, "session", sent)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
 		if session := strings.TrimSpace(sent); session != "" {
 			supplied = &model.Actor{Kind: "session", ID: session}
 		}
@@ -2853,43 +2764,11 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 }
 
 func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	warnLoneCRActSession(r, actor, supplied)
-	named := ""
-	if supplied != nil && supplied.Kind == "session" {
-		named = strings.TrimSpace(supplied.ID)
+	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 	}
-	if actor.Act == nil || named == "" {
-		return actor, true
-	}
-	if actor.Act.Session != "" && actor.Act.Session != named {
-		writeError(w, r, apicode.ActorSessionMismatch,
-			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
-		return model.Actor{}, false
-	}
-	// A session the credential did not prove is the person's word: it may name no session of
-	// another person (refuseSessionOfAnotherPerson). actor is that person, by canonical login, as
-	// actingPerson answers every caller of this function.
-	if actor.Act.Session == "" {
-		if err := s.refuseSessionOfAnotherPerson(r.Context(), &actor.ID, named); err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Actor{}, false
-		}
-	}
-	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
-	act := *actor.Act
-	act.SessionProven = act.SessionProven && act.Session == named
-	act.Session = named
-	actor.Act = &act
-	return actor, true
-}
-
-// warnLoneCRActSession warns of a lone CR in the body's session id when actor records an act.
-// It reads the raw id before any trim. The v2 ask state route also calls it before a no-op
-// comparison can bypass actSessionFromBody.
-func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Actor) {
-	if actor.Act != nil && supplied != nil && supplied.Kind == "session" {
-		warnOfALoneCR(r, "actor.id", supplied.ID)
-	}
+	return acting, err == nil
 }
 
 func (s *server) callerHoldsScope(r *http.Request, scope string) bool {
@@ -2915,21 +2794,6 @@ func (s *server) requireCallerScope(w http.ResponseWriter, r *http.Request, scop
 	return true
 }
 
-// capExceededError names how far a text field is over its cap so one trim lands:
-// "<field> is N characters over the M-character limit (L/M)". Lengths are UTF-16 units
-// (text.Units16).
-func capExceededError(field string, length, limit int) *apiError {
-	return errorf(apicode.CapExceeded,
-		"%s is %d characters over the %d-character limit (%d/%d)", field, length-limit, limit, length, limit)
-}
-
-// countExceededError is capExceededError for item counts (options, labels), under the code of the
-// field it counts.
-func countExceededError(code apicode.Code, field string, count, limit int) *apiError {
-	return errorf(code,
-		"%s is %d over the %d-item limit (%d/%d)", field, count-limit, limit, count, limit)
-}
-
 // blockBoundError is what a route answers an itemblocks.Check with: nil where the body broke no
 // rule, else the refusal the typed error words, under the code that rule is refused by. A bound
 // broken (itemblocks.CapExceeded names the block, itemblocks.CountExceeded the count) carries
@@ -2937,7 +2801,7 @@ func countExceededError(code apicode.Code, field string, count, limit int) *apiE
 // (itemblocks.DecisionBlock) carries DECISION_BLOCK_IN_BODY, since what it is refused for is
 // what it holds rather than how long it is. Every route that checks a body calls this one
 // helper, so a route added later cannot word the same refusal differently.
-func blockBoundError(err error) *apiError {
+func blockBoundError(err error) *apicode.Refused {
 	if err == nil {
 		return nil
 	}
@@ -2952,25 +2816,25 @@ func blockBoundError(err error) *apiError {
 // The ask writes are left alone by one decision: the same card is drawn for an ask block written
 // in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
 // those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check (validateAskWording,
-// asks.go) and not by the body bound the rule sits beside; and because refusing a person's answer
-// text would stop the person answering the ask, which the rule exists to keep possible. Each
-// /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
+// rather than silent; because that wording is held by the ask's own check
+// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
+// person's answer text would stop the person answering the ask, which the rule exists to keep
+// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
 const (
-	askExemption     = "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is"
-	askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
-	reviewExemption  = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
+	askExemption     = "an ask's question and options are held by asking.RefuseLongWording, and an ask block in an ask is left alone, as an ask's own wording is"
+	askEditExemption = "an edit's question and options are held by asking.RefuseLongWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
+	reviewExemption  = "while an approval request is open this route answers it, closing the ask with asking.Asks.AnswerRequest, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (asks/routes/end.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
 	handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
 )
 
 func capExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {
-	err := capExceededError(field, length, limit)
-	writeError(w, r, err.code, err.message)
+	err := apiform.CapExceeded(field, length, limit)
+	writeError(w, r, err.Code, err.Message)
 }
 
 // requireUUIDPath rejects a `{id}` path value that is no id with 400 code, the kind's
 // <KIND>_ID_INPUT, before it reaches a uuid column (where pgx would surface it as a 500). kind
-// names the id in the message: "ask", "comment", "message", and the kinds idPathProblem words as
+// names the id in the message: "ask", "comment", "message", and the kinds apiform.IDPathProblem words as
 // whole uuids.
 //
 // The value it reads is the one the prefix layer left (resolveIDPrefixes): an id written as a
@@ -2984,23 +2848,10 @@ func capExceeded(w http.ResponseWriter, r *http.Request, field string, length, l
 // (canonicalizeUUIDPath), so this parse only decides whether the value is an id at all.
 func requireUUIDPath(w http.ResponseWriter, r *http.Request, kind string, code apicode.Code) bool {
 	if _, err := uuid.Parse(r.PathValue("id")); err != nil {
-		writeError(w, r, code, idPathProblem(kind))
+		writeError(w, r, code, apiform.IDPathProblem(kind))
 		return false
 	}
 	return true
-}
-
-// idPathProblem is how a route refuses a path id that names nothing, worded once so every route
-// that reads one says the same thing. An ask's, a comment's and a message's id is resolved from
-// a prefix before a handler sees it (routeDecl.ID), so their rule is a whole uuid or a prefix of
-// one long enough to name a single item. A handoff's and a thread's is not, so theirs is the
-// whole uuid it has always been.
-func idPathProblem(kind string) string {
-	switch kind {
-	case "ask", "comment", "message":
-		return kind + " id must be a whole uuid or a unique prefix of 8 characters or more"
-	}
-	return kind + " id must be a full uuid"
 }
 
 // maxJSONRequestBytes is the most bytes of a JSON body a route reads when its body has no limit of
@@ -3025,7 +2876,7 @@ func decodeJSON(r *http.Request, value any) error {
 
 // decodeJSONWithin is decodeJSON for a route whose body has a limit of its own (routeRow.BodyLimit): a body
 // past limit bytes is tooLarge, the 413 that route answers one with.
-func decodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apiError) error {
+func decodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode.Refused) error {
 	body, err := readJSONBody(r, value, limit, tooLarge)
 	if err != nil {
 		return err
@@ -3073,7 +2924,7 @@ func refuseUndeclaredMembers(value any, body []byte) error {
 // tooLarge, the 413 the route answers one with. Once readJSONBodyAllowingNUL has decoded and
 // checked the body, an issue write's dependency list included, unstorableJSON refuses a U+0000
 // in any string.
-func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
+func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apicode.Refused) ([]byte, error) {
 	body, err := readJSONBodyAllowingNUL(r, value, limit, tooLarge)
 	if err != nil {
 		return nil, err
@@ -3093,7 +2944,7 @@ func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) (
 // body does not declare. A body that checks its own members (routing.JSONBodyValidator: an issue write's
 // dependency list) checks them once its first JSON value decodes and before bytes after that value
 // are refused, as the decode's own type faults are.
-func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
+func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *apicode.Refused) ([]byte, error) {
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
 		return nil, refusal
 	}
@@ -3357,10 +3208,10 @@ const issueStatusRead = `select status, closed_at is null from issues where key 
 // decides (lockIssue, ownerStatus), and through the pool for the check a comment makes before
 // its transaction opens, which reads exactly what the locked check will. It refuses nothing:
 // each write that a closed issue refuses decides that from open. An issue ctx marks as one its
-// request's caller does not read (hidesIssue) answers pgx.ErrNoRows, as a key no issue has, reading
+// request's caller does not read (access.HidesIssue) answers pgx.ErrNoRows, as a key no issue has, reading
 // nothing.
 func issueStatus(ctx context.Context, key string, read ownerRead) (string, bool, error) {
-	if hidesIssue(ctx, key) {
+	if access.HidesIssue(ctx, key) {
 		return "", false, pgx.ErrNoRows
 	}
 	var status string

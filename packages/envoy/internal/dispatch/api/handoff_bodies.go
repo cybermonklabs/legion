@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type handoffBodies struct {
@@ -37,7 +39,7 @@ func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := answerHandoffBodies(ids, stored, wantsDisplayTrees(r))
+	answer, err := answerHandoffBodies(ids, stored, texttrees.Wanted(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -79,7 +81,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 			"ids names at most %d handoff ids (%d named)", contracts.HandoffBodiesMaxIDs, len(ids))
 	}
 	if notUUID != "" {
-		return nil, errorf(apicode.HandoffIDInput, "ids holds %q: %s", notUUID, idPathProblem("handoff"))
+		return nil, errorf(apicode.HandoffIDInput, "ids holds %q: %s", notUUID, apiform.IDPathProblem("handoff"))
 	}
 	return ids, nil
 }
@@ -135,7 +137,7 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 	}
 	if trees {
 		reads := make([]handoffRead, len(entries))
-		shapeBuilt(true, func(reader *displayTreeReader) {
+		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
 			for index, entry := range entries {
 				if entry.Body != nil {
 					reads[index].Body = *entry.Body
