@@ -117,11 +117,6 @@ func (c *ghCallRecord) writeObservedQuota(answer githubrate.QuotaResponse, inspe
 		}
 		c.writeQuotaReceipt(line)
 	}
-	if answer.NonRate != "" {
-		line := base
-		line.Msg, line.Kind, line.RequestID = githubrate.QuotaNonRateRefusalMsg, answer.NonRate, answer.RequestID
-		c.writeQuotaReceipt(line)
-	}
 	if !inspected {
 		base.Msg, base.Uninspected = ghQuotaGapMsg, 1
 		c.writeQuotaReceipt(base)
