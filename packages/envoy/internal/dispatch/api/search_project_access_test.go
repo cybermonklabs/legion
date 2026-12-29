@@ -391,7 +391,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"meaning", func() error {
-			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
+			_, err := empty.runMeaningSearch(ctx, parameters, &queryEmbedding{vector: queryVector(), recorded: true})
 			return err
 		}},
 		{"related", func() error {

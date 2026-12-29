@@ -234,7 +234,7 @@ func TestTheTestOfATextAtACutCostsNoMoreOverMoreIssues(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
+			args := searchMeaningArgumentsAtACut(t, database, cut, parameters, parameters.ranksFirstAtACut(), (&fakeEmbedder{}).Identity())
 			found[index] = searchArmCosts(t, database, explaintest.Statement{SQL: bound, Args: args})
 		}
 		return found
@@ -268,7 +268,7 @@ func TestASearchWalksNoApproximateIndexOfAKindItComparesWhole(t *testing.T) {
 		}
 		parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit,
 			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-		args := searchMeaningQueryArguments(asof.WithCut(t.Context(), built.cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
+		args := searchMeaningArgumentsAtACut(t, built.database, built.cut, parameters, true, (&fakeEmbedder{}).Identity())
 		var indexes []string
 		for _, node := range explaintest.Nodes(t, explainSearch(t, built.database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs", "search at the cut", 1)) {
 			if strings.HasPrefix(node.Index, "embeddings_cosine_") {

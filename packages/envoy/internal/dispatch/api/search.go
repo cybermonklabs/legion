@@ -455,6 +455,7 @@ const (
 	searchSeenParamUntil        = searchSeenParam + 1
 	searchMeaningSeenParam      = 16
 	searchMeaningSeenParamUntil = searchMeaningSeenParam + 1
+	searchWordsParam            = searchMeaningSeenParam + 4
 )
 
 func searchQOpener(base int, inline bool) string {
@@ -1713,20 +1714,10 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 		if held {
 			defer slots.release()
-			var embedding *queryEmbedding
-			if parameters.versions == nil {
-				embedding = s.startQueryEmbedding(ctx, parameters.text)
-				defer embedding.finish()
-			} else if vector, err := s.embedQuery(ctx, parameters.text); err != nil {
-				slog.Warn(searchEmbeddingUnavailableLine, "error", err)
-			} else {
-				trace.noteVectorSet(s.deps.Embedder.Identity())
-				embedding = readyEmbedding(vector)
-			}
-			if embedding != nil {
-				run = func(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
-					return s.runMeaningSearchWithFallback(ctx, parameters, embedding)
-				}
+			embedding := s.startQueryEmbedding(ctx, parameters.text)
+			defer embedding.finish()
+			run = func(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+				return s.runMeaningSearchWithFallback(ctx, parameters, embedding)
 			}
 		}
 	}
@@ -2036,10 +2027,18 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	var statement, shape string
+	var read searchBM25Read
+	var words json.RawMessage
 	if parameters.versions != nil {
-		whole, err := s.searchKindsComparedWhole(ctx, tx, parameters, bound)
+		read.deadline = parameters.boundClock().Now().Add(bound)
+		whole, err := s.searchKindsComparedWhole(ctx, tx, parameters, read.deadline)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
+		if parameters.ranksFirstAtACut() {
+			if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.versions, parameters.kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			}
 		}
 		statement, shape = meaningStatementAtACut(parameters, whole)
 	} else {
@@ -2058,7 +2057,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		}
 	}
 	parameters.noteShape(ctx, shape)
-	var read searchBM25Read
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err = readBM25(ctx, tx, parameters, bound)
@@ -2081,9 +2079,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	} else {
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
+		if words != nil {
+			arguments = append(arguments, words)
+		}
 	}
-	if waited {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
+	if waited || parameters.versions != nil {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
@@ -2403,10 +2404,6 @@ func (s *server) startQueryEmbedding(ctx context.Context, q string) *queryEmbedd
 		embedding.us = time.Since(started).Microseconds()
 	}()
 	return embedding
-}
-
-func readyEmbedding(vector []float32) *queryEmbedding {
-	return &queryEmbedding{vector: vector, recorded: true}
 }
 
 func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {
