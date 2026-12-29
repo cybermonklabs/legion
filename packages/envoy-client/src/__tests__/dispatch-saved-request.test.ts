@@ -16,6 +16,7 @@ import {
   removeSavedPair,
   reportPathFields,
   reportReceiptPath,
+  reportSubmitPath,
   type SavedReportFields,
   type SavedWaitFields,
   saveAnswer,
@@ -98,6 +99,20 @@ describe("reportReceiptPath", () => {
   test("leaves singular report path unchanged (pre-change saved files)", () => {
     expect(reportReceiptPath("/api/v2/issues/INFRA-100/runs/attempt-1/report")).toBe(
       "/api/v2/issues/INFRA-100/runs/attempt-1/report"
+    );
+  });
+});
+
+describe("reportSubmitPath", () => {
+  test("converts singular report to plural reports for PUT submission", () => {
+    expect(reportSubmitPath("/api/v2/issues/INFRA-100/runs/attempt-1/report")).toBe(
+      "/api/v2/issues/INFRA-100/runs/attempt-1/reports"
+    );
+  });
+
+  test("leaves plural reports path unchanged (current saved files)", () => {
+    expect(reportSubmitPath("/api/v2/issues/INFRA-100/runs/attempt-1/reports")).toBe(
+      "/api/v2/issues/INFRA-100/runs/attempt-1/reports"
     );
   });
 });

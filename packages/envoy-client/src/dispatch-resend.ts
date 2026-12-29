@@ -11,6 +11,7 @@ import {
   readSavedRequest,
   reportPathFields,
   reportReceiptPath,
+  reportSubmitPath,
   type SavedAnswer,
   type SavedRequest,
   saveAnswer,
@@ -214,7 +215,7 @@ export async function resendSavedRequest(
       };
     }
 
-    const url = `${options.dispatchUrl}${saved.path}`;
+    const url = `${options.dispatchUrl}${reportSubmitPath(saved.path)}`;
     const fetchFn = options.fetchImpl ?? fetch;
 
     const response = await fetchFn(url, {

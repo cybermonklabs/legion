@@ -13,6 +13,7 @@ import {
 import {
   newIdempotencyKey,
   readSavedAnswer,
+  readSavedRequest,
   reportReceiptPath,
   type SavedReportFields,
   type SavedWaitFields,
@@ -477,5 +478,128 @@ describe("resendSavedRequest", () => {
     const persisted = readSavedAnswer(dir, fields.key);
     expect(persisted).not.toBeUndefined();
     expect(persisted?.status).toBe(503);
+  });
+
+  test("legacy singular /report path replays at plural /reports", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir, {
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/report",
+    });
+
+    let sentUrl = "";
+    let sentBody = "";
+    let sentKey = "";
+    let sentMethod = "";
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async (input, init) => {
+        sentUrl = String(input);
+        sentMethod = init?.method ?? "";
+        sentBody = (init?.body as string) ?? "";
+        const headers = init?.headers;
+        if (headers && typeof headers === "object" && !Array.isArray(headers)) {
+          sentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
+        }
+        return new Response(JSON.stringify({ receipt: "ok" }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(sentUrl).toBe("http://dispatch.test/api/v2/issues/INFRA-100/runs/attempt-1/reports");
+    expect(sentMethod).toBe("PUT");
+    expect(sentBody).toBe(fields.body);
+    expect(sentKey).toBe(fields.key);
+  });
+
+  test("legacy singular /report receipt GET still uses singular /report", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir, {
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/report",
+    });
+
+    let callCount = 0;
+    let receiptUrl = "";
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async (input, init) => {
+        callCount++;
+        if (callCount === 1) {
+          expect(init?.method).toBe("PUT");
+          return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
+        }
+        expect(init?.method).toBe("GET");
+        receiptUrl = String(input);
+        return new Response(JSON.stringify({ receipt: "legacy-receipt" }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.receiptFetched).toBe(true);
+    expect(callCount).toBe(2);
+    expect(receiptUrl).toBe("http://dispatch.test/api/v2/issues/INFRA-100/runs/attempt-1/report");
+  });
+
+  test("control: mismatched issue still refused for legacy path", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir, {
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/report",
+      issue: "INFRA-999",
+    });
+
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+    });
+
+    expect(result.sent).toBe(false);
+    expect(result.refusalReason).toContain("issue");
+  });
+
+  test("control: concurrent resend of legacy path is locked out", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir, {
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/report",
+    });
+
+    const lockPath = `${filePath}.lock`;
+    const lockFd = openSync(lockPath, "a");
+    try {
+      expect(flockSyscall(lockFd, LOCK_EX | LOCK_NB)).toBe(0);
+
+      const result = await resendSavedRequest(filePath, {
+        credential: "test-token",
+        dispatchUrl: "http://dispatch.test",
+      });
+
+      expect(result.sent).toBe(false);
+      expect(result.refusalReason).toContain("lock");
+    } finally {
+      closeSync(lockFd);
+    }
+  });
+
+  test("control: death-before-answer on legacy path preserves saved file", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir, {
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/report",
+    });
+
+    try {
+      await resendSavedRequest(filePath, {
+        credential: "test-token",
+        dispatchUrl: "http://dispatch.test",
+        fetchImpl: async () => {
+          throw new Error("connection reset");
+        },
+      });
+    } catch {}
+
+    const savedAfter = readSavedRequest(filePath);
+    expect(savedAfter.key).toBe(fields.key);
+    expect(savedAfter.body).toBe(fields.body);
+    expect(savedAfter.path).toBe("/api/v2/issues/INFRA-100/runs/attempt-1/report");
+    expect(readSavedAnswer(dir, fields.key)).toBeUndefined();
   });
 });

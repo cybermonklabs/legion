@@ -88,6 +88,10 @@ export function reportReceiptPath(putPath: string): string {
   return putPath.replace(/\/reports$/, "/report");
 }
 
+export function reportSubmitPath(savedPath: string): string {
+  return savedPath.replace(/\/report$/, "/reports");
+}
+
 function savedRequestFile(savedDir: string, key: string): string {
   return join(savedDir, `${key}.json`);
 }
