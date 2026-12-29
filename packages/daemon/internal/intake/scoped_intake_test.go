@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -870,5 +873,59 @@ func TestAScopedDaemonClearsAMovedFailureBeforeItAcknowledgesAnUnwatchedProject(
 	assertAcknowledgedThrough(t, stream, lane, sent)
 	if failure, found := intakeRecordOf(t, pool, lane, sent.Sequence); found {
 		t.Fatalf("the acknowledged message leaves %+v", failure)
+	}
+}
+
+func TestAScopedDaemonHandlesAGitHubDeliveryOnceDespiteItsCopies(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "push.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var push struct {
+		Topic   string         `json:"topic"`
+		Payload map[string]any `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &push); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(push.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := migratedPool(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Scoped = true
+	spec.Repositories = []ghrepo.Repository{ghrepo.MustParse(push.Payload["repo"].(string))}
+	var handled atomic.Int64
+	runConsumers(t, openIntake(t, js, pool, spec), handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+		handled.Add(1)
+		return Result{}, nil
+	}))
+	lane := githubConsumerName(spec.Project)
+	if filter := consumerInfo(t, stream, lane).Config.FilterSubject; filter != "notifications.github.>" {
+		t.Fatalf("the GitHub consumer filters %q, which does not deliver the copies", filter)
+	}
+	send := func(subject string) {
+		t.Helper()
+		envelope, err := json.Marshal(envoyEnvelope{EventID: subject, Source: "github", SourceEventID: "delivery-1", Topic: subject, DedupeKey: subject,
+			IssuedAt: 1, PayloadSummary: "push", TraceID: "trace-1", Payload: string(payload)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAcknowledgedThrough(t, stream, lane, publish(t, js, subject, envelope))
+	}
+	for _, kind := range []string{".body", ".ci.receipt", ".readiness"} {
+		send(GitHubRepositoryPrefix(spec.Repositories[0]) + kind)
+		if count := handled.Load(); count != 0 {
+			t.Errorf("the handler took %d deliveries after the copy on %s", count, kind)
+		}
+	}
+	before := handled.Load()
+	send(push.Topic)
+	if count := handled.Load() - before; count != 1 {
+		t.Fatalf("the handler took the delivery itself %d times", count)
 	}
 }
