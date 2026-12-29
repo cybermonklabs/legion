@@ -297,6 +297,8 @@ go_test(
         "parse_nul_test.go",
         "parse_test.go",
         "parts_headline_test.go",
+        "path_copy_edges_test.go",
+        "path_copy_test.go",
         "plain_tree_test.go",
         "pointers_hooks_test.go",
         "pointers_test.go",
