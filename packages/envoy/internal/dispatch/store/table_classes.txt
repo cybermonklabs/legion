@@ -22,6 +22,7 @@ access_group_members none issues
 access_groups none issues
 agent_read_tokens none issues
 agent_tokens server issues
+anchor_artifact_spelling_fill server content
 answer_agreements project content
 applied_deliveries server repositories
 architecture_snapshots project content
@@ -283,6 +284,7 @@ outbox_role_copy_expiries owned content
 outbox_role_undelivered_notes server content
 owner_lock_legacy_mark none issues
 people none issues
+person_answers project content
 podview_metric_cache server content
 podview_metric_refreshes none content
 post_body_history owned content
