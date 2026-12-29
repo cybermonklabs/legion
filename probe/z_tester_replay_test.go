@@ -83,7 +83,6 @@ type zReplayed struct {
 	Target      string    `json:"target"`
 	Route       string    `json:"route"`
 	Raise       float64   `json:"raise"`
-	Redraw      int       `json:"redraw,omitempty"`
 	Joined      string    `json:"joined"`
 	UnionKnown  bool      `json:"union_known"`
 	Vector      []float32 `json:"vector,omitempty"`
@@ -315,8 +314,8 @@ func TestTesterReplayBuild(t *testing.T) {
 		case !one.UnionKnown: // a declared heavy load, no less than the most measured for the row's project and kinds
 			one.ByWords = max(least, one.ByWords, most[one.Project+" "+one.Kinds])
 		}
-		one.Raise, one.Redraw = cmp.Or(raised[one.N], 1), int(raised[one.N+"#redraw"])
-		same := fmt.Sprint(one.Raise, "|", one.Redraw, "|", one.Mode, "|", one.Project, "|", one.Kinds, "|", one.Words, "|", one.Matching, "|", one.ByWords, "|", int(one.Age)/600, "|", planted[one.N].Query)
+		one.Raise = cmp.Or(raised[one.N], 1)
+		same := fmt.Sprint(one.Raise, "|", one.Mode, "|", one.Project, "|", one.Kinds, "|", one.Words, "|", one.Matching, "|", one.ByWords, "|", int(one.Age)/600, "|", planted[one.N].Query)
 		if earlier := made[same]; earlier != nil {
 			one.Query, one.Vector, one.FoundWords, one.FoundNear, one.Distinct, one.Joined = earlier.Query, earlier.Vector, earlier.FoundWords, earlier.FoundNear, earlier.Distinct, earlier.Joined
 			one.NearKinds = earlier.NearKinds
@@ -327,7 +326,7 @@ func TestTesterReplayBuild(t *testing.T) {
 				}
 				seed, _ := strconv.ParseUint(one.N, 10, 64)
 				one.Query, one.FoundWords, one.Distinct, one.Joined = held.Query, held.Found, len(strings.Fields(held.Query)), "planted"
-				zFit(t, conn.Conn(), one, zProjectOf(one, projects), rand.New(rand.NewPCG(7377, 100+seed+100_000*uint64(one.Redraw))))
+				zFit(t, conn.Conn(), one, zProjectOf(one, projects), rand.New(rand.NewPCG(7377, 100+seed)))
 			} else {
 				zMatch(t, conn.Conn(), database, one, items, postings, words, vocabulary, projects, size, used)
 			}
@@ -582,5 +581,57 @@ func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *
 	order = "(embedding <=> $1::vector) + 0"
 	if found := near(chosen); found < want || found > want+max(5, want/20) {
 		fit(12)
+	}
+	if !one.UnionKnown {
+		return
+	}
+	limit := map[string]int{"issue": 100, "ask": 1000, "message": 1000}
+	most := 0
+	for kind, windows := range limit {
+		if one.Kinds == "all" || slices.Contains(strings.Split(one.Kinds, ","), kind) {
+			most += windows
+		}
+	}
+	// both is how many of the texts near the chosen vector the words of the row find too.
+	both := func() int {
+		total := 0
+		for kind, texts := range map[string]string{"issue": "issue", "ask": "ask_part", "message": "message_block"} {
+			if one.Kinds != "all" && !slices.Contains(strings.Split(one.Kinds, ","), kind) {
+				continue
+			}
+			where, args := "", []any{embed.Literal(lean(chosen)), (&fakeEmbedder{}).Identity(), one.AsOf, 1 - searchMeaningFloor, one.Query}
+			if project != "" {
+				where, args = " and project_key = $6", append(args, project)
+			}
+			var held int
+			if err := conn.QueryRow(t.Context(), `select count(distinct nearest.text) from (select split_part(id, '#', 1) as text, embedding <=> $1::vector as distance from public.embeddings
+				where kind = '`+texts+`' and embedding is not null and model = $2 and embedded_at <= $3`+where+` order by (embedding <=> $1::vector) + 0 limit `+strconv.Itoa(limit[kind])+`) nearest
+				where nearest.distance <= $4 and exists (select from public.search_text_versions v where v.kind = '`+kind+`' and v.id = nearest.text
+					and v.search @@ websearch_to_tsquery('english', `+strings.ReplaceAll(searchWebsearchText, "$1", "$5")+`))`, args...).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			total += held
+		}
+		return total
+	}
+	// A row that needs every text that its meaning may find has none to spare for one that its words
+	// find too, and a nearer vector finds it no more: another direction does.
+	need := one.Matching - one.FoundWords
+	one.FoundNear = near(chosen)
+	if one.FoundNear < most || need != most {
+		return
+	}
+	twice := both()
+	first := twice
+	draws := 0
+	for ; twice > 0 && draws < 500; draws++ {
+		asOfSyntheticUnit(random, side)
+		if one.FoundNear = near(chosen); one.FoundNear == most {
+			twice = both()
+		}
+	}
+	one.Vector = lean(chosen)
+	if draws > 0 {
+		fmt.Printf("ZZDRAWN row %s: %d of its %d texts by meaning were found by its words too; after %d more directions %d are\n", one.N, first, most, draws, twice)
 	}
 }

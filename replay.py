@@ -46,7 +46,7 @@ def total(answer):
     except Exception: return None
 def at(held, share): held = sorted(held); return held[max(0, math.ceil(len(held) * share) - 1)]
 if mode == 'count':  # count <replay.json> <out.jsonl> <name=port>: the real counts of each search, and what is raised where one is short
-    name, port = servers[0]; done, short, labelled, raised = {}, [], [], {r['n']: r['raise'] for r in rows if r['raise'] != 1} | {r['n'] + '#redraw': r['redraw'] for r in rows if r.get('redraw')}
+    name, port = servers[0]; done, short, labelled, raised = {}, [], [], {r['n']: r['raise'] for r in rows if r['raise'] != 1}
     for row in rows:
         key = (row['target'], row['as_of'])
         if key not in done:
@@ -58,9 +58,8 @@ if mode == 'count':  # count <replay.json> <out.jsonl> <name=port>: the real cou
         if not extra(row) and row['words_known'] and not row['by_words'] and words: under = 1.0  # a search of no match by words is one of none
         twice = counted_twice(row); labelled += [(row['n'], found, row['matching'])] if twice else []
         if under or status != 200 or degraded: short.append((round(under, 3), row['n'])); raised[row['n']] = row['raise'] * 1.01 / max(1 - under, 0.1)
-        if twice and row['raise'] > 1 and row['mode'] == 'meaning': raised[row['n'] + '#redraw'] = row.get('redraw', 0) + 1  # more texts by meaning did not help: another vector
         out.write(json.dumps({k: v for k, v in row.items() if k != 'vector'}) + '\n')
-        print(f"{'LABEL' if twice else 'MISS' if under else 'COUNT'} row {row['n']} {row['mode']} {row['project']} {row['kinds']}, {row['words']} words: {words} texts by words of {row['by_words']}{'' if row['words_known'] else ' (declared)'}, {found} in all of {row['matching']}{'' if row['union_known'] else ' (an estimate, not held to)'}, {row['found_by_meaning']} by meaning{f', {100 * under:.1f}% under' if under else ''}{f", vector {row['redraw'] + 1}" if row.get('redraw') else ''}{'' if status == 200 and not degraded else f' STATUS {status} degraded {degraded}'}")
+        print(f"{'LABEL' if twice else 'MISS' if under else 'COUNT'} row {row['n']} {row['mode']} {row['project']} {row['kinds']}, {row['words']} words: {words} texts by words of {row['by_words']}{'' if row['words_known'] else ' (declared)'}, {found} in all of {row['matching']}{'' if row['union_known'] else ' (an estimate, not held to)'}, {row['found_by_meaning']} by meaning{f', {100 * under:.1f}% under' if under else ''}{'' if status == 200 and not degraded else f' STATUS {status} degraded {degraded}'}")
     over = lambda have, want: sorted((r[have] or 0) / r[want] for r in rows if r[want])
     print(f"MISSES {len(short)} of {len(rows)} rows, the largest undershoot {100 * max([u for u, _ in short] or [0]):.1f}%: {sorted(short, reverse=True)[:20]}; over the wanted number, median and p95: words {at(over('total_by_words', 'by_words'), .5):.2f} and {at(over('total_by_words', 'by_words'), .95):.2f}, in all {at(over('total', 'matching'), .5):.2f} and {at(over('total', 'matching'), .95):.2f}")
     json.dump(raised, open(os.environ['Z_RAISE'], 'w'))
