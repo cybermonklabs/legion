@@ -94,6 +94,7 @@ if phase == 'plant':
         if not refuses: whole, dwhole = reached, dreached
         mine = collections.Counter({x[0]: int(x[1]) for x in sql(f"select kind, count(*) from corpus.adds where grp = {g} and source = 'v' group by 1")}); goal = {k: max(by[k], mine[k]) for k in by}
         if sum(goal.values()) < reached: goal['comment'] += reached - sum(goal.values())
+        reached = sum(goal.values()); whole = whole if refuses else reached  # a declared load above production's in one kind takes nothing from another
         match = {k: min(goal[k] - mine[k], round(max(0, whole - v1) * goal[k] / (sum(goal.values()) or 1))) for k in by}  # production's matching texts were not counted by kind, so they take the reached ones' shares
         for k in sorted(by, key=lambda k: -goal[k]): match[k] += min(goal[k] - mine[k] - match[k], max(0, whole - v1 - sum(match.values())))
         refuse = {k: goal[k] - mine[k] - match[k] for k in by} if refuses else {k: 0 for k in by}; pick = lambda q, at: ' or '.join(f"(kind = '{k}' and {at} <= {n})" for k, n in q.items() if n > 0) or 'false'; pads = dict(right=0, wrong=0)

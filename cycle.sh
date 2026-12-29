@@ -4,8 +4,9 @@ L=/work/tmp/live; S=/work/tmp/state; MIX=$KIT/mix.tsv; KIT=$L; N=$NAME; export Z
 grep -qx "$N" $L/GO || exit 0
 BRANCH=infra-7377-search-rank; PAR=infra-7377-par-wip; SMALL=infra-7377-small-points
 tip() { git ls-remote $URL refs/heads/$1 2>/dev/null | cut -c1-40; }
-H=$(tip $BRANCH); [ ${#H} = 40 ] || exit 0
-P=; [ -e $L/WITH-PAR ] && P=$(tip $PAR); [ "$P" = "$H" ] && P=
+PINS=$(grep "^$N " $L/PINS 2>/dev/null); H=$(cut -d' ' -f2 <<< "$PINS"); [ -n "$PINS" ] || H=$(tip $BRANCH); [ ${#H} = 40 ] || exit 0  # a pinned round runs two named commits, whatever a branch does
+[ $N != Rp ] || [ -n "$PINS" ] || exit 0
+P=; [ -n "$PINS" ] && P=$(cut -d' ' -f3 <<< "$PINS") || { [ -e $L/WITH-PAR ] && P=$(tip $PAR); }; [ "$P" = "$H" ] && P=
 E=$(grep "^$N " $L/EPOCH 2>/dev/null | cut -d' ' -f2); E=${E:-1}; T=$N-${H:0:8}; [ $E = 1 ] || T=$T-e$E
 F=$(grep "^$N " $L/FIXTURE 2>/dev/null | cut -d' ' -f2); F=${F:-0}; [ $F = 0 ] || T=$T-f$F; RP=$O/replay-$N.json; [ $F = 0 ] || RP=$O/replay-$N-f$F.json
 WANT=$(cat $L/STAGES-$N 2>/dev/null || cat $L/STAGES)
@@ -38,7 +39,7 @@ P
   echo "NAMED TREE $side: $sha merged with main $B: tree $t"; }
 migrate() { local tree=$1 dir=packages/envoy/internal/dispatch/store/migrations f; for f in $(comm -13 <(sort $S/built-migrations) <(ls /work/tmp/$tree/$dir | sort) | grep '\.up\.sql$'); do
     grep -qx "$f" $S/applied 2>/dev/null && continue; q z_kept_$N -f /work/tmp/$tree/$dir/$f > /dev/null && echo "$f" >> $S/applied && echo "NAMED migration $f of $tree is applied" || { echo "PROVES NOTHING: migration $f"; return 1; }; done; }
-current() { local now=$(tip $BRANCH); [ ${#now} != 40 ] || [ "$now" = "$H" ] || { echo "NAMED MOVED: $BRANCH stands at $now, so the round of $H ends"; exit 0; }; }
+current() { [ -z "$PINS" ] || return 0; local now=$(tip $BRANCH); [ ${#now} != 40 ] || [ "$now" = "$H" ] || { echo "NAMED MOVED: $BRANCH stands at $now, so the round of $H ends"; exit 0; }; }
 stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $(mark $s) ] && return 0; current; echo "NAMED STAGE $s of $T starts $(date -u +%T)"; local was=$rc; rc=0; do_$s; local c=$?
   [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $(mark $s); [ $s = trees ] || [ $s = equal ] || [ $s = load ] && exit 0; rc=1; return 1; }
   touch $(mark $s); echo "NAMED STAGE $s of $T is done $(date -u +%T)"; rc=$was; }
@@ -50,6 +51,8 @@ ready() { local mt mb was ph; git fetch -q --no-tags $URL refs/heads/main && mt=
   ph=$(cat $L/probe/*.go | sha256sum | cut -c1-12); was=$(cat $S/base 2>/dev/null); if [ "$was" != "$B $ph" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo "$B $ph" > $S/base || return 1; fi; migrate base || return 1
   [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $ph" ] || { tree rank $H && echo "$H $B $ph" > $S/tree-rank || return 1; }; migrate rank || return 1
   if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph" ] || { tree par $P && echo "$P $B $ph" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
+  if [ -n "$PINS" ]; then [ $(wc -w <<< "$PINS") = 3 ] && [ -n "$P" ] || { echo 'PROVES NOTHING: two pinned heads are not built'; return 1; }; echo "NAMED HEADS $H and $P: $(git diff --stat $H $P -- . ':!*_test.go' | tail -1)"; git diff --name-status $H $P | sed 's/^/NAMED HEADS DIFFER /' | head -60
+    diff -rq /work/tmp/rank/$A /work/tmp/par/$A | grep -E 'z_tester_|zz_|as_of_meaning_cost' && { echo 'PROVES NOTHING: the rig is not the same in the two heads'; return 1; }; echo "NAMED HEADS: the tester's rig is the same in both"; fi
   q z_kept_$N -F $'\t' -c 'select name, setting, coalesce(unit, chr(32)) from pg_settings' > $O/settings-here.tsv; python3 $L/settings.py $L/production-settings.tsv $O/settings-here.tsv || [ $N != Rp ] || { echo 'PROVES NOTHING: a setting of this server is not production'"'"'s'; return 1; }
   q z_kept_$N -c "select 'NAMED SETTINGS $N: ' || string_agg(name || '=' || setting, ' ' order by name) from pg_settings where source <> 'default' or name like '%parallel%' or name in ('max_worker_processes', 'work_mem', 'effective_cache_size', 'jit', 'effective_io_concurrency')" | cut -c1-1800
   q z_kept_$N -c "select 'NAMED DATABASE $N: ' || (select count(*) from public.events) || ' events, ' || (select count(*) from public.embeddings) || ' windows, ' || pg_size_pretty(pg_database_size(current_database())) || ', PostgreSQL ' || current_setting('server_version') || ', shared_buffers ' || current_setting('shared_buffers') || ', random_page_cost ' || current_setting('random_page_cost') || ', workers per gather ' || current_setting('max_parallel_workers_per_gather')"; }
@@ -77,7 +80,7 @@ do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ]
     python3 $L/replay.py oracle $O/$T-exact-before.jsonl $O/$T-exact-after.jsonl 2>&1 | sed 's/as main made exact/after the padding as before it/' | say $T-padding; [ ${PIPESTATUS[0]} = 0 ] || return 1; emit $O/$T-exact-before.jsonl $O/$T-exact-after.jsonl
     q z_kept_$N -c 'vacuum analyze public.events' -c 'vacuum analyze public.comments' -c 'vacuum analyze public.messages' -c 'vacuum analyze public.asks' > /dev/null; echo $F > $S/fixture
     grep -a '^COUNT\|^MISS' $O/$T-tally.txt | say "$T load"; emit $O/planted-$N-f$F.json; fi
-  tally $T-count $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; grep -a '^MISS' $O/$T-count.txt | say "$T last"; [ $c = 0 ] && echo "NAMED LOAD $T: every row holds its load" || echo "NAMED LOAD $T: rows miss their load"
+  tally $T-count $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; grep -a '^MISS' $O/$T-count.txt | say "$T last"; if [ $c = 0 ]; then echo "NAMED LOAD $T: every row holds its load"; elif [ $N = Rs ]; then echo "NAMED LOAD $T: SHORT, rows miss their load, so nothing measured here qualifies"; else echo "PROVES NOTHING: rows of $T miss their load"; return 1; fi
   python3 -c "import json,sys; json.dump([{k: v for k, v in r.items() if k != 'vector'} for r in json.load(open(sys.argv[1]))], open(sys.argv[2], 'w'))" $RP $O/$T-rows.json; emit $O/$T-rows.json $O/$T-count.jsonl; }
 CPU="null, null, null"; q z_kept_$N -c "select pg_read_file('/sys/fs/cgroup/cpu.stat')" > $O/cpu-stat.txt 2>&1 && grep -q '^usage_usec' $O/cpu-stat.txt && CPU="substring(s from 'usage_usec ([0-9]+)'), substring(s from 'nr_throttled ([0-9]+)'), substring(s from 'throttled_usec ([0-9]+)')"
 watch() { local from=; [ "$CPU" = "null, null, null" ] || from=", pg_read_file('/sys/fs/cgroup/cpu.stat') s"; exec psql "$(dsn)" -XAtq > $1 2>&1 <<< "select extract(epoch from clock_timestamp()), count(*) filter (where backend_type = 'client backend' and state = 'active' and pid <> pg_backend_pid()), count(*) filter (where backend_type = 'parallel worker'), count(*) filter (where wait_event_type is not null and state = 'active' and pid <> pg_backend_pid()), $CPU from pg_stat_activity$from group by ${from:+s,} () \\watch 0.5"; }
