@@ -426,6 +426,30 @@ def test_a_module_that_is_there_counts_in_each_place_before_its_own(root: pathli
     assert not [one for one in links if one.startswith(("json", "colorsys"))]
 
 
+def test_where_a_module_of_python_itself_was_looked_for_first(root: pathlib.Path) -> None:
+    program = """
+        import json, os, sys
+        import incremental_watch as watch
+        watch.install(own=[])
+        sys.path.append("last")
+        for work in ("import colorsys", "", "import words"):
+            watch.begin(os.getcwd(), "/tmp")
+            try:
+                exec(work)
+            except ImportError:
+                pass
+            print(json.dumps(watch.finish_stage()["before_python"]))
+    """
+    (root / "last").mkdir()
+    assert in_a_new_process(program, root).splitlines() == ['["."]', "[]", "[]"]
+    assert watch.modules_like_pythons(str(root)) == []
+    for name in ("colorsys.py", "json/__init__.py", "random.so", "words.py", "json_x.py"):
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).write_text("")
+    assert watch.modules_like_pythons(str(root)) == ["colorsys.py", "json", "random.so"]
+    assert watch.modules_like_pythons(str(root / "gone")) == []
+
+
 def test_a_directory_of_modules_that_is_not_there_counts(root: pathlib.Path) -> None:
     assert "later" in modules_of(root, TRIES, a="later")
     assert "later" not in modules_of(root, "import json, colorsys", a="later")
@@ -925,6 +949,7 @@ def test_the_words_of_a_record() -> None:
         "files": ["words.txt", "/etc/x", "kept.txt"],
         "links": ["maybe.txt"],
         "dirs": ["config"],
+        "before_python": [],
         "made_in": {},
         "variables": ["LEVEL", "MODE", "MPLBACKEND", "TZ"],
         "left": ["held.txt"],

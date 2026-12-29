@@ -40,6 +40,8 @@ class Record(TypedDict):
     """Where it was asked whether something is there, or where a link points."""
     dirs: list[str]
     """Whose names were read."""
+    before_python: list[str]
+    """Where a module of Python's own was looked for first. What counts is `modules_like_pythons`."""
     made_in: dict[str, list[str]]
     """For each of `dirs`, the names that the stage itself made there."""
     variables: list[str]
@@ -143,6 +145,7 @@ class Seen:
         self.began = time.time_ns()
         self.is_between = False  # whether it goes on before a stage, and not in one
         self.modules: dict[tuple[str, str], None] = {}  # that it looked for, and where
+        self.before_python: dict[str, None] = {}  # where it looked for one of Python's own
 
     def read(self, path: str) -> None:
         if path in self.wrote:
@@ -177,7 +180,11 @@ class Seen:
     def look_for(self, folder: str, module: str) -> None:
         if _places.is_installed(folder + "/"):
             return
-        if (folder, module) not in self.modules:
+        if module in sys.stdlib_module_names:
+            if folder not in self.before_python:
+                self.before_python[folder] = None
+                _find_askers(folder)
+        elif (folder, module) not in self.modules:
             self.modules[folder, module] = None
             _find_askers(folder)
 
@@ -686,6 +693,11 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "files": sorted(map(short, files)),
         "links": sorted(map(short, links)),
         "dirs": sorted(map(short, dirs)),
+        "before_python": sorted(
+            short(path)
+            for path in {**seen.before_python, **before.before_python}
+            if path not in dirs and counts(path)
+        ),
         "made_in": {short(path): made_in[path] for path in sorted(dirs) if path in made_in},
         "variables": sorted(asked.keys() - _OF_A_SESSION),
         "left": sorted(map(short, left)),
@@ -786,7 +798,8 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     _earlier.variables.update(dict.fromkeys(of_libraries))
     asked = {name: None for name in seen.variables if name not in of_libraries}
     takes_all = _ALL_VARIABLES in seen.missed
-    if not (reads or links or lists or asked or seen.searched or takes_all):
+    found = reads or links or lists or asked or seen.before_python
+    if not (found or seen.searched or takes_all):
         return
     if not (seen.is_between or _kept.is_something(seen.set_by_project)):
         _earlier.unseen.update({**reads, **links, **lists, **asked})
@@ -794,6 +807,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     _earlier.reads.update(reads)
     _earlier.links.update(links)
     _earlier.lists.update(lists)
+    _earlier.before_python.update(seen.before_python)
     for path in (*reads, *links, *lists):
         _earlier.since.setdefault(path, seen.since.get(path, seen.began))
     _earlier.variables.update(asked)

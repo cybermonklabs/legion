@@ -31,7 +31,6 @@ Nothing names these:
 
 - a file of the system or of what is installed: `open("/etc/hosts")`;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
-- a module of the project that comes to stand before one of Python's own: a new `json.py`;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
 - a look past `os`: `posix.stat("maybe.txt")`;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;
@@ -54,6 +53,7 @@ from incremental_watch._load import (
     load_missed,
     questions,
 )
+from incremental_watch._places import modules_like_pythons
 from incremental_watch._stage import (
     Record,
     before_stages,
@@ -78,6 +78,7 @@ __all__ = [
     "load_is_over",
     "load_missed",
     "missed_in",
+    "modules_like_pythons",
     "pause",
     "questions",
     "write_library",

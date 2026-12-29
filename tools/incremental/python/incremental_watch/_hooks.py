@@ -330,9 +330,8 @@ def _put_before_modules() -> None:
         if told is not None and not told.hears_all:
             frame = caller(1)
             if frame.f_code is _FINDS:
-                module = frame.f_locals["fullname"]
-                if module not in sys.stdlib_module_names and not _asker(3).startswith(own):
-                    told.look_for(whole(path), module)
+                if not _asker(3).startswith(own):
+                    told.look_for(whole(path), frame.f_locals["fullname"])
         return real(path)
 
     _import_system._path_stat = _path_time = _path_stat
