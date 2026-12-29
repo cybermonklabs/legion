@@ -458,7 +458,7 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 	t.Run("the question who holds a role that the listener serves", func(t *testing.T) {
 		var undecided *notify.UndecidedError
 		if holder, err := service.RoleHolder(t.Context(), role("implementer")); !errors.As(err, &undecided) ||
-			undecided.Answer != string(native.LeaseResultUnavailable) || undecided.After != 5*time.Second {
+			undecided.Answer != string(native.LeaseResultUnavailable) || undecided.AfterMS != 5000 {
 			t.Fatalf("the holder = %+v, %v; want unavailable for 5 seconds, and not the 60 seconds of a question that the service cannot read", holder, err)
 		}
 		p := plan{project: signInProject, roleService: service}

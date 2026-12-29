@@ -809,7 +809,8 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 		for _, tc := range []struct {
 			reply rolestandin.Reply
 			ends  bool
-		}{{serviceUnclaimed, true}, {serviceLapsed, true}, {serviceMode, true}, {serviceKeyTaken, true}, {serviceForbidden, true},
+		}{{serviceUnclaimed, true}, {serviceLapsed, true}, {serviceGone, true}, {serviceMode, true}, {serviceTooLarge, true},
+			{serviceKeyTaken, true}, {serviceUnknownWord, true}, {serviceForbidden, true}, {serviceConflict, true},
 			{serviceCaller, false}, {serviceProject, false}, {serviceUnreadable, false}} {
 			t.Run(row.name+", "+tc.reply.Name+" as the first answer after its hour", func(t *testing.T) {
 				t.Parallel()
@@ -866,15 +867,102 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, rolestandin.Delivers("ses_deleted", 0))
 				unread(r.service, r.role)
+				starts := roleStarts(t, r.runner)
 				for range 3 {
 					r.run(t, 25*time.Minute)
 				}
 				if keys := r.service.Keys(); len(keys) != 0 || !r.waits(t) {
 					t.Fatalf("the message for one certain session went out under %v and waits: %t; want no send and the row waiting", keys, r.waits(t))
 				}
+				if got := roleStarts(t, r.runner); got != starts || keptDecisionCount(t, r.runner) != 0 {
+					t.Fatalf("the unread question queued %d starts and parked %d decisions, want none", got-starts, keptDecisionCount(t, r.runner))
+				}
 			})
 		}
 	}
+}
+
+func TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames(t *testing.T) {
+	t.Parallel()
+	limited := func(wait uint64) rolestandin.Reply {
+		reply := serviceLimited
+		reply.Answer.RetryAfterMS = wait
+		return reply
+	}
+	ready := func(t *testing.T, r *servedRow) {
+		t.Helper()
+		if err := r.runner.releaseWaiting(context.Background(), claim.Token(r.role)); err != nil {
+			t.Errorf("release the notices of %s: %v", r.role, err)
+		}
+	}
+	const tenMinutes = 600_000
+	for name, tc := range map[string]struct {
+		sender string
+		wait   uint64
+		wake   func(t *testing.T, r *servedRow)
+	}{
+		"its architect is ready after the answer": {"an architect's notice", tenMinutes, func(t *testing.T, r *servedRow) {
+			r.run(t, 0)
+			ready(t, r)
+		}},
+		"its architect is ready during the send": {"an architect's notice", tenMinutes, func(t *testing.T, r *servedRow) {
+			r.service.OnAnswer(func(rolestandin.Reply) { ready(t, r) })
+			r.run(t, 0)
+		}},
+		"its architect is ready after a restart": {"an architect's notice", tenMinutes, func(t *testing.T, r *servedRow) {
+			r.run(t, 0)
+			r.runner = restarted(r.runner)
+			ready(t, r)
+		}},
+		"its architect is ready, and the message waited for the setup before": {"an architect's notice", tenMinutes, func(t *testing.T, r *servedRow) {
+			r.service.Answers(serviceCaller)
+			r.run(t, 0)
+			r.service.Answers(limited(tenMinutes))
+			r.run(t, 5*time.Minute)
+			ready(t, r)
+		}},
+		"its architect is ready before the daemon's own longer wait ends": {"an architect's notice", 1000, func(t *testing.T, r *servedRow) {
+			if _, err := r.runner.pool.Exec(t.Context(), "update outbox set attempts = $2 where id = $1", r.id, manyAttempts); err != nil {
+				t.Fatal(err)
+			}
+			r.run(t, 0)
+			if at := rowStateOf(t, r.runner.pool, r.id).nextAt; !at.After(r.runner.now().Add(time.Second)) {
+				t.Fatalf("UNKNOWN: the daemon's own wait ends at %s, within the second that the service names, so this case tests nothing", at)
+			}
+			ready(t, r)
+		}},
+		"its architect is ready, and the wait is the longest of the contract": {"an architect's notice", native.JSONSequenceMax, func(t *testing.T, r *servedRow) {
+			r.run(t, 0)
+			ready(t, r)
+		}},
+		"another message to the role ends": {"a role message", tenMinutes, func(t *testing.T, r *servedRow) {
+			r.run(t, 0)
+			enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: r.role, Body: "another message"}, r.runner.now()))
+			ids := outboxIDs(t, r.runner.pool)
+			if err := r.runner.finish(t.Context(), claimedRow(t, r.runner, ids[len(ids)-1])); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := rowNamed(t, tc.sender).served(t, limited(tc.wait))
+			tc.wake(t, r)
+			if wait := rowStateOf(t, r.runner.pool, r.id).nextAt.UnixMilli() - r.runner.now().UnixMilli(); wait != int64(tc.wait) {
+				t.Fatalf("the message goes out again %d ms after the answer, want the %d ms that the answer names", wait, tc.wait)
+			}
+		})
+	}
+
+	t.Run("control: its architect is ready, and the message waited for a holder", func(t *testing.T) {
+		t.Parallel()
+		r := rowNamed(t, "an architect's notice").served(t, serviceUnclaimed)
+		r.run(t, 0)
+		ready(t, r)
+		if at := rowStateOf(t, r.runner.pool, r.id).nextAt; at.After(r.runner.now()) {
+			t.Fatalf("the message goes out again at %s, want at once", at)
+		}
+	})
 }
 
 type alertRig struct {

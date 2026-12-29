@@ -14,12 +14,14 @@ import (
 const FaultUndecided = "undecided"
 
 // SendFault is what a role message waits for since Since: a fault of the daemon's setup, or FaultUndecided. Answer is
-// the last answer that decided nothing, and empty for a fault of the setup.
+// the last answer that decided nothing, and empty for a fault of the setup. NotBefore is the time before which that
+// answer wants no other attempt, and zero where it names none.
 type SendFault struct {
-	Fault  string
-	Role   string
-	Answer string
-	Since  time.Time
+	Fault     string
+	Role      string
+	Answer    string
+	Since     time.Time
+	NotBefore time.Time
 }
 
 // WaitingFault is a fault with the role that has waited for it longest, that role's last answer, and the number of
@@ -30,17 +32,24 @@ type WaitingFault struct {
 }
 
 // SettleSendFault keeps on an outbox row the fault that its attempt met, and the role of that attempt, nil for none.
-// The row keeps the time at which it first met a fault for as long as each attempt since then has met the same one.
+// The row keeps the time at which it first met a fault for as long as each attempt since then has met the same one. Its
+// NotBefore is always that of the last attempt, also where the row keeps an earlier fault.
 func (s *Postgres) SettleSendFault(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, met *SendFault) error {
 	var err error
 	if met == nil {
 		_, err = tx.Exec(ctx, `update outbox set send_fault = null where id = $1 and send_fault is not null and `+heldUnder("$2"), id, leaseToken)
 	} else {
-		_, err = tx.Exec(ctx, `update outbox set send_fault = jsonb_build_object('fault', $3::text, 'role', $4::text, 'answer', $5::text,
-			'since', case when send_fault->>'fault' = $3 then send_fault->'since' else to_jsonb($6::timestamptz) end)
-			where id = $1 and (send_fault->>'fault', send_fault->>'role', send_fault->>'answer') is distinct from ($3::text, $4::text, $5::text)
-			and ($3 <> $7 or send_fault is null or send_fault->>'fault' = $7) and `+heldUnder("$2"),
-			id, leaseToken, met.Fault, met.Role, met.Answer, met.Since, FaultUndecided)
+		var notBefore *time.Time
+		if !met.NotBefore.IsZero() {
+			notBefore = &met.NotBefore
+		}
+		_, err = tx.Exec(ctx, `update outbox set send_fault = case
+				when $3::text = $7::text and send_fault->>'fault' <> $7::text then send_fault - 'not_before'
+				else jsonb_build_object('fault', $3::text, 'role', $4::text, 'answer', $5::text,
+					'since', case when send_fault->>'fault' = $3::text then send_fault->'since' else to_jsonb($6::timestamptz) end) end
+				|| jsonb_strip_nulls(jsonb_build_object('not_before', $8::timestamptz))
+			where id = $1 and `+heldUnder("$2"),
+			id, leaseToken, met.Fault, met.Role, met.Answer, met.Since, FaultUndecided, notBefore)
 	}
 	if err != nil {
 		return fmt.Errorf("keep the fault that outbox row %d met: %w", id, err)

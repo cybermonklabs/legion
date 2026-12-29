@@ -145,7 +145,7 @@ func TestWhoHoldsARoleAtTheRoleService(t *testing.T) {
 
 	service.AnswersEachQuestion(&native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 5000})
 	_, err := client.RoleHolder(t.Context(), testerRole)
-	if asked := (*notify.UndecidedError)(nil); !errors.As(err, &asked) || asked.After != 5*time.Second {
+	if asked := (*notify.UndecidedError)(nil); !errors.As(err, &asked) || asked.AfterMS != 5000 {
 		t.Fatalf("unavailable = %v, want an outcome that decides nothing and asks for 5 seconds", err)
 	}
 	service.AnswersEachQuestion(&native.RoleLeaseRead{Result: native.LeaseResultNotAllowed})
@@ -171,6 +171,29 @@ func TestWhoHoldsARoleAtTheRoleService(t *testing.T) {
 	}
 }
 
+func TestEachWaitThatTheRoleServiceNamesKeepsItsLength(t *testing.T) {
+	service := rolestandin.New(t, "demo", rolestandin.Delivers("ses_a", 7))
+	client := service.Client()
+	now := time.Date(2026, 12, 31, 23, 59, 59, 999_600_000, time.UTC)
+	for i, wait := range []uint64{1, 9223372036854, 9223372036855, native.JSONSequenceMax} {
+		limited := rolestandin.Example("unavailable to a sender past its rate")
+		limited.Answer.RetryAfterMS = wait
+		service.Answers(limited)
+		service.AnswersEachQuestion(&native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: wait})
+		_, sent := client.Publish(t.Context(), testerTopic, "a message", "text", "k-"+string(rune('a'+i)))
+		_, asked := client.RoleHolder(t.Context(), testerRole)
+		for what, err := range map[string]error{"the send": sent, "the question": asked} {
+			var undecided *notify.UndecidedError
+			if !errors.As(err, &undecided) {
+				t.Fatalf("%s = %v, want an outcome that decides nothing", what, err)
+			}
+			if got := undecided.NotBefore(now).UnixMilli() - now.UnixMilli(); got != int64(wait) {
+				t.Errorf("%s may be repeated after %d ms, want the %d ms of the answer", what, got, wait)
+			}
+		}
+	}
+}
+
 func TestEachTopicGoesToItsOwnSide(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
@@ -190,8 +213,10 @@ func TestEachTopicGoesToItsOwnSide(t *testing.T) {
 			t.Fatalf("publish to %s: %v", topic, err)
 		}
 	}
-	if _, err := sides.PublishKept(t.Context(), testerTopic, "a message", "text", "a-kept"); err != nil {
-		t.Fatalf("keep a message for %s: %v", testerTopic, err)
+	for i, topic := range []string{testerTopic, notify.WorkerTopic("demo")} {
+		if _, err := sides.PublishKept(t.Context(), topic, "a message", "text", string(rune('a'+i))+"-kept"); err != nil {
+			t.Fatalf("keep a message for %s: %v", topic, err)
+		}
 	}
 	if holder, err := sides.RoleHolder(t.Context(), testerRole); err != nil || holder.Session != "ses_a" {
 		t.Fatalf("the holder is %+v, %v; want ses_a", holder, err)
@@ -201,7 +226,7 @@ func TestEachTopicGoesToItsOwnSide(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if want := slices.Repeat([]string{"POST /v1/messages/publish"}, 2); !slices.Equal(asked, want) {
-		t.Fatalf("the listener got %v, want the two publishes to the state and the worker topic alone", asked)
+	if want := slices.Repeat([]string{"POST /v1/messages/publish"}, 3); !slices.Equal(asked, want) {
+		t.Fatalf("the listener got %v, want the publishes to the state and the worker topic alone", asked)
 	}
 }

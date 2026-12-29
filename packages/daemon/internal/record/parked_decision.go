@@ -131,6 +131,25 @@ type KeptDecisions struct {
 	KeptApproval
 }
 
+// NamesKept says that row names a person's kept decisions, or the approval kept for a root. The row can hold them until
+// it is deleted, and its deletion then writes each of their rows too, by the foreign key of their claim on it.
+func NamesKept(row OutboxRow) bool {
+	if row.Kind != OutboxKindNotice && row.Kind != OutboxKindSupervise {
+		return false
+	}
+	payload, err := DecodeOutboxPayload(row)
+	if err != nil {
+		return true
+	}
+	switch named := payload.(type) {
+	case Notice:
+		return named.CatchUp != nil && named.CatchUp.Kept != nil
+	case SuperviseRequest:
+		return named.Kept != nil
+	}
+	return false
+}
+
 const KeptToldSource = "kept-told"
 
 const KeptApprovalWithheldSource = "kept-approval-withheld"
