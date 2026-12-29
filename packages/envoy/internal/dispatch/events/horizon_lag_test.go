@@ -303,11 +303,18 @@ func TestHorizonLagLineCountsAPassedOverObservationOnceItEnds(t *testing.T) {
 	if _, err := rig.horizon.Safe(ctx); err != nil {
 		t.Fatalf("the observation after the hung one ended: %v", err)
 	}
-	lines := lagLines(rig.logged, "events")
-	if len(lines) != 3 || !strings.Contains(lines[0], "passed_over=true") {
-		t.Fatalf("a pass-over and two observations logged %d lag lines, want 3 with the pass-over's first:\n%s", len(lines), rig.logged.String())
+	var passed, lines []string
+	for _, line := range lagLines(rig.logged, "events") {
+		if strings.Contains(line, "passed_over=true") {
+			passed = append(passed, line)
+		} else {
+			lines = append(lines, line)
+		}
 	}
+	if len(passed) != 1 || len(lines) != 2 {
+		t.Fatalf("a pass-over and two observations that ended a second apart logged %d and %d lag lines, want 1 and 2:\n%s", len(passed), len(lines), rig.logged.String())
+	}
+	wantLongest(t, passed[0], 0, 0, 0)
 	wantLongest(t, lines[0], 0, 0, 0)
-	wantLongest(t, lines[1], 0, 0, 0)
-	wantLongest(t, lines[2], 0, horizonObservationBound+horizonLagEvery, 0)
+	wantLongest(t, lines[1], 0, horizonObservationBound+horizonLagEvery, 0)
 }
