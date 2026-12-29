@@ -9,6 +9,7 @@ import type { Scenarios } from "./host-records-scenarios";
 const OPEN_ASKS_WAIT_MS = 3_000;
 const BRIDGE_TURNS_MS = 3 * OPEN_ASKS_WAIT_MS + 5_000;
 
+/** Opens Claude Code sessions whose calls of Dispatch each go by a route of their own: in a terminal, behind the bridge, or in a pod. */
 export function claudeSessions(scenarios: Scenarios, isByBridge: boolean): OpenSession {
   const { model, relay, rig, selection } = scenarios;
   return async ({ dir, asked, marks, asProxy }) => {
@@ -37,6 +38,7 @@ export function claudeSessions(scenarios: Scenarios, isByBridge: boolean): OpenS
       release: (mark) => model.release(mark),
       rows: async () => matching(await host.stored("transcript"), host.id, "").map(rowText),
       records: async () => jsonl(await host.stored("records")),
+      savesAnswers: true,
       holdRecord: async ({ data }) => {
         const eventId = JSON.parse(data).event_id;
         const from = jsonl(await host.file("events")).length;
