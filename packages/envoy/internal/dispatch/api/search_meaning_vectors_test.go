@@ -22,10 +22,9 @@ import (
 
 type vectorArmWorld struct {
 	*searchAtCutWorld
-	residency *MeaningVectorResidency
-	project   string
-	comment   string
-	document  string
+	project  string
+	comment  string
+	document string
 }
 
 func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
@@ -35,15 +34,14 @@ func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 
 func newVectorArmWorldWith(t *testing.T, project string, options testServerOptions) *vectorArmWorld {
 	t.Helper()
-	return buildVectorArmWorld(t, project, options, NewMeaningVectorResidency())
+	options.meaningVectorArms = true
+	return buildVectorArmWorld(t, project, options)
 }
 
-func buildVectorArmWorld(t *testing.T, project string, options testServerOptions, residency *MeaningVectorResidency) *vectorArmWorld {
+func buildVectorArmWorld(t *testing.T, project string, options testServerOptions) *vectorArmWorld {
 	t.Helper()
-	options.meaningVectors = residency
 	const title, spec = "Rig the schooner", "The rigging plan."
-	w := &vectorArmWorld{searchAtCutWorld: newSearchAtCutWorldWith(t, options, project, title, spec),
-		residency: residency, project: project}
+	w := &vectorArmWorld{searchAtCutWorld: newSearchAtCutWorldWith(t, options, project, title, spec), project: project}
 	w.embedder.vectors[issueEmbeddingText(title, spec)] = angledVector(0.8, 2)
 	w.comment = w.searchAtCutWorld.comment(t, "The keel needs fresh varnish.")
 	w.embedPost(t, "comment", w.comment, angledVector(0.95, 3))
@@ -120,7 +118,7 @@ func residentProjects(t *testing.T, database *store.Store) []string {
 
 func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
 	t.Helper()
-	w.residency.Prewarm(context.Background(), w.database, time.Minute)
+	NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
 	if got := residentProjects(t, w.database); !slices.Equal(got, want) {
 		t.Fatalf("the prewarm records %v resident, want %v", got, want)
 	}
@@ -460,7 +458,7 @@ func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project strin
 // the mark's trigger disabled, as a write it missed would leave the copies, the arm's live-row
 // re-check leaves them out just the same ("re-check"). The control is the same search before the
 // mark, which answers the notes by meaning alone; TestTheSearchArmsLeaveOutADeletedDocument,
-// which runs no residency, never reaches this arm.
+// whose server has the arms off, never reaches this arm.
 func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
