@@ -1449,27 +1449,34 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // item's own references, an ask's question's after its parts - so it settles what the forms queue
 // holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
 // until this index runs.
-func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
+func IndexOwedItemBlocks(ctx context.Context, pool *store.Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
+	step, err := indexItemBlocksStep(item, origins)
+	if err != nil {
+		return false, err
+	}
+	return step.run(ctx, pool)
+}
+
+func indexItemBlocksStep(item OwedItemBlock, origins text.Origins) (indexStep, error) {
 	tables, err := item.Kind.tables()
 	if err != nil {
-		return false, err
+		return indexStep{}, err
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
 	read := `select true from ` + tables.items + ` where id = $1::uuid`
-	var present bool
-	found, err := readSourceUnderOwner(ctx, tx, string(item.Kind), item.ID, read, &present)
-	if err != nil || !found {
-		return false, err
-	}
-	indexed, err := IndexItemIfOwed(ctx, tx, item.Kind, item.ID, origins)
-	if err != nil {
-		return false, err
-	}
-	return indexed, tx.Commit(ctx)
+	var found bool
+	return indexStep{
+		kind: string(item.Kind), id: item.ID,
+		lock: func(ctx context.Context, tx pgx.Tx) (err error) {
+			found, err = readSourceUnderOwner(ctx, tx, string(item.Kind), item.ID, read, new(bool))
+			return err
+		},
+		index: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			if !found {
+				return false, nil
+			}
+			return IndexItemIfOwed(ctx, tx, item.Kind, item.ID, origins)
+		},
+	}, nil
 }
 
 // LockItemOwner takes the lock of the owner of comment, message or ask itemID - its issue, or
