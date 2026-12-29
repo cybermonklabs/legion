@@ -150,6 +150,123 @@ test("a read's Retry that goes hands the focus past the Retry of a write, which 
   }
 });
 
+const GUIDE = <a href="/guide">Guide</a>;
+const DISCARD_ROW = (
+  <ul>
+    <li>
+      <button data-acts-at-once="" type="button">
+        Discard
+      </button>
+    </li>
+  </ul>
+);
+
+function rowsOf(name: string): ReactNode {
+  return (
+    <ul key={name}>
+      <li>
+        <a href="/row">{name}</a>
+      </li>
+    </ul>
+  );
+}
+
+test.each<[string, string, (error: ReactNode) => ReactNode]>([
+  [
+    "a safe control of its part, where the new row has none",
+    "Guide",
+    (error) => (
+      <section>
+        {GUIDE}
+        {error ?? DISCARD_ROW}
+      </section>
+    ),
+  ],
+  [
+    "a safe control outside its part, where the part has none",
+    "Guide",
+    (error) => (
+      <>
+        {GUIDE}
+        <section>{error ?? DISCARD_ROW}</section>
+      </>
+    ),
+  ],
+  [
+    "the link of a new row whose handle acts at once",
+    "Open",
+    (error) => (
+      <section>
+        {GUIDE}
+        {error ?? (
+          <ul>
+            <li>
+              <button data-acts-at-once="" type="button">
+                Move
+              </button>
+              <a href="/row">Open</a>
+            </li>
+          </ul>
+        )}
+      </section>
+    ),
+  ],
+  [
+    "its own part, while another part gets its first rows",
+    "Guide",
+    (error) => (
+      <>
+        <section>
+          {GUIDE}
+          {error}
+        </section>
+        <section>{error === null ? rowsOf("Other") : null}</section>
+      </>
+    ),
+  ],
+  [
+    "the row above it, where that list is drawn again",
+    "New row",
+    (error) => (
+      <section>
+        {GUIDE}
+        {rowsOf(error === null ? "New row" : "Old row")}
+        {error}
+      </section>
+    ),
+  ],
+])("a read's Retry that goes as rows land gives the focus to %s", async (_to, name, draw) => {
+  function Page(): ReactNode {
+    const [error, setError] = useState<Error | null>(new Error("down"));
+    return (
+      <main>
+        {draw(
+          error === null ? null : (
+            <QueryError
+              message="Could not load the sources."
+              onRetry={() => setError(null)}
+              reads={[{ error, fetchStatus: "idle" }]}
+            />
+          )
+        )}
+      </main>
+    );
+  }
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(<Page />);
+  try {
+    const user = userEvent.setup();
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.getByRole("link", { name })).toHaveFocus();
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+  }
+});
+
 test.each([
   ["QueryError", QueryError],
   ["DetailsErrorLine", DetailsErrorLine],

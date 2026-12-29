@@ -193,9 +193,10 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
   let landed: HTMLElement | null = null;
   if (way === undefined) landed = landFirstInSight(back);
   else if (way === "search") {
-    const ahead = drawn.slice(placeLeft(lost, region, drawn));
-    const inPart = [...back, ...ahead].filter((control) => part.contains(control));
-    landed = landFirstInSight(inPart.filter(isIdle)) ?? landFirstInSight(back.filter(isIdle));
+    const index = placeLeft(lost, region, drawn);
+    const near = [...back, ...placesFrom(drawn, index, atPlaceOf(rowsIn(spots), region))];
+    const inPart = [...near, ...drawn.slice(index)].filter((control) => part.contains(control));
+    landed = landFirstInSight(inPart.filter(isIdle)) ?? landFirstInSight(near.filter(isIdle));
   }
   if (landed !== null) return landed;
   if (part === region) focusOwnStop(region);
