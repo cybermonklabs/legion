@@ -23,6 +23,18 @@ const (
 	effectGitHubAuthority = "github_authority"
 	effectMergeWindow     = "merge_window"
 	effectPushHandOff     = "push_hand_off"
+	// effectRunRead is a workflow delivery whose run GitHub answered unfinished, stored in the
+	// run's own write (UpsertRun): the delivery is handled, and the run's completion is its own
+	// later delivery's to read.
+	effectRunRead = "run_read"
+	// effectResultsReadOwed is a completed CI-results delivery whose read GitHub answered pending
+	// or failed: the delivery is handled, and the CI-results repair pass (CIResultsRepair) owes
+	// the run's read, as it owes every completed run with no recorded read. Its name keeps clear of
+	// the CI receipts' "ci_<kind>" effects.
+	effectResultsReadOwed = "results_read_owed"
+	// effectJobEvent is a job event the job intake received (JobIntake.receive): a repeat of it
+	// schedules no read of the run's jobs.
+	effectJobEvent = "job_event"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
@@ -59,7 +71,7 @@ type dbWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
+func claimEffect(ctx context.Context, tx dbWriter, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
 		return true, nil
@@ -80,6 +92,19 @@ func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error)
 	var claimed bool
 	err := q.QueryRow(ctx, `select exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $2)`,
 		delivery, effect).Scan(&claimed)
+	return claimed, err
+}
+
+// anyEffectClaimed is whether the delivery in ctx claimed any of effects; a ctx with no delivery
+// id claimed none.
+func anyEffectClaimed(ctx context.Context, q dbWriter, effects ...string) (bool, error) {
+	delivery := deliveryIDOf(ctx)
+	if delivery == "" {
+		return false, nil
+	}
+	var claimed bool
+	err := q.QueryRow(ctx, `select exists (select 1 from applied_deliveries where delivery_id = $1 and effect = any($2))`,
+		delivery, effects).Scan(&claimed)
 	return claimed, err
 }
 

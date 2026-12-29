@@ -333,7 +333,12 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	if source.repo == "" {
 		return nil
 	}
-	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err == nil && claimed {
+	// A delivery whose window effect is claimed was applied before: it reads nothing from GitHub
+	// again. A read of the claim that fails hands the envelope back (errWindowNotRecorded) rather
+	// than read the queue's timeline for a delivery that may have been applied.
+	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err != nil {
+		return fmt.Errorf("%w: read whether the delivery was applied before: %w", errWindowNotRecorded, err)
+	} else if claimed {
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
