@@ -316,11 +316,7 @@ const MARK_ALL_GLYPH = textGlyph("✓");
 
 /** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
  *  where its words stay its name. */
-const NEW_MESSAGE_GLYPH = (
-  <span aria-hidden="true" className="text-sm">
-    ✎
-  </span>
-);
+const NEW_MESSAGE_GLYPH = textGlyph("✎");
 
 /** The size the Inbox draws its selection bar at, the comfortable one: the one value the bar
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
@@ -4527,10 +4523,7 @@ function InboxBody({
     <ControlRow
       actions={
         tightHead
-          ? [
-              { checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone },
-              ...actions,
-            ]
+          ? [{ checked: done, label: DONE_WORDS.name, onPress: toggleDone }, ...actions]
           : actions
       }
       chips={chips}
@@ -4573,7 +4566,10 @@ function InboxBody({
           <BarAction
             checked={blockedOnYou}
             filled={blockedOnYou}
-            icon={<span className="text-xs tabular-nums">{inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}</span>}
+            icon={{
+              count: inboxSwitch.parts[1].count,
+              text: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
+            }}
             iconOnly
             label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
             onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
