@@ -227,6 +227,8 @@ frame stored past the end arrives and every owed frame settles (`endedFollowsDra
 `setFollowed` neither cancels an end nor drops an undrained topic. The `persist` option receives
 changed snapshots and a notification after a durable gap confirmation becomes ready, even if that
 snapshot is unchanged.
+Where a frame tells of a gap or a replaced stream and `gap` answers `"stored"` for each notice, the
+snapshot is offered with that frame, so a restart does not tell of the loss again.
 A session with no resume point of its own has its first consumer created at the first message
 the stream holds on its own agent subject, and at the stream's end only when it holds none, so
 a message stored for it before it registered reaches it.
@@ -1428,7 +1430,7 @@ A silent first request goes on beside the repeat. The first whole answer counts 
 request, but a 408, 429 or 5xx ends nothing while the other request still runs: a busy Dispatch may
 refuse the repeat of a read it is about to answer. One repeat is all a read gets, however often it is sent, and the client's deadline
 bounds every send. A server that no connection reaches gets no repeat,
-and a read that ends within those 10 s, as a hook's does, starts no timer for them.
+and a read whose deadline is 10 s away or less, as a hook's is, starts no timer for them.
 No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would
@@ -1922,7 +1924,7 @@ next one:
 |---|---|
 | a token | answers every caller, and both schedules start over |
 | a pod session not registered yet | trades again 2 s later, doubling to 30 s, so the trade after a registration lands is at most 30 s away; that trade has its own 30 s |
-| no answer within 30 s, no connection, a 5xx, a 408 or a 429, a DPoP refusal, a 4xx naming no OAuth error, an answer that is not the grant's, an identity source that could not be read | trades again 15 s later, doubling to 5 minutes, the Go client's schedule |
+| no answer within 30 s, no connection, a 5xx, a 408 or a 429, a DPoP refusal, a 4xx naming no OAuth error, an answer that is not the grant's, an identity source that could not be read | trades again 15 s later, doubling to 1 minute; the Go client doubles to 5 |
 | a 503 with `Retry-After`, as the broker answers while it cannot read the key set of the identity's issuer | trades again after the larger of the row above's step and that wait, a wait above 60 s read as 60 s; no trade of the client, a `proxyPlaceholder` among them, goes sooner, and a live token in hand still answers every caller |
 | a refusal no trade cures | ends; a call before the next slot is told the same refusal with no trade |
 
