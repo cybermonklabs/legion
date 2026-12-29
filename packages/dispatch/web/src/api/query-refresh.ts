@@ -78,6 +78,7 @@ export const MIN_REFETCH_INTERVAL_MS = 1_000;
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
   readonly exact?: boolean;
+  readonly match?: (query: Pick<Query, "queryKey">) => boolean;
   readonly when?: RefreshCheck;
 }
 
@@ -330,6 +331,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     return;
   }
   forgive(state, hash);
+  if (isGitHubQuery(query)) query.invalidate();
   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
 }
 
@@ -415,7 +417,8 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       const { when } = target;
       const check: RefreshCheck | undefined =
         when === undefined ? undefined : (data, query) => when(data, query, queryClient);
-      for (const query of cache.findAll({ exact: target.exact, queryKey: target.queryKey })) {
+      const { exact, match: predicate, queryKey } = target;
+      for (const query of cache.findAll({ exact, predicate, queryKey })) {
         const current = reached.get(query);
         if (current === true) {
           continue;

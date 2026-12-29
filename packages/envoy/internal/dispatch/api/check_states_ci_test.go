@@ -1603,6 +1603,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		if want := []pullRequestRef{{Repo: parent, Number: 70}}; !slices.Equal(wire.Refs, want) {
 			t.Fatalf("the fork's event names pull request refs %v, want %v", wire.Refs, want)
 		}
+		parseWithContractsSchema(t, events[0].Raw)
 	})
 
 	t.Run("b the former heads of an open parent pull request", func(t *testing.T) {

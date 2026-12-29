@@ -677,7 +677,7 @@ func TestProxyCacheLetsACancelledWaiterLeave(t *testing.T) {
 	waiter := &joinedCacheContext{Context: ctx, joined: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
-		_, err := cache.read(waiter, key, nil, nil)
+		_, err := cache.read(waiter, key, false, nil, nil)
 		done <- err
 	}()
 	testwait.Receive(t, "the caller to join the shared read", waiter.joined)

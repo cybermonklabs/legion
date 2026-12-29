@@ -407,6 +407,9 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         repo: z.string(),
         head: z.string().regex(COMMIT_ID_PATTERN),
         pull_requests: z.array(z.number().int()),
+        pull_request_refs: z
+          .array(z.strictObject({ repo: z.string(), number: z.number().int().positive() }))
+          .optional(),
         checks: z.array(z.string()),
         check: z.string().nullable(),
         check_version: z.number().int().nullable(),

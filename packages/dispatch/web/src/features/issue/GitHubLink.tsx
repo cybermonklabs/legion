@@ -1,9 +1,9 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryFunctionContext, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { api, isFinalGitHubProxyError } from "../../api/client";
-import { GITHUB } from "../../api/queries";
+import { isFinalGitHubProxyError } from "../../api/client";
+import { GITHUB, readGitHubQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -49,6 +49,7 @@ const SOURCE_HEADER = "X-Dispatch-Source";
 const GITHUB_SOURCE = "github";
 
 async function readEveryPage<T>(
+  context: QueryFunctionContext,
   path: string,
   field: string,
   sources: Set<string>,
@@ -57,9 +58,10 @@ async function readEveryPage<T>(
   const items: T[] = [];
   for (let page = 1; ; page += 1) {
     const separator = path.includes("?") ? "&" : "?";
-    const response = await api.githubRest(
+    const response = await readGitHubQuery(
+      context,
       `${path}${separator}per_page=${pageSize}&page=${page}`,
-      pinned ? { headers: { [SOURCE_HEADER]: GITHUB_SOURCE } } : {}
+      pinned ? { [SOURCE_HEADER]: GITHUB_SOURCE } : undefined
     );
     sources.add(response.headers.get(SOURCE_HEADER) ?? "");
     const pageItems = ((await response.json()) as Record<string, unknown>)[field];
@@ -78,18 +80,21 @@ interface HeadLists {
 }
 
 async function readHeadLists(
+  context: QueryFunctionContext,
   repositoryPath: string,
   headSHA: string,
   pinned: boolean
 ): Promise<HeadLists> {
   const sources = new Set<string>();
   const checkRuns = await readEveryPage<CheckRun>(
+    context,
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs",
     sources,
     pinned
   );
   const workflowRuns = await readEveryPage<WorkflowRun>(
+    context,
     `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
     "workflow_runs",
     sources,
@@ -98,9 +103,13 @@ async function readHeadLists(
   return { checkRuns, mixed: sources.size > 1, workflowRuns };
 }
 
-async function readHeadChecks(repositoryPath: string, headSHA: string): Promise<HeadLists> {
-  const head = await readHeadLists(repositoryPath, headSHA, false);
-  return head.mixed ? readHeadLists(repositoryPath, headSHA, true) : head;
+async function readHeadChecks(
+  context: QueryFunctionContext,
+  repositoryPath: string,
+  headSHA: string
+): Promise<HeadLists> {
+  const head = await readHeadLists(context, repositoryPath, headSHA, false);
+  return head.mixed ? readHeadLists(context, repositoryPath, headSHA, true) : head;
 }
 
 const evaluatedEvents: Record<string, true> = {
@@ -155,8 +164,9 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     ...GITHUB,
     enabled: address !== undefined,
     queryKey: ["github-link", link.url],
-    queryFn: async () => {
-      const response = await api.githubRest(
+    queryFn: async (context) => {
+      const response = await readGitHubQuery(
+        context,
         `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`
       );
       return (await response.json()) as GitHubReference;
@@ -168,8 +178,12 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     ...GITHUB,
     enabled: headSHA !== undefined,
     queryKey: ["github-link-checks", link.url, headSHA],
-    queryFn: async () => {
-      const head = await readHeadChecks(`repos/${address?.owner}/${address?.name}`, headSHA ?? "");
+    queryFn: async (context) => {
+      const head = await readHeadChecks(
+        context,
+        `repos/${address?.owner}/${address?.name}`,
+        headSHA ?? ""
+      );
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
       if (
         checkRuns.some(({ conclusion }) =>

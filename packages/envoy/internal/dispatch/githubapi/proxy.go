@@ -199,6 +199,17 @@ func (u *undecodable) answer() string {
 func (u *undecodable) Error() string { return u.answer() + ": " + u.err.Error() }
 func (u *undecodable) Unwrap() error { return u.err }
 
+func revalidateCache(header http.Header) bool {
+	for _, value := range header.Values("Cache-Control") {
+		for directive := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(directive), "no-cache") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
 // holds none), else from GitHub as the App's installation.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
@@ -279,7 +290,8 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if read.stales != nil {
 		stales = read.stales(owner, repo, group)
 	}
-	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
+	key := responseKey{client: client, path: target}
+	answer, err := cache.read(r.Context(), key, revalidateCache(r.Header), stales, func(ctx context.Context, etag string) (proxyResponse, error) {
 		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 		if err == nil {
 			if limited := githubapp.RateLimit(status, header, body); limited != nil {

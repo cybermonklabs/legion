@@ -19,7 +19,7 @@ func TestAFreshReadIsTheEntryAsTheLockHeldIt(t *testing.T) {
 		cache := newResponseCache()
 		cache.clock = func() time.Time { return time.Unix(0, at.Load()) }
 		key := responseKey{path: "repos/acme/web/pulls/7"}
-		if got, err := cache.read(t.Context(), key, nil, func(context.Context, string) (proxyResponse, error) {
+		if got, err := cache.read(t.Context(), key, false, nil, func(context.Context, string) (proxyResponse, error) {
 			return proxyResponse{body: []byte("one"), status: http.StatusOK}, nil
 		}); err != nil || string(got.body) != "one" {
 			t.Fatalf("round %d, first read: %q, %v; want one", round, got.body, err)
@@ -28,7 +28,7 @@ func TestAFreshReadIsTheEntryAsTheLockHeldIt(t *testing.T) {
 		at.Store(start.Add(2 * proxyFreshWindow).UnixNano())
 		started, release, refreshed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 		go func() {
-			_, err := cache.read(context.Background(), key, nil, func(context.Context, string) (proxyResponse, error) {
+			_, err := cache.read(context.Background(), key, false, nil, func(context.Context, string) (proxyResponse, error) {
 				close(started)
 				<-release
 				return proxyResponse{body: []byte("two"), status: http.StatusOK}, nil
@@ -39,7 +39,7 @@ func TestAFreshReadIsTheEntryAsTheLockHeldIt(t *testing.T) {
 
 		at.Store(start.Add(proxyFreshWindow / 2).UnixNano())
 		close(release)
-		got, err := cache.read(t.Context(), key, nil, func(context.Context, string) (proxyResponse, error) {
+		got, err := cache.read(t.Context(), key, false, nil, func(context.Context, string) (proxyResponse, error) {
 			return proxyResponse{}, nil
 		})
 		if err != nil || string(got.body) != "one" && string(got.body) != "two" {

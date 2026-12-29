@@ -1887,18 +1887,16 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
 }
 
 function pullRequestLinkMatch(
-  repo: string,
-  numbers: readonly number[],
+  refs: readonly { readonly repo: string; readonly number: number }[],
   head?: string
-): RefreshCheck {
-  const repository = repo.toLowerCase();
-  return (_data, { queryKey: [, url, cachedHead] }) => {
+): NonNullable<RefreshTarget["match"]> {
+  const pullRequests = new Set(refs.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`));
+  return ({ queryKey: [, url, cachedHead] }) => {
     if (typeof url !== "string" || (head !== undefined && cachedHead !== head)) return false;
     const address = parseGitHubAddress(url);
     return (
       address?.kind === "pull" &&
-      `${address.owner}/${address.name}`.toLowerCase() === repository &&
-      numbers.includes(address.number)
+      pullRequests.has(`${address.owner}/${address.name}#${address.number}`.toLowerCase())
     );
   };
 }
@@ -1907,10 +1905,10 @@ function pullRequestCardTargets(repo: string, number: number): RefreshTarget[] {
   if (typeof repo !== "string" || !Number.isSafeInteger(number) || number < 1) return [];
   const unfurlPath = `/repos/${repo.toLowerCase()}/issues/${number}`;
   return [
-    { queryKey: ["github-link"], when: pullRequestLinkMatch(repo, [number]) },
+    { queryKey: ["github-link"], match: pullRequestLinkMatch([{ repo, number }]) },
     {
       queryKey: ["github"],
-      when: (_data, { queryKey: [, path] }) =>
+      match: ({ queryKey: [, path] }) =>
         typeof path === "string" && path.toLowerCase() === unfurlPath,
     },
   ];
@@ -1919,7 +1917,7 @@ function pullRequestCardTargets(repo: string, number: number): RefreshTarget[] {
 function githubCardTargets(event: DispatchEvent): RefreshTarget[] {
   switch (event.type) {
     case "check.state_changed": {
-      const { repo, head, pull_requests } = event.payload;
+      const { repo, head, pull_requests, pull_request_refs } = event.payload;
       if (
         typeof repo !== "string" ||
         typeof head !== "string" ||
@@ -1928,9 +1926,10 @@ function githubCardTargets(event: DispatchEvent): RefreshTarget[] {
       ) {
         return [];
       }
+      const refs = pull_request_refs ?? pull_requests.map((number) => ({ repo, number }));
       return [
-        { queryKey: ["github-link"], when: pullRequestLinkMatch(repo, pull_requests) },
-        { queryKey: ["github-link-checks"], when: pullRequestLinkMatch(repo, pull_requests, head) },
+        { queryKey: ["github-link"], match: pullRequestLinkMatch(refs) },
+        { queryKey: ["github-link-checks"], match: pullRequestLinkMatch(refs, head) },
       ];
     }
     case "issue.pull_request_attribution_changed":

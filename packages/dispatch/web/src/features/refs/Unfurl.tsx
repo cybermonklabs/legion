@@ -3,9 +3,8 @@ import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useMemo } from "react";
-import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
-import { GITHUB } from "../../api/queries";
+import { GITHUB, readGitHubQuery } from "../../api/queries";
 import { cardHoverBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -119,7 +118,7 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
   const issue = useQuery({
     ...GITHUB,
     queryKey: ["github", path],
-    queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
+    queryFn: async (context) => (await readGitHubQuery(context, path)).json() as Promise<GitHubIssue>,
   });
   return (
     <ReferenceHostIs host="control">

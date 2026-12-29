@@ -583,6 +583,17 @@ const GITHUB = {
   refetchOnReconnect: false,
 } as const;
 
+export function readGitHubQuery(
+  { client, queryKey }: QueryFunctionContext,
+  path: string,
+  headers?: Readonly<Record<string, string>>
+): Promise<Response> {
+  if (client.getQueryState(queryKey)?.isInvalidated) {
+    return api.githubRest(path, { headers: { ...headers, "Cache-Control": "no-cache" } });
+  }
+  return headers === undefined ? api.githubRest(path) : api.githubRest(path, { headers });
+}
+
 interface DeliveryLiveBodies {
   readonly legion_issue: LegionIssueResponse;
 }

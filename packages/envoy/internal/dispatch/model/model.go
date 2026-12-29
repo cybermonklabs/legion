@@ -749,6 +749,12 @@ const CheckStateChangedEventType = "check.state_changed"
 
 //carry:part checks_model.go
 
+// CheckStatePullRequestRef identifies a pull request by the repository that owns its number.
+type CheckStatePullRequestRef struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+}
+
 // CheckStateChangedEventPayload is the payload of check.state_changed, appended on the check's
 // issue: the state of one before_merge check at one head, as passStandsOf computed it. The head is
 // open, or one an open pull request has left (a former head): PullRequests names the open pull
@@ -773,6 +779,8 @@ type CheckStateChangedEventPayload struct {
 	FailedCIRunIDs  []int64  `json:"failed_ci_run_ids,omitempty"`
 	Serial          int64    `json:"serial"`
 	Quiet           bool     `json:"quiet,omitempty"`
+
+	PullRequestRefs []CheckStatePullRequestRef `json:"pull_request_refs,omitempty"`
 }
 
 // MarshalJSON writes each required list a writer left nil as [], never null: every reader of the event

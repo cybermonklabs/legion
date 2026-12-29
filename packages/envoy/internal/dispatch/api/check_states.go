@@ -558,6 +558,7 @@ func checkStatesSerial(ctx context.Context, q queryer, issue string) (int64, err
 type headStates struct {
 	repo, head          string
 	pullRequests        []int
+	pullRequestRefs     []model.CheckStatePullRequestRef
 	checks              []string
 	states              []checkStateAt
 	pullChecks          []workflowstore.PullCheckScope
@@ -762,9 +763,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		head := headStates{repo: subject.repo, head: subject.head, checks: make([]string, 0, len(reads[index].checks)),
 			pullChecks: reads[index].pullChecks, verificationVersion: version}
+		crossRepository := false
 		for i, pr := range subject.pullRequests {
 			if i == 0 || pr.number != subject.pullRequests[i-1].number {
 				head.pullRequests = append(head.pullRequests, pr.number)
+			}
+			crossRepository = crossRepository || !strings.EqualFold(pr.rowRepo, subject.repo)
+		}
+		if crossRepository {
+			head.pullRequestRefs = make([]model.CheckStatePullRequestRef, 0, len(subject.pullRequests))
+			for _, pr := range subject.pullRequests {
+				head.pullRequestRefs = append(head.pullRequestRefs, model.CheckStatePullRequestRef{Repo: pr.rowRepo, Number: pr.number})
 			}
 		}
 		for _, scoped := range reads[index].checks {
@@ -1339,7 +1348,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
+				PullRequests: head.pullRequests, PullRequestRefs: head.pullRequestRefs,
+				Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
 				FailedCIRunIDs: state.failedCIRunIDs,
 				Quiet:          !wakeForRemoval && (backlog || nothingYet || addedYes),
@@ -1362,7 +1372,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 					// The scope can change without changing the union or any verdict.
 					seq, err = appendState(model.CheckStateChangedEventPayload{
 						Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-						PullRequests: head.pullRequests, Checks: head.checks, Quiet: true,
+						PullRequests: head.pullRequests, PullRequestRefs: head.pullRequestRefs, Checks: head.checks, Quiet: true,
 					}, storeNamedSet)
 					if err != nil {
 						return settled, err
@@ -1383,7 +1393,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			notReady := setHeld && !sameSet && !wakeForRemoval
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog || notReady,
+				PullRequests: head.pullRequests, PullRequestRefs: head.pullRequestRefs, Checks: head.checks, Quiet: backlog || notReady,
 			}, storeNamedSet); err != nil {
 				return settled, err
 			}

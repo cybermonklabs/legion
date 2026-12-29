@@ -84,12 +84,21 @@ func newResponseCache() *responseCache {
 	}
 }
 
-func (c *responseCache) read(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
+func (c *responseCache) read(ctx context.Context, key responseKey, revalidate bool, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
 	c.mu.Lock()
+	if previous := c.pending[key]; revalidate && previous != nil {
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return proxyRead{}, ctx.Err()
+		case <-previous.done:
+		}
+		c.mu.Lock()
+	}
 	if element := c.entries[key]; element != nil {
 		entry := element.Value.(*cachedResponse)
 		c.lru.MoveToFront(element)
-		if !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow {
+		if !revalidate && !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow {
 			answer := entry.answer
 			c.mu.Unlock()
 			return proxyRead{proxyResponse: answer}, nil
