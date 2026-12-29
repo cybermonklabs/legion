@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 )
 
 // Store holds the lists and the looks in the login's database, in the tables of Schema. Looks is whether
@@ -33,6 +34,8 @@ type List struct {
 	Access   string
 	Projects []string
 	Identity string
+	Omitted  []string
+	Member   rights.Member
 }
 
 // Of is the list of a token that is introspected as answer.
