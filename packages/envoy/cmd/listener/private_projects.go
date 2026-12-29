@@ -783,7 +783,7 @@ func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *ses
 	if err != nil {
 		entry = session.SessionEntry{}
 	}
-	return h.hidesHolder(sessions, known, sessionID, entry)
+	return h.hidesEntry(sessions, known, sessionID, entry)
 }
 
 func (h *privateHold) hidesNamed(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
@@ -794,10 +794,21 @@ func (h *privateHold) hidesNamed(sessions *session.SessionRegistry, known *sessi
 	return hidden, err
 }
 
-func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
+func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, read session.SessionEntry) (bool, error) {
 	if !h.mayHide() {
 		return false, nil
 	}
+	hidden, err := h.hidesEntry(sessions, known, sessionID, read)
+	if hidden || err != nil {
+		return hidden, err
+	}
+	if kept, revision, _ := sessions.GetRevision(sessionID); revision != 0 {
+		return h.hidesEntry(sessions, known, sessionID, kept)
+	}
+	return false, nil
+}
+
+func (h *privateHold) hidesEntry(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
 	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
 		return h.hidesScope(entryScope(entry))
 	}

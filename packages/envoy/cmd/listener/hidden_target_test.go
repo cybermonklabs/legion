@@ -597,11 +597,12 @@ func (s *staleSessionReads) Get(key string) (natsgo.KeyValueEntry, error) {
 
 // TestAStaleCopyOfTheBucketShowsNoHiddenSession: a session moves to a private project, and the listener has
 // seen it, and what became of the session there. A copy of the session bucket that is behind still answers
-// the registration from before, or none. Once the session is back, and the listener has not seen that, the
-// bucket's newer registration shows it.
+// the registration from before, or none. No route that reads the session names it, the two that find it as a
+// role's holder too. Once the session is back, and the listener has not seen that, the bucket's newer
+// registration shows it.
 func TestAStaleCopyOfTheBucketShowsNoHiddenSession(t *testing.T) {
 	t.Parallel()
-	const moved = "ses_moved_to_priv"
+	const moved, role = "ses_moved_to_priv", "INFRA.held-by-the-moved"
 	for _, row := range []struct {
 		name        string
 		before, now session.State
@@ -612,6 +613,7 @@ func TestAStaleCopyOfTheBucketShowsNoHiddenSession(t *testing.T) {
 		{name: "it runs, and the copy holds none", before: session.Live, now: session.Live, unanswered: true, recorded: true},
 		{name: "it runs, and the copy holds an unresponsive one", before: session.Unresponsive, now: session.Live},
 		{name: "it stopped, and the copy holds its registration from before", before: session.Live, now: session.Gone},
+		{name: "it stopped, and the copy holds none", before: session.Live, now: session.Gone, unanswered: true},
 		{name: "it is unresponsive, and the copy holds its registration from before", before: session.Live, now: session.Unresponsive},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -637,6 +639,9 @@ func TestAStaleCopyOfTheBucketShowsNoHiddenSession(t *testing.T) {
 				}
 			}
 			register("INFRA", row.before)
+			if _, _, err := rig.deps.registry.SetRole(moved, "shared-listener", role, false); err != nil {
+				t.Fatalf("give %s the role %s: %v", moved, role, err)
+			}
 			bucket, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
 			if err != nil {
 				t.Fatalf("open the session bucket: %v", err)
@@ -652,21 +657,7 @@ func TestAStaleCopyOfTheBucketShowsNoHiddenSession(t *testing.T) {
 			if !row.unanswered {
 				stale.older = older
 			}
-			sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(rig.harness.client.Conn), session.WithSessionReplicas(1), session.WithSessionClock(rig.harness.sessionClock.Now),
-				session.WithSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-					stale.KeyValue = kv.Legacy()
-					return bus.NewKeyValue(stale, kv.WatchHandle(), kv.Streams())
-				}))
-			if err != nil {
-				t.Fatalf("open a session registry over the copy that is behind: %v", err)
-			}
-			t.Cleanup(sessions.StopWatch)
-			testwait.Eventually(t, "that registry's own copy of "+moved, func() bool {
-				_, state := sessions.Lookup(moved)
-				_, revision, _ := sessions.GetRevision(moved)
-				return state == row.now && revision > older.Revision()
-			})
-			rig.deps.sessions = sessions
+			sessions := readACopyBehind(t, rig, stale, row.now, older.Revision())
 
 			routes := map[string]func(token, id string) *httptest.ResponseRecorder{
 				"the send": func(token, id string) *httptest.ResponseRecorder { return rig.sendTo(t, token, id) },
@@ -685,10 +676,20 @@ func TestAStaleCopyOfTheBucketShowsNoHiddenSession(t *testing.T) {
 			if storedOn(t, rig, moved) {
 				t.Errorf("the stream holds a message to %s, want none", moved)
 			}
+			names := func(who, token string, want bool) {
+				t.Helper()
+				for name, answer := range roleAnswers(t, rig, token, role) {
+					if strings.Contains(answer.Body.String(), moved) != want {
+						t.Errorf("%s by %s answers %d %s, want its holder named: %t", name, who, answer.Code, answer.Body.String(), want)
+					}
+				}
+			}
+			names("a token that does not name PRIV", outsider, false)
 			if row.now == session.Live {
 				for name, ask := range routes {
 					requireStatus(t, ask(insider, moved), http.StatusOK, name+" by a token naming PRIV")
 				}
+				names("a token naming PRIV", insider, true)
 			}
 			if row.before != session.Live {
 				return
@@ -701,7 +702,133 @@ func TestAStaleCopyOfTheBucketShowsNoHiddenSession(t *testing.T) {
 			for name, ask := range routes {
 				requireStatus(t, ask(outsider, moved), http.StatusOK, name+" of the session that is back in INFRA")
 			}
+			names("a token that does not name PRIV, once the session is back in INFRA,", outsider, true)
 		})
+	}
+}
+
+// readACopyBehind has rig's listener read the session bucket through stale, once its own copy holds stale's
+// session as now, past the revision older.
+func readACopyBehind(t *testing.T, rig *privateRig, stale *staleSessionReads, now session.State, older uint64) *session.SessionRegistry {
+	t.Helper()
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(rig.harness.client.Conn), session.WithSessionReplicas(1), session.WithSessionClock(rig.harness.sessionClock.Now),
+		session.WithSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+			stale.KeyValue = kv.Legacy()
+			return bus.NewKeyValue(stale, kv.WatchHandle(), kv.Streams())
+		}))
+	if err != nil {
+		t.Fatalf("open a session registry over the copy that is behind: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	testwait.Eventually(t, "that registry's own copy of "+stale.key, func() bool {
+		_, state := sessions.Lookup(stale.key)
+		_, revision, _ := sessions.GetRevision(stale.key)
+		return state == now && revision > older
+	})
+	rig.deps.sessions = sessions
+	return sessions
+}
+
+// TestARoleShowsNothingOfItsHoldersPrivateRegistration: the holder ran in PRIV, then in INFRA, and stopped,
+// which the listener has seen. A copy of the bucket that is behind still answers the registration in PRIV, and
+// the answer would carry it.
+func TestARoleShowsNothingOfItsHoldersPrivateRegistration(t *testing.T) {
+	t.Parallel()
+	const moved, role = "ses_left_priv_and_stopped", "INFRA.held-by-the-moved"
+	rig := newPrivateRig(t)
+	outsider := rig.namedToken(privIntruder, "INFRA")
+	requireStatus(t, rig.subscribe(t, outsider, privIntruder), http.StatusOK, "the INFRA session's registration")
+	if _, _, err := rig.deps.registry.SetRole(moved, "shared-listener", role, false); err != nil {
+		t.Fatalf("give %s the role %s: %v", moved, role, err)
+	}
+	rig.placeElsewhere(t, moved, "PRIV")
+	bucket, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	older, err := bucket.Get(moved)
+	if err != nil {
+		t.Fatalf("read %s's entry: %v", moved, err)
+	}
+	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, moved)
+	rig.placeElsewhere(t, moved, "INFRA")
+	if err := rig.deps.sessions.Delete(t.Context(), moved); err != nil {
+		t.Fatalf("stop %s: %v", moved, err)
+	}
+	rig.makePrivate(t, "PRIV")
+	readACopyBehind(t, rig, &staleSessionReads{key: moved, older: older}, session.Gone, older.Revision())
+	if hidden, err := (&privateHold{named: []string{"INFRA"}, source: rig.deps.privateProjects}).hidesSession(rig.deps.sessions, rig.deps.known, moved); hidden || err != nil {
+		t.Fatalf("the listener's own copy hides %s: %t (%v), want it shown, so that the registration read decides", moved, hidden, err)
+	}
+	for name, answer := range roleAnswers(t, rig, outsider, role) {
+		if strings.Contains(answer.Body.String(), moved) {
+			t.Errorf("%s answers %d %s, want nothing of the registration in PRIV", name, answer.Code, answer.Body.String())
+		}
+	}
+}
+
+func roleAnswers(t *testing.T, rig *privateRig, token, role string) map[string]*httptest.ResponseRecorder {
+	t.Helper()
+	return map[string]*httptest.ResponseRecorder{
+		"the role's lookup": rig.call(t, http.MethodGet, token, "/v1/roles/"+role, ""),
+		"a publish to the role": rig.call(t, http.MethodPost, token, "/v1/messages/publish",
+			fmt.Sprintf(`{"topic":%q,"source_session":%q,"source":"agent","message":"for the holder"}`, contracts.RoleTopicPrefix+role, privIntruder)),
+	}
+}
+
+// TestARoleNamesNoHolderThatMovedIntoPrivInARemadeBucket: the listener's own copy still places the holder in
+// INFRA at a high revision, and the bucket that was made again holds its registration in PRIV at a low one,
+// which that copy does not take. The answer would carry the registration in PRIV, so that one is judged too.
+func TestARoleNamesNoHolderThatMovedIntoPrivInARemadeBucket(t *testing.T) {
+	t.Parallel()
+	const moved, role = "ses_moved_in_a_remade_bucket", "INFRA.held-by-the-moved"
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	outsider, insider := rig.namedToken(privIntruder, "INFRA"), rig.personToken(privIntruder, "INFRA", "PRIV")
+	requireStatus(t, rig.subscribe(t, outsider, privIntruder), http.StatusOK, "the INFRA session's registration")
+	if _, _, err := rig.deps.registry.SetRole(moved, "shared-listener", role, false); err != nil {
+		t.Fatalf("give %s the role %s: %v", moved, role, err)
+	}
+	register := func(project string, heard time.Time) {
+		rawPut(t, rig, bus.SessionBucket, moved, map[string]any{"session_id": moved, "machine_id": "shared-listener",
+			"projects": []string{project}, "broker_token": true, "updated_at": heard.UnixMilli(), "credential_at": heard.UnixMilli()})
+	}
+	now := rig.harness.sessionClock.Now()
+	register("INFRA", now.Add(-(session.LiveWindow + time.Minute)))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(rig.harness.client.Conn), session.WithSessionReplicas(1), session.WithSessionClock(rig.harness.sessionClock.Now))
+	if err != nil {
+		t.Fatalf("open a session registry of its own: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	testwait.Eventually(t, "that registry's own copy of "+moved, func() bool {
+		_, state := sessions.Lookup(moved)
+		return state == session.Unresponsive
+	})
+	rig.deps.sessions = sessions
+	sessions.StopWatch()
+	rig.harness.sessions.StopWatch()
+	js := rig.harness.client.JS()
+	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
+		t.Fatalf("delete the session bucket: %v", err)
+	}
+	remade := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket})
+	register("PRIV", now)
+	registered, err := remade.Get(moved)
+	if err != nil {
+		t.Fatalf("read %s from the bucket made again: %v", moved, err)
+	}
+	if _, revision, err := sessions.GetRevision(moved); err != nil || revision <= registered.Revision() {
+		t.Fatalf("the listener's copy holds %s at revision %d (%v), want its registration in INFRA past the new one's revision %d", moved, revision, err, registered.Revision())
+	}
+	for _, row := range []struct {
+		who, token string
+		want       bool
+	}{{"a token that does not name PRIV", outsider, false}, {"a token naming PRIV", insider, true}} {
+		for name, answer := range roleAnswers(t, rig, row.token, role) {
+			if strings.Contains(answer.Body.String(), moved) != row.want {
+				t.Errorf("%s by %s answers %d %s, want its holder named: %t", name, row.who, answer.Code, answer.Body.String(), row.want)
+			}
+		}
 	}
 }
 

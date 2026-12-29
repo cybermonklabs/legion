@@ -7,9 +7,10 @@ body: |-
   of a project that the caller's token does not name. A send to the session of a stopped Legion agent reaches
   its daemon whatever the records of its role's other agents hold. Where an agent's record does not decode, an
   issue's or a role's list on the edge listener answers `500` if the edge shows the agent's session, and else
-  leaves the record out. The session route and the send answer as for no agent, on the edge for every caller
-  and on any other listener where the caller's token does not name every private project, since the record
-  names no issue to judge the caller by. A WARN names each record that is left out.
+  leaves the record out. On the edge for every caller, and on any other listener where the caller's token does
+  not name every private project, the session route answers as for no agent and the send as for a session that
+  the listener does not know, a `404`, since the record names no issue to judge the caller by. A WARN names each
+  record that is left out.
 time: 2026-12-28T12:35:00Z
 custom:
   Issue: INFRA-7328

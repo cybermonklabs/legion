@@ -586,7 +586,9 @@ send to an `unresponsive` session is published to its inbox and waits there for 
 only a target with no entry within the gone horizon and no known-session record; it reports that
 target's `state` as `gone`, and its `last_seen` while the registry still remembers it (two hours
 past the last registration, `session.LastSeenMemory`), so a caller never reads a refusal as the end
-of a session that is merely quiet. A listener whose known-session store does not answer (no store,
+of a session that is merely quiet. It leaves `last_seen` out where neither an entry nor a record
+places the target and the private rule may hide a session from the caller.
+A listener whose known-session store does not answer (no store,
 a bucket its grant does not open yet, its first read not complete, or a copy past its stale bound)
 holds no records, so a target with no entry within the gone horizon gets the `404` there, and one
 whose entry stands is still judged by its probe, as above.
