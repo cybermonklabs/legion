@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -181,6 +182,7 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 	callCtx, cancel := context.WithTimeout(ctx, s.readWait)
 	defer cancel()
 	found, err := s.bucket().GetWithin(callCtx, sessionKey(sessionID))
+	eventline.APIError("Store.read", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Entry{}, 0, fmt.Errorf("%w %s", ErrNotFound, sessionID)
 	}
