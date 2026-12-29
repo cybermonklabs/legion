@@ -1269,11 +1269,6 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	sending, notes := githubreads.Hold(ctx)
 	body, status, header, err := c.send(sending, installation, target, c.bearer(as), payload, limit, &times)
 	retainAnswer(body, err == nil)
-	pace := err == nil && c.limits != nil
-	var evidence graphQLLimitEvidence
-	if pace {
-		evidence = readGraphQLLimitEvidence(body, status/100 == 2)
-	}
 	if err != nil {
 		if limited, secondary := c.cutOffGraphQLLimit(status, header, body); limited != nil {
 			notes.Drop()
@@ -1292,11 +1287,18 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 		return body, status, header, times, nil
 	}
-	limited, secondary := evidence.pacingLimit(status, header, body, c.limitNow())
+	var limited *RateLimitError
+	var secondary bool
+	unfinished := bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) && !json.Valid(body)
+	if unfinished {
+		limited, secondary = c.cutOffGraphQLLimit(status, header, body)
+	} else {
+		limited, secondary = readGraphQLLimitEvidence(status, body).pacingLimit(status, header, body, c.limitNow())
+	}
 	if limited == nil {
 		return body, status, header, times, nil
 	}
-	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) && !json.Valid(body) {
+	if unfinished {
 		limited.Incomplete = true
 		body = nil
 	}
@@ -1309,10 +1311,9 @@ func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte)
 	if c.limits == nil {
 		return nil, false
 	}
-	evidence := readGraphQLLimitEvidence(body, status/100 == 2)
+	evidence := readGraphQLLimitEvidence(status, body)
 	refused := status == http.StatusForbidden || status == http.StatusTooManyRequests
-	answeredWithLimit := status/100 == 2 && evidence.kind != githubrate.NoLimit
-	if !refused && !answeredWithLimit {
+	if !refused && evidence.kind == githubrate.NoLimit {
 		return nil, false
 	}
 	return evidence.pacingLimit(status, header, body, c.limitNow())

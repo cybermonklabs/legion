@@ -228,11 +228,55 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 }
 
 func classifyLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, githubrate.LimitKind) {
-	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
+	kind, wait := classifyLimit(status, header, body, now)
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
 	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, kind
+}
+
+func classifyLimit(status int, header http.Header, body []byte, now time.Time) (githubrate.LimitKind, time.Duration) {
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		body = limitText(body)
+	}
+	return githubrate.ClassifyLimit(status, header, body, now)
+}
+
+func limitText(body []byte) []byte {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' && trimmed[0] != '[' {
+		return body
+	}
+	reader := json.NewDecoder(bytes.NewReader(body))
+	var text []byte
+	for {
+		token, err := reader.Token()
+		var syntax *json.SyntaxError
+		switch {
+		case errors.As(err, &syntax):
+			return body
+		case err != nil:
+			return append(text, unfinishedString(body[reader.InputOffset():])...)
+		}
+		if value, ok := token.(string); ok {
+			text = append(append(text, value...), '\n')
+		}
+	}
+}
+
+func unfinishedString(rest []byte) []byte {
+	rest = bytes.TrimLeft(rest, " \t\r\n:,")
+	if len(rest) == 0 || rest[0] != '"' {
+		return nil
+	}
+	partial := rest[1:]
+	for cut := len(partial); cut >= 0 && cut >= len(partial)-6; cut-- {
+		var text string
+		if json.Unmarshal(append(append([]byte{'"'}, partial[:cut]...), '"'), &text) == nil {
+			return []byte(text)
+		}
+	}
+	return nil
 }
 
 // GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
@@ -283,12 +327,12 @@ func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *Rat
 }
 
 func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, bool) {
-	return readGraphQLLimitEvidence(body, status/100 == 2).pacingLimit(status, header, body, now)
+	return readGraphQLLimitEvidence(status, body).pacingLimit(status, header, body, now)
 }
 
 func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
 	spent, worded := e.kind == githubrate.PrimaryLimit, e.kind == githubrate.SecondaryLimit
-	if kind, wait := githubrate.ClassifyLimit(status, header, body, now); kind != githubrate.NoLimit {
+	if kind, wait := classifyLimit(status, header, body, now); kind != githubrate.NoLimit {
 		return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, worded || (kind == githubrate.SecondaryLimit && !spent)
 	}
 	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
@@ -317,7 +361,8 @@ type graphQLLimitEvidence struct {
 	wording string
 }
 
-func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidence {
+func readGraphQLLimitEvidence(status int, body []byte) graphQLLimitEvidence {
+	keepWording := status/100 == 2
 	if !bytes.Contains(body, []byte(githubrate.GraphQLRateLimitedType)) && !githubrate.NamesSecondaryLimit(body) && !bytes.Contains(body, []byte(`\u`)) {
 		return graphQLLimitEvidence{}
 	}
@@ -326,7 +371,7 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 		Errors  []graphQLErrorEntry `json:"errors"`
 	}
 	if json.Unmarshal(body, &envelope) != nil {
-		if !keepWording && githubrate.NamesSecondaryLimit(body) {
+		if (status == http.StatusForbidden || status == http.StatusTooManyRequests) && githubrate.NamesSecondaryLimit(limitText(body)) {
 			return graphQLLimitEvidence{kind: githubrate.SecondaryLimit}
 		}
 		envelope.Message, envelope.Errors = cutOffGraphQLEnvelope(body)
