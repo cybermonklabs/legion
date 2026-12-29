@@ -117,6 +117,14 @@ check "it prints Squawk's report" "$(contains "$out" 'stub-finding')"
 check "it lints the added file alone, assuming a transaction" \
   "$(is "$calls" "transaction $store/20261231000001_plain_index.up.sql")"
 
+warning_at() {
+  awk -v location="$2:$3:" -v rule="$4" '
+    index(previous, rule) && index($0, location) { found = 1 }
+    { previous = $0 }
+    END { print found ? "true" : "false" }
+  ' <<<"$1"
+}
+
 echo "case: only the landed migration receives the two existing primary-key exceptions"
 dir=$(repo historical)
 cp "$script_dir/../../../.squawk.toml" "$dir/.squawk.toml"
@@ -139,20 +147,27 @@ cp "$work/carry-base.sql" "$dir/$new_file"
 cp "$work/carry-base.sql" "$dir/$same_name_in_cipher"
 again "$dir" "$dir" "$base/state"
 check "the same SQL in a new migration fails beside the historical file" "$(is "$status" 1)"
-check "the new migration reports the dropped constraint" "$(contains "$out" "$new_file:1:[0-9]")"
-check "the copy with the historical filename in Cipher reports the dropped constraint" \
-  "$(contains "$out" "$same_name_in_cipher:1:[0-9]")"
-check "the historical file emits no diagnostic beside the new file" \
-  "$(is "$(contains "$out" "$historical_file:1:[0-9]")" false)"
+check "the new migration reports ban-drop-constraint at line 1" \
+  "$(warning_at "$out" "$new_file" 1 ban-drop-constraint)"
+check "the new migration reports adding-serial-primary-key-field at line 2" \
+  "$(warning_at "$out" "$new_file" 2 adding-serial-primary-key-field)"
+check "the Cipher copy reports ban-drop-constraint at line 1" \
+  "$(warning_at "$out" "$same_name_in_cipher" 1 ban-drop-constraint)"
+check "the Cipher copy reports adding-serial-primary-key-field at line 2" \
+  "$(warning_at "$out" "$same_name_in_cipher" 2 adding-serial-primary-key-field)"
+check "the historical file emits no diagnostic beside the two copies" \
+  "$(is "$(contains "$out" "$historical_file:[0-9][0-9]*:[0-9]")" false)"
 rm -- "$dir/$new_file" "$dir/$same_name_in_cipher"
 
 printf 'alter table workflow_task_carried_heads drop column base_ref;\n' >>"$dir/$historical_file"
 again "$dir" "$dir" "$base/state"
 check "an edited historical migration with a new finding fails" "$(is "$status" 1)"
-check "the edited migration reports ban-drop-column" "$(contains "$out" 'ban-drop-column')"
-check "it locates the dropped column on line 4" "$(contains "$out" "$historical_file:4:[0-9]")"
-check "the edited migration reports ban-drop-constraint" "$(contains "$out" 'ban-drop-constraint')"
-check "it locates the dropped constraint on line 1" "$(contains "$out" "$historical_file:1:[0-9]")"
+check "the edited migration reports ban-drop-column at line 4" \
+  "$(warning_at "$out" "$historical_file" 4 ban-drop-column)"
+check "the edited migration reports ban-drop-constraint at line 1" \
+  "$(warning_at "$out" "$historical_file" 1 ban-drop-constraint)"
+check "the edited migration reports adding-serial-primary-key-field at line 2" \
+  "$(warning_at "$out" "$historical_file" 2 adding-serial-primary-key-field)"
 
 cp "$work/carry-base.sql" "$dir/$historical_file"
 migration_linter=$work/no-such-squawk
