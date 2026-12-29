@@ -1648,9 +1648,9 @@ What most of the release passes leave, and how some of them fail:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The agents projection and `user_agent_unread` fills fill the kept values the agent and mark lists
-  read, in committed batches, for what was stored before their triggers. Running one again writes nothing new. Each records a receipt in
-  `release_pass_receipts` for this build, which readiness reads.
+- The agents projection and `user_agent_unread` fills fill the kept values the agent and mark lists read, in committed batches, for what was stored before their triggers.
+  Running one again writes nothing new.
+  Each records a receipt in `release_pass_receipts` for this build, which readiness reads.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
