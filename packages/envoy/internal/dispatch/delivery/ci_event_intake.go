@@ -1021,9 +1021,12 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 		reading.quiet, reading.lostFrom, reading.lostFromPublished = c.open.quietButHandedBack()
 	}
 	// A replacement keeps the durable's name, so the batch is this consumer's delivery only if
-	// the read before its fetch named the same consumer.
-	if from == c.seen {
+	// the read before its fetch named the same consumer. A filter that changed between the two
+	// reads leaves the batch that consumer's, but judged as a narrowed one: its jumps prove
+	// nothing, and are held and recorded as such.
+	if from.of == c.seen.of {
 		reading.deliveries = ciDeliveriesOf(messages)
+		reading.filterCovers = reading.filterCovers && from.covers
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1

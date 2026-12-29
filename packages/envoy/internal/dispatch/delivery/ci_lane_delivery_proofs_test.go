@@ -923,6 +923,40 @@ func TestASpanTwoHoldersEachFillPartOfRecordsNothing(t *testing.T) {
 	}
 }
 
+// A loss range's retained_through (the plan owner's M6 ruling): a loss the copy durable's
+// deliveries proved is retained through its own last copy, since the stream no longer holds its
+// copies and none can still be applied. A quiet tail and a jump are unproved: another reader may
+// still hold their copies, so they are retained through the stream's last sequence at the watch, as
+// a metadata prefix is, and the repair's applied gate (which passes at once where retained_through
+// is last_seq) waits for the durable's acknowledgement floor or the same consumer's position. Here
+// another reader acknowledged copies 9..20, so the lane's durable is quiet past a tail 6..8; its
+// later deliveries jump 10..11 and prove 13..13.
+// Red on the parent: every row of the delivery rule is retained through its own end (the tail and
+// the jump read 8 and 11; fails).
+// Mutant: a tail or a jump retained through its own end (fails).
+func TestOnlyADeliveryProofIsRetainedThroughItsOwnLastCopy(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	l := newLaneObservations(t, bus.DispatchCICopiesPosition, ciStreamReading{epoch: 1, consumerCreated: 7, metadataOnly: true,
+		proveLoss: true, filterCovers: true, quiet: true, firstSeq: 1, lastSeq: 5, ackFloor: 5})
+	l.watch(base, time.Time{})
+	l.reading.firstSeq, l.reading.lastSeq, l.reading.ackFloor = 9, 20, 20
+	l.watch(base.Add(time.Minute), time.Time{})
+	l.reading.quiet = false
+	for k, d := range []ciDelivery{{seq: 9, consumerSeq: 6}, {seq: 12, consumerSeq: 8}, {seq: 14, consumerSeq: 9}} {
+		d.published = base.Add(time.Duration(k+2) * time.Minute)
+		l.reading.deliveries = []ciDelivery{d}
+		l.watch(d.published, time.Time{})
+	}
+	var got []string
+	for _, w := range l.work(1) {
+		got = append(got, fmt.Sprintf("%d..%d through %d", w.first, w.last, w.retained))
+	}
+	if want := "6..8 through 20, 10..11 through 20, 13..13 through 13"; strings.Join(got, ", ") != want {
+		t.Errorf("the work rows are %q, want %q", strings.Join(got, ", "), want)
+	}
+}
+
 // The intake's watch locks its duty hold after the hub read, and the wait is bounded by the role's
 // default statement_timeout (storetest.LockWaitRoleDefault, 200 ms, set on the test's database).
 // While another transaction holds the hold's row past that, the watch fails with SQLSTATE 57014

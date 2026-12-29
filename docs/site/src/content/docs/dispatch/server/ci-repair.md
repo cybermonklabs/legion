@@ -21,6 +21,7 @@ A lost sequence does not on its own name a CI object.
 The copy position keeps the last delivery that a holder of the lane judged in an unbroken chain, with the stream and consumer incarnation it came from (`delivered_seq`, `delivered_consumer_seq`, `delivered_at`, `delivered_epoch`, `delivered_consumer_created`), so the next holder judges its first delivery against it.
 A holder whose chain broke saves nothing, and leaves the saved delivery for the next holder.
 A replacement keeps the durable's name, so the intake judges a fetched batch only where the read before the fetch named the consumer the watch reads, and hands any other batch back unapplied.
+Where only the consumer's filters changed between that read and the watch, the batch is that consumer's and is applied, and the intake judges it as a narrowed one, so its jumps prove nothing and are held and recorded (`consumer_filter_not_the_whole_stream`).
 A watch that fails after it judged keeps the losses it proved for the next watch of the stream epoch, since the deliveries that proved them are gone.
 It also keeps the deliveries it could not judge for the next watch of the same consumer, since the broker delivers them again under new consumer sequences, which prove nothing.
 A writer that takes the lane after a writer of an earlier generation puts a fence start in place of the saved delivery: the fetched copy at consumer sequence -1, with no publish time ([CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane").
@@ -49,7 +50,8 @@ On this stream the first retained sequence proves nothing by itself, since a rep
 So the copy lane records no lost prefix from the stream's first sequence and no age finding: the rows of those reasons (`metadata_prefix`, `oldest_uncommitted`) come from an earlier release.
 
 Each observation of the copy lane that names copies the repair can work, a loss the durable proved, a quiet tail, a jump's span or the guarded span of a replaced `dispatch-ci`, gets a loss range of exactly its extent (`ci_loss_recovery`), in the same transaction as its gap row.
-A range of the copy durable's deliveries is retained through its own last copy (`retained_through`), since those deliveries name exactly its copies, and a replaced consumer's span through the stream's last sequence at the watch.
+A loss the copy durable's deliveries proved is retained through its own last copy (`retained_through`), since the stream no longer holds its copies and none of them can still be applied.
+A quiet tail and a jump's span prove nothing and another reader may still hold their copies, so they, like a replaced consumer's span, are retained through the stream's last sequence at the watch, and the applied gate waits for them.
 The intake only inserts loss ranges: an observation of an extent that already has a range writes no second one and changes nothing of it, and two observations of different extents keep two ranges.
 An operator purge's gap row of the copy position's stream epoch gets a range at the repair's next pass, one for each extent, from the newest lower bound the purges of that extent recorded.
 Recovery waits for the receipt intake to catch up to the retained boundary.

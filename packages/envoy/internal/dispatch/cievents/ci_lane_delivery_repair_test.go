@@ -760,3 +760,61 @@ func TestAStageOneUpdateBehindAHeldRangeFailsAtTheRoleDefaultAndChangesNothing(t
 		t.Errorf("the repair sent %d GitHub object reads, want none: every read went to a debt whose copy is retained", got)
 	}
 }
+
+// TestAnUnprovedTailWhoseCopiesAnotherReaderHoldsWaitsAtTheAppliedGate pins the plan owner's M6
+// ruling at the repair. A quiet tail 11..12 has no delivery proof, and another reader of the copy
+// durable holds the stream's copies 15..30 unacknowledged. Retained through the stream's last
+// sequence 30, as this release's intake writes a tail, the applied gate fails (the durable's floor
+// is below 30), so the pass sends no GitHub object read, claims no debt and does not finish the
+// row. The control is the same tail retained through its own end 12, as the parent wrote it: the
+// gate passes at once (retained_through <= last_seq) and the gated scan reads the debt at 5,
+// outside the range, while the copies are still unacknowledged.
+// Red on the parent: none in this package, since the gate is PR-α's; the parent's intake wrote the
+// tail through 12, which TestOnlyADeliveryProofIsRetainedThroughItsOwnLastCopy pins.
+func TestAnUnprovedTailWhoseCopiesAnotherReaderHoldsWaitsAtTheAppliedGate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		retained int64
+		reads    bool
+	}{
+		{"retained through the stream's last sequence 30", 30, false},
+		{"control: retained through its own end 12, as the parent wrote it", 12, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLaneRepairRig(t)
+			ctx := t.Context()
+			rig.receive(laneRepairDebt{checkRun: 95, delivery: "early-5", rawSeq: 5},
+				laneRepairDebt{checkRun: 92, delivery: "tail-12", rawSeq: 12})
+			proofRepairStore(rig, 15, 30)
+			held := 0
+			testwait.Until(t, "another reader to hold every copy unacknowledged", func() (int, bool) {
+				batch, err := rig.client.FetchCIFrom(ctx, cievidence.CopiesStream, bus.DispatchCIDurable, 16-held, time.Second)
+				if err != nil {
+					t.Fatalf("fetch the copies: %v", err)
+				}
+				held += len(batch)
+				return held, held == 16
+			})
+			if state, err := rig.client.CIConsumerInfoOn(ctx, cievidence.CopiesStream, bus.DispatchCIDurable); err != nil ||
+				state.AckFloorStreamSeq >= 30 || state.NumAckPending != 16 {
+				t.Fatalf("the copy durable reads %+v (%v), want 16 copies unacknowledged and its floor below 30", state, err)
+			}
+			proofRepairWork(rig, 11, 12, tc.retained, time.Now().UTC().Add(-contracts.GitHubCIReceiptTTL-time.Hour))
+			if err := rig.pass(ctx); err != nil {
+				t.Fatalf("the pass: %v", err)
+			}
+			reads := rig.reads.Load()
+			switch {
+			case !tc.reads && (reads != 0 || laneRepairClaimed(t, rig.pool, "early-5") != 0 || laneRepairClaimed(t, rig.pool, "tail-12") != 0):
+				t.Errorf("the pass sent %d GitHub object reads or claimed a debt for a tail whose copies another reader holds, want none", reads)
+			case tc.reads && (reads == 0 || laneRepairClaimed(t, rig.pool, "early-5") == 0):
+				t.Errorf("control: the pass sent %d GitHub object reads and left the debt at 5 unclaimed, want the gated scan to read it, or this test reads nothing", reads)
+			}
+			if r := rig.row(11, 12); !tc.reads && (r.phase != "ready" || r.after != (lossPosition{})) {
+				t.Errorf("the tail's work row is %+v after the pass, want it ready at the start: the gate stopped it", r)
+			}
+		})
+	}
+}

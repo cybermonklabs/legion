@@ -51,13 +51,13 @@ var ciGapMeasuredReasons = map[string]bool{
 }
 
 // ciGapRetainedThroughOwnEnd are the stored reasons whose work row is retained through its own last
-// copy: the copy durable's deliveries name exactly the copies of the range, so the repair's applied
-// gate asks nothing past them.
+// copy: a loss the copy durable's deliveries proved names copies the stream no longer holds, so no
+// copy of it can still be applied and the repair's applied gate asks nothing past it. A tail or a
+// jump is unproved: another reader may still hold its copies, so its work row is retained through
+// the stream's last sequence at the watch, as a metadata prefix's is, and the gate waits for the
+// durable's acknowledgement floor or the same consumer's position.
 var ciGapRetainedThroughOwnEnd = map[string]bool{
-	cievents.CIGapRetentionPrefix:  true,
-	cievents.CIGapRetentionTail:    true,
-	cievents.CIGapUnattributedJump: true,
-	cievents.CIGapFilterNarrowed:   true,
+	cievents.CIGapRetentionPrefix: true,
 }
 
 type ciStreamReading struct {
@@ -206,8 +206,8 @@ func (g ciGap) recoverable() bool {
 }
 
 // retainedThrough is the stream sequence through which the repair's applied gate waits for the
-// lane before it reads the range from the stream's first copy: the range's own last copy for a row
-// of the copy durable's deliveries, else the stream's last sequence at the watch.
+// lane before it reads the range from the stream's first copy: the range's own last copy for a loss
+// the copy durable's deliveries proved, else the stream's last sequence at the watch.
 func (g ciGap) retainedThrough(reading ciStreamReading) uint64 {
 	if ciGapRetainedThroughOwnEnd[g.storedReason()] {
 		return g.lastSeq
