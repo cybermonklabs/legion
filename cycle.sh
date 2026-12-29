@@ -101,6 +101,8 @@ do_one() { local two=; [ -z "$P" ] || { two=par=$(ports 18202); twice par 18202 
   python3 $L/replay.py steps $RP $O/$T-at1.jsonl $O/$T-records.tsv $O/$T-steps.jsonl 2>&1 | say $T-steps; }
 do_same() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 || return 1; }; serve main base 18201 && serve rank rank 18203 && serve exact exact 18204 || return 1
   AT="early,middle,recent,8 minutes" QUERIES=2 EXACT=exact PLANS=$([ $N = Rs ] && echo all || echo differ) python3 $L/turns3.py same $O/places-$N.json $O/$T-same.jsonl main=18201 $two rank=18203 exact=18204 2>&1 | tee $O/$T-same.txt | say $T-same; [ ${PIPESTATUS[0]} = 0 ] || rc=1; grep -q 'PROVES NOTHING' $O/$T-same.txt && rc=1; down; emit $O/$T-same.jsonl; }
+do_lists() { local p=$(tip $SMALL); rm -rf /work/tmp/next; mkdir -p /work/tmp/next; cp -r $L/probe /work/tmp/next/ && cp $L/probe-next/* /work/tmp/next/probe/ && KIT=/work/tmp/next tree small $p && KIT=/work/tmp/next tree mainl $B || return 1; serve small small 18206 Z_NO_QUERIES=1 && serve main mainl 18201 Z_NO_QUERIES=1 || return 1  # its probe is compiled here alone, so a fault of it stops nothing else
+  python3 $L/listplans.py "$(dsn)" $O/$T-lists.json main=18201 small=18206 2>&1 | say $T-lists; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-lists.json; }  # the pull request of the lists on the newest main it is compared with
 do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --no-tags $URL $p; git merge-base --is-ancestor $p $H || { t=$(git merge-tree --write-tree $H $p | head -1) && c=$(mc $t $H $p) && echo "NAMED final is $H with $p of $SMALL" || { c=$H; echo "NAMED final is $H alone: $p of $SMALL conflicts"; }; }; }
   tree final $c && migrate final && serve main base 18201 Z_NO_QUERIES=1 && serve final final 18205 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18205 $SCALE 2>&1 | say $T-fixture; [ ${PIPESTATUS[0]} = 0 ] || rc=1  # adds what an earlier kit did not know, and nothing where all of it stands
   python3 $L/matrix.py "$(dsn)" $O/$T-matrix.jsonl main=18201 final=18205 2>&1 | tee $O/$T-matrix.txt | say $T-matrix; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-matrix.jsonl; }
@@ -121,5 +123,5 @@ do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $
   echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$2} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in equal load five eight one same matrix lanes slow hand base; do stage $s; done
+for s in equal load five eight one same matrix lanes slow hand base lists; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
