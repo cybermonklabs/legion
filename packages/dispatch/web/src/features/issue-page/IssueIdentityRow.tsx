@@ -30,17 +30,17 @@ export function IssueIdentityRow({
       <div
         className={`flex min-w-0 flex-nowrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
       >
-        <span className="min-w-0 truncate" {...authorText}>
+        <span className="hidden min-w-0 truncate md:inline" {...authorText}>
           {project}
         </span>
-        <span aria-hidden="true" className="shrink-0" {...pageChrome}>
+        <span aria-hidden="true" className="hidden shrink-0 md:inline" {...pageChrome}>
           ›
         </span>
         {parent === null ? null : (
           <>
             {}
             <Link
-              className={`min-w-0 truncate underline underline-offset-2 ${linkHoverText}`}
+              className={`min-w-0 shrink-0 truncate underline underline-offset-2 ${linkHoverText}`}
               to={buildIssuePath({ key: parent, kind: "issue" })}
               {...authorText}
             >
