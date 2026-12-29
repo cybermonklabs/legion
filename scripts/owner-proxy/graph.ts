@@ -62,7 +62,7 @@ function changeOf(argv: string[], entry: string, reversing: boolean): RecordChan
   if (quote !== undefined && source !== undefined && tier !== undefined) {
     change.addQuote = { quote, source, tier: Number(tier) };
   }
-  if (reversing) change.note = `Reversed at the owner's word: owner proxy entry ${entry}.`;
+  if (reversing) change.note = `Reversed at the owner's word: owner proxy entry ${entry}`;
   else {
     const note = flag(argv, "--note");
     if (note !== undefined) change.note = note;

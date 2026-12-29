@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { sha256Hex } from "../graph/frontmatter.ts";
+import { reversalFault } from "../graph/judging.ts";
 import { AFTER, ASK, cli, fakeCtx, front, OTHER, RECORD } from "./fixtures/graph-cli.ts";
 import { entry } from "./fixtures/graph-kind.ts";
 
@@ -181,9 +182,7 @@ test("reverse undoes the status and notes the owner's word", async () => {
   );
   expect(r).toMatchObject({ code: 0, json: { result: "written" } });
   expect(front(ctx.text("q/a.md")).status).toBe("open");
-  expect(ctx.text("q/a.md").endsWith("Reversed at the owner's word: owner proxy entry e1.\n")).toBe(
-    true
-  );
+  expect(reversalFault(entry({ id: "e1" }), ctx.text("q/a.md"))).toBeNull();
 });
 
 test("settle-unknown confirms a write that landed and requeues one that did not", async () => {
