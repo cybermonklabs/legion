@@ -24,11 +24,15 @@ const RowColumns = Columns + `, ba.id::text, ba.slug, ba.is_primary,
 	aa.project_key, aa.slug, aa.name, aa.is_primary,
 	pa.project_key, pa.slug, pa.name, pa.is_primary`
 
-// RowFrom joins the documents that RowColumns names. An anchor whose artifact_id is no uuid joins
-// none.
+// AnchorArtifactID is the id of the document that the anchor of the ask aliased a names, whatever
+// its spelling. A stored artifact_id that is no uuid gives null, where a plain cast would fail the
+// whole read with SQLSTATE 22P02.
+var AnchorArtifactID = store.CastableUUID(`a.anchor->>'artifact_id'`)
+
+// RowFrom joins the documents that RowColumns names.
 var RowFrom = `from asks a
 	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
+	left join artifacts aa on aa.id = ` + AnchorArtifactID + `
 	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
 
 // UndecodableError answers a stored ask with a value that cannot be read.
