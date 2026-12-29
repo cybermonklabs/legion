@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -220,7 +221,7 @@ func explainOnce(database *store.Store, statement corpusReadStatement, scan []st
 	if err := requireScanSettings(ctx, tx, scan); err != nil {
 		return readBlocks{}, err
 	}
-	if err := requireBM25PlanReset(ctx, tx); err != nil {
+	if err := requireBM25PlanReset(ctx, tx, scan); err != nil {
 		return readBlocks{}, err
 	}
 	var raw []byte
@@ -300,8 +301,14 @@ func settingKeyValue(setting string) (string, string, error) {
 	return strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), "'"), nil
 }
 
-func requireBM25PlanReset(ctx context.Context, tx pgx.Tx) error {
+func requireBM25PlanReset(ctx context.Context, tx pgx.Tx, scan []string) error {
 	for _, setting := range searchBM25PlanSettings {
+		if slices.ContainsFunc(scan, func(set string) bool {
+			key, _, err := settingKeyValue(set)
+			return err == nil && key == setting.name
+		}) {
+			continue
+		}
 		var got, reset string
 		if err := tx.QueryRow(ctx, "select current_setting($1), reset_val from pg_settings where name = $1", setting.name).Scan(&got, &reset); err != nil {
 			return fmt.Errorf("read %s: %w", setting.name, err)
