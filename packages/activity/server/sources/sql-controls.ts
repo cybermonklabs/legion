@@ -531,6 +531,27 @@ if (import.meta.main) {
     ["native-summary", "[…4ln elided; re-read needed ranges with guide:3-6]"],
     ["native-artifact", "[raw output: artifact://42]"],
     ["native-artifact-error", "[Full output was not saved completely (artifact write failed)]"],
+    [
+      "native-shaken-region",
+      "Before [shaken ~12 tokens — recover: artifact://51 (region 1)] after",
+    ],
+    ["native-shaken-short", "[shaken ~7 tokens]"],
+    ["native-shaken-result", "[shaken tool result]"],
+    ["native-pruned", "[pruned tool result]"],
+    ["native-output-limit", "[Output truncated - 25 tokens]"],
+    ["native-masked", "The captured value is [REDACTED:example]."],
+    ["native-ellipsis", "  …"],
+    ["native-numbered-ellipsis", "8: ... 3 lines"],
+  ] as const;
+  const localGuide = "/fixture/skills/sample/SKILL.md";
+  const localRead = JSON.stringify({ path: localGuide });
+  const placeholderOnly = [
+    ["native-file-placeholder", localRead, "[shaken ~7 tokens]"],
+    ["shell-placeholder", `cat ${localGuide}`, "[shaken ~7 tokens]"],
+    ["native-superseded", localRead, "[Superseded by a newer read of this file]"],
+    ["native-uneventful-elision", localRead, "[Uneventful result elided]"],
+    ["native-stale-elision", localRead, "[Stale result elided - 13 tokens]"],
+    ["native-fallback-truncation", localRead, "[Output truncated]"],
   ] as const;
   const evidenceCalls = [
     ["launch", "cat skills/launch/SKILL.md", 20, true, 1],
@@ -593,6 +614,7 @@ if (import.meta.main) {
     ["native-split", guideCommand, 20, false, 20],
     ["native-preview", guideCommand, 20, false, 20],
     ...truncatedNotices.map(([id]) => [id, guideCommand, 20, false, 20] as const),
+    ...placeholderOnly.map(([id, command]) => [id, command, 20, false, 20] as const),
     ["shell-incomplete", "cat skills/incomplete/SKILL.md", 20, false, 20],
   ] as const;
   const callValues = `values(${quote(evidenceFields)},${evidenceCalls
@@ -617,7 +639,7 @@ if (import.meta.main) {
       batch = 1,
     } = {}
   ) =>
-    `(${quote(host)},${quote(session)},${quote(call)},${quote(file)},${line},${timestamp},'tool_result',${quote(text)},${textChars},${quote(source)},${batch})`;
+    `(${quote(host)},${quote(session)},${quote(call)},${quote(file)},${line},${timestamp},'tool_result',unhex('${Buffer.from(text).toString("hex")}'),${textChars},${quote(source)},${batch})`;
   const resultValues = `values(${quote(resultFields)},${[
     resultRow("launch", 1, "Backgrounded as job bg_1"),
     resultRow("completed", 2, "Backgrounded as job bg_2\n[raw output: artifact://42]"),
@@ -676,7 +698,7 @@ if (import.meta.main) {
     resultRow(
       "native-whole",
       20,
-      `${guideText}\nShowing an example\nThe notice says [Some lines truncated to 512 bytes].`
+      `${guideText}\nShowing an example\nThe notice says [Some lines truncated to 512 bytes].\nAn ellipsis … and an em dash — can appear in prose.`
     ),
     resultRow("native-whole", 19, "# An unrelated result line"),
     resultRow("native-wrong-namespace", 20, guideText.replace("garden-tools", "tool-shed")),
@@ -687,6 +709,7 @@ if (import.meta.main) {
     resultRow("native-split", 20, "\nEnd", { textChars: Array.from(guideText).length + 4 }),
     resultRow("native-preview", 20, guideText, { source: "preview" }),
     ...truncatedNotices.map(([id, notice]) => resultRow(id, 20, `${guideText}\n\n${notice}`)),
+    ...placeholderOnly.map(([id, , notice]) => resultRow(id, 20, notice)),
     resultRow(
       "shell-incomplete",
       20,
@@ -760,6 +783,7 @@ if (import.meta.main) {
     "native-split": ["unknown"],
     "native-preview": ["unknown"],
     ...Object.fromEntries(truncatedNotices.map(([id]) => [id, ["unknown"]])),
+    ...Object.fromEntries(placeholderOnly.map(([id]) => [id, ["unknown"]])),
     "shell-incomplete": ["unknown"],
   });
   const projected = new Map(evidenceRow.candidates.map((candidate) => [candidate[0], candidate]));
@@ -794,6 +818,7 @@ if (import.meta.main) {
     "native-preview",
     "shell-incomplete",
     ...truncatedNotices.map(([noticeId]) => noticeId),
+    ...placeholderOnly.map(([id]) => id),
   ]) {
     assert.equal(Number(projected.get(id)?.[8]), at + 20, id);
     assert.equal(projected.get(id)?.[9], "truncated", id);

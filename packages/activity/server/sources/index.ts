@@ -891,7 +891,7 @@ export function createSources(
         host: null,
         through: null,
         state: "unknown",
-        detail: `Rejected membership rows with invalid issue keys: ${unverifiedIssueLinks}. Rejected membership rows without a transcript host: ${hostlessIssueLinks}. Membership rows this version could not read: ${droppedMemberships}. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
+        detail: `Rejected membership rows with invalid issue keys: ${unverifiedIssueLinks}. Rejected membership rows without a transcript host: ${hostlessIssueLinks}. Membership rows this version could not read: ${droppedMemberships}. Claim-linked session coverage depends on the store.`,
       });
       return result;
     },

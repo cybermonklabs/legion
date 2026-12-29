@@ -498,6 +498,19 @@ test("a doubled filename keeps its slot and cannot emit an attempt", () => {
   ]);
 });
 
+test.each(["skill://SKILL.md", "skill://SKILL.md/SKILL.md"])(
+  "rejects the reserved guide filename in %s",
+  (path) => {
+    const call = {
+      ...catCall,
+      tool: "read",
+      command: JSON.stringify({ path }),
+      resultHeader: "/fixture/skills/SKILL.md/SKILL.md",
+    };
+    expect(parseSkillLoads(call)).toEqual([]);
+  }
+);
+
 test.each([
   ["link only", [], "unknown", "bundle-result-unattributed"],
   ["link and main", ["Skill file: /guides/other/references/review/SKILL.md"], "loaded", null],

@@ -8,9 +8,8 @@ import {
   doneRows,
   type NotMergedReason,
 } from "./contract";
-import { bounds, cut, dispatch, epoch, failure, fixture, iso, origin, selection } from "./fixture";
+import { bounds, cut, dispatch, epoch, failure, fixture, iso, selection } from "./fixture";
 import type { IssueHoursReader, PullHoldsReader } from "./index";
-import { dispatchLink } from "./links";
 
 /**
  * One page of a Pulls list as readPullHolds gives it: at most `limit` rows, with a default page
@@ -147,7 +146,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
       outcome: null,
       at: iso(5),
       receivedAt: iso(6),
-      href: dispatchLink(origin, "MAPLE-3002"),
+      href: "https://dispatch.example.org/issues/MAPLE-3002",
     });
     const two = held.get(3);
     expect(two).toMatchObject({
@@ -155,7 +154,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
       outcome: null,
       at: iso(9),
       receivedAt: iso(10),
-      href: dispatchLink(origin, "MAPLE-3001"),
+      href: "https://dispatch.example.org/issues/MAPLE-3001",
     });
     const threeLabel = three?.label ?? expect.unreachable();
     const twoLabel = two?.label ?? expect.unreachable();
@@ -470,7 +469,7 @@ test("the issue rows give each issue its merges, order by merges then newest mer
     expect(first.next).not.toBeNull();
     expect(first.rows[0]).toMatchObject({
       title: "Issue MAPLE-3004",
-      href: dispatchLink(origin, "MAPLE-3004"),
+      href: "https://dispatch.example.org/issues/MAPLE-3004",
       agentMs: null,
       openByReason: [],
     });

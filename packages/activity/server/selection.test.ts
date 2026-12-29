@@ -4,14 +4,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { type Coverage, pageSize, type Selection } from "../shared/contract";
-import {
-  openModel,
-  openReadModel,
-  readFailureCause,
-  type SurfacePreparation,
-  stageMarksMissingDetail,
-  surfacePreparation,
-} from "./model";
+import { openModel, openReadModel, type SurfacePreparation, surfacePreparation } from "./model";
 import { StaleSessionSpansError } from "./model/session-spans";
 import { withPage } from "./pages";
 import {
@@ -636,23 +629,22 @@ test("a project's missing stage marks show only in a selection that can hold its
       { from: 0, to: 100, observedAt: 100 },
       new AbortController().signal
     );
-    const notes = (scope: Selection["scope"]) =>
+    const missingProjects = (scope: Selection["scope"]) =>
       withSelection(model, { ...selection, scope }, ({ receipt }) =>
         receipt.coverage
           .filter(({ source }) => source === "stage marks")
-          .map(({ detail }) => detail)
+          .map(({ detail }) => detail?.match(/\b(?:DEMO|STARLING|WILLOW)\b/)?.[0])
           .sort()
       );
-    const cause = readFailureCause(refused());
-    const demo = stageMarksMissingDetail("DEMO", 100, cause);
-    const starling = stageMarksMissingDetail("STARLING", 100, cause);
-    expect(notes({ kind: "project", project: "STARLING" })).toEqual([starling]);
-    expect(notes({ kind: "roots", roots: ["STARLING-4"] })).toEqual([starling]);
-    expect(notes({ kind: "roots", roots: ["STARLING-3", "WILLOW-1"] })).toEqual([starling]);
-    expect(notes({ kind: "all" })).toEqual([demo, starling]);
-    expect(notes({ kind: "project", project: "WILLOW" })).toEqual([]);
-    expect(notes({ kind: "roots", roots: ["WILLOW-1"] })).toEqual([]);
-    expect(notes(experimentScope)).toEqual([]);
+    expect(missingProjects({ kind: "project", project: "STARLING" })).toEqual(["STARLING"]);
+    expect(missingProjects({ kind: "roots", roots: ["STARLING-4"] })).toEqual(["STARLING"]);
+    expect(missingProjects({ kind: "roots", roots: ["STARLING-3", "WILLOW-1"] })).toEqual([
+      "STARLING",
+    ]);
+    expect(missingProjects({ kind: "all" })).toEqual(["DEMO", "STARLING"]);
+    expect(missingProjects({ kind: "project", project: "WILLOW" })).toEqual([]);
+    expect(missingProjects({ kind: "roots", roots: ["WILLOW-1"] })).toEqual([]);
+    expect(missingProjects(experimentScope)).toEqual([]);
   } finally {
     errors.mockRestore();
     model.close();

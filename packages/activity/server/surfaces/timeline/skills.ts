@@ -188,7 +188,12 @@ function skillEvidenceQuery(period: SkillPeriod) {
           OR match(m.text, '(?m)^\\[(?:Showing |More lines in file \\(|File not scanned to EOF|Line [0-9]+ is [^\\r\\n]*(?:exceeds |could not fit ))[^\\r\\n]*\\]\\r?$')
           OR match(m.text, '(?m)^\\[(?:…[0-9]+(?:B elided…|ln elided(?:…|; [^\\r\\n]+))|raw output: artifact://[0-9]+)\\]\\r?$')
           OR match(m.text, '(?m)^\\[(?:[^\\r\\n]*\\. )?(?:Some lines truncated to -?[0-9]+(?:\\.[0-9]+)?(?:e[+-][0-9]+)? (?:chars|bytes)|Full output was not saved completely \\(artifact |[0-9]+ (?:matches|results) limit reached)[^\\r\\n]*\\]\\r?$')
-          OR match(m.text, '(?m)^Output incomplete: the command finished before its timeout, but delivery of its output stalled after the timeout and the rest was dropped\\r?$'),
+          OR match(m.text, '(?m)^Output incomplete: the command finished before its timeout, but delivery of its output stalled after the timeout and the rest was dropped\\r?$')
+          OR match(m.text, '\\[(?:shaken ~[0-9]+ tokens(?: \\\\x{2014} recover: artifact://[0-9]+ \\(region [0-9]+\\))?|shaken tool result)\\]')
+          OR match(m.text, '(?mi)^\\[pruned\\\\b[^\\r\\n\\]]*\\]\\r?$')
+          OR match(m.text, '(?m)^\\[(?:Output truncated(?: - [0-9]+ tokens)?|Superseded by a newer read of this file|Uneventful result elided|Stale result elided - [0-9]+ tokens)\\]\\r?$')
+          OR match(m.text, '(?i)\\[redacted(?:[: ][^\\r\\n\\]]*)?\\]')
+          OR match(m.text, '(?m)^[[:blank:]]*(?:[0-9]+:[[:blank:]]*)?(?:…|\\.{3})[[:blank:]]*(?:\\r?$|[0-9]+ (?:lines?|chars?)\\\\b)'),
           'truncated',
         match(m.text, '[^[:space:]]'), 'output', NULL)),
         if(startsWith(m.text, 'Note: interpreted as '),

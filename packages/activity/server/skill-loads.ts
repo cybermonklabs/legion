@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { skillGuideName } from "../shared/skills";
+import { isSkillPathSegment, skillGuideName } from "../shared/skills";
 
 export type SkillToolCall = {
   /** Recorded transcripts.tool_calls fields. A null flag is an unobserved result. */
@@ -174,7 +174,7 @@ function encodedReferenceHeader(path: string, header: string): boolean {
       .filter((segment) => segment !== ".");
     return (
       segments.length > 2 &&
-      segments.every((segment) => skillGuideName(segment) !== undefined) &&
+      segments.every(isSkillPathSegment) &&
       header.endsWith(`/${segments.join("/")}`)
     );
   } catch {
@@ -217,8 +217,7 @@ function bundleSkillHeaders(operands: readonly ReadOperand[], headers: readonly 
     const segments = path.split("/");
     const stem = path.endsWith(skillFilename) ? path.slice(0, -skillFilename.length) : path;
     if (encodedReferenceHeader(path, header)) continue;
-    if (segments.length <= 2 || !segments.every((segment) => skillGuideName(segment) !== undefined))
-      return confirmed;
+    if (segments.length <= 2 || !segments.every(isSkillPathSegment)) return confirmed;
     if (companionHeader(stem, header)) continue;
     const linkedGuide =
       allPresent &&

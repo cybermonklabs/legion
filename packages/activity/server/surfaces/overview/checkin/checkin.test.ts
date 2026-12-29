@@ -119,7 +119,7 @@ test("check-in uses the scoped author's last surviving comment, separates bounde
       comment: {
         id: "checkpoint",
         issueKey: "MAPLE-3001",
-        href: dispatchLink(origin, "MAPLE-3001", "comment", "checkpoint"),
+        href: "https://dispatch.example.org/issues/MAPLE-3001/comments/checkpoint",
       },
     });
     expect(section.changes.rows.map((row) => row.id)).toEqual([

@@ -24,13 +24,14 @@ An omitted completion field in a fixture takes the value shown in `server/skill-
 A native URI can name a bare guide such as `skill://outline` or a qualified guide such as `skill://maple-tools/outline`.
 Each name segment begins with an ASCII letter, digit, underscore or hyphen and may also contain dots after its first character.
 A single optional `/SKILL.md` suffix gives the same canonical guide name.
+The guide’s leaf name cannot be `SKILL.md`.
 Deeper, malformed or traversing URIs produce no guide attempt.
 The response keeps the canonical name and leaves the file field empty for URI reads.
 
 A complete standalone URI result needs a first line such as `[Skill file: /example/skills/outline/SKILL.md]`.
 A bare guide needs the final segments `/outline/SKILL.md`.
 A qualified guide needs exact final segments `/maple-tools/skills/outline/SKILL.md` or `/maple-tools/dist/skills/outline/SKILL.md` for either request spelling.
-A nested path such as `/example/skills/maple-tools/outline/SKILL.md` can identify a companion inside a bare guide.
+A nested path such as `/example/skills/maple-tools/outline/SKILL.md` can belong to a companion and leaves the qualified guide Unknown.
 Historical qualified reads from cache layouts such as `/example/market___maple-tools___v1/skills/outline/SKILL.md` stay Unknown even when the result body was captured in full.
 A missing, mismatched or later quoted header leaves the canonical URI attempt Unknown.
 The `:raw` selector suppresses the native file header, and a resource at the same URI can also return text without a header.
@@ -74,7 +75,7 @@ An `exec` code cell is excluded because its success can mask failure in its `exe
 Activity matches a tool result by host, session, call ID, transcript file and result line.
 If no line was recorded, it uses the result only when that call and transcript file have one matching result.
 The response carries the result classification and leaves the stored text in ClickHouse.
-The classification detects tool truncation notices and incomplete captures such as saved previews.
+The classification detects tool truncation notices, shaken or elided results, ingest masks, ellipsis omissions, and saved previews.
 A background shell call needs an end after its original result receipt.
 The launch receipt confirms that the tool started the operation.
 A later successful exit still needs a captured whole result.
