@@ -722,6 +722,8 @@ ALTER TABLE events.issue_timeline_rows
         minutes Float64, kind String, segment String, state String, person String, detail String, ref String, open UInt8)) AFTER public_visits,
     ADD COLUMN IF NOT EXISTS public_ready Bool DEFAULT false AFTER public_segments;
 
+ALTER TABLE events.issue_timeline_rows MODIFY SETTING min_columns_to_activate_adaptive_write_buffer = 1;
+
 ALTER TABLE events.visit_segment_rows
     ADD COLUMN IF NOT EXISTS public_segments Array(Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')),
         ended_at Nullable(DateTime64(3, 'UTC')), open UInt8, sessions Array(String), segment String,

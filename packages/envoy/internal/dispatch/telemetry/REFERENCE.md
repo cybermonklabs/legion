@@ -2802,6 +2802,9 @@ The changes to the issues' timelines, a log in the order of time: one row for ea
 
 Each issue's stage visits, segments, life, state spans and pull requests as `events.stage_visits`, `events.issue_intervals`, `events.issue_lives`, `events.issue_state_spans` and `events.issue_pull_requests` give them, stored one row per issue, for one issue's timeline (`events.issue_timeline`), the window views and `legion_reader`'s per-issue views. The refresh writes a stale issue's row again (see "Each issue's timeline"); read it with `FINAL`, which keeps the newest. `minutes`, `age_minutes` and the working minutes of an open visit are as at `computed_at`: a view that reads visits from here computes an open visit's age at the read, and `events.stage_visits_public` gives its working, idle and starting minutes as stored; the open segment runs to `computed_at`, and `events.issue_timeline` and a window view run it to the read. Each tuple holds its view's columns in the view's order, so a change of a view's columns changes this type in the same migration. `legion_reader` does not read it.
 
+The table sets `min_columns_to_activate_adaptive_write_buffer = 1`, so each write buffer of a wide part starts small and grows with its data.
+ClickHouse otherwise gives every nested field of these arrays full-size buffers, whatever the field holds, and that memory counts against the refresh that inserts the rows.
+
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `project` | `LowCardinality(String)` | The issue's project. |
