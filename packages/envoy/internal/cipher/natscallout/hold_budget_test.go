@@ -167,9 +167,9 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
-					delay := 2 * time.Second
+					delay := hold.AskTimeout - time.Second
 					if row.joins {
-						delay = 2800 * time.Millisecond
+						delay = hold.AskTimeout - 200*time.Millisecond
 					}
 					timer := time.NewTimer(delay)
 					defer timer.Stop()
@@ -206,7 +206,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 					return answer, err
 				}
 				if row.short && firstRead.CompareAndSwap(false, true) {
-					late, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+					late, cancel := context.WithTimeout(ctx, hold.ReadReserve/2)
 					defer cancel()
 					ctx = late
 				}
@@ -243,7 +243,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 				askBefore = time.Now()
 				go gate.Decide(t.Context(), person)
 				askedAt = testwait.Receive(t, "Dispatch to receive the original question", started)
-				timer := time.NewTimer(time.Until(askedAt.Add(1500 * time.Millisecond)))
+				timer := time.NewTimer(time.Until(askedAt.Add(hold.AskTimeout / 2)))
 				defer timer.Stop()
 				<-timer.C
 			}
@@ -277,8 +277,8 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 				ceilSecond := func(t time.Time) time.Time {
 					return t.Add(time.Second - time.Nanosecond).Truncate(time.Second)
 				}
-				require.False(t, first.d.Expires.Before(ceilSecond(askBefore.Add(3*time.Second))))
-				require.False(t, first.d.Expires.After(ceilSecond(askedAt.Add(3*time.Second))),
+				require.False(t, first.d.Expires.Before(ceilSecond(askBefore.Add(hold.AskTimeout))))
+				require.False(t, first.d.Expires.After(ceilSecond(askedAt.Add(hold.AskTimeout))),
 					"the joining session renewed the original ask deadline")
 				t.Logf("the joining session's JWT expired at the original question's cutoff: %s", first.d.Expires.Sub(askedAt))
 			} else {
