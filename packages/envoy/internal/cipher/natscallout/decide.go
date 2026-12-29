@@ -42,6 +42,7 @@ type Deps struct {
 	Paths            func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
 	Lists            func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
+	Member           sessionpath.MemberOf
 	Label            func() (label func(kind, id string) string, unread ReadResult)
 	Ended            func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	Now              func() time.Time
@@ -151,6 +152,10 @@ const (
 	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 	labelServiceEnded      = "service_ended"
+	labelAccessLost        = "access_lost"
+	labelMemberUnknown     = "member_unknown"
+	labelAccessContactLost = "access_contact_lost"
+	labelAccessListUnread  = "access_list_unread"
 )
 
 func credentialKind(req Request) string {

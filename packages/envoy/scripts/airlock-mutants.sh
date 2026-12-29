@@ -23,6 +23,7 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/sessionpath
 	internal/cipher/api
 	internal/cipher/oauth
+	internal/cipher/projectaccess
 	internal/cipherclient
 	internal/login/people
 	internal/login/people/rights
