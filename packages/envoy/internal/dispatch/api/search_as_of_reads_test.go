@@ -253,6 +253,37 @@ func TestTheTestOfATextAtACutCostsNoMoreInAProjectOfMoreIssues(t *testing.T) {
 	}
 }
 
+func TestASearchOfOneProjectAtACutWalksNoApproximateIndex(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	at := store.TextVersions{Cut: built.cut.Time()}
+	unsorted := append(slices.Clone(searchMeaningScan), "set local enable_sort = off")
+	walked := func(project, sql string) []string {
+		t.Helper()
+		bound, err := asof.Bind(sql, built.cut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit,
+			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		args := searchMeaningQueryArguments(asof.WithCut(t.Context(), built.cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
+		var indexes []string
+		for _, node := range explaintest.Nodes(t, explainSearch(t, built.database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs", "search at the cut", 1)) {
+			if strings.HasPrefix(node.Index, "embeddings_cosine_") {
+				indexes = append(indexes, node.Index)
+			}
+		}
+		slices.Sort(indexes)
+		return slices.Compact(indexes)
+	}
+	if every := walked("", searchAsOfMeaningQuery(at, true, 0)); len(every) != 3 {
+		t.Fatalf("with no sort the search of every project walks %v, want the vector index of each kind: this corpus shows nothing", every)
+	}
+	if one := walked(built.project, searchAsOfMeaningScopedQuery(at, true, 0)); len(one) != 0 {
+		t.Errorf("with no sort the search of one project walks %v, want no approximate index to serve its order", one)
+	}
+}
+
 func searchArmCosts(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]float64 {
 	t.Helper()
 	plan := explainSearch(t, database, statement, searchMeaningScan, "costs", "search at the cut", 1)
