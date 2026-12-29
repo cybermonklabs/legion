@@ -7,14 +7,22 @@ body: |-
   can have. Dispatch's delivery sweep sets `unconfirmed` on a promise still `pending` five minutes
   after the take once the listener answers that the session is gone or holds no entry of it, and
   appends `comment.written` as the system actor `write-receipt-settle`: the session may have saved
-  the row and ended before its receipt was stored, so `unconfirmed` never means not delivered. A
-  running or unresponsive session, or a listener that cannot be asked, settles nothing. A receipt
-  only goes forward: `written` or `not_written` replaces `pending` or `unconfirmed`, and nothing
-  replaces either of them, so a later contradicting report answers `200` with the stored value and
-  writes nothing. Migration `20261229093000_comment_write_receipts_settled` widens the check in one
-  `ALTER TABLE` (`NOT VALID`, catalog-only), and `20261229093001_comment_deliveries_open_receipts`
-  builds a partial index on `pending` attempts concurrently. A build before this one refuses
-  `not_written` with `400 STATE_INVALID` and never writes either value.
+  the row and ended before its receipt was stored, so `unconfirmed` never means not delivered. The
+  sweep asks the listener again before it settles each promise, so a session that starts again
+  during a pass keeps its later promises `pending`. A running or unresponsive session, or a listener
+  that cannot be asked, settles nothing. A settle waits at most 500 ms for any lock, since it holds
+  the post's lock while it waits; past that it leaves the promise `pending` for a later pass. A
+  receipt only goes forward: `written` or `not_written` replaces `pending` or `unconfirmed`, and
+  nothing replaces either of them, so a later contradicting report answers `200` with the stored
+  value and writes nothing. Migration `20261229093000_comment_write_receipts_settled` widens the
+  check in one `ALTER TABLE` (`NOT VALID`, catalog-only), and
+  `20261229093001_comment_deliveries_open_receipts` builds a partial index on `pending` attempts
+  concurrently. Migration `20261229122224_comment_write_receipts_forward` adds a trigger on
+  `comment_deliveries` that refuses, with `check_violation`, an update that changes `write_receipt`
+  without moving it forward. A build before this one refuses `not_written` with
+  `400 STATE_INVALID` and never writes either value. Its `written` report over a stored
+  `not_written` now fails with `500 INTERNAL` and writes nothing, where it would have
+  replaced it.
 time: 2026-12-29T10:55:21Z
 custom:
     Issue: INFRA-10057

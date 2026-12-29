@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -166,25 +167,36 @@ func (r *boundRecordingTx) Exec(_ context.Context, _ string, args ...any) (pgcon
 	return pgconn.CommandTag{}, nil
 }
 
+// A settlement's statement_timeout is the time left in its pass, rounded up to a whole
+// millisecond, and so is its lock_timeout unless the settlement's lock bound is shorter
+// (boundSettlementLocks).
 func TestASettlementBoundIsTheTimeLeftRoundedUp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		left time.Duration
-		ms   string
+		left, lockBound time.Duration
+		lock, statement string
 	}{
-		{1500 * time.Microsecond, "2"},
-		{time.Millisecond, "1"},
-		{time.Nanosecond, "1"},
-		{1999 * time.Millisecond, "1999"},
+		{1500 * time.Microsecond, 0, "2", "2"},
+		{time.Millisecond, 0, "1", "1"},
+		{time.Nanosecond, 0, "1", "1"},
+		{1999 * time.Millisecond, 0, "1999", "1999"},
+		{MaintenanceSweepInterval, writeReceiptSettleLockWait, "500", "60000"},
+		{1999 * time.Millisecond, 1500 * time.Microsecond, "2", "1999"},
+		{300 * time.Millisecond, writeReceiptSettleLockWait, "300", "300"},
 	} {
 		ticks := clocktest.New(time.Now())
 		recorded := &boundRecordingTx{}
 		settlement := &settlementTx{Tx: recorded, cutoff: sweepCutoff{clock: ticks, at: ticks.Now().Add(row.left)}}
+		if row.lockBound > 0 {
+			if err := boundSettlementLocks(t.Context(), settlement, row.lockBound); err != nil {
+				t.Fatalf("bound the locks at %s: %v", row.lockBound, err)
+			}
+		}
 		if err := settlement.before(t.Context()); err != nil {
 			t.Fatalf("before with %s left: %v", row.left, err)
 		}
-		if len(recorded.args) != 1 || len(recorded.args[0]) != 1 || recorded.args[0][0] != row.ms {
-			t.Errorf("before with %s left set the bounds %v, want [[%s]]", row.left, recorded.args, row.ms)
+		if want := []any{row.lock, row.statement}; len(recorded.args) != 1 || !slices.Equal(recorded.args[0], want) {
+			t.Errorf("before with %s left and locks bound at %s set the bounds %v, want [%v]", row.left, row.lockBound, recorded.args, want)
 		}
 	}
 }

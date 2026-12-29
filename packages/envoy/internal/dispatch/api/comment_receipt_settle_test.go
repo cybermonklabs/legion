@@ -7,10 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (rig *directPostRig) promisedPost(t *testing.T) string {
@@ -303,5 +308,78 @@ func TestTheReleaseBeforeMovesNoReceiptBack(t *testing.T) {
 	}
 	if got := receiptOf(rig.readAttempt(t, unconfirmed[1])); got != "written" {
 		t.Fatalf("after the written report of the release before the receipt reads %s, want written", got)
+	}
+}
+
+// A settle locks the post before it updates the attempt and appends its event, and an edit, a
+// delete or a receipt of the post waits for that lock. So the settle waits no more than half a
+// second for any other lock, in a sweep pass of a minute as with no cutoff: where another
+// transaction holds the attempt, the settle gives up with a lock timeout and lets the post go, the
+// pass goes on, and the promise stays pending until a later pass settles it.
+func TestASettleThatMeetsALockedAttemptLetsThePostGoSoon(t *testing.T) {
+	t.Parallel()
+	for _, pass := range []struct {
+		name   string
+		cutoff bool
+	}{{"in a sweep pass of a minute", true}, {"with no cutoff", false}} {
+		t.Run(pass.name, func(t *testing.T) {
+			t.Parallel()
+			passContext := func() context.Context {
+				if !pass.cutoff {
+					return t.Context()
+				}
+				ctx, stop := withSweepCutoff(t.Context(), clock.Real(), MaintenanceSweepInterval)
+				t.Cleanup(stop)
+				return ctx
+			}
+			rig := newDirectPostRig(t)
+			post := rig.promisedPost(t)
+			rig.receiptDatedBack(t, post, "1 hour")
+			rig.listener.answerRegistry(directSession, readAsBeforeEnded)
+			holder, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the transaction that holds the attempt: %v", err)
+			}
+			release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
+			t.Cleanup(release)
+			if _, err := holder.Exec(t.Context(), `select 1 from comment_deliveries where comment_id = $1 for update`, post); err != nil {
+				t.Fatalf("lock the attempt: %v", err)
+			}
+			within := func(what string, call func() error) error {
+				t.Helper()
+				answered := make(chan error, 1)
+				go func() { answered <- call() }()
+				err, ok := testwait.Within(answered, 10*time.Second)
+				if !ok {
+					release()
+					<-answered
+					t.Fatalf("%s held S's post 10 seconds behind the locked attempt, want it to let the post go within half a second", what)
+				}
+				return err
+			}
+
+			err = within("the settle", func() error {
+				_, err := rig.served.settleCommentReceipt(passContext(), openWriteReceipt{
+					commentID: post, target: "session:" + directSession, attempt: 1, sessionID: directSession,
+				})
+				return err
+			})
+			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable {
+				t.Fatalf("the settle behind the locked attempt answered %v, want a lock timeout (55P03)", err)
+			}
+			if err := within("the pass", func() error { return rig.served.settleCommentReceipts(passContext()) }); err != nil {
+				t.Fatalf("the pass behind the locked attempt: %v", err)
+			}
+			if got := receiptOf(rig.readAttempt(t, post)); got != "pending" {
+				t.Fatalf("behind the locked attempt the promise reads %s, want pending", got)
+			}
+			release()
+			if err := rig.served.settleCommentReceipts(passContext()); err != nil {
+				t.Fatalf("the pass once the attempt is free: %v", err)
+			}
+			if got := receiptOf(rig.readAttempt(t, post)); got != "unconfirmed" {
+				t.Fatalf("once the attempt is free the promise reads %s, want unconfirmed", got)
+			}
+		})
 	}
 }

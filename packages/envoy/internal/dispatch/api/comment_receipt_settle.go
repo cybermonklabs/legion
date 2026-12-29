@@ -7,14 +7,18 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const writeReceiptGrace = 5 * time.Minute
+
+const writeReceiptSettleLockWait = 500 * time.Millisecond
 
 var writeReceiptSettleActor = model.Actor{Kind: "system", ID: "write-receipt-settle"}
 
@@ -26,8 +30,6 @@ type openWriteReceipt struct {
 }
 
 func (s *server) settleCommentReceipts(ctx context.Context) error {
-	// A session can start again while the pass is at work, so gone is asked again before each settle.
-	// Only a live answer is kept: acting on an old one leaves a promise pending, the safe side.
 	alive := map[string]bool{}
 	total := 0
 	defer func() {
@@ -62,6 +64,11 @@ func (s *server) settleCommentReceipts(ctx context.Context) error {
 			if err != nil {
 				if settlementBoundHit(ctx, err) {
 					return errSweepCutoff
+				}
+				if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					slog.Warn("dispatch: a write receipt's post or attempt was locked past the settle's bound; it waits for the next pass",
+						"comment", receipt.commentID, "target", receipt.target, "attempt", receipt.attempt, "session", receipt.sessionID)
+					continue
 				}
 				slog.Error("dispatch: settle a write receipt of a gone session", "comment", receipt.commentID,
 					"target", receipt.target, "attempt", receipt.attempt, "session", receipt.sessionID, "error", err)
@@ -130,6 +137,9 @@ func (s *server) settleCommentReceipt(ctx context.Context, receipt openWriteRece
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := boundSettlementLocks(ctx, tx, writeReceiptSettleLockWait); err != nil {
+		return false, err
+	}
 	if _, err := s.lockOwnerOfComment(ctx, tx, comment.ID); err != nil {
 		return false, err
 	}

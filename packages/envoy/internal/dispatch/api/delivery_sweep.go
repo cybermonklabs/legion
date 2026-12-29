@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -393,7 +394,18 @@ func settlementBoundHit(ctx context.Context, err error) bool {
 
 type settlementTx struct {
 	pgx.Tx
-	cutoff sweepCutoff
+	cutoff    sweepCutoff
+	lockBound time.Duration
+}
+
+func boundSettlementLocks(ctx context.Context, tx pgx.Tx, bound time.Duration) error {
+	if settlement, settles := tx.(*settlementTx); settles {
+		settlement.lockBound = bound
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`,
+		strconv.FormatInt(store.AtLeastMilliseconds(bound), 10))
+	return err
 }
 
 func (t *settlementTx) before(ctx context.Context) error {
@@ -402,7 +414,12 @@ func (t *settlementTx) before(ctx context.Context) error {
 		return errSweepCutoff
 	}
 	ms := strconv.FormatInt(store.AtLeastMilliseconds(left), 10)
-	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
+	lock := ms
+	if t.lockBound > 0 && t.lockBound < left {
+		lock = strconv.FormatInt(store.AtLeastMilliseconds(t.lockBound), 10)
+	}
+	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
+		lock, ms); err != nil {
 		return err
 	}
 	if !t.cutoff.clock.Now().Before(t.cutoff.at) || ctx.Err() != nil {
