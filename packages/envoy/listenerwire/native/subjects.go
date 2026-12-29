@@ -196,6 +196,23 @@ func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
 	return caller, identity, true
 }
 
+// DispatchEndpoints is every endpoint that the listener serves for Dispatch.
+func DispatchEndpoints() []string { return slices.Clone(dispatchEndpoints) }
+
+// DispatchEndpointPrefix is the request subject of one of DispatchEndpoints up to the identity.
+func DispatchEndpointPrefix(endpoint string) string { return dispatchEndpointPrefixes[endpoint] }
+
+func DispatchEndpointSubject(endpoint, identity string) (string, error) {
+	prefix, known := dispatchEndpointPrefixes[endpoint]
+	if !known {
+		return "", fmt.Errorf("native: %q is not an endpoint for Dispatch", endpoint)
+	}
+	if len(identity) > DispatchIdentityMaxBytes || !ValidSubjectToken(identity) {
+		return "", fmt.Errorf("native: identity %q is not one subject token of at most %d bytes", identity, DispatchIdentityMaxBytes)
+	}
+	return prefix + identity, nil
+}
+
 func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)
 }

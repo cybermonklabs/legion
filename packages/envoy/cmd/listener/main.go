@@ -74,6 +74,7 @@ type listenerDeps struct {
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
+	presence                     *presenceWriter
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
@@ -1075,6 +1076,7 @@ func main() {
 	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	checkCounters := newProductionCheckCounters(met)
+	presenceWrites := newPresenceWrites(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way")
@@ -1110,7 +1112,19 @@ func main() {
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
 	start.extra = dialOptions
-	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
+	endpointsOn, endpointsErr := dispatchEndpointsSetting(os.LookupEnv)
+	if endpointsErr != nil {
+		log.Fatal(endpointsErr)
+	}
+	endpointSeries := newDispatchEndpointSeries(met)
+	var endpoints atomic.Pointer[dispatchEndpoints]
+	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) {
+		issuerHealthFields(apiAuthConfig, health)
+		if endpointsOn {
+			served := endpoints.Load().serves()
+			health.DispatchEndpoints = &served
+		}
+	})
 
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
@@ -1509,7 +1523,7 @@ func main() {
 		sockets.repositories, sockets.laneRefused = repositories, laneRefused
 		repositories.refresh(context.Background())
 	}
-	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
+	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
 	var stopPrivate func()
 	var privateDone chan struct{}
 	if private != nil {
@@ -1524,11 +1538,12 @@ func main() {
 			private.run(privateCtx, ticker.C)
 		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
+		deliveryConfig.privateProjects = private
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on",
 			private.absent)
 	}
 	parts := listenerParts{
@@ -1579,6 +1594,7 @@ func main() {
 		relaySockets:         sockets,
 		repositories:         repositories,
 		privateProjects:      private,
+		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
 		repositoryWarnings:   &repositoryWarningCache{},
 		registrationBudget:   storeRequestWait(),
 
@@ -1586,6 +1602,16 @@ func main() {
 		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	if endpointsOn {
+		served, err := newDispatchEndpoints(ready, cfg.MachineID, endpointSeries, logger)
+		if err != nil {
+			logger.Error("the endpoints for Dispatch cannot be served", slog.String("error", err.Error()))
+			shutdownListener(logger, parts, listenerLoops{})
+		}
+		served.start()
+		endpoints.Store(served)
+		parts.endpoints = served
+	}
 
 	observeBeforeBind(stopping)
 	bind, err := bindStartupListenerDurable(stopping, clock.Real(), ready, jetStreamDeliveryHandler(deliveryConfig), logger, bindings.acquire())
@@ -1849,6 +1875,7 @@ type listenerParts struct {
 	handovers   *roleKeepGuards
 	stopPrivate func()
 	privateDone <-chan struct{}
+	endpoints   *dispatchEndpoints
 }
 
 const (
@@ -1888,6 +1915,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
 	}
+	parts.endpoints.stop(shutdownCtx)
 	parts.delivery.awaitDeletes(shutdownCtx)
 	parts.delivery.drain(shutdownCtx)
 

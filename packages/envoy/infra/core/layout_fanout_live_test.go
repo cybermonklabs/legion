@@ -271,26 +271,9 @@ func TestTheFanoutTakeoverReadKeepsEveryReply(t *testing.T) {
 				storeOn(t, side.Conn, key, "value of "+key)
 			}
 			c := connectStatic(t, s.url, reader)
-			inbox := c.NewInbox()
-			sub, err := c.SubscribeSync(inbox)
-			require.NoError(t, err)
-			body, err := json.Marshal(map[string][]string{"multi_last": keys})
-			require.NoError(t, err)
-			require.NoError(t, c.PublishRequest(fanoutStreamGet, inbox, body))
-			ctx := rigContext(t)
-			var subjects []string
-			for range keys {
-				msg, err := sub.NextMsgWithContext(ctx)
-				require.NoError(t, err, "a reply of the takeover read was lost")
-				subjects = append(subjects, msg.Header.Get("Nats-Subject"))
+			for _, msg := range requireWholeBatch(t, c.Conn, fanoutStreamGet, keys) {
 				require.Equal(t, "value of "+msg.Header.Get("Nats-Subject"), string(msg.Data))
 			}
-			require.ElementsMatch(t, keys, subjects)
-			end, err := sub.NextMsgWithContext(ctx)
-			require.NoError(t, err, "the end of the batch was lost")
-			require.Empty(t, end.Data)
-			require.Equal(t, "204", end.Header.Get("Status"))
-			require.Equal(t, "0", end.Header.Get("Nats-Num-Pending"))
 		})
 	}
 }
