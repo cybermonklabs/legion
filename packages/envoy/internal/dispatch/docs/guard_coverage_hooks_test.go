@@ -115,6 +115,21 @@ func (e guardedEdit) start(t *testing.T) *batchTree {
 
 func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
 	t.Helper()
+	if seed == 0 {
+		edit := guardedEdit{
+			document: "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nAlpha.\n:::\n",
+			bare:     -1,
+			ops: []model.EditOp{
+				{Op: "replace", Find: "Intro.", With: "Changed."},
+				{Op: "replace", Find: "Alpha.", With: ":::callout{#c1 kind=\"warning\" title=\"T\"}\nRewritten.\n:::"},
+			},
+		}
+		tree := edit.start(t).node
+		for _, text := range []string{"Intro.", "Alpha."} {
+			edit.guard.Blocks = append(edit.guard.Blocks, model.EditBlockPrecondition{ID: blockIDOfText(t, tree, text), Token: "token"})
+		}
+		return edit
+	}
 	random := rand.New(rand.NewPCG(20261229, seed))
 	edit := guardedEdit{document: oneOf(random, guardedDocuments...), bare: -1}
 	if random.IntN(4) == 0 {
