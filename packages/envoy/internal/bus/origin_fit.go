@@ -73,7 +73,7 @@ func OriginNamesMore(origin string, item contracts.Envelope) bool {
 	if native.ParseAgentInputSubject(origin).Class == native.AgentInputInFamily {
 		return true
 	}
-	if events := eventsOf(origin); events != otherEvents && events != eventsOf(item.Topic) {
+	if events := contracts.VisibilityEventFamily(origin); events != contracts.OtherEvents && events != contracts.VisibilityEventFamily(item.Topic) {
 		return true
 	}
 	_, repository, _ := contracts.SubjectProject(origin)
@@ -82,25 +82,6 @@ func OriginNamesMore(origin string, item contracts.Envelope) bool {
 	}
 	named := projectsReadIn(item)
 	return slices.ContainsFunc(contracts.SubjectProjects(origin), func(project string) bool { return !slices.Contains(named, project) })
-}
-
-type eventFamily uint8
-
-const (
-	otherEvents eventFamily = iota
-	githubEvents
-	channelEvents
-)
-
-func eventsOf(subject string) eventFamily {
-	switch {
-	case strings.HasPrefix(subject, contracts.GithubTopicPrefix):
-		return githubEvents
-	case strings.HasPrefix(subject, "notifications.slack."), strings.HasPrefix(subject, "notifications.team."),
-		strings.HasPrefix(subject, contracts.GhostWisprTopicPrefix):
-		return channelEvents
-	}
-	return otherEvents
 }
 
 func projectsReadIn(item contracts.Envelope) []string {

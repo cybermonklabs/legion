@@ -8,7 +8,7 @@
 @@ -281,7 +281,10 @@
  func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
  	worst, public := seen, r.seesBeyondRights()
- 	if copied.isOf(channelEvents) {
+ 	if copied.isOf(contracts.ChannelEvents) {
 -		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.names) {
 +		if slices.ContainsFunc(copied.Projects, r.names) {
 +			return seen

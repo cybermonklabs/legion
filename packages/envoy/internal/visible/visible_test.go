@@ -380,6 +380,191 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+func TestRecordedVisibility(t *testing.T) {
+	t.Parallel()
+	listed := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}
+	allPublic := PrivateList{State: ListWhole}
+	closed := full("INFRA")
+	closed.ScopeOpensMail = false
+	for _, row := range []struct {
+		name   string
+		reader Reader
+		list   PrivateList
+		facts  RecordedFacts
+		want   Answer
+		err    error
+	}{
+		{"no-project", full("INFRA"), PrivateList{}, RecordedFacts{}, Whole, nil},
+		{"no-project-ignores-mention-error", full("INFRA"), listed, RecordedFacts{MentionErr: roleframe.ErrAmbiguousKey}, Whole, nil},
+		{"scope-without-mail", closed, allPublic, RecordedFacts{}, Withheld, nil},
+		{"own-project-list-unread", full("INFRA"), PrivateList{}, RecordedFacts{Projects: []string{"INFRA"}}, Whole, nil},
+		{"public-project", full("INFRA"), listed, RecordedFacts{Projects: []string{"PUB"}}, Whole, nil},
+		{"private-project", full("INFRA"), listed, RecordedFacts{Projects: []string{"PRIV"}}, Withheld, nil},
+		{"public-project-list-unread", full("INFRA"), PrivateList{}, RecordedFacts{Projects: []string{"PUB"}}, NotNow, nil},
+		{"own-project-list-partial", full("INFRA"), PrivateList{State: ListPartial}, RecordedFacts{Projects: []string{"INFRA"}}, NotNow, nil},
+		{"private-project-rights-unread", rightsUnread(), listed, RecordedFacts{Projects: []string{"PRIV"}}, NotNow, nil},
+		{"project-unread-no-project-private", full("INFRA"), allPublic, RecordedFacts{ProjectErr: roleframe.ErrUnreadable}, Whole, nil},
+		{"project-unread-list-unread", full("INFRA"), PrivateList{}, RecordedFacts{ProjectErr: roleframe.ErrUnreadable}, NotNow, nil},
+		{"project-unread-private-project", full("INFRA"), listed, RecordedFacts{ProjectErr: roleframe.ErrUnreadable}, Withheld, roleframe.ErrUnreadable},
+		{"project-unread-skips-mention-error", full("INFRA", "PRIV"), listed, RecordedFacts{ProjectErr: roleframe.ErrUnreadable, MentionErr: roleframe.ErrAmbiguousKey}, Whole, nil},
+		{"mention-of-a-private-project", full("INFRA"), listed, RecordedFacts{Projects: []string{"INFRA"}, MentionedProjects: []string{"PRIV"}}, Cut, nil},
+		{"mention-list-unread", full("INFRA"), PrivateList{}, RecordedFacts{Projects: []string{"INFRA"}, MentionedProjects: []string{"PUB"}}, NotNow, nil},
+		{"mention-rights-unread", rightsUnread(), listed, RecordedFacts{Projects: []string{"PUB"}, MentionedProjects: []string{"PRIV"}}, NotNow, nil},
+		{"uncuttable-list-unread", full("INFRA"), PrivateList{}, RecordedFacts{Projects: []string{"INFRA"}, MentionErr: roleframe.ErrAmbiguousKey}, NotNow, roleframe.ErrAmbiguousKey},
+		{"uncuttable-private-project", full("INFRA"), listed, RecordedFacts{Projects: []string{"INFRA"}, MentionErr: roleframe.ErrAmbiguousKey}, Withheld, roleframe.ErrAmbiguousKey},
+		{"uncuttable-no-project-private", full("INFRA"), allPublic, RecordedFacts{Projects: []string{"INFRA"}, MentionErr: roleframe.ErrAmbiguousKey}, Whole, nil},
+		{"limited-own-project-list-unread", limited("INFRA"), PrivateList{}, RecordedFacts{Projects: []string{"INFRA"}}, Whole, nil},
+		{"limited-public-project", limited("INFRA"), allPublic, RecordedFacts{Projects: []string{"PUB"}}, Withheld, nil},
+		{"limited-mention-of-a-public-project", limited("INFRA"), allPublic, RecordedFacts{Projects: []string{"INFRA"}, MentionedProjects: []string{"PUB"}}, Cut, nil},
+		{"limited-uncuttable-no-project-private", limited("INFRA"), allPublic, RecordedFacts{Projects: []string{"INFRA"}, MentionErr: roleframe.ErrAmbiguousKey}, Withheld, roleframe.ErrAmbiguousKey},
+		{"limited-project-unread", limited("INFRA"), allPublic, RecordedFacts{ProjectErr: roleframe.ErrUnreadable}, Withheld, roleframe.ErrUnreadable},
+		{"limited-uncuttable-list-unread", limited("INFRA"), PrivateList{}, RecordedFacts{Projects: []string{"INFRA"}, MentionErr: roleframe.ErrAmbiguousKey}, Withheld, roleframe.ErrAmbiguousKey},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			answer, err := JudgeRecorded(row.reader, row.list, row.facts)
+			if answer != row.want || !errors.Is(err, row.err) {
+				t.Fatalf("answer %d, error %v, want %d, %v", answer, err, row.want, row.err)
+			}
+		})
+	}
+}
+
+func TestRecordedUncuttableTextAgreesWithRelay(t *testing.T) {
+	t.Parallel()
+	copied := issueCopy(t, "INFRA", "issue.updated", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`)
+	for _, row := range []struct {
+		name   string
+		reader Reader
+		want   Answer
+		err    error
+	}{
+		{"limited", limited("INFRA"), Withheld, roleframe.ErrAmbiguousKey},
+		{"full", full("INFRA"), Whole, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			projects, projectErr := copied.ProjectFacts(row.reader)
+			if projectErr != nil || !slices.Contains(projects, "INFRA") {
+				t.Fatalf("project facts %v, error %v, want INFRA and no error", projects, projectErr)
+			}
+			facts := RecordedFacts{Projects: projects}
+			_, facts.MentionErr = copied.Text.Cut(func(project string) bool {
+				facts.MentionedProjects = append(facts.MentionedProjects, project)
+				return true
+			}, func() bool { return true })
+			if !errors.Is(facts.MentionErr, roleframe.ErrAmbiguousKey) {
+				t.Fatalf("mention facts %+v, want an ambiguous-key error", facts)
+			}
+			private := PrivateList{State: ListWhole}
+			relay := Judge(row.reader, private, copied)
+			record, err := JudgeRecorded(row.reader, private, facts)
+			if relay.Answer != row.want || !errors.Is(relay.Err, row.err) || record != row.want || !errors.Is(err, row.err) {
+				t.Fatalf("relay answer %d, error %v; record answer %d, error %v; want %d, %v", relay.Answer, relay.Err, record, err, row.want, row.err)
+			}
+		})
+	}
+}
+
+func TestRecordedFactsDoNotCarryAConditionalCutFailure(t *testing.T) {
+	t.Parallel()
+	copied := issueCopy(t, "INFRA", "issue.updated", `{"blocked_by":["PUB-3","INFRA-2"]}`)
+	copied = on(copied.Subject, append(bytes.TrimSuffix(bytes.Clone(copied.Text.Data), []byte("}")), `,"x":1,"X":2}`...))
+	reader := limited("INFRA")
+	projects, projectErr := copied.ProjectFacts(reader)
+	if projectErr != nil {
+		t.Fatal(projectErr)
+	}
+	facts := RecordedFacts{Projects: projects}
+	_, facts.MentionErr = copied.Text.Cut(func(project string) bool {
+		facts.MentionedProjects = append(facts.MentionedProjects, project)
+		return true
+	}, func() bool { return true })
+	if facts.MentionErr != nil || !slices.Contains(facts.MentionedProjects, "PUB") {
+		t.Fatalf("mention facts %+v, want PUB and no unconditional cut error", facts)
+	}
+	private := PrivateList{State: ListWhole}
+	relay := Judge(reader, private, copied)
+	record, err := JudgeRecorded(reader, private, facts)
+	if relay.Answer != Withheld || !errors.Is(relay.Err, roleframe.ErrAmbiguousKey) || record != Cut || err != nil {
+		t.Fatalf("relay answer %d, error %v; record answer %d, error %v; want Withheld with an ambiguous key, and Cut with no error", relay.Answer, relay.Err, record, err)
+	}
+}
+
+func TestDirectToRequiresTheReadersOwnLane(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		reader Reader
+		copied Copy
+		want   bool
+	}{
+		{"own-agent", full(), on(ownSubject, directMessage(t, reads)), true},
+		{"own-dispatch-form", full(), on(native.DispatchAgentPrefix+"INFRA."+reads, directMessage(t, reads)), true},
+		{"another-agent", full(), on(contracts.LegacyAgentSubject(other), directMessage(t, reads)), false},
+		{"another-dispatch-form", full(), on(native.DispatchAgentPrefix+"INFRA."+other, directMessage(t, reads)), false},
+		{"own-notice-form", full(), on(native.NoticePrefix+"INFRA."+reads, directMessage(t, reads)), false},
+		{"role", full(), on(roleLane, directMessage(t, reads)), false},
+		{"inherited-agent", successor(), on(contracts.LegacyAgentSubject(replaced), directMessage(t, replaced)), true},
+		{"handed-on", full(), from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), true},
+		{"another-target", full(), on(ownSubject, directMessage(t, other)), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if direct, err := row.copied.DirectTo(row.reader); err != nil || direct != row.want {
+				t.Fatalf("direct %t, error %v, want %t and no error", direct, err, row.want)
+			}
+		})
+	}
+}
+
+func TestEventFamilyVisibility(t *testing.T) {
+	t.Parallel()
+	for _, family := range []struct {
+		name, subject string
+		channel       bool
+		github        bool
+	}{
+		{"github", "notifications.github._._.push", false, true},
+		{"slack", "notifications.slack.t1.c1.message", true, false},
+		{"team", "notifications.team.standup", true, false},
+		{"meeting", "notifications.ghostwispr.m1.ready", true, false},
+		{"whatsapp", "notifications.whatsapp.p1.j1.message", false, false},
+		{"unknown", "notifications.unknown.event", false, false},
+	} {
+		for _, place := range []string{"subject", "origin", "topic"} {
+			for _, projects := range [][]string{nil, {"INFRA"}} {
+				name := family.name + "/" + place
+				if len(projects) == 0 {
+					name += "/no-project"
+				} else {
+					name += "/own-project"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					copied := plain(t, ownSubject, "agent")
+					switch place {
+					case "subject":
+						copied.Subject = family.subject
+					case "origin":
+						copied.Origin = family.subject
+					case "topic":
+						copied.Text.Topic = family.subject
+					}
+					copied.Projects = projects
+					want := Whole
+					if family.github || len(projects) == 0 && (family.channel || place == "subject") {
+						want = Withheld
+					}
+					if got := Judge(limited("INFRA"), PrivateList{State: ListWhole}, copied); got.Answer != want {
+						t.Fatalf("answer %d, error %v, want %d", got.Answer, got.Err, want)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope(t *testing.T) {
 	t.Parallel()
 	private := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}

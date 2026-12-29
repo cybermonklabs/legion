@@ -65,6 +65,7 @@ type agreementBody struct{ source, payload string }
 func agreementItems(t *testing.T, reader, previous string, bodies []agreementBody) []contracts.Envelope {
 	t.Helper()
 	topics := []string{contracts.LegacyAgentSubject(reader), contracts.LegacyAgentSubject(previous), "notifications.slack.workspace.message", "notifications.team.example",
+		"notifications.ghostwispr.m1.ready", "notifications.whatsapp.p1.j1.message", "notifications.unknown.event",
 		contracts.RoleTopicPrefix + "reviewer", formSubject(t, contracts.NoProject, reader), native.BrokerWakePrefix + reader}
 	marks := []string{"", "reviewer"}
 	for _, project := range []string{"PRIV", "ACME", "OPEN"} {
@@ -196,5 +197,59 @@ func TestARecordJudgesACopyOfEachOriginAsItsDeliveryDoes(t *testing.T) {
 	}
 	if judged[framePass] == 0 || judged[frameDrop] == 0 {
 		t.Errorf("the rows are judged %v, want some that pass and some that are withheld", judged)
+	}
+}
+
+func TestEventFamiliesKeepTheOriginsThatDecideVisibility(t *testing.T) {
+	t.Parallel()
+	const reader = "ses_event_families"
+	own := contracts.LegacyAgentSubject(reader)
+	private := visible.PrivateList{State: visible.ListWhole}
+	limited := visible.Reader{Session: reader, Projects: []string{"ACME"}, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true}
+	families := []struct {
+		name, subject string
+		kind          int
+	}{
+		{"github", "notifications.github._._.push", 1},
+		{"slack", "notifications.slack.t1.c1.message", 2},
+		{"team", "notifications.team.standup", 2},
+		{"meeting", "notifications.ghostwispr.m1.ready", 2},
+		{"whatsapp", "notifications.whatsapp.p1.j1.message", 0},
+		{"unknown", "notifications.unknown.event", 0},
+	}
+	for _, origin := range families {
+		for _, topic := range families {
+			t.Run(origin.name+"/"+topic.name, func(t *testing.T) {
+				t.Parallel()
+				item := listenerTestEnvelope(topic.subject, "event families")
+				item.Source = "agent"
+				wantKeep := origin.kind != 0 && origin.kind != topic.kind
+				if kept := bus.OriginNamesMore(origin.subject, item); kept != wantKeep {
+					t.Errorf("origin kept %t, want %t", kept, wantKeep)
+				}
+				for _, named := range []bool{false, true} {
+					withOrigin := copyScopeOf(reader, own, origin.subject, marshalListenerEnvelope(t, item)).copied()
+					withoutOrigin := copyScopeOf(reader, own, own, marshalListenerEnvelope(t, item)).copied()
+					if named {
+						withOrigin.Projects, withoutOrigin.Projects = []string{"ACME"}, []string{"ACME"}
+					}
+					wantWith, wantWithout := visible.Whole, visible.Whole
+					if origin.kind == 1 || topic.kind == 1 || !named && (origin.kind == 2 || topic.kind == 2) {
+						wantWith = visible.Withheld
+					}
+					if topic.kind == 1 || !named && topic.kind == 2 {
+						wantWithout = visible.Withheld
+					}
+					with := visible.Judge(limited, private, withOrigin).Answer
+					without := visible.Judge(limited, private, withoutOrigin).Answer
+					if with != wantWith || without != wantWithout {
+						t.Errorf("named project %t: visibility with origin %d, without %d, want %d and %d", named, with, without, wantWith, wantWithout)
+					}
+					if without == visible.Whole && with != visible.Whole && !bus.OriginNamesMore(origin.subject, item) {
+						t.Errorf("named project %t: dropping the origin changes visibility from %d to %d", named, with, without)
+					}
+				}
+			})
+		}
 	}
 }

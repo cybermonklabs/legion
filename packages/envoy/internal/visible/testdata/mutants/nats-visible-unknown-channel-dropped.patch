@@ -11,5 +11,5 @@
 -		worst = max(worst, min(unread, reader.seesEvery(private)))
 +		worst = max(worst, reader.seesEvery(private))
  	}
- 	switch worst {
- 	case hidden:
+ 	var mentions readMentions
+ 	if !ofNone && copied.Text.Owner != "" {

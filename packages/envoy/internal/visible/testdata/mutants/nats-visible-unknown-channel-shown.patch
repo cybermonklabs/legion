@@ -5,12 +5,12 @@
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -154,9 +154,6 @@
- 	if reader.Member != FullMember && (copied.isOf(githubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
+ 	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
  		worst = max(worst, reader.seesBeyondRights())
  	}
 -	if !copied.ProjectsKnown {
 -		worst = max(worst, min(unread, reader.seesEvery(private)))
 -	}
- 	switch worst {
- 	case hidden:
- 		return Verdict{Answer: Withheld, Err: err}
+ 	var mentions readMentions
+ 	if !ofNone && copied.Text.Owner != "" {
+ 		mentions = func(sees func(string) bool, seesUnknown func() bool) ([]byte, bool, error) {

@@ -14,15 +14,14 @@ import (
 // those facts cannot place the copy in a project, so any project can decide whether it may be shown.
 func (c Copy) ProjectFacts(reader Reader) ([]string, error) {
 	text := c.Text
-	form, isForm := contracts.PerSessionFormOf(c.Subject)
+	_, isForm := contracts.PerSessionFormOf(c.Subject)
 	agent := strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix)
 	if errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		direct, err := c.DirectTo(reader)
-		ownLane := reader.is(SessionOf(c.Subject)) && (agent || form.Kind == contracts.PerSessionFormDispatch)
 		switch {
 		case err != nil:
 			text.EventErr = err
-		case direct && ownLane, text.Event == nil && dispatchAnnouncement(c.Subject, text.Topic, text.Data):
+		case direct, text.Event == nil && dispatchAnnouncement(c.Subject, text.Topic, text.Data):
 			text.EventErr = nil
 		}
 	}

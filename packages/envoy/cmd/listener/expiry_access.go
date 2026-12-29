@@ -59,35 +59,25 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	if service {
 		return framePasses()
 	}
-	if len(facts.Projects) == 0 && facts.Unread == "" {
-		return framePasses()
-	}
-	var private visible.PrivateList
-	if projects, readable := m.private.current(); readable {
-		private = visible.PrivateList{State: visible.ListWhole, Projects: projects}
-	}
-	reader := visible.Reader{Projects: held.projects, RightsKnown: held.known, Member: visible.FullMember}
-	var readErr error
+	reader := visible.Reader{Projects: held.projects, RightsKnown: held.known, Member: visible.FullMember, ScopeOpensMail: true}
+	recorded := visible.RecordedFacts{Projects: facts.Projects, MentionedProjects: facts.Referenced}
 	if facts.Unread != "" {
-		readErr = roleframe.ErrUnreadable
-	}
-	switch visible.JudgeProjects(reader, private, facts.Projects, readErr).Answer {
-	case visible.NotNow:
-		return frameGivesBack()
-	case visible.Withheld:
-		if facts.Unread != "" {
-			return frameDrops(facts.Unread)
-		}
-		return frameDrops(withheldPrivateProject)
-	}
-	if facts.Unread != "" || private.State == visible.ListWhole && len(private.Projects) == 0 {
-		return framePasses()
+		recorded.ProjectErr = roleframe.ErrUnreadable
 	}
 	if facts.ReferencesUnread != "" {
-		return frameDrops(facts.ReferencesUnread)
+		recorded.MentionErr = roleframe.ErrUnreadable
 	}
-	if visible.JudgeProjects(reader, private, facts.Referenced, nil).Answer == visible.NotNow {
+	answer, err := visible.JudgeRecorded(reader, m.private.visibilityList(), recorded)
+	switch {
+	case err != nil:
+		if recorded.ProjectErr != nil {
+			return frameDrops(facts.Unread)
+		}
+		return frameDrops(facts.ReferencesUnread)
+	case answer == visible.NotNow:
 		return frameGivesBack()
+	case answer == visible.Withheld:
+		return frameDrops(withheldPrivateProject)
 	}
 	return framePasses()
 }

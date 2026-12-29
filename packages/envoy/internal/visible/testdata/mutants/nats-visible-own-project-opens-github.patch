@@ -10,9 +10,9 @@
 @@ -151,7 +151,7 @@
  	named, err := copied.ProjectFacts(reader)
  	ofNone := err == nil && len(named)+len(copied.Projects) == 0
- 	worst := max(reader.seesProjectsOf(copied, private), reader.projectSight(private, named, err))
--	if reader.Member != FullMember && (copied.isOf(githubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
-+	if reader.Member != FullMember && (copied.isOf(githubEvents) && !slices.ContainsFunc(copied.Projects, reader.names) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
+ 	worst := reader.seesProjectsOf(copied, private)
+-	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
++	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) && !slices.ContainsFunc(copied.Projects, reader.names) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
  		worst = max(worst, reader.seesBeyondRights())
  	}
  	if !copied.ProjectsKnown {

@@ -106,7 +106,7 @@ func (r *edgeRules) dispatch() {
 	case text.SourceErr != nil:
 		r.refuse(frameUnread(text.SourceErr).reason)
 	case text.Source != "dispatch":
-	case direct && scope.ownSubject():
+	case direct:
 		if project, scoped := scope.agentSubjectProject(); scoped {
 			r.add(session.ExpiryAccessRule{Project: project, Reason: withheldDispatchProjectUnread})
 		}

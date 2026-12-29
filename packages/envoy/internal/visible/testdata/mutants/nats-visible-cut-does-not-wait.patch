@@ -4,9 +4,9 @@
 # must fail: TestJudge/mention-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -199,7 +199,6 @@
+@@ -219,7 +219,6 @@
  	waits, quoteWaits := false, false
- 	shown, err := text.Cut(func(project string) bool {
+ 	shown, hides, err := mentions(func(project string) bool {
  		sees := reader.sees(project, private)
 -		waits = waits || sees == unread
  		return sees == seen

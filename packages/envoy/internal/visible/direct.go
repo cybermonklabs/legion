@@ -13,8 +13,9 @@ import (
 )
 
 // DirectTo reports whether the message is one that a person wrote to reader's session alone, and so of
-// no project. It is false for a message whose Dispatch event names a project. An error means that two
-// readers can read the message differently.
+// no project. It is one only on an agent subject or a Dispatch form of that session. It is false for a
+// message whose Dispatch event names a project. An error means that two readers can read the message
+// differently.
 func (c Copy) DirectTo(reader Reader) (bool, error) {
 	if c.Text.Delivery == nil || !errors.Is(c.Text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		return false, nil
@@ -26,7 +27,9 @@ func (c Copy) DirectTo(reader Reader) (bool, error) {
 	if err != nil || named == "" {
 		return false, err
 	}
-	return reader.is(named) || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == SessionOf(c.Origin), nil
+	form, _ := contracts.PerSessionFormOf(c.Subject)
+	ownLane := reader.is(SessionOf(c.Subject)) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
+	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == SessionOf(c.Origin)), nil
 }
 
 // SessionOf returns the session that an agent subject or a per-session form names, and "" for every

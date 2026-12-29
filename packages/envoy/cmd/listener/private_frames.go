@@ -25,11 +25,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if service {
 		return framePasses()
 	}
-	var private visible.PrivateList
-	if projects, readable := m.private.current(); readable {
-		private = visible.PrivateList{State: visible.ListWhole, Projects: projects}
-	}
-	return privateFrameVerdict(held, private, messageScope(sessionID, msg))
+	return privateFrameVerdict(held, m.private.visibilityList(), messageScope(sessionID, msg))
 }
 
 func privateFrameVerdict(held sessionScope, private visible.PrivateList, scope copyScope) frameVerdict {

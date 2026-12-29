@@ -12,5 +12,5 @@
 -		return Verdict{Answer: AnotherSession}
 +		return Verdict{Answer: Whole, Data: copied.Text.Data}
  	}
- 	if copied.TopicClosed || !reader.ScopeOpensMail {
+ 	if copied.TopicClosed {
  		return Verdict{Answer: Withheld}

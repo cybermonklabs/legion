@@ -9,7 +9,7 @@
  	if native.ParseAgentInputSubject(origin).Class == native.AgentInputInFamily {
  		return true
  	}
--	if events := eventsOf(origin); events != otherEvents && events != eventsOf(item.Topic) {
+-	if events := contracts.VisibilityEventFamily(origin); events != contracts.OtherEvents && events != contracts.VisibilityEventFamily(item.Topic) {
 -		return true
 -	}
  	_, repository, _ := contracts.SubjectProject(origin)

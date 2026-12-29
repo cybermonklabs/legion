@@ -88,7 +88,7 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 	}
 	cut := framePasses()
 	if scope.text.Owner != "" {
-		cut = cutFrame(scope.text, func(project string) bool { return slices.Contains(projects, project) }, nil)
+		cut = cutFrame(scope.text, func(project string) bool { return slices.Contains(projects, project) })
 	}
 	if cut.action != framePass {
 		return cut
@@ -121,8 +121,8 @@ func frameIsJSON(data []byte) bool {
 	return json.Valid(roleframe.TrimBOM(data))
 }
 
-func cutFrame(text frameprojects.Text, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
-	shown, err := text.Cut(sees, seesUnknownReplySource)
+func cutFrame(text frameprojects.Text, sees func(string) bool) frameVerdict {
+	shown, err := text.Cut(sees, nil)
 	if err != nil {
 		return frameUnread(err)
 	}

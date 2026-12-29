@@ -19,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -127,6 +129,99 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
 		}
 		requireRecordedVerdict(t, row.name, relay, row.session, msg, got)
+	}
+}
+
+func TestPrivateVisibilityList(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name     string
+		view     *privateProjectsView
+		state    visible.ListState
+		projects []string
+	}{
+		{"unread", nil, visible.ListUnread, nil},
+		{"unknown", &privateProjectsView{readAt: at}, visible.ListUnread, nil},
+		{"stale", &privateProjectsView{known: true, readAt: at.Add(-privateProjectsStale - time.Second), projects: []string{"PRIV"}}, visible.ListUnread, nil},
+		{"whole", &privateProjectsView{known: true, readAt: at, projects: []string{"PRIV"}}, visible.ListWhole, []string{"PRIV"}},
+		{"empty-whole", &privateProjectsView{known: true, readAt: at}, visible.ListWhole, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			private := newPrivateProjects(nil, nil)
+			private.now = func() time.Time { return at }
+			private.view.Store(row.view)
+			got := private.visibilityList()
+			if got.State != row.state || !slices.Equal(got.Projects, row.projects) {
+				t.Fatalf("list %+v, want state %d, projects %v", got, row.state, row.projects)
+			}
+		})
+	}
+}
+
+func TestRecordedPrivateVisibilityUsesTheStoredProjectionError(t *testing.T) {
+	t.Parallel()
+	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "issue.updated")
+	rules := newRulesBothWays(t, payloadSession)
+	if err := rules.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name       string
+		payload    string
+		outer      bool
+		member     visible.Member
+		list       visible.ListState
+		relay      visible.Answer
+		record     visible.Answer
+		readReason string
+	}{
+		{"limited-unconditional", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.LimitedMember, visible.ListWhole, visible.Withheld, visible.Withheld, withheldAmbiguousKey},
+		{"full-unconditional", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.FullMember, visible.ListWhole, visible.Whole, visible.Whole, withheldAmbiguousKey},
+		{"full-unconditional-list-unread", `{"blocked_by":["PUB-3","INFRA-2"],"x":1,"X":2}`, false, visible.FullMember, visible.ListUnread, visible.NotNow, visible.NotNow, withheldAmbiguousKey},
+		{"limited-conditional", `{"blocked_by":["PUB-3","INFRA-2"]}`, true, visible.LimitedMember, visible.ListWhole, visible.Withheld, visible.Cut, ""},
+		{"full-conditional", `{"blocked_by":["PUB-3","INFRA-2"]}`, true, visible.FullMember, visible.ListWhole, visible.Whole, visible.Whole, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			data := routed(t, issueEvent("INFRA", "issue.updated", json.RawMessage(row.payload)), subject, "")
+			if row.outer {
+				data = []byte(strings.TrimSuffix(string(data), "}") + `,"x":1,"X":2}`)
+			}
+			relays := &sessionRelays{sessions: rules.sessions, private: newPrivateProjects(nil, nil)}
+			if row.list == visible.ListWhole {
+				relays.private.view.Store(&privateProjectsView{known: true, readAt: relays.private.now()})
+			}
+			facts := relays.expiryAccessFacts(payloadSession, bus.StoredMessage{Subject: subject, Data: data, Keep: bus.KeepOf(subject, nil)})
+			if !slices.Contains(facts.Projects, "INFRA") || facts.Unread != "" || facts.ReferencesUnread != row.readReason {
+				t.Fatalf("recorded facts %+v, want INFRA, readable project facts and projection reason %q", facts, row.readReason)
+			}
+			if row.outer && !slices.Contains(facts.Referenced, "PUB") {
+				t.Fatalf("recorded facts %+v, want the PUB mention", facts)
+			}
+			reader := visible.Reader{Session: payloadSession, Projects: []string{"INFRA"}, RightsKnown: true, Member: row.member, ScopeOpensMail: true}
+			private := relays.private.visibilityList()
+			live := visible.Judge(reader, private, copyScopeOf(payloadSession, subject, subject, data).copied())
+			recorded := visible.RecordedFacts{Projects: facts.Projects, MentionedProjects: facts.Referenced}
+			if facts.ReferencesUnread != "" {
+				recorded.MentionErr = roleframe.ErrUnreadable
+			}
+			answer, err := visible.JudgeRecorded(reader, private, recorded)
+			wantErr := row.readReason != "" && row.record != visible.Whole
+			if live.Answer != row.relay || answer != row.record || (err != nil) != wantErr {
+				t.Fatalf("relay answer %d, error %v; record answer %d, error %v; want %d and %d, record error present %t", live.Answer, live.Err, answer, err, row.relay, row.record, wantErr)
+			}
+			if row.member == visible.FullMember {
+				want := framePasses()
+				if row.list == visible.ListUnread {
+					want = frameDrops(withheldAmbiguousKey)
+				}
+				if verdict := relays.expiryVerdict(payloadSession, facts); verdict != want {
+					t.Fatalf("expiry verdict %+v, want %+v for record answer %d, error %v", verdict, want, answer, err)
+				}
+			}
+		})
 	}
 }
 
