@@ -38,19 +38,46 @@ func (r *lateCompletionLive) retainTheStepPlan(held api.OperatorClaim) {
 		}
 	}
 	branch := claim.IssueBranch(r.key)
-	exec("the plan of the project's default steps", `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, 1, 0, 'default', '', '', now() - interval '1 hour')`, r.key)
-	exec("the task its implementer runs", `insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default,
-		state, running_kind, position, branch) values ($1, 1, $2, 0, $3, true, 'running', 'step', 1, $4)`,
-		r.key, stepplan.DefaultTask, "The project's default steps.", branch)
-	exec("the branch of that task", `insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, true)`, r.key, branch)
-	exec("the steps of that task", `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
-		($1, 1, $2, 1, 'implementer', 'implementation', '', 'implementer'),
-		($1, 1, $2, 2, 'tester', 'testing', '', 'tester'),
-		($1, 1, $2, 3, 'reviewer', 'review', '', 'reviewer')`, r.key, stepplan.DefaultTask)
-	exec("the step the implementer's row runs", `update phases set step_task = $2, step_place = 1,
+	var version int
+	if err := r.st.Pool().QueryRow(ctx, `select coalesce(max(version), -1) from issue_plans where issue = $1 and generation = 1`, r.key).
+		Scan(&version); err != nil {
+		t.Fatalf("read the plan versions of %s: %v", r.key, err)
+	}
+	if version < 0 {
+		exec("the plan of the project's default steps", `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ($1, 1, 0, 'default', '', '', now() - interval '1 hour')`, r.key)
+		version = 0
+	}
+	task := stepplan.DefaultTask
+	if err := r.st.Pool().QueryRow(ctx, `select coalesce(min(task), '') from plan_tasks where issue = $1 and generation = 1`, r.key).
+		Scan(&task); err != nil {
+		t.Fatalf("read the plan tasks of %s: %v", r.key, err)
+	}
+	if task == "" {
+		task = stepplan.DefaultTask
+		exec("the task its implementer runs", `insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default,
+			state, running_kind, position, branch) values ($1, 1, $2, $3, $4, true, 'running', 'step', 1, $5)`,
+			r.key, task, version, "The project's default steps.", branch)
+	}
+	exec("the branch of that task", `insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, true)
+		on conflict do nothing`, r.key, branch)
+	place := 0
+	if err := r.st.Pool().QueryRow(ctx, `select coalesce(min(position), 0) from plan_steps
+		where issue = $1 and generation = 1 and task = $2 and role = 'implementer'`, r.key, task).Scan(&place); err != nil {
+		t.Fatalf("read the steps of task %s of %s: %v", task, r.key, err)
+	}
+	if place == 0 {
+		exec("the steps of that task", `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
+			($1, 1, $2, 1, 'implementer', 'implementation', '', 'implementer'),
+			($1, 1, $2, 2, 'tester', 'testing', '', 'tester'),
+			($1, 1, $2, 3, 'reviewer', 'review', '', 'reviewer')`, r.key, task)
+		place = 1
+	}
+	exec("the step the task stands on", `update plan_tasks set state = 'running', running_kind = 'step', position = $3,
+		branch = $4 where issue = $1 and generation = 1 and task = $2`, r.key, task, place, branch)
+	exec("the step the implementer's row runs", `update phases set step_task = $2, step_place = $3,
 		entry_raised_at = coalesce(entry_raised_at, now() - interval '1 minute')
-		where issue = $1 and role = 'implementer'`, r.key, stepplan.DefaultTask)
+		where issue = $1 and role = 'implementer'`, r.key, task, place)
 
 	token := r.token(claim.RoleImplementer)
 	var entry int64
@@ -77,6 +104,12 @@ func (r *lateCompletionLive) retainTheStepPlan(held api.OperatorClaim) {
 		exec("the generation the implementer's claim serves", `update claims set serving_generation = 1 where token = $1 and issue = $2`,
 			string(token), r.key)
 	}
+	r.note("the plan rows of %s: version %d, task %s running at step %d, its implementer's row at entry %d for claim %s, serving generation %d",
+		r.key, version, task, place, entry, holder, serving)
+	for _, row := range textRows(t, r.st.Pool(), `select position || ' ' || role || ' ' || type from plan_steps
+		where issue = $1 and generation = 1 and task = $2 order by position`, r.key, task) {
+		r.note("  step %s", row)
+	}
 	if _, err := r.st.Pool().Exec(ctx, `select capture_task_workflow_imports()`); err != nil {
 		t.Fatalf("capture the retained workflow of %s, as the upgrade's migration captures it: %v", r.key, err)
 	}
@@ -84,8 +117,7 @@ func (r *lateCompletionLive) retainTheStepPlan(held api.OperatorClaim) {
 	if err != nil || stage.ID == "" || stage.Imported {
 		t.Fatalf("the capture staged %+v for %s (%v), want an unimported stage of the retained work", stage, r.key, err)
 	}
-	r.note("the release before left %s at step 1 of task %s of its default plan, its implementer's row at entry %d; the upgrade's capture staged import %s at generation %d",
-		r.key, stepplan.DefaultTask, entry, stage.ID, stage.Generation)
+	r.note("the upgrade's capture staged import %s of %s at generation %d, with %d bytes of steps", stage.ID, r.key, stage.Generation, len(stage.Tasks))
 }
 
 func (r *lateCompletionLive) importTheRetainedLaunch(held api.OperatorClaim) retainedLaunch {
