@@ -11,6 +11,7 @@ import {
   CLAUDE_PROVIDER,
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStream,
+  type ClaudeAppendEvent,
   type ClaudeRowIdentity,
   type ClaudeRowSender,
   type ClaudeStreamMessage,
@@ -23,6 +24,7 @@ import {
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
+import { type ClaudeToolRecord, claudeToolRecord } from "./claude-tool-kinds"
 import {
   claudeResponseRow,
   claudeTimelineRow,
@@ -962,7 +964,13 @@ function indexedBodies(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
 ) {
-  let lastAppend: { readonly row: NativeRow; readonly event: AppendEvent } | undefined
+  let lastAppend:
+    | {
+        readonly row: NativeRow
+        readonly event: AppendEvent
+        readonly record: ClaudeToolRecord | undefined
+      }
+    | undefined
   return async (message: NativeMessage): Promise<StreamInput> => {
     if (message.role === "assistant") {
       const { group, role, streamId, timestamp } = message
@@ -1008,9 +1016,9 @@ function indexedBodies(
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
-      lastAppend = { event: input.event, row }
+      lastAppend = { event: input.event, record: claudeToolRecord(data), row }
     }
-    let { event } = lastAppend
+    let event: ClaudeAppendEvent = lastAppend.event
     if (message.role === "toolResult") {
       const block = event.message.content[message.index]
       if (block === undefined || block["tool_use_id"] !== message.toolCallId) {
@@ -1021,6 +1029,7 @@ function indexedBodies(
         ...event,
         message: { ...event.message, content: [block] },
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
+        ...(lastAppend.record === undefined ? {} : { result: lastAppend.record }),
       }
     }
     const claimedCard =

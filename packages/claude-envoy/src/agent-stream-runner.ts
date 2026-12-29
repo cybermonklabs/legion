@@ -20,7 +20,7 @@ import {
   createClaudeAgentStream,
   isEngineAttachment,
 } from "./agent-stream-claude"
-import { WorkHold } from "./agent-work"
+import { WORK_ROWS_MAX, WorkHold } from "./agent-work"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import { ChildFollowers } from "./child-followers"
@@ -32,6 +32,7 @@ import {
 } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
+import { type ClaudeToolRecord, claudeToolDescriber, claudeToolRecord } from "./claude-tool-kinds"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import {
   type ClaudeTranscriptFollower,
@@ -160,7 +161,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     interrupt: answerInterrupt,
   })
   let statedSources: TranscriptSources | undefined
+  const toolRecords = new Map<string, ClaudeToolRecord>()
   const publisher = new AgentStreamPublisher({
+    describeTools: claudeToolDescriber((toolCallId) => toolRecords.get(toolCallId)),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
     transcriptSources: () => options.transcriptSources(session, runtimeSession),
@@ -369,6 +372,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       childPages?.clear()
       childRecord = undefined
       childCalls.clear()
+      toolRecords.clear()
       children?.follow([])
       children = undefined
       placement.reset()
@@ -427,6 +431,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       row: (row) => {
         if (!current()) return
         work.row(row)
+        const record = claudeToolRecord(row)
+        if (record !== undefined) {
+          rememberBoundedEntry(toolRecords, record.toolCallId, record, WORK_ROWS_MAX)
+        }
         children?.follow(work.followed())
       },
       sessionId: runtimeSession,

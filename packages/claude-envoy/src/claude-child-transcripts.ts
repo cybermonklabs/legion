@@ -8,6 +8,7 @@ import type { ClaudeAgentStream } from "./agent-stream-claude"
 import { type Fields, fields, WORK_ROWS_MAX } from "./agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
 import type { ChildFollower } from "./child-followers"
+import { claudeToolDescriber } from "./claude-tool-kinds"
 import {
   type ClaudeTranscript,
   type ClaudeTranscriptRead,
@@ -132,7 +133,7 @@ function childSource(transcript: ClaudeTranscript): AgentStreamHistorySource<unk
 
 export class ClaudeChildPages {
   readonly #options: ClaudeChildPagesOptions
-  readonly #children = new AgentStreamChildren()
+  readonly #children = new AgentStreamChildren({ describeTools: () => claudeToolDescriber() })
   readonly #sources = new Map<string, AgentStreamHistorySource<unknown>>()
   #record: { readonly transcript: string; readonly sessionId: string } | undefined
   #generation = 0
