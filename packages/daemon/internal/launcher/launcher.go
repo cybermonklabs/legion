@@ -688,6 +688,7 @@ type child struct {
 	agent        string
 	agentRun     *shimwire.LauncherAgent
 	agentSecrets *shimwire.AgentSecretsHello
+	login        *AgentLogin
 	process      *os.Process
 	dir          string
 	status       *os.File
