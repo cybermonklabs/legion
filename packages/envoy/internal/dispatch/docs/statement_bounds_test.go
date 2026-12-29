@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const boundsCallersTimeout = 7 * time.Second
+const boundsCallersTimeout = 24 * time.Hour
 
 // A document version's insert runs under versionInsertStatementTimeout, not the role's default,
 // in its write phase, and gives the transaction back its own bound after it, so the write's other

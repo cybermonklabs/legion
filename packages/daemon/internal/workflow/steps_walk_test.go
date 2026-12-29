@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"fmt"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -242,13 +241,6 @@ func TestEachPhaseRowNamesItsStep(t *testing.T) {
 	})
 }
 
-func assertPlanNodes(t *testing.T, pool *pgxpool.Pool, key, when string, want ...record.PlanRecord) {
-	t.Helper()
-	if got := planWrites(t, pool, key); !reflect.DeepEqual(append([]record.PlanRecord{}, got...), append([]record.PlanRecord{}, want...)) {
-		t.Fatalf("%s: the plan nodes of %s = %+v, want %+v", when, key, got, want)
-	}
-}
-
 func ownersNode(version int) record.PlanRecord {
 	return record.PlanRecord{ID: PlanID("LEGION-208", 1), Generation: 1, Source: record.PlanSourceOwner,
 		PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: version},
@@ -264,11 +256,11 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		root := stepRoot(t, pool, phase.Admitted)
 		task := givenTask(t, "Build the widget.", "implementer", "reviewer")
 		mustTake(t, "version 1 before the work starts", apply(planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, task)))
-		assertPlanNodes(t, pool, root.Key, "after version 1, before the work starts")
+		assertRetainedPlan(t, pool, root.Key, ownersNode(1))
 		firstStep(t, pool, engine, root.Key)
-		assertPlanNodes(t, pool, root.Key, "at the start", ownersNode(1))
+		assertRetainedPlan(t, pool, root.Key, ownersNode(1))
 		mustTake(t, "version 2 while a runs, which changes no task", apply(planID(root.Key, root.Generation, 2), ownersPlan(t, root.Key, root.Generation, 2, task)))
-		assertPlanNodes(t, pool, root.Key, "after version 2", ownersNode(1), ownersNode(2))
+		assertRetainedPlan(t, pool, root.Key, ownersNode(2))
 	})
 
 	t.Run("a version that changes the stopped task default's text writes the owner's node", func(t *testing.T) {
@@ -280,7 +272,7 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		steps := []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 		defaults := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
 			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: steps, Needs: &[]string{}}}}
-		assertPlanNodes(t, pool, root.Key, "at the start on the default steps", defaults)
+		assertRetainedPlan(t, pool, root.Key, defaults)
 		if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
 			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 		}
@@ -289,7 +281,7 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		owners := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceOwner,
 			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 1},
 			Tasks:        []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: steps, Needs: &[]string{}}}}
-		assertPlanNodes(t, pool, root.Key, "after version 1", defaults, owners)
+		assertRetainedPlan(t, pool, root.Key, owners)
 	})
 
 	t.Run("an issue whose owner gave no plan: the source default with the project's default_steps", func(t *testing.T) {
@@ -297,7 +289,7 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		engine := engineRunningByDefault(t, "implementer", "reviewer")
 		root := stepRoot(t, pool, phase.Admitted)
 		firstStep(t, pool, engine, root.Key)
-		assertPlanNodes(t, pool, root.Key, "at the start", record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
+		assertRetainedPlan(t, pool, root.Key, record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
 			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: []string{"implementer", "reviewer"}, Needs: &[]string{}}}})
 	})
 }
@@ -313,7 +305,7 @@ func TestThereIsOneDefinitionOfTheDefaultSteps(t *testing.T) {
 		if got, want := stepsOfTask(stored, plan.DefaultTask), []string{"implementer/implementation", "tester/testing", "+reviewer/review"}; !slices.Equal(got, want) {
 			t.Fatalf("the stored steps of default = %q, want %q", got, want)
 		}
-		assertPlanNodes(t, pool, root.Key, "at the start", record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
+		assertRetainedPlan(t, pool, root.Key, record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
 			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: []string{"implementer", "tester", "reviewer"}, Needs: &[]string{}}}})
 	})
 
