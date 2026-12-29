@@ -424,7 +424,7 @@ func (d *heldDurable) oldestWaiting(ctx context.Context, info *natsgo.ConsumerIn
 	defer cancel()
 	read, _ := clock.WithShownDeadline(bounded)
 	oldest, err := onConnection(read, d.nats, func(call context.Context) (storedAfterFloor, error) {
-		at, found, err := d.nats.FirstStoredAfter(call, info.AckFloor.Stream, durableFilters(info.Config))
+		at, found, err := d.nats.FirstStoredAfter(call, info.AckFloor.Stream, []string{">"})
 		return storedAfterFloor{at: at, found: found}, err
 	})
 	return oldest.at, oldest.found, err

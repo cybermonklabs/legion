@@ -48,7 +48,7 @@ func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (
 	if err != nil {
 		return nil, err
 	}
-	return func() {
+	start = func() {
 		if i.owner.Err() != nil {
 			slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
 			return
@@ -56,7 +56,9 @@ func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (
 		for _, source := range sources {
 			i.recordPush(source, branch)
 		}
-	}, nil
+	}
+	start()
+	return nil, nil
 }
 
 // markDue marks each enabled source on repo at branch for the next pass in tx and answers them.

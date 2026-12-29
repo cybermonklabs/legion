@@ -74,7 +74,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		defer cancel()
 		ctx = parkable
 	}
-	read, cancel := context.WithTimeout(ctx, owedReadWithin(in.tuning.messageTimeout))
+	read, cancel := ctx, func() {}
 	parked, owed, err := owedSince(read, in.pool, deliveryIDOf(ctx))
 	cancel()
 	if err != nil {
