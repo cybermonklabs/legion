@@ -362,13 +362,11 @@ if [ -z "$server_bin" ]; then
 fi
 probed=0
 listed_names=''
-# The IAP fixture is a Go test executable; asking it for settings would run its tests.
 if [ "$identity" != iap ]; then
   probe_exit=0
   listed_settings=$(env -i "$server_bin" settings 2>&1) || probe_exit=$?
   if [ "$probe_exit" -eq 0 ]; then
     probed=1
-    # The full settings document can exceed the kernel's limit on one argument.
     listed_names=$(printf '%s\n' "$listed_settings" | { grep -o '"DISPATCH_TEST_[A-Z0-9_]*"' || [[ $? == 1 ]]; })
   elif [ "$probe_exit" -ne 2 ] ||
     [[ $listed_settings != 'envoy-dispatch: unknown subcommand "settings"; the subcommands are '*', and envoy-dispatch with no argument serves' ]]; then
@@ -390,7 +388,6 @@ without_group() {
   shift
   [ "$#" -eq 0 ] || printf 'run-server.sh: the server lists no setting for %s, so it is started without: %s\n' "$what" "${*%%=*}" >&2
 }
-# Without their local override, partial fixture groups can reach a real intake or fail model preflight.
 if ! listed DISPATCH_TEST_RUM_INTAKE_ORIGIN; then
   without_group 'the RUM fixture' "${rum_env[@]}"
   rum_env=()
@@ -402,6 +399,7 @@ if ! listed DISPATCH_TEST_MODEL_URL; then
 fi
 only_listed=()
 if [ "$probed" = 1 ]; then
+  # shellcheck disable=SC2016 # the child bash expands these after env sets the final environment
   only_listed=(bash -c 'left_out=()
   for name in $(compgen -e); do
     [[ $name != DISPATCH_TEST_* || $1 == *"\"$name\""* ]] || { left_out+=("$name"); unset "$name"; }

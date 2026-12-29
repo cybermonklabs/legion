@@ -13,7 +13,7 @@ export interface HarEntry {
     method: string;
     url: string;
     headers: HarHeader[];
-    postData?: { mimeType?: string; text?: string };
+    postData?: { encoding?: string; mimeType?: string; text?: string };
     [key: string]: unknown;
   };
   response: {
@@ -315,6 +315,31 @@ export function readsBatchedAnotherWay(
       ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
     ),
     status: page.entry.response.status,
+  };
+}
+
+function bytesOf(content: { readonly encoding?: unknown; readonly text?: string } | undefined) {
+  return Buffer.from(content?.text ?? "", content?.encoding === "base64" ? "base64" : "utf8");
+}
+
+export function recordedWrite(
+  har: Har,
+  method: string,
+  url: string,
+  body: Buffer | null
+): { readonly body: Buffer; readonly headers: HarHeader[]; readonly status: number } | undefined {
+  const sent = body ?? Buffer.alloc(0);
+  const entry = har.log.entries.find(
+    ({ request }) =>
+      request.method === method && request.url === url && bytesOf(request.postData).equals(sent)
+  );
+  if (entry === undefined) return undefined;
+  return {
+    body: bytesOf(entry.response.content),
+    headers: entry.response.headers.filter(
+      ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
+    ),
+    status: entry.response.status,
   };
 }
 
