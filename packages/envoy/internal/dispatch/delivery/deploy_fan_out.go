@@ -49,34 +49,70 @@ func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker)
 }
 
 func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (appended int, worked bool, err error) {
+	var passed int64
+	for {
+		attempt, err := fanOutDeployAfter(ctx, pool, broker, passed)
+		switch {
+		case err != nil || attempt.deploy == 0:
+			return 0, false, err
+		case attempt.applied:
+			return attempt.appended, true, nil
+		case attempt.held:
+			passed = attempt.deploy
+		}
+	}
+}
+
+type fanOutAttempt struct {
+	deploy        int64
+	appended      int
+	applied, held bool
+}
+
+func fanOutDeployAfter(ctx context.Context, pool *store.Pool, broker *events.Broker, passed int64) (fanOutAttempt, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return 0, false, err
+		return fanOutAttempt{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var cursor *string
-	deploy, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
-		where fanned_out_at is null order by id limit 1 for no key update skip locked`), &cursor)
+	var id int64
+	var repo, program string
+	var before *string
+	err = tx.QueryRow(ctx, `select id, repo, program, fan_out_cursor from deploys
+		where fanned_out_at is null and id > $1 order by id limit 1`, passed).Scan(&id, &repo, &program, &before)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
+		return fanOutAttempt{}, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return fanOutAttempt{}, err
 	}
 	after := ""
-	if cursor != nil {
-		after = *cursor
+	if before != nil {
+		after = *before
 	}
-	issues, err := liveCheckIssues(ctx, tx, deploy.Repo, deploy.Program, after, DeployFanOutBatch)
+	issues, err := liveCheckIssues(ctx, tx, repo, program, after, DeployFanOutBatch)
 	if err != nil {
-		return 0, false, err
+		return fanOutAttempt{}, err
 	}
 	owners := make([]model.Event, len(issues))
 	for index := range issues {
 		owners[index].IssueKey = &issues[index]
 	}
 	if err := broker.LockOwners(ctx, tx, owners...); err != nil {
-		return 0, false, err
+		return fanOutAttempt{}, err
+	}
+	var cursor *string
+	var owed bool
+	deploy, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor, fanned_out_at is null from deploys
+		where id = $1 for no key update skip locked`, id), &cursor, &owed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fanOutAttempt{deploy: id, held: true}, nil
+	}
+	if err != nil {
+		return fanOutAttempt{}, err
+	}
+	if !owed || !sameText(cursor, before) || deploy.Repo != repo || deploy.Program != program {
+		return fanOutAttempt{deploy: id}, nil
 	}
 	recorded := make([]model.Event, 0, len(owners))
 	for _, owner := range owners {
@@ -90,7 +126,7 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 		}{deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.Source}
 		event, err := broker.Append(ctx, tx, owner)
 		if err != nil {
-			return 0, false, err
+			return fanOutAttempt{}, err
 		}
 		recorded = append(recorded, event)
 	}
@@ -100,15 +136,15 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 		_, err = tx.Exec(ctx, `update deploys set fan_out_cursor = $2 where id = $1`, deploy.ID, issues[len(issues)-1])
 	}
 	if err != nil {
-		return 0, false, err
+		return fanOutAttempt{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, false, err
+		return fanOutAttempt{}, err
 	}
 	for _, event := range recorded {
 		broker.Publish(event)
 	}
-	return len(recorded), true, nil
+	return fanOutAttempt{deploy: id, appended: len(recorded), applied: true}, nil
 }
 
 func liveCheckIssues(ctx context.Context, q store.Queryer, repo, program, after string, limit int) ([]string, error) {

@@ -86,6 +86,7 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	answer := map[string]any{
 		"number": number, "title": pull.title, "body": pull.body, "html_url": firstSourceURL(number),
 		"user": map[string]any{"login": "octocat"}, "state": "open", "merged": pull.merged, "updated_at": updated,
+		"commits": len(pull.commits),
 		"head": map[string]any{
 			"ref": pull.branch, "sha": firstSourceHead(number),
 			"repo": headRepositoryJSON(pull.headRepository()),
@@ -95,6 +96,12 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	if pull.merged {
 		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated
 	}
+	return answer
+}
+
+func listedPullJSON(number int, pull firstSourcePull) map[string]any {
+	answer := firstSourcePullJSON(number, pull)
+	delete(answer, "commits")
 	return answer
 }
 
@@ -645,7 +652,7 @@ func TestAReadThroughTakesCommitTrailersAboveBodyMentions(t *testing.T) {
 			fake := newFakeGitHub(t)
 			reads := serveFirstSourcePull(t, fake, number, &pull)
 			fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-				mustEncode(t, w, []any{firstSourcePullJSON(number, pull)})
+				mustEncode(t, w, []any{listedPullJSON(number, pull)})
 			})
 			client := fake.newTestClient()
 			if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/gadgets", firstSourceHead(number), time.Now()); err != nil {

@@ -191,6 +191,26 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	return nil
 }
 
+const (
+	giveUpOnLock = `set local lock_timeout = '1ms'`
+	waitForLocks = `set local lock_timeout to default`
+)
+
+func writeDiscovery(ctx context.Context, pool *store.Pool, queue func(b *store.WriteBatch)) error {
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queue(b)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
 	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {

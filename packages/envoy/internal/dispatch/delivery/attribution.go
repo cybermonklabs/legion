@@ -136,6 +136,7 @@ type attributionFacts struct {
 
 type commitKeys struct {
 	keys, trailerKeys []string
+	whole             bool
 }
 
 func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {
@@ -276,14 +277,18 @@ const attributionSubjects = `subjects as (
 	select distinct key from candidates where key is not null
 )`
 
-var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
-	` + attributionCandidates(attributionOneColumns) + `
+var attributionCandidatesQuery = `with recursive ` + attributionCandidatesOf(attributionOneColumns)
+
+func attributionCandidatesOf(c attributionColumns) string {
+	return attributionCitedHeld(c) + `, ` + attributionKeysHeld(c) + `, candidates as (
+	` + attributionCandidates(c) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, c.rank, c.n, ` + attributionHeld(attributionOneRepo) + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionHeld(c.Repo) + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
 order by c.n, c.key collate "C"`
+}
 
 var attributionRowColumns = attributionColumns{
 	URL: "src.url", TitleKeys: "src.attribution_title_keys", CitedIssues: "src.attribution_cited_issues",

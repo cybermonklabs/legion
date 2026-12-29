@@ -179,6 +179,8 @@ var readsWithoutAViewer = map[string]string{
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
 	"RecordExcerpts": serverWork,
+	"RepositoryNames": serverWork + " - the reconcile pass walks every repository that a project names, to learn from GitHub " +
+		"which of them were renamed or moved",
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,

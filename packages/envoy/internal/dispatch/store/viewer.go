@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,6 +13,16 @@ import (
 
 // RequestRole owns no relation and cannot bypass row security.
 const RequestRole = "dispatch_app"
+
+// OpenRole has the rights of RequestRole, and no policy hides a row from it. A request works as it only while the database
+// holds nothing that a reader may not see (public.dispatch_role_for_build).
+const OpenRole = "dispatch_open"
+
+var requestRoles = []string{RequestRole, OpenRole}
+
+// IsRequestRole reports whether role, the current_user of a statement, is one that a request works as, and so neither the
+// tables' owner nor another login.
+func IsRequestRole(role string) bool { return slices.Contains(requestRoles, role) }
 
 // LimitedReaderRole identifies the read login without granting it additional privileges.
 const LimitedReaderRole = "dispatch_row_limited"
@@ -24,6 +35,10 @@ var ErrNoTransactionViewer = errors.New("store: a repeatable-read request transa
 
 // ErrRequestPoolRefuses prevents SQL from escaping its request's viewer through a raw connection or separate pool.
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or separate pool, since a statement on one would run outside its request's viewer: take it from the system pool")
+
+// EveryProjectTarget is a reserved target, which no project's key can be (projects_key_check). A row with it is for a reader
+// who sees every project.
+const EveryProjectTarget = "*"
 
 // Viewer is the transaction-local identity used by the database's viewer functions.
 // Sees contains every admitted project; Open admits unscoped rows; HeldTo is the credential's single-project scope.

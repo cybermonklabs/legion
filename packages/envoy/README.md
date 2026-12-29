@@ -55,6 +55,7 @@ With `ENVOY_WEBHOOKS=github`, the listener verifies the signature at `/webhook/g
 Repository events use `notifications.github.<owner>.<repo>.repository`.
 The supported actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 Their flat string payload carries the numeric `repository_id`, current `repo`, `kind`, `action` and optional `installation_id`.
+A `renamed` or `transferred` payload also carries `previous_repo`, the name that the repository had before.
 
 The listener also publishes these repository-less events:
 

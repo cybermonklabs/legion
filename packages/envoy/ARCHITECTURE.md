@@ -228,6 +228,36 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
 
+- Dispatch keeps what GitHub says of a repository's names (`github_repository_observations`): each rename and transfer event, and the id that GitHub answers for each name that a project uses.
+  The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
+  The rows are evidence alone: they give nobody access and choose no present name.
+
+- Which issues claim a pull request is kept with it in `pull_request_items`: each issue that links it, that links an address which it cites, or that its own words name, whichever issue attribution chose.
+  Nothing answers from these rows yet.
+  The first settled write of a pull request makes its item, and one stored before these tables gets its item from its next write.
+  An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
+  Until there is an item, the triggers record a commit that a write replaces or deletes.
+  The items and their commits stay after the live head is deleted.
+  A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
+  The keys of its delivery row claim it too, but don't prove that every word was read.
+  Only a list of every commit does, and `commitHead.whole` decides that for each reader: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
+  An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each address that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
+  Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
+  The save of an issue or a link waits for these searches, so each takes an index, and neither function keeps a plan from the time when there were few items.
+  Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
+  PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
+
+- Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request first (`refs.PullRequestHeadLock`) and settles its item in the same transaction.
+  A write without that lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
+  While something is hidden from somebody, the request that left the mark settles it after its commit, for at most 2 seconds.
+  The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
+  A write that changes stored runs or deliveries locks their heads, their items and their runs, in that order, before the lock of the delivery change log.
+  The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
+  So a new issue whose key an open head write names waits for that write.
+  A save waits for at most 2 seconds (`store.SaveLockWait`), then writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
+  Every writer takes the locks on issue keys before those on addresses, each in the order of the lock's key, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
+  The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
+
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
