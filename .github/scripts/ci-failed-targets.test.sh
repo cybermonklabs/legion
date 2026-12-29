@@ -141,6 +141,17 @@ class FailedTargets(unittest.TestCase):
                 self.assertEqual((record['event_file'], record['events_read']), ('incomplete', stopped_at is not None))
                 self.assertEqual(record['tests_judged'], len(labels) or None)
 
+    def test_the_record_publishes_the_bound_it_read_to(self):
+        # The merge bot reads the uploaded stream, which Bazel can go on writing after the snapshot
+        # ci.yaml takes before its cleanup. Only this field tells the reader where that snapshot ended.
+        failed = event('testSummary', {'overallStatus': 'FAILED'}, '//demo:failed')
+        before = [start('test'), failed]
+        size = sum(len(json.dumps(e)) + 1 for e in before)
+        stopped = self.record('test', 'timed_out', 124, [*before, finish('INTERRUPTED', 8)], stopped_at=size)
+        self.assertEqual(stopped['stopped_at'], size)
+        exited = self.record('test', 'exited', 3, [start('test'), failed, finish('TESTS_FAILED', 3)])
+        self.assertIsNone(exited['stopped_at'])
+
     def test_a_file_without_a_whole_first_event_was_not_read(self):
         for name, termination, exit_code, tail, stopped_at in (
             ('empty, stopped', 'interrupted', None, b'', 0),
