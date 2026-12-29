@@ -48,3 +48,13 @@ The legacy source rejects the container name `trials`, a nested path, and a sibl
 The membership receipt names the modern host. It names the legacy host only when configured, and otherwise says the legacy source is unavailable.
 
 Neither replay nor the live workload tests production counts, parent agreement, or the physical `FINAL` behavior of MergeTree tables.
+
+# Envoy calls in eval cells
+
+`eval-envoy-corpus.json` is the table of omp `eval` cells that `eval-envoy.test.ts` reads: one row per cell, with its declared answer under the grammar of `eval-envoy.ts` (a call, no call, or the rule that refuses it), and what CPython 3.11, 3.12, 3.13 and 3.14 did with it.
+The test checks the reader's answer against the declared one, checks that every call the reader reads is the call CPython ran, and checks the reader's strings and comments against CPython's tokens.
+
+`eval-envoy-oracle.py` writes and checks the file. From `packages/activity`, run `uv run --no-project --python 3.1x python -I server/sources/testdata/eval-envoy-oracle.py write` once under each of 3.11 to 3.14, then `check` under each.
+`write` regenerates the rows from the oracle's declared tables and records, for the running version, each Python cell's run in a fresh child (the Envoy call it made, the tools it called, and the exception it raised) and CPython's string and comment tokens; it refuses to write when a declared answer is false against a run.
+`check` first runs a control cell and a planted fault, then recomputes the running version's fields, compares them with the file, and prints its counters; it exits 1 on a difference, 2 when the control or the fault fails, and 3 when a counter is 0.
+The answers come from the declared tables and the runs from CPython, never from the reader. To add a counterexample, add a row to a declared table, run `write` under each version, and run `bun test server/sources/eval-envoy.test.ts`.
