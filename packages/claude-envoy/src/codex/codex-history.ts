@@ -6,16 +6,16 @@ import {
   type AgentStreamHistorySource,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
+import type { CodexAgentStream } from "./codex-agent-stream"
+import { inboxDeliveries } from "./codex-inbox"
 import {
-  type CodexAgentStream,
   type CodexRow,
   type CodexRowContext,
   type CodexRowEvent,
   type CodexRowMessage,
   type CodexRowTranscriptEvent,
   codexRow,
-} from "./codex-agent-stream"
-import { inboxDeliveries } from "./codex-inbox"
+} from "./codex-rows"
 import {
   attachmentNote,
   type CodexNoteCandidate,
