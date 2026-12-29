@@ -3057,7 +3057,7 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	}
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
-		return m.startFresh(ctx, token, SessionLossGone, err)
+		return loc, wayFile, spec.Repository, err
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
 		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}

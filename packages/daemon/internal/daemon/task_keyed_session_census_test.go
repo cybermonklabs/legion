@@ -316,9 +316,13 @@ Check the request after the transcript disappeared.
 		}
 		select {
 		case prompt := <-worker.prompts:
-			if prompt.TaskLaunch != nil || !strings.Contains(prompt.Message, old.saved.Session) ||
+			if !strings.Contains(prompt.Message, old.saved.Session) || !strings.Contains(prompt.Message, "no session store") ||
 				!strings.Contains(prompt.Message, sessionFile(old.saved.Session)) {
 				t.Fatalf("fresh worker %s received %+v before the original session's recovery notice", worker.session, prompt)
+			}
+			if prompt.TaskLaunch != nil {
+				r.queue = append([]takenPrompt{{agent: worker, prompt: prompt}}, r.queue...)
+				return true
 			}
 			r.passOver(worker, prompt)
 			return true
