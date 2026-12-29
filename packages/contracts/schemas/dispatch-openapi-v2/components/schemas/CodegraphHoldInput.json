@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "disposable": {
+      "type": "boolean"
+    },
+    "engine_hash": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "hold-replacement",
+        "hold-retirement"
+      ],
+      "type": "string"
+    },
+    "repository_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "seconds": {
+      "type": "integer"
+    },
+    "test": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "kind",
+    "test",
+    "engine_hash",
+    "seconds"
+  ],
+  "type": "object"
+}

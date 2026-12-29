@@ -1,0 +1,58 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active": {
+      "type": "boolean"
+    },
+    "drained": {
+      "type": "boolean"
+    },
+    "engine_hash": {
+      "type": "string"
+    },
+    "engine_state": {
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "hold-replacement",
+        "hold-retirement"
+      ],
+      "type": "string"
+    },
+    "repository_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "test": {
+      "type": "boolean"
+    },
+    "writer_jobs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "test",
+    "engine_hash",
+    "expires_at",
+    "active",
+    "drained",
+    "engine_state",
+    "writer_jobs"
+  ],
+  "type": "object"
+}

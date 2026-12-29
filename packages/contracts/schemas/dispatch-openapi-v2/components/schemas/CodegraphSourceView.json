@@ -6,10 +6,15 @@
     },
     "repo": {
       "type": "string"
+    },
+    "repositoryId": {
+      "format": "int64",
+      "type": "integer"
     }
   },
   "required": [
     "repo",
+    "repositoryId",
     "default_branch"
   ],
   "type": "object"

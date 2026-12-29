@@ -36,6 +36,13 @@
     },
     "reason": {
       "type": "string"
+    },
+    "receipts": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": "object"
     }
   },
   "required": [

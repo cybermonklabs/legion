@@ -1,11 +1,19 @@
 {
   "properties": {
+    "authorization_only": {
+      "description": "Enroll an approved test repository for hosted authorization only.",
+      "type": "boolean"
+    },
     "branch": {
       "description": "Literal branch name. Defaults to the repository's GitHub default branch.",
       "type": "string"
     },
     "repo": {
       "type": "string"
+    },
+    "repositoryId": {
+      "description": "Expected GitHub repository ID. Required for authorization-only enrollment.",
+      "type": "integer"
     },
     "test": {
       "type": "boolean"

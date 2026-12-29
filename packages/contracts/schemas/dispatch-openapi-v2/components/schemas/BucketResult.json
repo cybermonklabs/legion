@@ -4,6 +4,12 @@
     "entry": {
       "type": "string"
     },
+    "reason": {
+      "type": "string"
+    },
+    "receipt": {
+      "type": "string"
+    },
     "result": {
       "type": "string"
     }

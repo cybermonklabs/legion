@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	callerAnswersBaseCommit = "fb875edf3b02daf03a7fdeb012bfab6ca01e1ef3"
+	callerAnswersBaseCommit = "1af16d14cdc5b68cb3ef9b2987c1a61331bd4f63"
 	callerAnswersCommand    = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
 	callerAnswersPath = "testdata/caller_answers_base.json"
@@ -281,8 +281,8 @@ func readCallerAnswers(t *testing.T) callerAnswers {
 	t.Helper()
 	var table callerAnswers
 	readCallerAnswerJSON(t, callerAnswersPath, &table)
-	// The base capture predates these six operations. The separate answers hold their
-	// full wire contract from the c8cfea40 run, including refusals and both project settings.
+	// Check that the regenerated table preserves the independently captured answers
+	// for these six operations in both project settings.
 	// Evidence: dispatch://INFRA-3570/artifact/c8cfea40-dispatch-api-baseline-tar-zst@v1.
 	var newRoutes []struct {
 		Method, Pattern string
@@ -301,11 +301,21 @@ func readCallerAnswers(t *testing.T) callerAnswers {
 			}
 			public[caller] = reply
 		}
-		table.Mounts = append(table.Mounts,
-			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false), Answers: private},
-			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false),
-				Projects: callerServer{public: true}.projectsSetting(), Answers: public},
-		)
+		for _, variant := range []struct {
+			projects string
+			answers  map[string]string
+		}{
+			{"", private},
+			{callerServer{public: true}.projectsSetting(), public},
+		} {
+			if !slices.ContainsFunc(table.Mounts, func(mount callerMountAnswers) bool {
+				return mount.Method == route.Method && mount.Pattern == route.Pattern &&
+					mount.Hooks == callerSetting(false) && mount.IssueCreateScope == "" &&
+					mount.Projects == variant.projects && maps.Equal(mount.Answers, variant.answers)
+			}) {
+				t.Fatalf("%s did not preserve %s %s with projects=%q from %s", callerAnswersPath, route.Method, route.Pattern, variant.projects, callerAnswersNewRoutesPath)
+			}
+		}
 	}
 	return table
 }

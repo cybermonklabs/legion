@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "buckets": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "hash": {
+      "type": "string"
+    },
+    "release": {
+      "type": "string"
+    },
+    "settings_digest": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "test": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "buckets",
+    "hash",
+    "release",
+    "settings_digest",
+    "state",
+    "test"
+  ],
+  "type": "object"
+}
