@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// namespacedAgentSecrets is the role's own agent-secrets while this test runs. Its renewer writes
-// the enrolment it was started for, and the enrolments whose name begins with refused wait for the
-// test and then end as the broker's permanent refusal does.
 const namespacedAgentSecrets = `#!/bin/sh
 case "$1" in
   keygen)
@@ -90,7 +87,6 @@ func (n *namespacedLogin) enrol(t *testing.T, enrollmentID string) {
 	}
 }
 
-// renewers is how many renewers of that enrolment ran as the role.
 func (n *namespacedLogin) renewers(t *testing.T, enrollmentID string) int {
 	t.Helper()
 	body, err := os.ReadFile(n.record)
