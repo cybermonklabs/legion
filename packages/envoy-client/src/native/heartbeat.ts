@@ -81,9 +81,9 @@ export function heartbeatStep(
     now
   );
   const isEnd = state.ending !== "no";
-  const regularAt = Math.max(state.nextAt, state.notBefore);
-  const isRegular = !isEnd && now >= regularAt;
   const again = state.againAt !== undefined && now >= state.againAt;
+  const regularAt = Math.max(state.nextAt, state.notBefore) - (again ? AGAIN_FIRST_MS : 0);
+  const isRegular = !isEnd && now >= regularAt;
   let send: HeartbeatStep["send"];
   if (state.up && state.ending !== "done" && (isRegular || again)) {
     const tries = state.tries + 1;
@@ -175,11 +175,11 @@ function taken(
       if (answer.result === "unfit") {
         const { field } = answer;
         if (field !== state.unfit) tell.push({ kind: "presence-unfit", field });
-        return { ...quiet, since: state.since, unfit: field };
+        return { ...quiet, unfit: field };
       }
       if (answer.result === "refused") {
         if (!state.refused) tell.push({ kind: "presence-refused", code: answer.code });
-        return { ...quiet, since: state.since, refused: true };
+        return { ...quiet, refused: true };
       }
       if (state.silent) tell.push({ kind: "presence-answers" });
       return { ...quiet, silent: false, refused: false };
