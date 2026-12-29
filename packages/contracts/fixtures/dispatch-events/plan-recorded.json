@@ -29,8 +29,13 @@
       "tasks": [
         {
           "attesters": null,
+          "guidance": {
+            "docs": "",
+            "skills": ""
+          },
           "id": "default",
           "needs": null,
+          "role_prompt": null,
           "steps": [
             "planner",
             "implementer",
@@ -71,8 +76,13 @@
       "tasks": [
         {
           "attesters": null,
+          "guidance": {
+            "docs": "",
+            "skills": ""
+          },
           "id": "default",
           "needs": null,
+          "role_prompt": null,
           "steps": [
             "implementer",
             "tester"
