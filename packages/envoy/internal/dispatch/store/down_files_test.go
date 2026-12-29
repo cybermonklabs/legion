@@ -242,6 +242,13 @@ func TestEveryDownFileOfTheNewestMigrationsRestoresTheSchemaBeforeItsUp(t *testi
 	walkDownFilesOfPart(t, 3)
 }
 
+var downWalkCases = []func(*testing.T){
+	TestEveryDownFileOfTheOldestMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheEarlierMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheLaterMigrationsRestoresTheSchemaBeforeItsUp,
+	TestEveryDownFileOfTheNewestMigrationsRestoresTheSchemaBeforeItsUp,
+}
+
 func walkDownFilesOfPart(t *testing.T, part int) {
 	t.Helper()
 	t.Parallel()
@@ -352,6 +359,9 @@ func TestTheFourDownFileWalksTogetherRunEveryDownFile(t *testing.T) {
 	}
 	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
 		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
+	if len(downWalkCases) != downWalkParts {
+		t.Fatalf("%d cases walk the down files and the walk has %d parts, so a part runs in no case", len(downWalkCases), downWalkParts)
+	}
 	var held []string
 	for part := range downWalkParts {
 		held = append(held, downFileNamesOfPart(t, migrations, part)...)
