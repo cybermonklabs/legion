@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -72,7 +73,7 @@ func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.
 	reopen(t, "controller", false)
 
 	publish(t, daemon, statusOnly, http.StatusOK, "")
-	if got := rig.ReadController(t, project); got.Session != nil || api.DerefForTest(got.StatusSession) != session || got.Revision == nil || *got.Revision != 1 {
+	if got := rig.ReadController(t, project); got.Session != nil || core.DerefForTest(got.StatusSession) != session || got.Revision == nil || *got.Revision != 1 {
 		t.Fatalf("status-only publication read back as %+v, want %s without P0 at revision 1", got, session)
 	}
 	reopen(t, "controller", true)
@@ -113,9 +114,9 @@ func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.
 
 func requireControllerRecord(t *testing.T, got apitest.ControllerAPIRecord, session *string, writtenAt *time.Time, revision *int64) {
 	t.Helper()
-	if !api.StringPointersEqualForTest(got.Session, session) || (got.WrittenAt == nil) != (writtenAt == nil) ||
+	if !core.StringPointersEqualForTest(got.Session, session) || (got.WrittenAt == nil) != (writtenAt == nil) ||
 		(writtenAt != nil && !got.WrittenAt.Equal(*writtenAt)) {
-		t.Fatalf("controller record = %s at %v, want %s at %v", api.DerefForTest(got.Session), got.WrittenAt, api.DerefForTest(session), writtenAt)
+		t.Fatalf("controller record = %s at %v, want %s at %v", core.DerefForTest(got.Session), got.WrittenAt, core.DerefForTest(session), writtenAt)
 	}
 	if (got.Revision == nil) != (revision == nil) || (revision != nil && *got.Revision != *revision) {
 		actual, _ := json.Marshal(got.Revision)
@@ -209,7 +210,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	event.Payload = audit
 	quiet := events.Quiet(event)
 	if !quiet || event.Notify || event.IssueKey != nil || event.ArtifactID != nil ||
-		audit.PreviousSession != nil || api.DerefForTest(audit.Session) != apitest.BrokerTestSession || !audit.WrittenAt.Equal(*stored.WrittenAt) {
+		audit.PreviousSession != nil || core.DerefForTest(audit.Session) != apitest.BrokerTestSession || !audit.WrittenAt.Equal(*stored.WrittenAt) {
 		t.Fatalf("publication event = %+v, quiet=%t, want a quiet project change to %s", event, quiet, apitest.BrokerTestSession)
 	}
 
@@ -393,7 +394,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		requireControllerRecord(t, rig.PublishRevision(t, project, new(apitest.BrokerTestSession), 4), nil, clearedAt, new(int64(4)))
 		requireControllerRecord(t, rig.PublishRevision(t, project, nil, 4), nil, clearedAt, new(int64(4)))
 		restored := rig.PublishRevision(t, project, new(replacement), 4)
-		if api.DerefForTest(restored.Session) != replacement || restored.WrittenAt == nil {
+		if core.DerefForTest(restored.Session) != replacement || restored.WrittenAt == nil {
 			t.Fatalf("equal-revision restore returned %+v, want %s and a write time", restored, replacement)
 		}
 		requireControllerRecord(t, restored, new(replacement), restored.WrittenAt, new(int64(4)))

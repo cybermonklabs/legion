@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -36,7 +37,7 @@ func NewTaskSettlementFixture(t *testing.T, tasks ...map[string]any) TaskSettlem
 	}
 	apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	return TaskSettlementFixture{rig, api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, CheckStatesTestSchedule, api.CheckStatesHooksForTest{}), uuid.NewString()}
+	return TaskSettlementFixture{rig, api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, CheckStatesTestSchedule, core.CheckStatesHooksForTest{}), uuid.NewString()}
 }
 
 // holdSettlementRepository serves GitHub's reads of settlementRepo and of its pull settlementPull
@@ -47,7 +48,7 @@ func NewTaskSettlementFixture(t *testing.T, tasks ...map[string]any) TaskSettlem
 func (rig TaskWorkflowRig) HoldSettlementRepository(t *testing.T) {
 	t.Helper()
 	rig.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull)
-	SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
+	SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
 }
 
 func (f TaskSettlementFixture) ConfirmAt(t *testing.T, attempt string, worker TourCaller, head string) string {

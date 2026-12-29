@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -107,7 +108,7 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 		t.Fatal("the sweep neither returned nor reached the listener while the worker was held")
 	}
 	release()
-	rig.CompletedDefinition("alice", api.DefinitionReadForTest{ID: defined.ID, State: api.DefinitionDefiningForTest})
+	rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: defined.ID, State: core.DefinitionDefiningForTest})
 	if sent := len(rig.DefinitionFrames(defined.ID)) - before; sent != 1 {
 		t.Fatalf("the recovered worker and sweep sent %d frames, want exactly one", sent)
 	}
@@ -139,7 +140,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	if stored := rig.StoredSideQuestion(defined.ID); !stored.Cleared() || stored.Owed {
 		t.Fatalf("the definition's row after the next pass = %v, want its writer and question cleared and its mark settled", stored)
 	}
-	if agent := rig.AgentOf(defined.ID); agent.State != api.DefinitionAgentNoneForTest || agent.Session != "" || agent.Question != "" {
+	if agent := rig.AgentOf(defined.ID); agent.State != core.DefinitionAgentNoneForTest || agent.Session != "" || agent.Question != "" {
 		t.Fatalf("the definition's agent = %+v, want no side question", agent)
 	}
 }
@@ -182,7 +183,7 @@ func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testi
 	if stored := rig.StoredSideQuestion(defined.ID); !stored.Cleared() || stored.Owed {
 		t.Fatalf("the definition's row after the refused answer = %v, want no answer, no writer and no question", stored)
 	}
-	if agent := rig.AgentOf(defined.ID); agent.State != api.DefinitionAgentNoneForTest || agent.Session != "" || agent.Question != "" || agent.Answer != "" {
+	if agent := rig.AgentOf(defined.ID); agent.State != core.DefinitionAgentNoneForTest || agent.Session != "" || agent.Question != "" || agent.Answer != "" {
 		t.Fatalf("the definition's agent after the refused answer = %+v, want no side question", agent)
 	}
 }
@@ -233,7 +234,7 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	if stored := rig.StoredSideQuestion(defined.ID); !stored.Asks(apitest.AskWriter, question) || stored.Owed {
 		t.Fatalf("the definition's row after the clear = %v, want %s's side question %q, settled, with no answer", stored, apitest.AskWriter, question)
 	}
-	if agent := rig.AgentOf(defined.ID); agent.State != api.DefinitionAgentUnansweredForTest || agent.Session != apitest.AskWriter ||
+	if agent := rig.AgentOf(defined.ID); agent.State != core.DefinitionAgentUnansweredForTest || agent.Session != apitest.AskWriter ||
 		agent.Question != question || agent.Answer != "" {
 		t.Fatalf("the definition's agent after the clear = %+v, want %s's unanswered side question %q", agent, apitest.AskWriter, question)
 	}

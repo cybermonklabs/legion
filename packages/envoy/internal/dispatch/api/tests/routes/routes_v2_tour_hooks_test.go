@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -47,7 +48,7 @@ import (
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
-func v2RouteTour(t *testing.T, table []api.ApiRouteForTest) {
+func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		tour := testserver.NewRouteTour(t).Walking(table)
@@ -91,7 +92,7 @@ func v2RouteTour(t *testing.T, table []api.ApiRouteForTest) {
 					before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
 				}
 				response := tour.Serve(sending)
-				refusal := apitest.DecodeBody[api.QueryKeyUnknownBody](t, response)
+				refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
 				if want := apitest.DeclaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
@@ -158,7 +159,7 @@ func v2RouteTour(t *testing.T, table []api.ApiRouteForTest) {
 			for _, missing := range step.Missing {
 				t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
 					route := tour.StepRoute(t, step)
-					if !slices.Contains(api.PatternWildcards(route.Pattern), missing.Param) {
+					if !slices.Contains(core.PatternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
 					tour, request := step.SetupMethod(t, tour)
@@ -208,15 +209,15 @@ func v2RouteTour(t *testing.T, table []api.ApiRouteForTest) {
 				request.Path[missing.Param] = missing.Value
 				answer := tour.Send(t, route, request, "")
 				sent[route.Method+" "+route.Pattern] = true
-				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != api.CallerRuleRefusalCodeForTest(route.Caller).Name() {
+				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != core.CallerRuleRefusalCodeForTest(route.Caller).Name() {
 					t.Errorf("%s: a writer the rule refuses, on a key of no issue %q: answered %d %s, want 403 %s", step.NameMethod(), missing.Value,
-						answer.Code, answer.Body.String(), api.CallerRuleRefusalCodeForTest(route.Caller).Name())
+						answer.Code, answer.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller).Name())
 				}
 			}
 		}
 		var daemonWrites []string
 		for _, route := range testserver.ReadOnlyTable() {
-			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && api.PatternNames(route.Pattern, "key") {
+			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
 		}
@@ -232,7 +233,7 @@ func v2RouteTour(t *testing.T, table []api.ApiRouteForTest) {
 		tour := testserver.NewRouteTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
-			if tour.StepRoute(t, step).Caller.Kind == api.CallerNoneForTest {
+			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {
@@ -254,7 +255,7 @@ func v2RouteTour(t *testing.T, table []api.ApiRouteForTest) {
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
-			if !api.KeyedMethodForTest(route) {
+			if !core.KeyedMethodForTest(route) {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {

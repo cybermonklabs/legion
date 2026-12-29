@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -54,9 +55,9 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
 	}
 	schedule := testserver.CheckStatesTestSchedule
-	(*api.CheckStatesScheduleRetryForTest(&schedule)) = 100 * time.Millisecond
-	(*api.CheckStatesScheduleRoundsForTest(&schedule)) = 1
-	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, schedule, api.CheckStatesHooksForTest{})
+	(*core.CheckStatesScheduleRetryForTest(&schedule)) = 100 * time.Millisecond
+	(*core.CheckStatesScheduleRoundsForTest(&schedule)) = 1
+	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, schedule, core.CheckStatesHooksForTest{})
 	eventsOfK3 := func(events []apitest.CheckStatesEvent) []apitest.CheckStatesEvent {
 		return slices.DeleteFunc(apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), func(event apitest.CheckStatesEvent) bool {
 			return event.Issue != rig.Issue || event.Payload.Repo != apitest.CiJobRepository
@@ -97,7 +98,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 		t.Fatalf("the settle's read of the CI record whose MaxAge read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 	}
 	retryMarks := apitest.MarksHeld(t, rig.Database, rig.Issue)
-	apitest.WantRetryDuring(t, retryMarks, began, ended, (*api.CheckStatesScheduleRetryForTest(&schedule)))
+	apitest.WantRetryDuring(t, retryMarks, began, ended, (*core.CheckStatesScheduleRetryForTest(&schedule)))
 	retryMark := retryMarks[0].Id
 	apitest.WantEvents(t, "the settle whose MaxAge read the drop lost", eventsOfK3(apitest.CheckStateEventsAfter(t, rig.Database, after)))
 	wantStoredEvent := func(when string, want apitest.CheckStatesEvent) {

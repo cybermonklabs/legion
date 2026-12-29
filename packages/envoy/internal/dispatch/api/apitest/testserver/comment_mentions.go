@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,7 +38,7 @@ func WaitForCommentDeliveries(
 			return reading{Err: fmt.Errorf("read comment %s attempts: %w", commentID, err)}, false
 		}
 		attempts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-			return api.ScanCommentDeliveryForTest(row)
+			return core.ScanCommentDeliveryForTest(row)
 		})
 		if err != nil {
 			return reading{Err: fmt.Errorf("read comment %s attempts: %w", commentID, err)}, false

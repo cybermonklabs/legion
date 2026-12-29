@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -774,7 +775,7 @@ func decodeApprovalAskID(t *testing.T, answer *httptest.ResponseRecorder) string
 	}](t, answer).Ask.ID
 }
 
-func oneConnectionDocs(t *testing.T, deps api.Deps) (*docs.Service, uint32) {
+func oneConnectionDocs(t *testing.T, deps core.Deps) (*docs.Service, uint32) {
 	t.Helper()
 	callStore, pid := testserver.OneConnectionStore(t, deps)
 	service := docs.New(docs.Deps{

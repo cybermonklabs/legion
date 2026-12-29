@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type mergeBotTreeChecksV2 struct {
@@ -29,24 +29,20 @@ type mergeBotTreeCheckV2 struct {
 	SendingAt  *time.Time             `json:"sending_at"`
 }
 
-type mergeBotTreeCheckReads interface {
-	DayTreeChecks(context.Context, string, time.Time) ([]mergebot.TreeCheck, error)
-}
-
 func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
-	repo, day, _, ok := s.mergeBotDayViewer(w, r, v2Query[mergeBotDayQuery](r))
+	repo, day, _, ok := s.mergeBotDayViewer(w, r, core.V2Query[mergeBotDayQuery](r))
 	if !ok {
 		return
 	}
-	answer, err := mergeBotTreeCheckDay(r.Context(), s.deps.MergeBot, repo, day)
+	answer, err := mergeBotTreeCheckDay(r.Context(), s.Deps.MergeBot, repo, day)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func mergeBotTreeCheckDay(ctx context.Context, reads mergeBotTreeCheckReads, repo string, day time.Time) (mergeBotTreeChecksV2, error) {
+func mergeBotTreeCheckDay(ctx context.Context, reads core.MergeBotTreeCheckReads, repo string, day time.Time) (mergeBotTreeChecksV2, error) {
 	checks, err := reads.DayTreeChecks(ctx, repo, day)
 	if err != nil {
 		return mergeBotTreeChecksV2{}, err

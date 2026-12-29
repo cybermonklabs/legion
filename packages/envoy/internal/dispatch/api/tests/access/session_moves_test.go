@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -46,7 +47,7 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Oidc: oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: central.URL()}, {Name: "other", URL: other.URL()}},
 			apitest.ServiceTokenAudience),
-		SessionMoveConsumers: []api.ServiceSubject{{Issuer: "central", Subject: sessionMoveWatch}},
+		SessionMoveConsumers: []core.ServiceSubject{{Issuer: "central", Subject: sessionMoveWatch}},
 	})
 	apitest.SeedExec(t, database, "a box session's reservation", `
 		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
@@ -88,7 +89,7 @@ func TestConsumeSessionMoveChecksExpectedSessionAndOwnerBeforeConsuming(t *testi
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Oidc: issuer.Verifier(t), SessionMoveConsumers: []api.ServiceSubject{{Subject: sessionMoveWatch}},
+		Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: sessionMoveWatch}},
 	})
 	const session = "ses_reserved_move"
 	token := issuer.MintAs(t, sessionMoveWatch)
@@ -175,12 +176,12 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 				if !row.keyless {
 					info["key_thumbprint"] = box.Jkt
 				}
-				api.WriteJSON(w, http.StatusOK, info)
+				core.WriteJSON(w, http.StatusOK, info)
 			}))
 			testcleanup.Add(t, listener.Close)
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []api.ServiceSubject{{Subject: sessionMoveWatch}},
+				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: sessionMoveWatch}},
 			})
 			const token = "box-token-of-the-source"
 			answer := apitest.PersonScopedTokenAnswer(box.Jkt)
@@ -255,7 +256,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 						http.NotFound(w, r)
 						return
 					}
-					api.WriteJSON(w, http.StatusOK, map[string]any{
+					core.WriteJSON(w, http.StatusOK, map[string]any{
 						"session_id": apitest.BrokerTestSession, "person": tc.stoppedPerson, "non_person": tc.stoppedNonPerson,
 						"unsupported": tc.stoppedUnsupported,
 					})
@@ -274,14 +275,14 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				api.WriteJSON(w, http.StatusOK, map[string]string{
+				core.WriteJSON(w, http.StatusOK, map[string]string{
 					"session_id": apitest.BrokerTestSession, "registration_principal": tc.principal,
 				})
 			}))
 			testcleanup.Add(t, listener.Close)
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []api.ServiceSubject{{Subject: sessionMoveWatch}},
+				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: sessionMoveWatch}},
 			})
 			assign := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign",
 				map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
@@ -321,7 +322,7 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 	testcleanup.Add(t, listener.Close)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: "http://" + listener.Listener.Addr().String(), Oidc: issuer.Verifier(t),
-		SessionMoveConsumers: []api.ServiceSubject{{Subject: sessionMoveWatch}},
+		SessionMoveConsumers: []core.ServiceSubject{{Subject: sessionMoveWatch}},
 	})
 	const destination = "019a0000-1234-7000-8000-000000000003"
 	const reserved = "019a0000-1234-7000-8000-000000000004"
@@ -364,7 +365,7 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		api.WriteJSON(w, http.StatusOK, map[string]string{
+		core.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": apitest.BrokerTestSession, "registration_principal": "person:marin@example.com",
 		})
 	})
@@ -374,8 +375,8 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 		map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
 			"person": "marin", "generation": "2026-12-21T14:25:00.123456789Z"}, issuer.MintAs(t, sessionMoveWatch))
 	apitest.RequireRefused(t, assign, http.StatusForbidden, "NOT_AUTHOR")
-	current, err := api.CurrentSessionMoveForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestSession)
-	if err != nil || api.SessionMoveCurrentSandboxForTest(&current) != "" {
+	current, err := core.CurrentSessionMoveForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestSession)
+	if err != nil || core.SessionMoveCurrentSandboxForTest(&current) != "" {
 		t.Errorf("assignment after the competing reservation = %+v, err=%v; want no assignment", current, err)
 	}
 	assign = apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign",
@@ -391,7 +392,7 @@ func TestAnOlderPendingReservationCannotReplaceAnAssignment(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Oidc: issuer.Verifier(t), SessionMoveConsumers: []api.ServiceSubject{{Subject: sessionMoveWatch}},
+		Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: sessionMoveWatch}},
 	})
 	const reserved = "019a0000-1234-7000-8000-000000000003"
 	const assigned = "019a0000-1234-7000-8000-000000000004"
@@ -413,9 +414,9 @@ func TestAnOlderPendingReservationCannotReplaceAnAssignment(t *testing.T) {
 	} else {
 		apitest.RequireRefused(t, consume, http.StatusConflict, "ALREADY_ACTIONED")
 	}
-	current, err := api.CurrentSessionMoveForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestSession)
-	if err != nil || api.SessionMoveCurrentSandboxForTest(&current) != assigned {
-		t.Errorf("current Sandbox = %q, want %q: %v", api.SessionMoveCurrentSandboxForTest(&current), assigned, err)
+	current, err := core.CurrentSessionMoveForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestSession)
+	if err != nil || core.SessionMoveCurrentSandboxForTest(&current) != assigned {
+		t.Errorf("current Sandbox = %q, want %q: %v", core.SessionMoveCurrentSandboxForTest(&current), assigned, err)
 	}
 	var consumed bool
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select consumed_at is not null from session_moves where sandbox_uid = $1`,
@@ -428,7 +429,7 @@ func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *te
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Oidc: issuer.Verifier(t), SessionMoveConsumers: []api.ServiceSubject{{Subject: sessionMoveWatch}},
+		Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: sessionMoveWatch}},
 	})
 	const path = "/api/v2/session-moves/assign"
 	const sessionID = "019a0000-1234-7000-8000-000000000001"
@@ -483,7 +484,7 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Oidc: issuer.Verifier(t), SessionMoveConsumers: []api.ServiceSubject{{Subject: sessionMoveWatch}},
+		Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: sessionMoveWatch}},
 	})
 	const a = "019a0000-1234-7000-8000-000000000003"
 	const b = "019a0000-1234-7000-8000-000000000004"
@@ -601,7 +602,7 @@ func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		api.WriteJSON(w, http.StatusOK, map[string]string{
+		core.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": caller.Jkt,
 		})
 	}))
@@ -648,7 +649,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				api.WriteJSON(w, http.StatusOK, map[string]string{
+				core.WriteJSON(w, http.StatusOK, map[string]string{
 					"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": row.registered,
 					"proof_hash": moveProofHash(proof),
 				})
@@ -656,7 +657,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 			testcleanup.Add(t, listener.Close)
 			issuer := apitest.NewServiceTokenIssuer(t)
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []api.ServiceSubject{{Subject: sessionMoveWatch}},
+				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: sessionMoveWatch}},
 			})
 			const token = "box-token-of-the-source"
 			answer := apitest.PersonScopedTokenAnswer(row.presenting.Jkt)
@@ -718,12 +719,12 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 			answer["registration_principal"] = "person:" + apitest.BrokerTestPerson
 			answer["key_thumbprint"], answer["proof_hash"] = thumbprint, moveProofHash(proof)
 		}
-		api.WriteJSON(w, http.StatusOK, answer)
+		core.WriteJSON(w, http.StatusOK, answer)
 	}))
 	testcleanup.Add(t, listener.Close)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []api.ServiceSubject{{Subject: sessionMoveWatch}},
+		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: sessionMoveWatch}},
 	})
 	type writer func(string, string, any) *httptest.ResponseRecorder
 	actorOn := func(caller *testserver.BrokerCaller, key, session, person, machine string, pod bool, sandboxUID string) writer {

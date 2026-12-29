@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type goingCancellation struct {
@@ -34,10 +35,10 @@ var goingCancelEndings = map[string]string{
 }
 
 func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[goingCancelInput](r)
+	input := core.V2Body[goingCancelInput](r)
 	ending, known := goingCancelEndings[input.Reason]
 	if !known {
-		writeError(w, r, apicode.InvalidBody, fmt.Sprintf("reason %q is no reason of a cancel: %s (the person stopped the answer, the reason of a cancel that names none) or %s (the person asked a newer question)",
+		core.WriteError(w, r, apicode.InvalidBody, fmt.Sprintf("reason %q is no reason of a cancel: %s (the person stopped the answer, the reason of a cancel that names none) or %s (the person asked a newer question)",
 			input.Reason, goingCancelStopped, goingCancelSuperseded))
 		return
 	}
@@ -51,14 +52,14 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, goingCancellation{ID: request.ID, CancelledAt: cancelled})
+	core.WriteJSON(w, http.StatusOK, goingCancellation{ID: request.ID, CancelledAt: cancelled})
 }
 
 func (s *server) cancelGoingRun(ctx context.Context, requestID, code string) (time.Time, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return time.Time{}, err
 	}

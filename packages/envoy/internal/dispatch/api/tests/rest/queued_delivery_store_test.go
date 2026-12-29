@@ -8,9 +8,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,7 +75,7 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 	rig.Publish(t, issue)
 
 	page := rig.Page(t, apitest.BrokerTestPerson, apitest.BrokerTestPerson)
-	if !slices.ContainsFunc(page.Rows, func(row api.PersonNodeForTest) bool {
+	if !slices.ContainsFunc(page.Rows, func(row core.PersonNodeForTest) bool {
 		return row.ID == mention.ID && slices.Contains(row.Relations, graphstore.TupleDeliveredTo)
 	}) {
 		t.Errorf("the page of %s after a mention queued for their proved session holds %+v, want the comment as delivered_to",

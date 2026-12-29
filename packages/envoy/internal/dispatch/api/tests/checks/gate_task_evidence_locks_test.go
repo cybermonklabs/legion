@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,7 +54,7 @@ func newChildResultJoin(t *testing.T) childResultJoin {
 	r.base = h.Origin.SHA("main")
 	f := r.settlement()
 	f.ServeTaskPullIdentity(r.repo, apitest.SettlementPull)
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), r.repo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), r.repo)
 	h.Open(apitest.SettlementPull, f.Issue.Key, apitest.LifecycleNextHead, "joined", "main")
 	apitest.VerifyFixturePullRepository(t, f.Database, r.repo, apitest.SettlementPull)
 	r.childAttempt = r.Take(t, r.child, "work")
@@ -188,8 +189,8 @@ func (r childResultJoin) carriedJoin(t *testing.T) int64 {
 
 func requireCarryConflict(t *testing.T, err error, what string) {
 	t.Helper()
-	var refusal *api.ApiErrorForTest
-	if !errors.Is(err, api.ErrReportStaleForTest) || !errors.As(err, &refusal) || api.ApiErrorCodeForTest(refusal).Name() != "RUN_REPORT_CONFLICT" {
+	var refusal *core.ApiErrorForTest
+	if !errors.Is(err, core.ErrReportStaleForTest) || !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal).Name() != "RUN_REPORT_CONFLICT" {
 		t.Fatalf("%s: err=%v, want 409 RUN_REPORT_CONFLICT", what, err)
 	}
 }
@@ -295,7 +296,7 @@ func TestTaskCarryRestartsWhenItsLockSetChanges(t *testing.T) {
 	if slices.Equal(owners[1], owners[0]) {
 		t.Fatalf("the second round decided on the first round's owners %v; want the set the new plan names", owners[1])
 	}
-	if err != nil && !errors.Is(err, api.ErrReportStaleForTest) {
+	if err != nil && !errors.Is(err, core.ErrReportStaleForTest) {
 		t.Fatalf("the second round answered %v; want a decision or a stale refusal", err)
 	}
 	if got := r.carriedHeads(t); got != 0 {

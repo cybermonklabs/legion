@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
@@ -46,7 +47,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 
 	pass := testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
 	hold := newHoldOnce(t)
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = hold.hook
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = hold.hook
 	after := apitest.LastEventID(t, rig.Database)
 	settled := make(chan [3]bool, 1)
 	go func() {
@@ -70,7 +71,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	if outcome := <-settled; outcome != [3]bool{true, false, false} {
 		t.Fatalf("A's settle answered ran, failed, owed = %v, want a settle that ran and left nothing", outcome)
 	}
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = nil
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = nil
 	step := apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, rig.Database, after), "k1", apitest.EachHeadH1)
 	apitest.WantEvents(t, "step 2", step, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
 	k1 = append(k1, step...)
@@ -117,7 +118,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		t.Fatalf("step 5: writer 3's marks are %v and the marks of k2's pass %v, want marks of each, writer 3's of the lower ids", writer3Marks, k2Marks)
 	}
 	hold = newHoldOnce(t)
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = hold.hook
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = hold.hook
 	after = apitest.LastEventID(t, rig.Database)
 	go func() {
 		ran, failed, owed := api.CheckStatesSettlerSettleForTest(a, ctx, rig.Issue)
@@ -134,7 +135,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	if outcome := <-settled; outcome != [3]bool{true, false, false} {
 		t.Fatalf("A's settle in step 5 answered ran, failed, owed = %v, want a settle that ran and left nothing", outcome)
 	}
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = nil
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = nil
 	events := apitest.CheckStateEventsAfter(t, rig.Database, after)
 	apitest.WantEvents(t, "step 5", events, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
 	k1 = append(k1, apitest.EventsOfCheck(events, "k1", apitest.EachHeadH1)...)
@@ -164,7 +165,7 @@ func runServedCheckStatesLoop(t *testing.T, rig *testserver.CheckStatesRig, wake
 		t.Fatalf("the server runs the schedule %+v, want production's %+v", (*api.ServerCheckStatesScheduleForTest(rig.Served)), api.CheckStatesProductionForTest)
 	}
 	waits := &loopWaits{}
-	(*api.CheckStatesHooksWaitingForTest(api.ServerCheckStatesHooksForTest(rig.Served))) = func(at time.Time, armed bool) {
+	(*core.CheckStatesHooksWaitingForTest(api.ServerCheckStatesHooksForTest(rig.Served))) = func(at time.Time, armed bool) {
 		waits.count.Add(1)
 		waits.reports.Add(loopReport{at: at, made: time.Now(), armed: armed})
 	}
@@ -284,7 +285,7 @@ func TestWindowReadinessWakeSurvivesAnOlderSettlerDrainingItsMark(t *testing.T) 
 	rig.Exec(t, `delete from check_states_owed where issue_key = $1`, rig.Issue)
 
 	after := apitest.LastEventID(t, rig.Database)
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
 		var count int
 		if err := rig.Database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and id > $2 and type = $3`,
 			issue, after, report.TaskGitHubReadinessChangedEvent).Scan(&count); err != nil || count != 0 {
@@ -480,7 +481,7 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 	deadline := func(t *testing.T, rig *testserver.CheckStatesRig, loop *loopWaits, what string, due, processBefore, dbBefore time.Time) {
 		t.Helper()
 		armed := testwait.Next(t, what, &loop.reports, func(report loopReport) bool {
-			return report.armed && report.at.Sub(report.made) > api.CheckStatesScheduleMinGapForTest(&api.CheckStatesProductionForTest)
+			return report.armed && report.at.Sub(report.made) > core.CheckStatesScheduleMinGapForTest(&api.CheckStatesProductionForTest)
 		})
 		dbAfter := testserver.DatabaseNow(t, rig.Database.Pool)
 		wait, most, least := armed.at.Sub(armed.made), due.Sub(dbBefore), due.Sub(dbAfter)-armed.made.Sub(processBefore)
@@ -510,8 +511,8 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 			return marks, len(marks) == 1 && marks[0].Failures == 1
 		})
 		marks := apitest.MarksHeld(t, rig.Database, rig.Issue)
-		if len(marks) != 1 || marks[0].Failures != 1 || marks[0].DueIn <= 2*api.CheckStatesScheduleMinGapForTest(&api.CheckStatesProductionForTest) {
-			t.Fatalf("the marks of %s after the settle are %+v, want one retry mark, due %s on", rig.Issue, marks, (*api.CheckStatesScheduleRetryForTest(&api.CheckStatesProductionForTest)))
+		if len(marks) != 1 || marks[0].Failures != 1 || marks[0].DueIn <= 2*core.CheckStatesScheduleMinGapForTest(&api.CheckStatesProductionForTest) {
+			t.Fatalf("the marks of %s after the settle are %+v, want one retry mark, due %s on", rig.Issue, marks, (*core.CheckStatesScheduleRetryForTest(&api.CheckStatesProductionForTest)))
 		}
 		deadline(t, rig, loop, "the loop's timer after the settle that left its retry mark", marks[0].DueAt, processBefore, dbBefore)
 		apitest.WantEvents(t, "the loop's failed CI read", apitest.CheckStateEventsAfter(t, rig.Database, after))
@@ -575,7 +576,7 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 	testserver.SettleOwed(t, rig)
 	rig.Exec(t, `insert into check_states_owed (issue_key, due_at) values ($1, now() + interval '1 hour')`, second)
 	rig.Owe(t, rig.Issue)
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
 		if issue == rig.Issue {
 			rig.Exec(t, `update check_states_owed set due_at = now() - interval '1 millisecond' where issue_key = $1`, second)
 		}
@@ -619,8 +620,8 @@ func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLeas
 	if !held {
 		t.Fatalf("the withholding settle did not take the lease of %s", rig.Issue)
 	}
-	if next.IsZero() || time.Until(next) > api.CheckStatesScheduleMinGapForTest(&testserver.CheckStatesTestSchedule) {
-		t.Fatalf("the pass made while another process held the lease of %s answers its next pass at %v, want no later than %s on", rig.Issue, next, api.CheckStatesScheduleMinGapForTest(&testserver.CheckStatesTestSchedule))
+	if next.IsZero() || time.Until(next) > core.CheckStatesScheduleMinGapForTest(&testserver.CheckStatesTestSchedule) {
+		t.Fatalf("the pass made while another process held the lease of %s answers its next pass at %v, want no later than %s on", rig.Issue, next, core.CheckStatesScheduleMinGapForTest(&testserver.CheckStatesTestSchedule))
 	}
 	if events := apitest.CheckStateEventsAfter(t, rig.Database, after); len(events) != 0 {
 		t.Fatalf("the pass made while another process held the lease of %s published %v, want nothing", rig.Issue, apitest.EventLines(events))
@@ -699,8 +700,8 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 				change = testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
 			}
 			holdA := newHoldOnce(t)
-			(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = holdA.hook
-			(*api.CheckStatesScheduleRoundsForTest(api.CheckStatesSettlerScheduleForTest(a))) = 1
+			(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(a))) = holdA.hook
+			(*core.CheckStatesScheduleRoundsForTest(api.CheckStatesSettlerScheduleForTest(a))) = 1
 			settled := make(chan [3]bool, 1)
 			go func() {
 				ran, failed, owed := api.CheckStatesSettlerSettleForTest(a, ctx, rig.Issue)
@@ -775,7 +776,7 @@ func TestASettleThatLosesItsLeaseWritesNothingMoreOfAHeadsRow(t *testing.T) {
 			}
 			before, lease := held(), api.CheckStatesLeasePrefixForTest+rig.Issue
 			if row.lostAfterCompute {
-				(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
+				(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
 					if _, err := duty.AdvanceGeneration(t.Context(), rig.Database.Pool, lease); err != nil {
 						t.Error(err)
 					}

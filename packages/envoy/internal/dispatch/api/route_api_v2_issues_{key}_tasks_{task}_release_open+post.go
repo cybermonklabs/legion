@@ -5,21 +5,22 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/open", Caller: callerRule{Kind: callerTaskRelease}, Versions: onlyV2,
-		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/open", Caller: core.CallerRule{Kind: core.CallerTaskReleaseForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Description: "Open a closed task for a fresh take using its standing release ID, as a signed-in person or as its executing team's proven daemon. " +
 			"The executing daemon sends the team run and each confirmed launch with its binding ID after the work ends. " +
 			"A signed-in person who verifies that the executing daemon and task processes have stopped sends the team run and launch identities with verified_team_stop. " +
 			"For an untaken selected task, the issue's own proven daemon or a signed-in person sends an empty launch list and omits the team run.",
-		Handler: s.openTask, Resource: "open", Kind: kindSingleton, Key: "{task}",
-		Body:         requestBody{Kind: bodyJSON, Type: report.TaskOpenInput{}},
-		Shape:        routeShape{Status: http.StatusOK, Response: report.TaskRelease{}},
+		Handler: (&server{Server: s}).openTask, Resource: "open", Kind: core.KindSingletonForAPI, Key: "{task}",
+		Body:         core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.TaskOpenInput{}},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: report.TaskRelease{}},
 		NoRequestKey: true, NoCommand: "program-only:task-workflow",
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportMissingRefusal, runReportConflictRefusal},
 	}
 })

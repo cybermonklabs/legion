@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,7 +40,7 @@ func testAnchoredRoundTrips(t *testing.T, atCut bool) {
 	reply := func(i int) []string { return []string{fmt.Sprintf("Anchored reply %04d.", i)} }
 	corpus := threadCorpus{ask: createRoundTripAsk(t, seed, path+"/asks", map[string]any{"question": "Which passage?", "actor": apitest.SessionActor(), "anchor": anchor})}
 	root := apitest.CreateThreadComment(t, seed, issue, map[string]any{"body": "This passage.", "anchor": anchor}, "bob")
-	if root.Anchor == nil || api.AnchorNamesNoBlockForTest(root.Anchor) {
+	if root.Anchor == nil || core.AnchorNamesNoBlockForTest(root.Anchor) {
 		t.Fatalf("the anchored comment names no block: %+v", root.Anchor)
 	}
 	corpus.comment = root.ID

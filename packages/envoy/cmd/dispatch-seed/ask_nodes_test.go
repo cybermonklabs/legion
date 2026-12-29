@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -213,9 +214,9 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 		switch {
 		case !closed:
 			wrong = append(wrong, fmt.Sprintf("ask %s is withdrawn on %q, which is no closed issue", id, issueKey))
-		case reason != api.WithdrawnReason(issueKey):
+		case reason != core.WithdrawnReason(issueKey):
 			wrong = append(wrong, fmt.Sprintf("ask %s is withdrawn by the close of %s with the reason %q, not %q",
-				id, issueKey, reason, api.WithdrawnReason(issueKey)))
+				id, issueKey, reason, core.WithdrawnReason(issueKey)))
 		}
 		return nil
 	}); err != nil {

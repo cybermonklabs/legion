@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -253,7 +254,7 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 			}); err != nil {
 				t.Fatal(err)
 			}
-			r.b.Results = api.NewGateReader(api.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+			r.b.Results = api.NewGateReader(core.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
 			if tc.pass {
 				actor := model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}
 				if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
@@ -496,7 +497,7 @@ func ciGateStagingWithMembers(t *testing.T, eventCI bool, members int) (*staging
 		t.Fatalf("commit the Verification document: %v", err)
 	}
 	evidence := &failingGateCIRead{store: cievents.StoreReader{Queryer: r.p}}
-	r.b.Results = api.NewGateReader(api.Deps{
+	r.b.Results = api.NewGateReader(core.Deps{
 		Store: db, Docs: documents, Attributor: delivery.NewAttributor(),
 		StagedCI: true, CIEvidence: evidence, CIRecords: evidence,
 	}, nil).ResultsAt

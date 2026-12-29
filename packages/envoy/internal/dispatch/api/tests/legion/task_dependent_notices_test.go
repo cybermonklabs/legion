@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -114,7 +115,7 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	}
 	post := notices[4+direct].ID
 	testserver.RelaySeededIntents(t, f.Served, f.Database, post)
-	delivery, err := api.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, post, 1)
+	delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, post, 1)
 	if err != nil || delivery.State != model.DeliveryStateSent || delivery.SessionID != apitest.TourRecipient || delivery.EnvelopeID == nil {
 		t.Fatalf("relay delivery of %s = %+v, %v, want a sent envelope for %s", post, delivery, err, apitest.TourRecipient)
 	}
@@ -162,7 +163,7 @@ func TestTaskAcceptanceDoesNotAnnounceAnAttestation(t *testing.T) {
 
 	owner := f.Worker(t, "session-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 	accept := f.Take(t, "accept", f.Team)
 	f.ReportFor(t, accept, f.ConfirmAt(t, accept, owner, apitest.TaskWorkflowHead), owner,
 		report.Facts{Summary: "Accepted the work", Verdict: "pass", Commit: apitest.TaskWorkflowHead})

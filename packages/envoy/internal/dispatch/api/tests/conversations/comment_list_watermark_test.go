@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -432,7 +433,7 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 
 	first := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true})
 	etag := apitest.ListETagOf(t, first, "the first read of "+target)
-	answered := api.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served)))
+	answered := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served)))
 	counter.Take()
 	second := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true, Counted: true})
 	counted := apitest.WithoutViewerResolve(t, counter.Take())
@@ -440,7 +441,7 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	if got := apitest.ListETagOf(t, second, "the second read of "+target); got != etag {
 		t.Fatalf("the second read of %s answers %s, want the %s the first gave", target, got, etag)
 	}
-	if written := api.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served))) - answered; written != 1 {
+	if written := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served))) - answered; written != 1 {
 		t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept", written, target)
 	}
 	if len(counted) != 1 || !strings.Contains(counted[0], "comment_watermarks") {

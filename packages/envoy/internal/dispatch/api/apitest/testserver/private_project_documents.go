@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type DocumentPlace struct {
@@ -86,27 +87,27 @@ func (rig *PrivateDocumentRig) Place(t *testing.T, project string) DocumentPlace
 }
 
 // gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
-func DocumentPathOf(route api.ApiRouteForTest) api.ProjectPathForTest {
+func DocumentPathOf(route core.ApiRouteForTest) core.ProjectPathForTest {
 	switch of := api.DocumentRowOfForTest(route); {
-	case of == api.ProjectPathArtifactForTest:
+	case of == core.ProjectPathArtifactForTest:
 		return of
 	case api.HoldsSegmentsForTest(route.Pattern, "/issues/{key}/artifacts"):
-		return api.ProjectPathIssueForTest
+		return core.ProjectPathIssueForTest
 	case api.HoldsSegmentsForTest(route.Pattern, "/projects/{key}/artifacts"):
-		return api.ProjectPathProjectForTest
+		return core.ProjectPathProjectForTest
 	default:
 		return of
 	}
 }
 
-func NamesADocument(route api.ApiRouteForTest) bool {
+func NamesADocument(route core.ApiRouteForTest) bool {
 	return route.IDs != nil && route.IDs.Kind == "artifact" || strings.Contains(route.Pattern, "/artifacts/{id}") ||
 		strings.Contains(route.Pattern, "/issues/{key}/artifacts") || strings.Contains(route.Pattern, "/projects/{key}/artifacts") ||
 		strings.Contains(route.Pattern, "/marks/{kind}/{id}")
 }
 
-func TargetWildcard(route api.ApiRouteForTest) string {
-	if of := DocumentPathOf(route); of == api.ProjectPathIssueForTest || of == api.ProjectPathProjectForTest {
+func TargetWildcard(route core.ApiRouteForTest) string {
+	if of := DocumentPathOf(route); of == core.ProjectPathIssueForTest || of == core.ProjectPathProjectForTest {
 		return "key"
 	}
 	return "id"
