@@ -1078,10 +1078,10 @@ an issue's create, which admits every caller with `DISPATCH_ISSUE_CREATE_SCOPE` 
 only a credential that holds `person` or `issue-create`, which such a token never holds;
 `callerUnscoped`, which refuses only a credential that names one project; `callerBearer`, which
 refuses only a person at a browser; `callerAuthor`, since a workload names an author;
-`callerOwnSession`, `callerFollower` and `callerSubscriptionRemover`, for the session its body
-names; `callerLegionDaemon`, `callerRoleHolderDaemon` and `callerStepWriter`, the writes of an
-issue's records, when its body names the daemon session of the issue's project,
-`legion-daemon:<project>`;
+`callerOwnSession` and `callerFollower`, for the session its body names; `callerNamedSession`, for
+the session its request names; `callerLegionDaemon`, `callerRoleHolderDaemon` and
+`callerStepWriter`, the writes of an issue's records, when its body names the daemon session of the
+issue's project, `legion-daemon:<project>`;
 `callerServiceAlone`, the read of the covered repositories; and `callerProjectRepositoryReader`,
 `callerAccessAccount` and `callerSessionMoveConsumer`, where an entry of
 `DISPATCH_PROJECT_REPOSITORY_READERS`, `DISPATCH_ACCESS_ACCOUNTS` or
