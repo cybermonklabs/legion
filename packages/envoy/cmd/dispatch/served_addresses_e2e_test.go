@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -764,7 +765,7 @@ func TestServedAddressesLive(t *testing.T) {
 		output := server.process.Output.String()
 		var naming []string
 		for line := range strings.Lines(output[signIn.beforeCallback:]) {
-			if strings.Contains(line, e2ePerson) {
+			if strings.Contains(line, e2ePerson) && len(accesslogtest.ShareLines(line)) == 0 {
 				naming = append(naming, strings.TrimSpace(line))
 			}
 		}
