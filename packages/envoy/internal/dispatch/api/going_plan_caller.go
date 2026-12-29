@@ -244,7 +244,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.document = &base
 		mutation.documentIssue = row.Issue
-	} else if row.Issue != "" {
+	} else if row.Issue != "" && row.Class != goingtools.Mark {
 		issue, err := backend.issue(ctx, row.Item)
 		if err != nil {
 			return unless(err, "the issue is no longer available")

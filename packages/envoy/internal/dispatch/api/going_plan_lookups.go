@@ -61,6 +61,9 @@ func goingVisibilityActor(actor model.Actor) model.Actor {
 }
 
 func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
+	if tool, found := goingtools.Lookup(change.Tool); found && tool.Class == goingtools.Mark {
+		return b.markPermitted(ctx, change)
+	}
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`
@@ -155,12 +158,6 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 		"dispatch_delivery_settings", "dispatch_legion_daemon", "dispatch_architecture_repository",
 		"dispatch_architecture_sync":
 		return b.settingPermitted(ctx, change)
-	case "dispatch_priority", "dispatch_priority_update", "dispatch_result", "dispatch_result_carry",
-		"dispatch_deploy", "dispatch_lens", "dispatch_handoff_write", "dispatch_definition",
-		"dispatch_interrupt", "dispatch_decision_agree", "dispatch_inbox_mark", "dispatch_unsubscribe",
-		"dispatch_edit_message", "dispatch_delete_message", "dispatch_message_reply",
-		"dispatch_message_delivery", "dispatch_delivery_state":
-		return b.markPermitted(ctx, change)
 	default:
 		return goingplan.Refusal{Reason: "the operation has no plan authority check"}
 	}
