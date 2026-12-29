@@ -345,6 +345,30 @@ Where several quotas set a line, the one that leaves the least decides; a quota 
 `-room-reserve LINE=AMOUNT[,...]` (for example `cpu=21,memory=51Gi`) is taken off for the namespace's other tenants, whether or not their pods are running; `-resume` keeps it, or takes a new one.
 `-campaign-storage-cap` still bounds the volumes of a counted campaign beside the quota.
 
+## The servers of a run
+
+The shape table's `fleet` gives every run's Dispatch servers: `args`, flags of `up`, `places`, how many runs go at once, and `larger`, the fleet of the one run that repeats a run void for a server's CPU.
+For ten times production's requests:
+
+```json
+{"name": "three-full", "places": 2,
+ "args": ["--layout", "all", "--dispatch-replicas", "3", "--dispatch-cpu", "9", "--dispatch-memory", "24Gi", "--sql-proxy-cpu", "4", "--sql-proxy-memory", "2Gi"],
+ "larger": {"name": "three-full-larger", "places": 2,
+  "args": ["--layout", "all", "--dispatch-replicas", "3", "--dispatch-cpu", "16", "--dispatch-memory", "24Gi", "--sql-proxy-cpu", "8", "--sql-proxy-memory", "2Gi"]}}
+```
+
+Each server has its own four search slots, connection pools and caches, so one server of the same CPUs makes searches wait that several servers answer at once.
+9 CPUs and 24Gi are the size of each of production's servers that answer requests.
+One server used 8.4 CPUs at its p95 minute at ten times, so three of 9 hold the load, and two of them do while the third is gone.
+Every server runs every role: a loop under a lease runs in one of them at a time, and each one runs the prewarm of the meaning graphs for itself.
+
+A build that has the roles can run as production does, with servers that answer requests apart from the workers: `--layout split --api-replicas 3 --api-cpu 9 --api-memory 24Gi --worker-replicas 2 --worker-cpu 16 --worker-memory 12Gi`, with the same proxies.
+A worker gets more CPUs than production's 9, since a lease puts a loop's whole work on one of the two.
+
+Two parts of a step show an uneven or a partial view of several servers.
+Service `dispatch` gives each connection, not each request, to a server, so read each server's `void.dispatch.<pod>.cpu_p95` for an uneven share.
+A step's `cpu.pprof`, `heap.pprof` and `goroutines.txt` hold one server, the one that Service `dispatch-pprof` gave the driver.
+
 ## The Cloud SQL Auth Proxy
 
 Production's Dispatch reaches its database through Google's Cloud SQL Auth Proxy, a sidecar that encrypts each connection, so a run that connects directly on port 5432 leaves the proxy's part out of its CPU figures and the database's.

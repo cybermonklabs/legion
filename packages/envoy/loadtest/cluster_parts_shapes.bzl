@@ -86,4 +86,5 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "sql-proxy-calibrate",
     "requests-shape",
     "requests-derive",
+    "fleet-shape",
 ]
