@@ -797,6 +797,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             () => {
               if (gapGeneration === epoch) {
                 pendingFloor = undefined;
+                gapRestored = true;
                 persist();
               }
             }
@@ -812,28 +813,34 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             persist();
           } else if (acceptance === "rejected") {
             pendingFloor = undefined;
+            gapPending = true;
+            gapRestored = true;
           }
         } else if (!replacedTold && repeated && gapRestored) {
-          const epoch = ++gapGeneration;
-          const retell = tellGap(
-            "retention_gap",
-            () => {
-              if (gapGeneration === epoch) {
-                gapRestored = false;
-                persist();
+          if (gapFloor === undefined) {
+            const epoch = ++gapGeneration;
+            const retell = tellGap(
+              "retention_gap",
+              () => {
+                if (gapGeneration === epoch) {
+                  gapRestored = false;
+                  persist();
+                }
+              },
+              () => {
+                if (gapGeneration === epoch) {
+                  gapRestored = true;
+                }
               }
-            },
-            () => {
-              if (gapGeneration === epoch) {
-                gapRestored = true;
-              }
+            );
+            if (retell === "accepted") {
+              gapPending = false;
+              gapRestored = false;
+              persist();
+            } else if (retell === "pending") {
+              gapRestored = false;
             }
-          );
-          if (retell === "accepted") {
-            gapPending = false;
-            gapRestored = false;
-            persist();
-          } else if (retell === "pending") {
+          } else {
             gapRestored = false;
           }
         }
@@ -841,17 +848,21 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       } else {
         pendingFloor = undefined;
         if (gapRestored && gapPending) {
-          const retell = tellGap(
-            "retention_gap",
-            undefined,
-            () => {
-              gapRestored = true;
+          if (gapFloor === undefined) {
+            const retell = tellGap(
+              "retention_gap",
+              undefined,
+              () => {
+                gapRestored = true;
+              }
+            );
+            if (retell === "accepted") {
+              gapPending = false;
+              gapRestored = false;
+            } else if (retell === "pending") {
+              gapRestored = false;
             }
-          );
-          if (retell === "accepted") {
-            gapPending = false;
-            gapRestored = false;
-          } else if (retell === "pending") {
+          } else {
             gapRestored = false;
           }
         }

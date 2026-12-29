@@ -2353,6 +2353,11 @@ function installChannelSetup<Host extends object, Mod>(
       gapAckPending.relay !== undefined
     ) {
       gapAckPending.relay.delivery.gapDisplayed()
+    } else if (vars.relay !== undefined) {
+      const snap = vars.relay.delivery.snapshot()
+      if (snap.gap_pending === true && snap.gap_floor !== undefined) {
+        vars.relay.delivery.gapDisplayed()
+      }
     }
     gapAckPending = undefined
   }

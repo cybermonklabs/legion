@@ -2118,7 +2118,7 @@ test("higher floor arriving while first status is in flight: stale ack does not 
   }
 })
 
-test("turn-complete does not clear gap_pending; restart with gap:false retells at turn-start", async () => {
+test("turn-complete does not clear gap_pending; acknowledged gap consumed at turn-start without retell", async () => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -2169,7 +2169,7 @@ test("turn-complete does not clear gap_pending; restart with gap:false retells a
     await session.shutdown()
   }
 
-  // Restart: listener answers gap:false. Retell fires from saved gap_pending.
+  // Restart: gap was acknowledged (gap_floor set). No retell.
   const nats2 = new FakeNats()
   const held2 = heldNotifier()
   const { client: client2 } = listener(() => ({
@@ -2184,26 +2184,23 @@ test("turn-complete does not clear gap_pending; restart with gap:false retells a
     }),
   )
   try {
-    await waitFor(async () => held2.written.length >= 1, "retold gap status after restart")
-    expect(held2.written[0]?.content).toContain("72 hours")
-    expect(held2.written[0]?.status).toBe(true)
-
-    // turn-start consumes the retold warning via displayPendingGap.
-    held2.pending[0]?.resolve()
     await settled()
+    expect(held2.written).toHaveLength(0)
+
+    // turn-start consumes the pending gap via snapshot check.
     session2.observe({ kind: "turn-start", turnId: "turn-after-restart" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
       return s.consumer?.gap_pending === undefined
     }, "gap_pending cleared at turn-start")
 
-    expect(held2.written).toHaveLength(1)
+    expect(held2.written).toHaveLength(0)
   } finally {
     for (const write of held2.pending) write.resolve()
     await session2.shutdown()
   }
 
-  // Another restart: gap_pending is now cleared, no retell.
+  // Another restart: gap_pending cleared, no retell.
   const nats3 = new FakeNats()
   const held3 = heldNotifier()
   const { client: client3 } = listener(() => ({
@@ -2230,7 +2227,7 @@ test("turn-complete does not clear gap_pending; restart with gap:false retells a
   }
 })
 
-test("active turn with higher floor: turn-complete keeps gap_pending, restart retells and preserves gap_floor", async () => {
+test("active turn with higher floor: acknowledged gap consumed at turn-start, gap_floor preserved", async () => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -2287,7 +2284,7 @@ test("active turn with higher floor: turn-complete keeps gap_pending, restart re
     await session.shutdown()
   }
 
-  // Restart with gap:false at consumer_start matching the higher floor.
+  // Restart: gap was acknowledged. No retell.
   const nats2 = new FakeNats()
   const held2 = heldNotifier()
   const { client: client2 } = listener(() => ({
@@ -2302,12 +2299,10 @@ test("active turn with higher floor: turn-complete keeps gap_pending, restart re
     }),
   )
   try {
-    await waitFor(async () => held2.written.length >= 1, "retold gap after restart")
-    expect(held2.written[0]?.status).toBe(true)
-
-    // turn-start consumes the retold warning.
-    held2.pending[0]?.resolve()
     await settled()
+    expect(held2.written).toHaveLength(0)
+
+    // turn-start consumes the pending gap.
     session2.observe({ kind: "turn-start", turnId: "turn-after-restart" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
