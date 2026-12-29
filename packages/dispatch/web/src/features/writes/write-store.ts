@@ -85,6 +85,7 @@ export interface WriteBase<D = unknown> {
   readonly retried: boolean;
   readonly resumed: boolean;
   readonly signingOutElsewhere: boolean;
+  readonly stored: boolean;
   readonly unseen: Unseen | undefined;
   readonly detail: D;
 }
@@ -98,7 +99,7 @@ export function isLive(write: Write): boolean {
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
   const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
-  const { subject, target, unseen, uploaded } = write;
+  const { stored, subject, target, unseen, uploaded } = write;
   return {
     detail,
     id,
@@ -117,6 +118,7 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     retried,
     sent,
     signingOutElsewhere,
+    stored,
     subject,
     target,
     unseen,
@@ -561,6 +563,7 @@ export class Writes {
         sent: false,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
         status: "queued",
+        stored: false,
         subject: spec.subject,
         target: spec.target,
         unseen: spec.unseen,
@@ -568,7 +571,7 @@ export class Writes {
       },
     };
     if (spec.file !== undefined && login !== undefined) {
-      this.#keepFile(entry, key, login, spec.file, () => this.#keep(entry));
+      this.#keepFile(entry, key, login, spec.file, () => this.#update(entry, entry.write));
     }
     this.#join(entry, "sending");
     return press.promise as Promise<T | null>;
@@ -746,6 +749,7 @@ export class Writes {
         sent: false,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
         status: "refused",
+        stored: false,
         subject: undefined,
         target: spec.target,
         unseen: undefined,
@@ -982,6 +986,7 @@ export class Writes {
         sent: checks ? false : kept.sent,
         signingOutElsewhere: this.#signingOutElsewhere.has(kept.login),
         status: "queued",
+        stored: false,
         subject: kept.subject,
         target: kept.target ?? undefined,
         unseen: kept.unseen,
@@ -1117,7 +1122,7 @@ export class Writes {
           if (!current()) return;
           entry.request = request;
           const issue = entry.write.issue ?? issueOfPath(request.path);
-          if (entry.write.sent && issue === entry.write.issue) this.#keep(entry);
+          if (entry.write.sent && issue === entry.write.issue) this.#update(entry, entry.write);
           else this.#update(entry, { ...entry.write, issue, sent: true });
           this.#goOut(entry);
         },
@@ -1133,7 +1138,7 @@ export class Writes {
         },
         refused: () => {
           this.#carried.delete(entry.write.key);
-          if (current()) this.#keep(entry);
+          if (current()) this.#update(entry, entry.write);
         },
         signal: stop.signal,
         unseen: entry.write.unseen,
@@ -1393,6 +1398,7 @@ export class Writes {
     const standsFor = takenUpFrom !== undefined && takenUpFrom.detail === write.detail;
     if (entry.stored === false || entry.unkept || entry.keeping?.key === write.key || standsFor) {
       this.#kept.keepNothing({ key: write.key, presentation: write.presentation, state });
+      if (write.stored !== standsFor) entry.write = { ...write, stored: standsFor };
       return;
     }
     const kind = kinds.get(write.kind);
@@ -1418,6 +1424,7 @@ export class Writes {
       target: write.target ?? null,
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     });
+    if (write.stored !== kept) entry.write = { ...write, stored: kept };
     if (!kept) return;
     const replaced =
       takenUpFrom === undefined ? entry.replaces : [takenUpFrom.key, ...entry.replaces];
