@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -28,5 +30,14 @@ func (s *server) releaseWritePause(w http.ResponseWriter, r *http.Request) {
 func (s *server) pauseContentWrite(ctx context.Context, artifactID string) {
 	if hooks, ok := s.deps.Docs.(documentTestHooks); ok {
 		hooks.PauseWrite(ctx, artifactID, docs.WritePauseAfterRead)
+	}
+}
+
+func (s *server) pauseUploadWrite(ctx context.Context, target artifactTarget, name string) {
+	if !s.deps.TestHooks.Enabled {
+		return
+	}
+	if found, err := lookupArtifactByNameOrSlug(ctx, s.deps.Store.Pool, target, name); err == nil {
+		s.pauseContentWrite(ctx, found.ID)
 	}
 }

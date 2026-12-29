@@ -27,6 +27,7 @@ import (
 const testSettingsTaken = true
 
 type bootTestSettings struct {
+	BlockIndexTestWake       bool
 	ExtraLeaseCaller         string
 	MigrateTestRetryBudget   time.Duration
 	DeliveryShortHolds       bool

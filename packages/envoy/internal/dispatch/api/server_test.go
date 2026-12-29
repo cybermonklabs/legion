@@ -95,7 +95,6 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 func TestMain(m *testing.M) {
-	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -304,6 +303,20 @@ type testServerOptions struct {
 	stagedCI                     bool
 }
 
+var applyTestServerHooks = func(*DepsInput, testServerOptions, *safedeletehooks.Switches) {}
+
+func testHooksBuilt() bool {
+	return slices.ContainsFunc(packageRegistries().declarations(), func(route routeDecl) bool { return route.TestHook })
+}
+
+func quiesceDocumentRooms(t *testing.T, handler http.Handler) {
+	t.Helper()
+	if !testHooksBuilt() {
+		t.Skip("closing the document rooms needs the testhooks build (POST /api/v1/artifacts/_test/quiesce)")
+	}
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+}
+
 const testTakeoverWindow = 750 * time.Millisecond
 
 const takeOverWaitBound = 2 * time.Second
@@ -480,11 +493,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		people = options.identity
 	}
 	agentPublisher := options.agentPublisher
-	switch {
-	case options.noAgentPublisher:
+	if options.noAgentPublisher {
 		agentPublisher = nil
-	case agentPublisher == nil:
-		agentPublisher = NewAgentPublishRecorder()
 	}
 	agentSecretsTokenFile := ""
 	if options.agentSecretsURL != "" {
@@ -494,7 +504,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if questionMapKeys == nil {
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
-	deps, err := NewDeps(DepsInput{
+	input := DepsInput{
 		Store:                    database,
 		Identity:                 people,
 		IdentityCache:            options.identityCache,
@@ -519,11 +529,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ResultsGitHubTokenSource: options.resultsGitHubTokenSource,
 		GitHubTokenKeys:          testSigningKey,
 		GitHubOAuth:              options.githubOAuth,
-		TestHooksEnabled:         options.testHooks,
 		CredentialCheck:          options.credentialCheck,
 		EnvoyURL:                 options.envoyURL,
 		EnvoyTimeout:             options.envoyTimeout,
-		SafeDeleteHooks:          safeDeleteHooks,
 		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
 		DefineBound:              options.defineBound,
@@ -546,7 +554,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
-		TestModels:               options.testModels,
 		BuildCommit:              options.buildCommit,
 		QuestionMapETagKeys:      questionMapKeys,
 		DashboardAssets:          options.dashboardAssets,
@@ -572,7 +579,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		StagedCI:                     options.stagedCI,
 		CIRecords:                    options.ciRecords,
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
-	})
+	}
+	applyTestServerHooks(&input, options, safeDeleteHooks)
+	deps, err := NewDeps(input)
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}

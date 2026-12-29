@@ -369,25 +369,23 @@ func (s *server) routes() []apiRoute {
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
-		switch {
-		case !declared[index].decl.TestHook:
-			size++
-		case s.deps.TestHooksEnabled:
+		if declared[index].decl.TestHook {
 			size += 2
+		} else {
+			size++
 		}
 	}
 	routes := make([]apiRoute, 0, size)
 	for _, declaration := range declared {
-		switch {
-		case !declaration.decl.TestHook:
+		if !declaration.decl.TestHook {
 			route := v1Route(s, declaration.decl)
 			route.ref = declaration.ref
 			routes = append(routes, route)
-		case s.deps.TestHooksEnabled:
-			for _, route := range testHookRoutes(s, declaration.decl) {
-				route.ref = declaration.ref
-				routes = append(routes, route)
-			}
+			continue
+		}
+		for _, route := range s.testHookRoutesOf(declaration.decl) {
+			route.ref = declaration.ref
+			routes = append(routes, route)
 		}
 	}
 	computations := map[string]bool{}
