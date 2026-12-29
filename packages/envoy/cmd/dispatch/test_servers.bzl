@@ -67,6 +67,7 @@ def dispatch_test_servers():
             "//packages/daemon/internal/intake:__pkg__",
             "//packages/daemon/internal/testbuild:__pkg__",
             "//packages/envoy:__pkg__",
+            "//packages/envoy/internal/dispatch/api:__pkg__",
             "//packages/pi-legion:__pkg__",
             "//scripts:__pkg__",
         ],
