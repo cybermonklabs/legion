@@ -128,10 +128,16 @@ that admits a person is Dispatch's own.
 Either way, Dispatch keeps the issuer's refresh token, sealed, and confirms the person with it at
 least hourly: the first request after the hour refreshes the sign-in and applies the same rule to
 the refreshed ID token. A person the rule no longer admits loses every browser session, and so
-does anyone whose refresh token the issuer refuses as expired or revoked. A refresh the issuer
+does anyone whose refresh token the issuer refuses as expired or revoked, unless they have signed
+in again since. A refresh the issuer
 does not answer, as in an outage at the issuer, signs nobody out: that request is refused with
 `503 SIGNIN_UNAVAILABLE`, and the person's first request after the issuer answers again refreshes
 and goes through. Logout ends Dispatch's session only, not the issuer's.
+
+If the pool's app client rotates refresh tokens, give the rotation a grace period
+(`RetryGracePeriodSeconds`). Two Dispatch processes can refresh one sign-in at the same moment,
+and without a grace period the issuer refuses the token of the second one, which can sign the
+person out.
 
 Dispatch does not need the issuer to start. It reads the issuer's settings in the background,
 retrying until the issuer answers, and until then a sign-in answers `503 SIGNIN_UNAVAILABLE` while

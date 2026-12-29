@@ -30,7 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -957,11 +957,13 @@ func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 }
 
 func (p *memoryServer) tryWaitForRequestLine(offset int, fields ...string) error {
-	want := append([]string{`msg="` + accesslog.Message + `"`}, fields...)
 	return waitForMemory(p.waitCtx, p.testName, fmt.Sprintf("the server to log the request %q", fields), func() (string, bool, error) {
 		logged := p.outputFrom(offset)
-		for line := range strings.Lines(logged) {
-			if !slices.ContainsFunc(want, func(field string) bool { return !strings.Contains(line, field) }) {
+		for _, line := range accesslogtest.Lines(logged) {
+			if !slices.ContainsFunc(fields, func(field string) bool {
+				key, value, _ := strings.Cut(field, "=")
+				return accesslogtest.Field(line, key) != value
+			}) {
 				return "", true, nil
 			}
 		}

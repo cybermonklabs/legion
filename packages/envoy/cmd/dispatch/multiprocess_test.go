@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -6488,8 +6489,16 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
-	served := []string{`msg="dispatch: request"`, "method=POST", "path=" + path + " "}
-	servedBefore := len(p.logLines(served...))
+	servedCount := func() int {
+		count := 0
+		for _, line := range accesslogtest.Lines(p.Output.String()) {
+			if accesslogtest.Field(line, "method") == http.MethodPost && accesslogtest.Field(line, "path") == path {
+				count++
+			}
+		}
+		return count
+	}
+	servedBefore := servedCount()
 	answered := make(chan bool, 1)
 	go func() {
 		response, err := http.DefaultClient.Do(request)
@@ -6505,7 +6514,7 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	ended := []string{contextEndedLine, "method=POST", "path=" + path + " ", "remote=" + remote}
 	if !testwait.Receive(t, "POST "+path+" to return after its cancellation", answered) {
 		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
-			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
+			logged := p.logged(ended...) || servedCount() > servedBefore
 			return logged, logged
 		})
 	}

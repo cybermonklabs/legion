@@ -29,6 +29,16 @@ import (
 	"github.com/sjawhar/envoy/listenfd"
 )
 
+func (state *startupState) startAccessLines() func() {
+	lines := accesslog.NewLines(os.Stderr, state.met, accessLineCap, accessByteCap)
+	state.accessLines = lines
+	restore := accesslog.SetOutput(lines)
+	return func() {
+		lines.Close(accessDrainBound)
+		restore()
+	}
+}
+
 func (state *startupState) listenWhileStarting() {
 	if !state.boot.MigrateStep {
 		return
@@ -61,6 +71,7 @@ func (state *startupState) exitBoot() {
 	if state.registration != nil {
 		deregisterAfterDrain(state.registration)()
 	}
+	state.accessLines.Close(accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
 		os.Exit(0)
@@ -302,7 +313,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

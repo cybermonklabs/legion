@@ -14,7 +14,7 @@ _TESTHOOKS = {
     "packages/envoy/internal/dispatch/api": True,
     "packages/envoy/internal/dispatch/api/apicode": False,
 } | {
-    "packages/envoy/internal/dispatch/docs": False,
+    "packages/envoy/internal/dispatch/docs": True,
 } | {
     "packages/envoy/internal/dispatch/dashboard": True,
     "packages/envoy/internal/dispatch/delivery": True,
