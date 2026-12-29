@@ -14,7 +14,9 @@ go_library(
     srcs = ["plainwords.go"],
     embedsrcs = [
         "skill/SKILL.md",
+        "skill/references/editing.md",
         "skill/references/patterns.md",
+        "skill/references/presentation.md",
         "skill/references/terminology.md",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords",
