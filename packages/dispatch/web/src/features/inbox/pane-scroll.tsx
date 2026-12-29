@@ -3,6 +3,7 @@ import { createContext, type ReactNode, type RefObject, useContext, useState } f
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { HeldFootSlot } from "../ask-body/held-foot";
+import { PaneItemHeadHost } from "./pane-item-nav";
 
 export interface SectionBar {
   height: number;
@@ -84,7 +85,9 @@ export function PaneCardColumn({
       <PaneScroller inCard pane={pane}>
         {slot === null ? null : (
           <PaneScrollContext value={null}>
-            <HeldFootSlot value={slot}>{children}</HeldFootSlot>
+            <PaneItemHeadHost>
+              <HeldFootSlot value={slot}>{children}</HeldFootSlot>
+            </PaneItemHeadHost>
             {pane.after}
           </PaneScrollContext>
         )}

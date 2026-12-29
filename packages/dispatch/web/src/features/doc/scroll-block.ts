@@ -4,10 +4,20 @@ import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { moveTheBox } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
+/** The pane's head line (`features/inbox/pane-item-nav.tsx`) stands over the column's top edge. */
+const PANE_HEAD_LINE = "[data-pane-head-line]";
+
+function stuckHeadRoom(container: HTMLElement): number {
+  const line = container.querySelector(PANE_HEAD_LINE);
+  return line === null ? 0 : line.getBoundingClientRect().height;
+}
+
 export function scrollElementToTop(element: Element, container: HTMLElement): void {
   moveTheBox(
     container,
-    foldAnchor(element).getBoundingClientRect().top - container.getBoundingClientRect().top
+    foldAnchor(element).getBoundingClientRect().top -
+      container.getBoundingClientRect().top -
+      stuckHeadRoom(container)
   );
 }
 

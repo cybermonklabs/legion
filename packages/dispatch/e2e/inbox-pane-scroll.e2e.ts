@@ -20,6 +20,7 @@ import {
   ANCHORED_LINE,
   APPROVAL_FOOT,
   addRowAbove,
+  belowHeadLine,
   blockOffset,
   CHANGED_STEP,
   commitEventElsewhere,
@@ -28,6 +29,7 @@ import {
   FAILING_NOTE,
   focusAfterStaleness,
   headingOffset,
+  headRoom,
   holdThreadReplies,
   INSERTED_HEADING,
   inboxAt,
@@ -361,6 +363,74 @@ test("a question far down its document opens at the card's head on a phone", asy
   }
 });
 
+// SLOW(>=2s): one document with two threads seeded, drawn at 1440, 1024 and 390, each scrolled.
+test("the pane's head keeps a first line at the top of the column, and the phone's head does not", async ({
+  browser,
+}) => {
+  const seed = await seedTwoThreads();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    const pane = inboxPane(page);
+    const line = pane.locator("[data-pane-head-line]").first();
+
+    for (const width of [1440, 1024]) {
+      const at = `at ${width} px`;
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(inboxAt(seed.firstItem));
+      await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
+      await expect(line, `${at} the head keeps a first line`).toBeVisible();
+      const room = await headRoom(page);
+      expect(room, `${at} the head's first line stands over the column`).toBeGreaterThan(20);
+
+      await expect
+        .poll(() => offsetInColumn(page, "[data-pane-head-line]"), {
+          message: `${at} the head's first line opens at the column's top`,
+        })
+        .toBeLessThanOrEqual(1);
+      await expect
+        .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)), {
+          message: `${at} the anchored section opens under the head's first line`,
+        })
+        .toBeLessThanOrEqual(8);
+      expect(
+        await headingOffset(page, SECTION_HEADING),
+        `${at} the head's first line covers no part of the anchored section`
+      ).toBeGreaterThanOrEqual(room - 2);
+
+      await runOutPlacement(page);
+      await moveColumnBelow(page, seed.blockId, 600);
+      expect((await restingColumn(page)).top, `${at} the reader moved the column`).toBeGreaterThan(
+        200
+      );
+      expect(
+        await offsetInColumn(page, "[data-pane-head-line]"),
+        `${at} the head's first line stays at the column's top`
+      ).toBeLessThanOrEqual(1);
+      expect(await offsetInColumn(page, "[data-pane-head-line]")).toBeGreaterThanOrEqual(-1);
+      await expect(
+        line.locator("[data-ask-head-issue]"),
+        `${at} the first line still names the issue`
+      ).toBeVisible();
+    }
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(inboxAt(seed.firstItem));
+    await expect(readingViewOf(page, seed.firstItem)).toBeVisible();
+    await expect(
+      pane.locator("[data-pane-head-line]"),
+      "at 390 px the head stands in the card, as it did"
+    ).toHaveCount(0);
+    expect(
+      await offsetInColumn(page, "[data-ask-card-head]"),
+      "at 390 px the card's head opens at the column's top"
+    ).toBeLessThanOrEqual(48);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): that long document drawn, then drawn again for the second question.
 test("a second question of the document the column shows opens at its own card's head", async ({
   browser,
@@ -431,7 +501,9 @@ test("a second thread anchored to the same block opens at that block's section",
     await page.goto(inboxAt(seed.firstItem));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.firstItem);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
+    await expect
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
 
     await runOutPlacement(page);
     await moveColumnBelow(page, seed.blockId, 600);
@@ -439,8 +511,10 @@ test("a second thread anchored to the same block opens at that block's section",
 
     await selectRow(page, seed.secondItem);
     await expect(pane.getByText(SECOND_THREAD_ROOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
+    await expect
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
   } finally {
     await alice.close();
   }
@@ -462,8 +536,12 @@ test("Next change moves the column to the next changed block", async ({ browser 
     await (await openCardMore(await headControls(page)))
       .getByRole("menuitem", { exact: true, name: "Next change" })
       .click();
-    await expect.poll(() => offsetInColumn(page, ".dispatch-change-block")).toBeLessThanOrEqual(8);
-    expect(await offsetInColumn(page, ".dispatch-change-block")).toBeGreaterThan(-8);
+    await expect
+      .poll(() => belowHeadLine(page, offsetInColumn(page, ".dispatch-change-block")))
+      .toBeLessThanOrEqual(8);
+    expect(
+      await belowHeadLine(page, offsetInColumn(page, ".dispatch-change-block"))
+    ).toBeGreaterThan(-8);
     expect((await restingColumn(page)).top).toBeGreaterThan(200);
     await expect(pane.locator(".dispatch-change-block").first()).toContainText(CHANGED_STEP);
   } finally {
@@ -501,12 +579,12 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
 
     await rewordBelow(seed.artifactId);
     await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeLessThanOrEqual(8);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeGreaterThan(-8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
 
     await runOutPlacement(page);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeLessThanOrEqual(8);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeGreaterThan(-8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
   } finally {
     await alice.close();
   }
@@ -529,15 +607,17 @@ test("a thread whose replies are served after the placement opens at its anchore
     await page.goto(inboxAt(seed.item));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.item);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
+    await expect
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
     await runOutPlacement(page);
 
     await expect.poll(replies.requested).toBe(true);
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
     await replies.release();
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
     expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(40);
   } finally {
     await alice.close();

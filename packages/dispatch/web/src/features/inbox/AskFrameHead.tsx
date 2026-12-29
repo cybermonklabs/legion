@@ -47,6 +47,7 @@ import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
 import { DismissControl } from "./DismissControl";
 import { MarkCheckbox } from "./MarkCheckbox";
+import { PaneItemHead, usePaneItemHead } from "./pane-item-nav";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
@@ -573,7 +574,8 @@ export function AskFrameHead({
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const tooltips = useTooltips();
   const frame = useRef<HTMLDivElement>(null);
-  const controls = useRef<HTMLSpanElement>(null);
+  const [controls, setControls] = useState<HTMLSpanElement | null>(null);
+  const inPaneHead = usePaneItemHead();
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const assignInMenu = inReadingView && handset;
   const [compactKind, setCompactKind] = useState(false);
@@ -634,7 +636,7 @@ export function AskFrameHead({
 
   useLayoutEffect(() => {
     const headElement = frame.current;
-    const line = controls.current;
+    const line = controls;
     if (headElement === null || line === null) return;
     const measure = () => {
       if (headElement.clientWidth === 0) return;
@@ -701,6 +703,7 @@ export function AskFrameHead({
   }, [
     actions?.snoozes,
     assign !== undefined,
+    controls,
     head.replied?.agentName,
     inReadingView,
     issueStatus,
@@ -714,159 +717,182 @@ export function AskFrameHead({
     word,
   ]);
 
+  const issuePart = showIssue ? (
+    <span className="flex min-w-0 items-center gap-2" data-ask-head-issue="">
+      {markBox}
+      {issueKey !== null ? (
+        <IssueUnit
+          className="min-w-0 flex-1"
+          elementTiming={head.issue?.elementTiming}
+          issueKey={issueKey}
+          title={issueTitle ?? ""}
+        />
+      ) : documentOwner === undefined ? null : (
+        <Link
+          // biome-ignore lint/plugin/literal-style: the document link's 4 px corner, as the issue link's above, which only its focus ring shows
+          className={`ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline ${pageInkText}`}
+          {...{ elementtiming: head.issue?.elementTiming }}
+          to={buildProjectPath({
+            kind: "document",
+            project: documentOwner.project,
+            slug: documentOwner.slug,
+          })}
+          {...referenceTriggerProps({
+            kind: "document",
+            project: documentOwner.project,
+            slug: documentOwner.slug,
+          })}
+        >
+          <span {...{ elementtiming: head.issue?.elementTiming }}>
+            <span className={pageMutedText}>{documentOwner.project}</span>
+            {documentName === undefined ? null : ` ${documentName}`}
+            <span className={pageMutedText}> · Project document</span>
+          </span>
+        </Link>
+      )}
+      {headAssign}
+    </span>
+  ) : null;
+  const controlsPart = (
+    <span
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${showIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""}`}
+      data-ask-head-controls=""
+      ref={setControls}
+    >
+      {showIssue ? null : markBox}
+      {priority === undefined || issueKey === null ? null : (
+        <span className="inline-flex shrink-0" data-ask-head-priority="" data-ask-priority="">
+          <RefusalHost.Provider value={refusalHost}>
+            <PriorityControl
+              chevron={state === "open"}
+              compact
+              issueKey={issueKey}
+              priority={priority}
+              variant="design"
+            />
+          </RefusalHost.Provider>
+        </span>
+      )}
+      {state === "open" ? <UrgencyHeadWord urgency={askUrgency(ask.urgency)} /> : null}
+      {issueStatus === undefined && word === undefined ? null : (
+        <span
+          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold"
+          data-ask-head-status=""
+        >
+          {issueStatus === undefined ? null : <StatusGlyph status={issueStatus} />}
+          {word === undefined ? null : (
+            <span data-ask-state={state}>
+              {word}
+              {version === undefined ? null : ` v${version}`}
+            </span>
+          )}
+        </span>
+      )}
+      {head.replied === undefined ? null : (
+        <span
+          className={`max-w-[40%] min-w-0 truncate text-xs ${pageMutedText}`}
+          data-inbox-reply-chip=""
+          title={`${head.replied.agentName} replied`}
+        >
+          {head.replied.agentName} replied
+        </span>
+      )}
+      {showIssue ? null : headAssign}
+      <span
+        className={`ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1`}
+      >
+        {actions?.snoozes === true && state === "open" ? (
+          <span className="relative inline-flex shrink-0 items-center">
+            {snoozeState.state === "ready" ? (
+              <RefusalHost.Provider value={refusalHost}>
+                <SnoozeControl
+                  askId={ask.id}
+                  label={label}
+                  look="design"
+                  snoozedUntil={snoozedUntil}
+                />
+              </RefusalHost.Provider>
+            ) : (
+              // biome-ignore lint/plugin/native-control: the held stand-in for SnoozeControl's own ghost control until the snooze state reads, icon below 768 px and word above it; the design Button takes only a string child and no className
+              <button aria-disabled="true" className={dsGhostControl} type="button">
+                <ClockIcon className="hidden max-md:block @max-[26rem]/askhead:block" />
+                <span className="max-md:sr-only @max-[26rem]/askhead:sr-only">Snooze</span>
+              </button>
+            )}
+          </span>
+        ) : null}
+        {actions?.dismissThread === undefined ? null : (
+          <DismissControl shown thread={actions.dismissThread} />
+        )}
+        <AskMoreMenu
+          askId={ask.id}
+          assign={assignInMenu ? assign : undefined}
+          label={label}
+          namesQuestion={actions?.oneQuestion !== true}
+          onNextChange={actions?.onNextChange}
+          onSkipToAnswer={actions?.onSkipToAnswer}
+          openPage={actions?.openPage}
+          reference={reference}
+          reviews={
+            ask.kind === "approval" && ask.approval != null
+              ? { artifactId: ask.approval.artifact_id, issueKey }
+              : undefined
+          }
+          refusalIn={refusalHost}
+          sessionAuthor={sessionHandles(ask.author)}
+        />
+      </span>
+    </span>
+  );
+  const kindPart = (
+    <span
+      className={
+        showIssue
+          ? "self-center justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
+          : "self-center justify-self-end"
+      }
+    >
+      <KindLabel compact={compactKind} compactInTightHead={!showIssue} kind={kind} />
+    </span>
+  );
+  const refusalPart = (
+    <span
+      // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30), and stand at the head's right edge, sized to their words, so they cover no question and no answer control; main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
+      className={`absolute top-full right-0 z-30 mt-1 w-max max-w-full rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
+      data-ask-head-refusal=""
+      ref={setRefusalHost}
+    />
+  );
+  const copy = reference === undefined ? undefined : buildDispatchReference(reference);
+  if (inPaneHead) {
+    return (
+      <PaneItemHead
+        controls={controlsPart}
+        copy={copy}
+        frame={frame}
+        issue={issuePart}
+        kind={kindPart}
+        refusal={refusalPart}
+      >
+        {reads}
+      </PaneItemHead>
+    );
+  }
   return (
     <div className="relative @container/askhead">
       <div
         className={`relative grid items-start gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:pt-1 @max-[44rem]/askhead:pointer-coarse:pb-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "min-h-9 max-md:py-0" : ""} ${dsCardHead}`}
         data-ask-card-actions=""
         data-ask-card-head=""
-        data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
+        data-ask-copy={copy}
         ref={frame}
       >
-        {showIssue ? (
-          <span className="flex min-w-0 items-center gap-2" data-ask-head-issue="">
-            {markBox}
-            {issueKey !== null ? (
-              <IssueUnit
-                className="min-w-0 flex-1"
-                elementTiming={head.issue?.elementTiming}
-                issueKey={issueKey}
-                title={issueTitle ?? ""}
-              />
-            ) : documentOwner === undefined ? null : (
-              <Link
-                // biome-ignore lint/plugin/literal-style: the document link's 4 px corner, as the issue link's above, which only its focus ring shows
-                className={`ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline ${pageInkText}`}
-                {...{ elementtiming: head.issue?.elementTiming }}
-                to={buildProjectPath({
-                  kind: "document",
-                  project: documentOwner.project,
-                  slug: documentOwner.slug,
-                })}
-                {...referenceTriggerProps({
-                  kind: "document",
-                  project: documentOwner.project,
-                  slug: documentOwner.slug,
-                })}
-              >
-                <span {...{ elementtiming: head.issue?.elementTiming }}>
-                  <span className={pageMutedText}>{documentOwner.project}</span>
-                  {documentName === undefined ? null : ` ${documentName}`}
-                  <span className={pageMutedText}> · Project document</span>
-                </span>
-              </Link>
-            )}
-            {headAssign}
-          </span>
-        ) : null}
-        <span
-          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${showIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""}`}
-          data-ask-head-controls=""
-          ref={controls}
-        >
-          {showIssue ? null : markBox}
-          {priority === undefined || issueKey === null ? null : (
-            <span className="inline-flex shrink-0" data-ask-head-priority="" data-ask-priority="">
-              <RefusalHost.Provider value={refusalHost}>
-                <PriorityControl
-                  chevron={state === "open"}
-                  compact
-                  issueKey={issueKey}
-                  priority={priority}
-                  variant="design"
-                />
-              </RefusalHost.Provider>
-            </span>
-          )}
-          {state === "open" ? (
-            <UrgencyHeadWord urgency={askUrgency(ask.urgency)} />
-          ) : null}
-          {issueStatus === undefined && word === undefined ? null : (
-            <span
-              className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold"
-              data-ask-head-status=""
-            >
-              {issueStatus === undefined ? null : <StatusGlyph status={issueStatus} />}
-              {word === undefined ? null : (
-                <span data-ask-state={state}>
-                  {word}
-                  {version === undefined ? null : ` v${version}`}
-                </span>
-              )}
-            </span>
-          )}
-          {head.replied === undefined ? null : (
-            <span
-              className={`max-w-[40%] min-w-0 truncate text-xs ${pageMutedText}`}
-              data-inbox-reply-chip=""
-              title={`${head.replied.agentName} replied`}
-            >
-              {head.replied.agentName} replied
-            </span>
-          )}
-          {showIssue ? null : headAssign}
-          <span
-            className={`ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1`}
-          >
-            {actions?.snoozes === true && state === "open" ? (
-              <span className="relative inline-flex shrink-0 items-center">
-                {snoozeState.state === "ready" ? (
-                  <RefusalHost.Provider value={refusalHost}>
-                    <SnoozeControl
-                      askId={ask.id}
-                      label={label}
-                      look="design"
-                      snoozedUntil={snoozedUntil}
-                    />
-                  </RefusalHost.Provider>
-                ) : (
-                  // biome-ignore lint/plugin/native-control: the held stand-in for SnoozeControl's own ghost control until the snooze state reads, icon below 768 px and word above it; the design Button takes only a string child and no className
-                  <button aria-disabled="true" className={dsGhostControl} type="button">
-                    <ClockIcon className="hidden max-md:block @max-[26rem]/askhead:block" />
-                    <span className="max-md:sr-only @max-[26rem]/askhead:sr-only">Snooze</span>
-                  </button>
-                )}
-              </span>
-            ) : null}
-            {actions?.dismissThread === undefined ? null : (
-              <DismissControl shown thread={actions.dismissThread} />
-            )}
-            <AskMoreMenu
-              askId={ask.id}
-              assign={assignInMenu ? assign : undefined}
-              label={label}
-              namesQuestion={actions?.oneQuestion !== true}
-              onNextChange={actions?.onNextChange}
-              onSkipToAnswer={actions?.onSkipToAnswer}
-              openPage={actions?.openPage}
-              reference={reference}
-              reviews={
-                ask.kind === "approval" && ask.approval != null
-                  ? { artifactId: ask.approval.artifact_id, issueKey }
-                  : undefined
-              }
-              refusalIn={refusalHost}
-              sessionAuthor={sessionHandles(ask.author)}
-            />
-          </span>
-        </span>
-        <span
-          className={
-            showIssue
-              ? "self-start justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
-              : "justify-self-end"
-          }
-        >
-          <KindLabel compact={compactKind} compactInTightHead={!showIssue} kind={kind} />
-        </span>
+        {issuePart}
+        {controlsPart}
+        {kindPart}
         {reads}
       </div>
-      <span
-        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
-        className={`absolute top-full right-0 left-0 z-30 min-w-0 rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
-        data-ask-head-refusal=""
-        ref={setRefusalHost}
-      />
+      {refusalPart}
     </div>
   );
 }

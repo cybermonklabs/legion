@@ -654,8 +654,30 @@ export function offsetInColumn(page: Page, selector: string): Promise<number> {
     if (column === null || found === null || found === undefined) {
       throw new Error(`the column has drawn nothing matching ${css}`);
     }
-    return found.getBoundingClientRect().top - column.getBoundingClientRect().top;
+    let drawn: HTMLElement = found;
+    while (getComputedStyle(drawn).display === "contents") {
+      const first = drawn.firstElementChild;
+      if (!(first instanceof HTMLElement)) {
+        throw new Error(`${css} stands around the column's parts and draws no box of its own`);
+      }
+      drawn = first;
+    }
+    return drawn.getBoundingClientRect().top - column.getBoundingClientRect().top;
   }, selector);
+}
+
+/** The pane's head line stands over the column's top edge, so what it covers is not at the top. */
+export function headRoom(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+    const line = column?.querySelector<HTMLElement>("[data-pane-head-line]");
+    return line === null || line === undefined ? 0 : line.getBoundingClientRect().height;
+  });
+}
+
+export async function belowHeadLine(page: Page, offset: Promise<number>): Promise<number> {
+  const [top, room] = await Promise.all([offset, headRoom(page)]);
+  return top - room;
 }
 
 export function sectionBarTop(page: Page): Promise<number> {

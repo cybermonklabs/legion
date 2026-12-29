@@ -22,6 +22,7 @@ import type { OwnedAsk } from "../inbox/ask-name";
 import { DismissControl } from "../inbox/DismissControl";
 import type { InboxListRow } from "../inbox/list-row";
 import { ThreadMarkCheckbox } from "../inbox/MarkCheckbox";
+import { PaneItemHead, usePaneItemHead } from "../inbox/pane-item-nav";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { useControlName } from "../inbox/useControlName";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
@@ -75,6 +76,7 @@ export function ThreadHead({
   reference,
 }: ThreadHeadProps): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
+  const inPaneHead = usePaneItemHead();
   const issue = owner !== null && "issue" in owner ? owner.issue : undefined;
   const document = owner !== null && "document" in owner ? owner.document : undefined;
   const session = owner !== null && "session" in owner ? owner.session : undefined;
@@ -92,6 +94,142 @@ export function ThreadHead({
         ? undefined
         : sessionHandles(ask.author)
       : { id: session.id, title: session.name || undefined };
+  const issuePart = showOwner ? (
+    <span className="flex min-w-0 items-center gap-2" data-ask-head-issue="">
+      {mark === undefined ? null : <ThreadMarkCheckbox {...mark} />}
+      {issue === undefined ? null : (
+        <IssueUnit
+          className="min-w-0 flex-1"
+          elementTiming="inbox-content"
+          issueKey={issue.key}
+          title={issue.title}
+        />
+      )}
+      {document === undefined ? null : (
+        <Link
+          className={`min-w-0 py-1 text-sm hover:underline ${pageInkText}`}
+          to={buildProjectPath({
+            kind: "document",
+            project: document.project,
+            slug: document.slug,
+          })}
+          {...referenceTriggerProps({
+            kind: "document",
+            project: document.project,
+            slug: document.slug,
+          })}
+        >
+          <span {...{ elementtiming: "inbox-content" }}>
+            <span className={pageMutedText}>{document.project}</span>
+            {` ${document.name}`}
+            <span className={pageMutedText}> · Project document</span>
+          </span>
+        </Link>
+      )}
+      {session === undefined ? null : (
+        <WorkspaceLink
+          className={`min-w-0 truncate text-sm font-semibold ${pageInkText}`}
+          title={session.name}
+          to={openPage}
+          {...{ elementtiming: "inbox-content" }}
+        >
+          {session.name}
+        </WorkspaceLink>
+      )}
+    </span>
+  ) : null;
+  const controlsPart = (
+    <span
+      className={`flex min-w-0 items-center gap-2 pointer-coarse:gap-3 ${
+        showOwner ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""
+      }`}
+      data-ask-head-controls=""
+    >
+      {issue === undefined || shownPriority === undefined ? null : (
+        <span className="inline-flex shrink-0" data-ask-head-priority="" data-ask-priority="">
+          <RefusalHost.Provider value={refusalHost}>
+            <PriorityControl
+              compact
+              issueKey={issue.key}
+              priority={shownPriority}
+              variant="design"
+            />
+          </RefusalHost.Provider>
+        </span>
+      )}
+      {ask?.state === "open" ? <UrgencyHeadWord urgency={askUrgency(ask.urgency)} /> : null}
+      {status === undefined && settled?.word === undefined ? null : (
+        <span
+          className={
+            settled?.word === undefined
+              ? "inline-flex shrink-0"
+              : "inline-flex shrink-0 items-center gap-2 text-xs font-semibold"
+          }
+          data-ask-head-status=""
+        >
+          {status === undefined ? null : <StatusGlyph status={status} />}
+          {settled?.word === undefined || ask === undefined ? null : (
+            <span data-ask-state={ask.state}>
+              {settled.word}
+              {settled.version === undefined ? null : ` v${settled.version}`}
+            </span>
+          )}
+        </span>
+      )}
+      <span className="ml-auto flex shrink-0 items-center gap-2">
+        {dismissThread === undefined ? null : <DismissControl shown thread={dismissThread} />}
+        {ask === undefined ? (
+          <AskMoreMenu
+            label=""
+            namesQuestion={false}
+            openPage={openPage}
+            reference={reference}
+            refusalIn={refusalHost}
+            sessionAuthor={sessionAuthor}
+          />
+        ) : (
+          <AskThreadMore
+            ask={ask}
+            openPage={openPage}
+            reference={reference}
+            refusalIn={refusalHost}
+            sessionAuthor={sessionAuthor}
+          />
+        )}
+      </span>
+    </span>
+  );
+  const kindPart = (
+    <span
+      className={
+        showOwner
+          ? "self-center justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
+          : "self-center justify-self-end"
+      }
+    >
+      <KindLabel kind={kind} />
+    </span>
+  );
+  const refusalPart = (
+    <span
+      // biome-ignore lint/plugin/literal-style: the thread head's lasting notes keep main's page-menu layer (pageMenu, z-30), and stand at the head's right edge, sized to their words, so they cover no question and no answer control; main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
+      className={`absolute top-full right-0 z-30 mt-1 w-max max-w-full rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
+      data-ask-head-refusal=""
+      ref={setRefusalHost}
+    />
+  );
+  const copy = reference === undefined ? undefined : buildDispatchReference(reference);
+  if (inPaneHead) {
+    return (
+      <PaneItemHead
+        controls={controlsPart}
+        copy={copy}
+        issue={issuePart}
+        kind={kindPart}
+        refusal={refusalPart}
+      />
+    );
+  }
   return (
     <div className="relative @container/askhead">
       <div
@@ -102,127 +240,13 @@ export function ThreadHead({
         } ${inReadingView ? "max-md:py-0" : ""} ${dsCardHead}`}
         data-ask-card-actions=""
         data-ask-card-head=""
-        data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
+        data-ask-copy={copy}
       >
-        {showOwner ? (
-          <span className="flex min-w-0 items-center gap-2" data-ask-head-issue="">
-            {mark === undefined ? null : <ThreadMarkCheckbox {...mark} />}
-            {issue === undefined ? null : (
-              <IssueUnit
-                className="min-w-0 flex-1"
-                elementTiming="inbox-content"
-                issueKey={issue.key}
-                title={issue.title}
-              />
-            )}
-            {document === undefined ? null : (
-              <Link
-                className={`min-w-0 py-1 text-sm hover:underline ${pageInkText}`}
-                to={buildProjectPath({
-                  kind: "document",
-                  project: document.project,
-                  slug: document.slug,
-                })}
-                {...referenceTriggerProps({
-                  kind: "document",
-                  project: document.project,
-                  slug: document.slug,
-                })}
-              >
-                <span {...{ elementtiming: "inbox-content" }}>
-                  <span className={pageMutedText}>{document.project}</span>
-                  {` ${document.name}`}
-                  <span className={pageMutedText}> · Project document</span>
-                </span>
-              </Link>
-            )}
-            {session === undefined ? null : (
-              <WorkspaceLink
-                className={`min-w-0 truncate text-sm font-semibold ${pageInkText}`}
-                title={session.name}
-                to={openPage}
-                {...{ elementtiming: "inbox-content" }}
-              >
-                {session.name}
-              </WorkspaceLink>
-            )}
-          </span>
-        ) : null}
-        <span
-          className={`flex min-w-0 items-center gap-2 pointer-coarse:gap-3 ${
-            showOwner ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""
-          }`}
-          data-ask-head-controls=""
-        >
-          {issue === undefined || shownPriority === undefined ? null : (
-            <span className="inline-flex shrink-0" data-ask-head-priority="" data-ask-priority="">
-              <RefusalHost.Provider value={refusalHost}>
-                <PriorityControl
-                  compact
-                  issueKey={issue.key}
-                  priority={shownPriority}
-                  variant="design"
-                />
-              </RefusalHost.Provider>
-            </span>
-          )}
-          {ask?.state === "open" ? <UrgencyHeadWord urgency={askUrgency(ask.urgency)} /> : null}
-          {status === undefined && settled?.word === undefined ? null : (
-            <span
-              className={
-                settled?.word === undefined
-                  ? "inline-flex shrink-0"
-                  : "inline-flex shrink-0 items-center gap-2 text-xs font-semibold"
-              }
-              data-ask-head-status=""
-            >
-              {status === undefined ? null : <StatusGlyph status={status} />}
-              {settled?.word === undefined || ask === undefined ? null : (
-                <span data-ask-state={ask.state}>
-                  {settled.word}
-                  {settled.version === undefined ? null : ` v${settled.version}`}
-                </span>
-              )}
-            </span>
-          )}
-          <span className="ml-auto flex shrink-0 items-center gap-2">
-            {dismissThread === undefined ? null : <DismissControl shown thread={dismissThread} />}
-            {ask === undefined ? (
-              <AskMoreMenu
-                label=""
-                namesQuestion={false}
-                openPage={openPage}
-                reference={reference}
-                refusalIn={refusalHost}
-                sessionAuthor={sessionAuthor}
-              />
-            ) : (
-              <AskThreadMore
-                ask={ask}
-                openPage={openPage}
-                reference={reference}
-                refusalIn={refusalHost}
-                sessionAuthor={sessionAuthor}
-              />
-            )}
-          </span>
-        </span>
-        <span
-          className={
-            showOwner
-              ? "justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
-              : "justify-self-end"
-          }
-        >
-          <KindLabel kind={kind} />
-        </span>
+        {issuePart}
+        {controlsPart}
+        {kindPart}
       </div>
-      <span
-        // biome-ignore lint/plugin/literal-style: the thread head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
-        className={`absolute top-full right-0 left-0 z-30 min-w-0 rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
-        data-ask-head-refusal=""
-        ref={setRefusalHost}
-      />
+      {refusalPart}
     </div>
   );
 }

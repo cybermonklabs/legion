@@ -11,6 +11,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { listTrigger, pickFromList } from "./filters";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -102,6 +103,7 @@ test("the card head names the issue first, then priority, urgency, status and ac
   const { id } = await seedQuestion();
   const card = await openCard(page, 1440, id);
   const head = card.locator("[data-ask-card-head]");
+  const line = card.locator("[data-pane-head-line]");
   const parts = {
     issue: head.locator("[data-ask-head-issue]"),
     kind: head.locator("[data-ask-kind]"),
@@ -138,11 +140,11 @@ test("the card head names the issue first, then priority, urgency, status and ac
   const measure = async () => {
     const boxes: Record<string, Box> = {};
     for (const [name, part] of Object.entries(parts)) boxes[name] = await boxOf(part, name);
-    return { boxes, head: await boxOf(head, "the card head") };
+    return { boxes, head: await boxOf(line, "the head's first line") };
   };
   const narrow = await measure();
-  const padRight = await head.evaluate((root) =>
-    Number.parseFloat(getComputedStyle(root).paddingRight)
+  const padRight = await line.evaluate((root) =>
+    Number.parseFloat(getComputedStyle(root.firstElementChild ?? root).paddingRight)
   );
   const kind = narrow.boxes.kind;
   const issue = narrow.boxes.issue;
@@ -165,7 +167,7 @@ test("the card head names the issue first, then priority, urgency, status and ac
   await page.getByRole("button", { name: "Hide sidebar" }).click();
   await dragDividerTo(page, 0);
   await expect
-    .poll(async () => (await boxOf(head, "the card head")).height, {
+    .poll(async () => (await boxOf(line, "the head's first line")).height, {
       message: "the head of a card 44 rem wide is one 44 px line",
     })
     .toBe(44);
