@@ -5,6 +5,7 @@ import { pressThroughReads } from "../../api/read-bound";
 import {
   armHeldControl,
   focusOnHeldControlLanding,
+  pressOfWrite,
   type WritePress,
 } from "../../components/focus-place";
 
@@ -46,7 +47,8 @@ export function createHeldSend({
   outlined,
   sending,
 }: HeldSendInput) {
-  const landed = ({ edit: sentEdit }: SentRequest, answer: unknown, press: WritePress) => {
+  const landed = ({ edit: sentEdit }: SentRequest, answer: unknown, sentUnder: WritePress) => {
+    let press = sentUnder;
     const form = formRef.current;
     const active = document.activeElement;
     if (
@@ -56,6 +58,7 @@ export function createHeldSend({
       focusOnHeldControlLanding(finishingRetry.current, form)
     ) {
       armHeldControl(active);
+      press = pressOfWrite();
     }
     finishingRetry.current = null;
     clearDraft();

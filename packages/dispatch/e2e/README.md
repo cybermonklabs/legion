@@ -444,7 +444,8 @@ A stack's PostgreSQL comes from one of two variables. On a machine with Docker a
 stack refuses to start when neither variable is set.
 The native provider keeps PostgreSQL's dynamic shared memory in its own data directory instead of the runner's shared `/dev/shm`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
-temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
+temporary directory and goes with the run. A browser shard reaches that directory through a short link
+(`run-browser-shard.sh`), since PostgreSQL refuses a long path to its Unix socket. With `DISPATCH_E2E_PG_BIN`, each
 stack starts from a copy of one template cluster. When the run names its server
 in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
 server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a

@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -23,6 +24,8 @@ import type { FilterChip } from "../../components/filter-chips";
 import {
   ARM_ON_PRESS,
   armHandOff,
+  causedByReader,
+  firstFocusableIn,
   focusedOutOfSight,
   useFocusPlace,
 } from "../../components/focus-place";
@@ -31,10 +34,14 @@ import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import { useErrorControl } from "../../components/PageError";
 import type { PagerOptions } from "../../components/Pager";
+import { QueryError, type QueryErrorProps } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import {
   addressPath,
   copyAddress,
@@ -114,11 +121,18 @@ const SCOPED_LAYOUT_KEY = "priority-work";
 
 const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.original, query);
 
+function retryLoading(
+  what: string,
+  reads: NonNullable<QueryErrorProps["reads"]>
+): Pick<QueryErrorProps, "reads" | "retryLabel"> {
+  return { reads, retryLabel: `Retry loading ${what}` };
+}
+
+const ERROR_LINE = "any-pointer-coarse:[&_button]:min-h-11";
+
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
 const ROW_CHECKBOX = 'input[type="checkbox"]';
-
-const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-pointer-coarse:min-h-11`;
 
 /** The List's own words, which the table core reads and never invents: the attributes its rows
  *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
@@ -265,6 +279,7 @@ export function IssuesTable({
   const { attachAbove, boxWidth, responsive } = layout;
   const flags = useIssueFilters();
   const userState = useQuery(userStateQuery());
+  const marksRead = usePageRead(userStateQuery().queryKey, userState);
   const [selection, setSelection] = useState<RowSelectionState>({});
   // The issue the reader marked last - by its own checkbox, or `x` on its row: where the focus
   // goes when the bar goes with it (`returnFocus`, below). A select-all marks no row of the
@@ -306,8 +321,9 @@ export function IssuesTable({
     missingParents,
     registry,
   } = useIssueTableItems(listing, { openRead, readsRegistry, wantsDone });
-  const loading = issues.isPending || userState.isPending;
-  const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
+  const loading = issues.kind === "loading" || marksRead.kind === "loading";
+  const replaced = loading ? [] : [issues, marksRead].filter((read) => read.replaced);
+  const failed = replaced.length > 0;
   const loaded = !loading && !failed;
   // A listing read in pages draws its first page as soon as it is in, in the server's order,
   // while its whole read is out (`useListingRead`). What waits for that read is `AllInContext`'s
@@ -319,11 +335,8 @@ export function IssuesTable({
   const waitingForRows =
     loadingRest &&
     (flags.needsYou || flags.unread || !viewAnsweredByRead(view, doneLoaded, rowsIn));
-  // What the listing's alert says it could not load (`listingError`): closed issues where the
-  // read of every issue failed before it answered, while the open read's rows are drawn, and
-  // issues where the whole read of a listing read in pages failed, whose missing rows are open
-  // issues as well.
-  const closedMissing = wantsDone && listingError?.data === undefined;
+  const missing = listingError?.allIn === false ? listingError : undefined;
+  const missingWhat = wantsDone && missing?.data === undefined ? "closed issues" : "issues";
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
@@ -439,12 +452,7 @@ export function IssuesTable({
     // The box's height made current right before each landing, once the foot's pass has taken
     // away the end room main held while the bar stood at the foot: the table sizes the box to the
     // page at a `ResizeObserver`'s read, a frame after whatever changed the page, and the bar's
-    // going is such a change. At 390x664 the box stood at 434 px when the bar went, from a read
-    // long before, and at 414 a frame later, which left a landing shown whole in the old box below
-    // the new one's edge (builds Jobs `infra-3135-infra-3135-r30q-frames` and `-r30r-frames`).
-    // Fitted at the bar's going instead, at 1440x900 the box took 400 px while main still held
-    // 100 px of end room for the bar, and 430 once the foot's pass had taken it away, a frame
-    // after the landing.
+    // going is such a change.
     fit: model.layout.fitHeight,
     head: () => model.layout.scrollRef.current?.querySelector("thead th") ?? null,
     lastMarked: () => lastMarked.current,
@@ -453,6 +461,22 @@ export function IssuesTable({
     order: leaves,
     shown: selected,
   });
+  const retryLeft = useFocusHandOff((left) => {
+    const drawn = causedByReader(left) ? tableStop() : null;
+    return drawn === null ? null : firstFocusableIn(drawn, () => true);
+  });
+  const errorControl = useErrorControl(replaced);
+  const retryRef = useCallback(
+    (retry: HTMLButtonElement | null) => {
+      const giveBack = errorControl(retry);
+      const handOn = retryLeft(retry);
+      return () => {
+        handOn?.();
+        giveBack?.();
+      };
+    },
+    [errorControl, retryLeft]
+  );
   // The bar gone with the focus (`SelectionBar`): the hand-off above (`landAtPlace`) puts the
   // focus itself, including where the table lists the issue marked last and its window has not
   // drawn that row (`drawRow` above, through `focusRow`), each landing against the box `fit`
@@ -639,7 +663,7 @@ export function IssuesTable({
   const unreadableAncestors =
     missingParents.length === 0
       ? 0
-      : ancestry.isError
+      : readFailed(ancestry)
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
@@ -705,31 +729,32 @@ export function IssuesTable({
       <div className="space-y-3" ref={attachAbove}>
         {loaded ? (
           <>
-            {listingError ? (
-              <p className={ERROR_LINE} role="alert">
-                Could not load {closedMissing ? "closed " : ""}issues.{" "}
-                <Button
-                  aria-label={
-                    closedMissing ? "Retry loading closed issues" : "Retry loading issues"
-                  }
-                  onClick={() => void listingError.refetch()}
-                  variant="link"
-                >
-                  Retry
-                </Button>
-              </p>
-            ) : null}
+            {missing === undefined ? null : (
+              <div className={ERROR_LINE}>
+                <QueryError
+                  error={missing.error}
+                  message={`Could not load ${missingWhat}.`}
+                  onRetry={() => void missing.refetch()}
+                  {...retryLoading(missingWhat, [missing])}
+                />
+              </div>
+            )}
+            <RefreshFailed
+              reads={[issues, marksRead].filter((read) => read !== missing)}
+              what="the issues"
+            />
             {unreadableAncestors > 0 ? (
-              <p className={ERROR_LINE} role="alert">
-                Could not load {unreadableAncestors}{" "}
-                {unreadableAncestors === 1 ? "ancestor" : "ancestors"}; affected rows show Unknown
-                epic.{" "}
-                <Button onClick={() => void ancestry.refetch()} variant="link">
-                  Retry loading ancestors
-                </Button>
-              </p>
+              <div className={ERROR_LINE}>
+                <QueryError
+                  message={`Could not load ${unreadableAncestors} ${
+                    unreadableAncestors === 1 ? "ancestor" : "ancestors"
+                  }; affected rows show Unknown epic.`}
+                  onRetry={() => void ancestry.refetch()}
+                  {...retryLoading("ancestors", [ancestry])}
+                />
+              </div>
             ) : null}
-            {wantsDone && everyIssue.isPending ? (
+            {wantsDone && everyIssue.kind === "loading" ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
                 Loading closed issues…
               </p>
@@ -739,7 +764,7 @@ export function IssuesTable({
                 stands at its height and counts nothing: the rows in are not every issue. */}
             {loadingRest ? (
               <IssueTableStatusWaiting
-                failed={issues.isError}
+                failed={issues.error !== undefined}
                 rowsIn={issues.data?.length ?? 0}
                 total={issues.total ?? 0}
               />
@@ -781,7 +806,9 @@ export function IssuesTable({
               >
                 <p>{interruptedDescription}</p>
                 <div className="flex gap-2">
-                  <Button onClick={finish}>Finish</Button>
+                  <Button data-acts-at-once="" onClick={finish}>
+                    Finish
+                  </Button>
                   <Button onClick={dismiss}>Dismiss</Button>
                 </div>
               </section>
@@ -822,19 +849,17 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <p className={ERROR_LINE} role="alert">
-          {ISSUES_NOT_LOADED}{" "}
-          <Button
-            onClick={() => {
-              void issues.refetch();
-              void userState.refetch();
-              if (missingParents.length) void ancestry.refetch();
+        <div className={ERROR_LINE}>
+          <QueryError
+            error={replaced[0]?.error}
+            message={ISSUES_NOT_LOADED}
+            onRetry={() => {
+              for (const read of replaced) void read.refetch();
             }}
-            variant="link"
-          >
-            Retry loading issues
-          </Button>
-        </p>
+            retryRef={retryRef}
+            {...retryLoading("issues", replaced)}
+          />
+        </div>
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>

@@ -55,10 +55,11 @@ export function ViewPlanSlot({
       id !== undefined && standsFailed(query)
         ? [
             {
+              error: query.error,
               failure: query.errorUpdateCount,
               read,
               retry: query.refetch,
-              retrying: query.isFetching,
+              retrying: query.fetchStatus !== "idle",
             },
           ]
         : []
@@ -66,10 +67,11 @@ export function ViewPlanSlot({
     ...(standsFailed(stepsRead)
       ? [
           {
+            error: stepsRead.error,
             failure: stepsRead.errorUpdateCount,
             read: "steps",
             retry: stepsRead.refetch,
-            retrying: stepsRead.isFetching,
+            retrying: stepsRead.fetchStatus !== "idle",
           } satisfies PlanFailedRead,
         ]
       : []),

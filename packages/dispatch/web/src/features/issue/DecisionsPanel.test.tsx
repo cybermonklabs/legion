@@ -7,7 +7,9 @@ import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -26,6 +28,8 @@ import type {
   IssueDecisions,
   ReferenceTarget,
 } from "../../api/types";
+import { Tabs } from "../../components/Tabs";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -843,6 +847,59 @@ test("a Keep the reader stopped says it may have been made, not a message's word
   } finally {
     realClock();
     queryClient.clear();
+    read.mockRestore();
+    keep.mockRestore();
+  }
+});
+
+test("Keep keeps the focus it handed on, and the panel, when a live event's read after its own gets no answer", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
+  const keep = spyOn(api, "keepDecision").mockResolvedValue({
+    artifact_id: documentId,
+    block_id: "store",
+    changed_version: 3,
+    kept_at: "2026-11-02T00:00:00Z",
+    kept_by: "alice",
+  } satisfies DecisionKeep);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <main>
+          <Tabs
+            activeTab="decisions"
+            ariaLabel="Issue"
+            idPrefix="issue"
+            onSelect={() => {}}
+            tabs={[{ id: "decisions", label: "Decisions" }]}
+          />
+          <DecisionsPanel artifacts={artifacts} isClosed={false} issueKey="CORE-1" />
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    const pressed = within(waiting).getByRole("button", { name: "Keep" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(keep).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    const landed = within(list("Open questions")).getByRole("link");
+    expect(landed).toHaveFocus();
+
+    read.mockRejectedValue(noAnswer());
+    await act(() => queryClient.invalidateQueries({ queryKey: ["decisions", "CORE-1"] }));
+    await afterFrameAndTasks();
+    expectKept("the decisions", landed, "the open question");
+  } finally {
+    cleanup();
+    queryClient.clear();
+    stopFocusFixup();
     read.mockRestore();
     keep.mockRestore();
   }

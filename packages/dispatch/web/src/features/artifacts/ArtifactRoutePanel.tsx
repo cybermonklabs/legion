@@ -1,8 +1,12 @@
+import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import { ApiError, isArtifactDeleted } from "../../api/client";
+import type { PageRead } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
-import { QueryError } from "../../components/QueryError";
+import { PageError, useErrorControl } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
@@ -16,8 +20,8 @@ import { DeletedDocumentRoute } from "./DeletedDocument";
 export function ArtifactRoutePanel({
   active,
   artifact,
-  artifactFailure,
-  artifactPending,
+  artifactRead,
+  artifactReadKey,
   artifactRoute,
   children,
   documentHasWords,
@@ -31,8 +35,8 @@ export function ArtifactRoutePanel({
 }: {
   active: boolean;
   artifact: Artifact | undefined;
-  artifactFailure: { error: unknown; isFetching: boolean; refetch: () => unknown } | undefined;
-  artifactPending: boolean;
+  artifactRead: PageRead | undefined;
+  artifactReadKey: QueryKey;
   artifactRoute: Extract<DispatchRoute, { kind: "artifact" }> | undefined;
   children: ReactNode;
   documentHasWords?: boolean;
@@ -44,6 +48,9 @@ export function ArtifactRoutePanel({
   showDiff: boolean;
   toolbar: DocumentToolbar | undefined;
 }): ReactNode {
+  const wayBack = useErrorControl(artifactRead === undefined ? [] : [artifactRead]);
+  const error = artifactRead?.error;
+  const gone = (error instanceof ApiError && error.status === 404) || isArtifactDeleted(error);
   return (
     <div
       aria-hidden={!active}
@@ -56,20 +63,19 @@ export function ArtifactRoutePanel({
         route.kind === "artifacts" ? (
           <ArtifactsTab isClosed={isClosed} />
         ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
-          artifactPending ? (
+          artifactRead?.kind === "loading" ? (
             <p className={textMutedOnCanvas} role="status">
               Loading artifact…
             </p>
-          ) : artifactFailure !== undefined ? (
+          ) : artifactRead?.replaced === true && !gone ? (
             <div {...{ elementtiming: "issue-panel-empty" }}>
-              <QueryError
-                error={artifactFailure.error}
+              <PageError
+                error={error}
                 message="Could not load this artifact."
-                onRetry={() => void artifactFailure.refetch()}
-                retrying={artifactFailure.isFetching}
+                reads={[artifactRead]}
               />
             </div>
-          ) : artifact === undefined ? (
+          ) : gone || artifact === undefined ? (
             <DeletedDocumentRoute
               missing={
                 <section className="space-y-3">
@@ -78,6 +84,7 @@ export function ArtifactRoutePanel({
                   </p>
                   <Link
                     className={`font-medium underline ${linkText} ${linkHoverText}`}
+                    ref={wayBack}
                     to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
                   >
                     View artifacts
@@ -93,6 +100,10 @@ export function ArtifactRoutePanel({
             />
           ) : (
             <div className="space-y-4">
+              <RefreshFailed
+                reads={artifactRead === undefined ? [] : [artifactRead]}
+                what="this artifact"
+              />
               <ArtifactHeader
                 artifact={artifact}
                 highlight
@@ -103,6 +114,7 @@ export function ArtifactRoutePanel({
                     : undefined
                 }
                 onShowDiffChange={onShowDiffChange}
+                read={artifactReadKey}
                 showDiff={showDiff}
                 showVersionPicker
                 toolbar={artifact.kind === "doc" ? toolbar : undefined}

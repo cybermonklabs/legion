@@ -5,9 +5,11 @@ import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { LegionSetting } from "../../api/types";
-import { heldField, heldPress } from "../../components/held-press";
+import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -200,17 +202,14 @@ export function LegionDaemonsSection(): ReactNode {
       {legion.isPending ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading Legion daemons…</p>
       ) : null}
-      {legion.isError ? (
+      {legion.replaced ? (
         <div className="mt-6">
-          <QueryError
-            message="Couldn't load the Legion daemons."
-            onRetry={legion.retry}
-            retrying={legion.isFetching}
-          />
+          <PageError message="Couldn't load the Legion daemons." reads={legion.reads} />
         </div>
       ) : null}
       {legion.daemons !== undefined && legion.projects !== undefined ? (
         <>
+          <RefreshFailed className="mt-6" reads={legion.reads} what="the Legion daemons" />
           <TableShell
             className="mt-6"
             holdsControls={human && legion.daemons.length > 0}
@@ -290,7 +289,7 @@ export function LegionDaemonsSection(): ReactNode {
                 />
               </label>
               <button
-                aria-disabled={writing || undefined}
+                {...heldOrDisabled(writing, false)}
                 className={settingsSubmitButton}
                 type="submit"
               >

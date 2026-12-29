@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
+import type { PageRead } from "../../api/page-error";
 import type { DispatchEvent } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
+import { useErrorControl } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
+import { QueryError } from "../../components/QueryError";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { EventBody, EventEditedMark, isAskEvent } from "../activity/EventBody";
 import { AgentName } from "../refs/AgentName";
@@ -14,6 +17,7 @@ import type { PinnedConversationCard } from "./useMarginItems";
 interface PinnedTabProps {
   conversations: PinnedConversationCard[];
   events: DispatchEvent[];
+  reads: readonly PageRead[];
   onUnpin(eventId: number): void;
   onUnpinConversation(id: string): void;
   pinnedIds: string[];
@@ -22,10 +26,13 @@ interface PinnedTabProps {
 export function PinnedTab({
   conversations,
   events,
+  reads,
   onUnpin,
   onUnpinConversation,
   pinnedIds,
 }: PinnedTabProps): ReactNode {
+  const control = useErrorControl(reads);
+  const refused = reads.filter(({ replaced }) => replaced);
   return (
     <div className="pt-3">
       {conversations.map((conversation) => (
@@ -78,7 +85,16 @@ export function PinnedTab({
           </div>
         </article>
       ))}
-      {pinnedIds.length === 0 && conversations.length === 0 ? (
+      {refused.length > 0 ? (
+        <QueryError
+          message="Could not load the pinned items."
+          onRetry={() => {
+            for (const read of refused) void read.refetch();
+          }}
+          reads={refused}
+          retryRef={control}
+        />
+      ) : pinnedIds.length === 0 && conversations.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`}>No pinned items.</p>
       ) : null}
     </div>

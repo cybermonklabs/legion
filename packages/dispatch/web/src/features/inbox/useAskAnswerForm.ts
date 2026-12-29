@@ -97,6 +97,7 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  documentRefusal?: string | null;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -156,6 +157,7 @@ export interface AskAnswerForm {
   readonly closedByReader: { readonly current: boolean };
   readonly completed: AskWithTrees | null;
   readonly displayedAsk: AskWithTrees;
+  readonly documentRefusal: string | null;
   readonly edits: AskEditWithTrees[];
   readonly formRefusal: ApiError | null;
   readonly inInbox: boolean;
@@ -228,6 +230,7 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
+  documentRefusal = null,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -727,11 +730,12 @@ export function useAskAnswerForm({
       draftQuestionBack !== "" &&
       text.trim() === draftQuestionBack.trim()
   );
-  const answerRefusal = holdsFailedQuestionBack
+  const wordsRefusal = holdsFailedQuestionBack
     ? ASK_FORM_WORDS.refused.question_back
     : holdsDraftQuestionBack
       ? ASK_FORM_WORDS.refused.question_back_no_retry
       : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
+  const answerRefusal = documentRefusal ?? wordsRefusal;
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -916,6 +920,7 @@ export function useAskAnswerForm({
     completed,
     discardClarification,
     displayedAsk,
+    documentRefusal,
     edits,
     formRefusal: formRefusal ?? null,
     inInbox,

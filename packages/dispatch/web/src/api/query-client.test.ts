@@ -10,6 +10,7 @@ import {
   hearLiveEvent,
   holdBackReads,
   invalidateWaitingForPaused,
+  notingReads,
   QUERY_RETRY_DELAY_MS,
   queryRetry,
   queryRetryDelay,
@@ -1120,4 +1121,45 @@ test("the sign-in check's EVENT_HEAD_UNAVAILABLE is asked again without limit, e
   expect(queryRetryDelay(0, unproven)).toBe(500);
   expect(queryRetryDelay(4, unproven)).toBe(5_000);
   expect(queryRetryDelay(4, readFailed)).toBe(500);
+});
+
+test("reads started inside a callback of a write are noted for that write, and those after it for the write around it", async () => {
+  const client = new DispatchQueryClient();
+  const keys = ["before", "inside", "after"].map((name) => [name]);
+  const answers = keys.map(() => Promise.withResolvers<string>());
+  const [before, inside, after] = keys;
+  const observers = keys.map((queryKey, at) => {
+    client.setQueryData(queryKey, "shown");
+    return new QueryObserver(client, {
+      queryFn: () => answers[at]?.promise ?? "none",
+      queryKey,
+      staleTime: Number.POSITIVE_INFINITY,
+    }).subscribe(() => {});
+  });
+  const outer: Promise<void>[] = [];
+  const inner: Promise<void>[] = [];
+  const ended: string[] = [];
+  try {
+    notingReads(client, outer, () => {
+      void client.invalidateQueries({ queryKey: before });
+      notingReads(client, inner, () => void client.invalidateQueries({ queryKey: inside }));
+      void client.invalidateQueries({ queryKey: after });
+    });
+    void client.invalidateQueries({ queryKey: inside });
+    void Promise.all(outer).then(() => ended.push("outer"));
+    void Promise.all(inner).then(() => ended.push("inner"));
+
+    answers[1]?.resolve("read");
+    await settle();
+    expect(ended).toEqual(["inner"]);
+    answers[0]?.resolve("read");
+    await settle();
+    expect(ended).toEqual(["inner"]);
+    answers[2]?.resolve("read");
+    await settle();
+    expect(ended).toEqual(["inner", "outer"]);
+  } finally {
+    for (const stop of observers) stop();
+    client.clear();
+  }
 });

@@ -1,5 +1,10 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { discardPendingEdits, readKeptRows } from "@legion/proof-editor/pending-store";
+import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
+import { Y } from "@legion/proof-editor/testing";
+import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
@@ -10,28 +15,58 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 
-import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
-import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
+import { commentThreadPage } from "./__tests__/comment-fixture";
+import { planner } from "./__tests__/draft-matrix-fixture";
+import { onFakeClock, onRealTurns, realClock, settle, tick } from "./__tests__/fake-clock";
 import { afterFrameAndTasks } from "./__tests__/frames";
 import { pressHeld } from "./__tests__/held-press";
+import { answerIssuePageReads } from "./__tests__/issue-page-reads";
+import { noAnswer } from "./__tests__/kept-page";
 import { keptWrites } from "./__tests__/kept-sends-harness";
-import { answerAgentStates } from "./__tests__/send-answers";
+import { recordedEditors, writeAtEnd } from "./__tests__/recorded-editors";
+import {
+  answerAgentStates,
+  answerIssuePatches,
+  answerPriorityPatches,
+  PRIORITY_TITLE_CHANGED,
+} from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
-import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
+import type { ArtifactText, HandoffBodies, Priority } from "./api/types";
+import {
+  aliceWrite,
+  type OtherTab,
+  otherTab,
+  pageLoadedAgainFor,
+  renderApp,
+} from "./app-sign-out-fixture";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
+import { useDraftUpload } from "./features/artifacts/ArtifactUpload";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
+import { loadDocumentTransport } from "./features/doc/connection";
+import { createEditor } from "./features/doc/editor";
+import type { DocumentRuntimeValue } from "./features/doc/runtime";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
+import { DRAFT_KEPT_UNITS } from "./features/inbox/draft-store";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
+import { useIssueComponents } from "./features/issue/useIssueComponents";
 import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
+import { HandoffBodyLoader, handoffBodyKey } from "./features/issue-page/handoff-body-loader";
+import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+import { issue, specArtifact } from "./features/margin/margin-fixture";
+import { priorityPath } from "./features/priorities/priority-routes";
+import { issuePageOf } from "./features/project/issue-page-fixture";
+import { SAVE_BOUND_MS } from "./features/shell/save-before-reload";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
-import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { writesOf } from "./features/writes/write-store";
+import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
+import "./features/priorities/PriorityPage";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
 beforeAll(async () => {
@@ -45,6 +80,12 @@ afterEach(() => {
 const about = (field: string, login: string) => expect.objectContaining({ [field]: login });
 
 const change = (label: string, key = `key of ${label}`): UnsentChange => ({ key, label });
+
+function asksBeforeLeaving(): boolean {
+  const leaving = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leaving);
+  return leaving.defaultPrevented;
+}
 
 test("Sign out keeps the focus while the sign-out runs", async () => {
   const user = userEvent.setup();
@@ -253,6 +294,797 @@ test("a sign-out refused for one person is gone, its Retry with it, once another
   }
 });
 
+const ALICES_TITLE = "Alice's own plan";
+
+function renderAppForAlice(options: Omit<Parameters<typeof renderApp>[0], "whoAmI"> = {}) {
+  let answer: string | Error | undefined = "alice";
+  const app = renderApp({
+    ...options,
+    whoAmI: async () => {
+      if (answer === undefined) throw new ApiError(401, { error: "unauthorized" });
+      if (typeof answer !== "string") throw answer;
+      return { event_head: "0", kind: "user", login: answer };
+    },
+  });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  return {
+    answerCheck: (next: string | Error) => {
+      answer = next;
+    },
+    app,
+    end: () => {
+      tab.close();
+      app.teardown();
+    },
+    signIn: (next: string | Error | undefined) => {
+      answer = next;
+      act(() => tab.postMessage(typeof next === "string" ? next : null));
+    },
+  };
+}
+
+async function issueReadByAlice(
+  options: Pick<Parameters<typeof renderApp>[0], "documents" | "reloads"> = {}
+) {
+  const reads = [
+    ...stubReads(),
+    spyOn(api, "getIssue").mockResolvedValue({ ...issue, title: ALICES_TITLE }),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
+    spyOn(api, "getArtifact").mockResolvedValue(specArtifact),
+  ];
+  answerIssuePageReads((id) => (id === specArtifact.id ? specArtifact : undefined));
+  const { answerCheck, app, end, signIn } = renderAppForAlice({
+    ...options,
+    at: `/issues/${issue.key}`,
+  });
+  const heading = await screen.findByRole("heading", { level: 1, name: ALICES_TITLE });
+  return {
+    answerCheck,
+    app,
+    end: () => {
+      end();
+      for (const read of reads) read.mockRestore();
+    },
+    heading,
+    signIn,
+  };
+}
+
+async function saveComponentsOf(client: QueryClient): Promise<() => void> {
+  const patches = answerIssuePatches().mockReturnValue(Promise.withResolvers<never>().promise);
+  const { result, unmount } = renderHook(() => useIssueComponents(issue), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  act(() => void result.current.submit({ ids: ["web"], mode: "explicit" }));
+  await waitFor(() => expect(patches).toHaveBeenCalledTimes(1));
+  return unmount;
+}
+
+async function expectBobSeesNothingOfAlices(): Promise<void> {
+  await screen.findByText(wholeText("Signed in as bob"));
+  await screen.findByText("Couldn't load this issue.");
+  expect(screen.queryByText(ALICES_TITLE)).toBeNull();
+}
+
+test("another person signed in from another tab sees nothing of the issue the person before read, also while Dispatch cannot be reached", async () => {
+  const { end, signIn } = await issueReadByAlice();
+  try {
+    spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+    signIn("bob");
+    await expectBobSeesNothingOfAlices();
+  } finally {
+    end();
+  }
+});
+
+test("another person sees nothing of the issue while a save of the person before is out", async () => {
+  const { app, end, signIn } = await issueReadByAlice();
+  const endSave = await saveComponentsOf(app.queryClient);
+  try {
+    spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+    signIn("bob");
+    await expectBobSeesNothingOfAlices();
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    endSave();
+    end();
+  }
+});
+
+test("another person's page holds nothing that a read of the person before answers after the change", async () => {
+  const { app, end, signIn } = await issueReadByAlice();
+  const answer = Promise.withResolvers<HandoffBodies>();
+  const bodies = spyOn(api, "getHandoffBodies").mockReturnValue(answer.promise);
+  const alices = app.queryClient;
+  const loader = new HandoffBodyLoader(issue.key, alices);
+  try {
+    loader.band(["handoff-1"]);
+    loader.landed();
+    expect(bodies).toHaveBeenCalledTimes(1);
+
+    spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+    signIn("bob");
+    await expectBobSeesNothingOfAlices();
+    loader.close();
+    const late = { body: "Alice's handoff", id: "handoff-1" };
+    await act(async () => answer.resolve({ bodies: [late], left: [] }));
+    expect(alices.getQueryData<unknown>(handoffBodyKey(late.id))).toEqual(late);
+    expect(app.queryClient.getQueryData(handoffBodyKey(late.id))).toBeUndefined();
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+    bodies.mockRestore();
+  }
+});
+
+test("another person who signs in after the session ended sees nothing of the issue, with a save of the person before out", async () => {
+  const { app, end, signIn } = await issueReadByAlice();
+  const endSave = await saveComponentsOf(app.queryClient);
+  try {
+    signIn(undefined);
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(app.reload).not.toHaveBeenCalled();
+
+    spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+    signIn("bob");
+    await expectBobSeesNothingOfAlices();
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    endSave();
+    end();
+  }
+});
+
+test("the same person who signs in again keeps the page and the unsent words, also after the session ended", async () => {
+  const { app, end, heading, signIn } = await issueReadByAlice();
+  const page = app.queryClient;
+  const words = "Alice's unsent answer";
+  try {
+    act(() => setAnswerDraft("ask-1", words));
+    const whoAmI = spyOn(api, "whoAmI");
+    const asked = whoAmI.mock.calls.length;
+    signIn("alice");
+    await waitFor(() => expect(whoAmI.mock.calls.length).toBeGreaterThan(asked));
+    await waitFor(() => expect(page.isFetching({ queryKey: ["whoami"] })).toBe(0));
+    expect(screen.getByRole("heading", { level: 1, name: ALICES_TITLE })).toBe(heading);
+    expect(answerDraft("ask-1")).toBe(words);
+
+    signIn(undefined);
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    signIn("alice");
+    await screen.findByRole("heading", { level: 1, name: ALICES_TITLE });
+    expect(answerDraft("ask-1")).toBe(words);
+    expect(app.reload).not.toHaveBeenCalled();
+  } finally {
+    end();
+  }
+});
+
+async function checkEnds(client: QueryClient, ask: () => void): Promise<void> {
+  const whoAmI = spyOn(api, "whoAmI");
+  const asked = whoAmI.mock.calls.length;
+  ask();
+  await waitFor(() => expect(whoAmI.mock.calls.length).toBeGreaterThan(asked));
+  await waitFor(() => expect(client.isFetching({ queryKey: ["whoami"] })).toBe(0));
+  await afterFrameAndTasks();
+}
+
+const ended = () => new ApiError(401, { error: "unauthorized" });
+const forbidden = () => new ApiError(403, { error: "not now" });
+const offline = () => new NetworkError("/auth/whoami", new TypeError("Failed to fetch"));
+
+for (const [what, checks] of [
+  ["a 503", [ended, noAnswer]],
+  ["no network", [ended, offline]],
+  ["a 503, where a 403 came before the 401", [forbidden, ended, noAnswer]],
+] as const) {
+  test(`a session that ended stays ended through a sign-in check with ${what}, until its person signs in again`, async () => {
+    const { app, end, signIn } = await issueReadByAlice();
+    const page = app.queryClient;
+    const words = "Alice's unsent answer";
+    const attempts: string[] = [];
+    try {
+      await waitFor(() => expect(document.title).toContain(ALICES_TITLE));
+      act(() => setAnswerDraft("ask-1", words));
+      void aliceWrite(page, attempts, "CORE-1 set to done");
+      await waitFor(() => expect(attempts).toHaveLength(1));
+      for (const check of checks) await checkEnds(page, () => signIn(check()));
+
+      expect(screen.getByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+      expect(screen.queryByText(ALICES_TITLE)).toBeNull();
+      expect(document.title).toBe("Dispatch");
+      expect(
+        writesOf(page)
+          .rows()
+          .map((row) => row.status)
+      ).toEqual(["queued"]);
+      expect(attempts).toHaveLength(1);
+
+      signIn("alice");
+      await screen.findByRole("heading", { level: 1, name: ALICES_TITLE });
+      expect(answerDraft("ask-1")).toBe(words);
+      await waitFor(() => expect(attempts).toHaveLength(2));
+      expect(app.reload).not.toHaveBeenCalled();
+    } finally {
+      end();
+    }
+  });
+}
+
+test("another person who signs in after an ended session and a check with no answer gets a page of their own, by one reload", async () => {
+  const { app, end, signIn } = await issueReadByAlice();
+  const page = app.queryClient;
+  const attempts: string[] = [];
+  try {
+    void aliceWrite(page, attempts, "CORE-1 set to done");
+    await waitFor(() => expect(attempts).toHaveLength(1));
+    await checkEnds(page, () => signIn(undefined));
+    await checkEnds(page, () => signIn(noAnswer()));
+    expect(app.reload).not.toHaveBeenCalled();
+
+    spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+    signIn("bob");
+    await expectBobSeesNothingOfAlices();
+    expect(attempts).toHaveLength(1);
+    expect(keptWrites()).toEqual([]);
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+  }
+});
+
+async function checkUnanswered(ask: () => void): Promise<() => number> {
+  const whoAmI = spyOn(api, "whoAmI");
+  const asked = whoAmI.mock.calls.length;
+  ask();
+  await onRealTurns(() => whoAmI.mock.calls.length > asked, "the check to be asked");
+  await act(settle);
+  return () => whoAmI.mock.calls.length;
+}
+
+const SIGN_IN_NEWS = {
+  "another tab": (_page: QueryClient, signIn: (next: Error) => void) => signIn(noAnswer()),
+  "Dispatch's answer to a save": (page: QueryClient) => {
+    void writesOf(page)
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 set to done",
+        method: "PATCH",
+        presentation: "indicator",
+        write: () =>
+          Promise.reject(new ApiError(409, { code: "LOGIN_CHANGED", error: "signed in as bob" })),
+      })
+      .catch(() => undefined);
+  },
+};
+
+for (const [news, who, becomes] of [
+  ["another tab", "bob", "becomes the page of the person who signed in, by one reload"],
+  ["another tab", "alice", "stays, with the unsent words, where the same person is signed in"],
+  [
+    "Dispatch's answer to a save",
+    "bob",
+    "becomes the page of the person who signed in, by one reload",
+  ],
+] as const) {
+  test(`a page told of a sign-in by ${news}, whose check got no answer, asks again by itself, and ${becomes}`, async () => {
+    const { answerCheck, app, end, signIn } = await issueReadByAlice();
+    const words = "Alice's unsent answer";
+    try {
+      act(() => setAnswerDraft("ask-1", words));
+      jest.useFakeTimers();
+      answerCheck(noAnswer());
+      const checks = await checkUnanswered(() =>
+        act(() => SIGN_IN_NEWS[news](app.queryClient, signIn))
+      );
+      const asked = checks();
+      await tick(30_000);
+      expect(checks()).toBe(asked + 3);
+      expect(screen.getByRole("heading", { level: 1, name: ALICES_TITLE })).toBeInTheDocument();
+      expect(app.reload).not.toHaveBeenCalled();
+
+      answerCheck(who);
+      await tick(10_000);
+      if (who === "alice") {
+        await tick(60_000);
+        expect(checks()).toBe(asked + 4);
+        expect(screen.getByRole("heading", { level: 1, name: ALICES_TITLE })).toBeInTheDocument();
+        expect(answerDraft("ask-1")).toBe(words);
+        expect(app.reload).not.toHaveBeenCalled();
+        return;
+      }
+      await onRealTurns(() => app.reload.mock.calls.length > 0, "the page to ask for its reload");
+      realClock();
+      await screen.findByText(wholeText("Signed in as bob"));
+      expect(answerDraft("ask-1")).toBe("");
+      expect(app.reload).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+      end();
+    }
+  });
+}
+
+test("a page whose session ended asks nothing by itself, also after a check with no answer", async () => {
+  const { app, end, signIn } = await issueReadByAlice();
+  try {
+    await checkEnds(app.queryClient, () => signIn(undefined));
+    jest.useFakeTimers();
+    const checks = await checkUnanswered(() => signIn(noAnswer()));
+    const asked = checks();
+    await tick(60_000);
+    expect(checks()).toBe(asked);
+    expect(screen.getByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+  } finally {
+    realClock();
+    end();
+  }
+});
+
+test("a page that was told of no sign-in asks nothing by itself after a check with no answer", async () => {
+  const { answerCheck, app, end } = await issueReadByAlice();
+  const check = () => act(() => void app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+  try {
+    await checkEnds(app.queryClient, check);
+    jest.useFakeTimers();
+    answerCheck(noAnswer());
+    const checks = await checkUnanswered(check);
+    const asked = checks();
+    await tick(60_000);
+    expect(checks()).toBe(asked);
+    expect(screen.getByRole("heading", { level: 1, name: ALICES_TITLE })).toBeInTheDocument();
+  } finally {
+    realClock();
+    end();
+  }
+});
+
+test("a sign-in page stays as it is while the check is asked again and gets no answer", async () => {
+  let check = (): Promise<never> => Promise.reject(ended());
+  const app = renderApp({ whoAmI: () => check() });
+  try {
+    const link = await screen.findByRole("link", { name: "Sign in with Google" });
+    const answer = Promise.withResolvers<never>();
+    check = () => answer.promise;
+    act(() => void app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    await waitFor(() => expect(app.queryClient.isFetching({ queryKey: ["whoami"] })).toBe(1));
+    expect(screen.getByRole("link", { name: "Sign in with Google" })).toBe(link);
+
+    await act(async () => answer.reject(noAnswer()));
+    await waitFor(() => expect(app.queryClient.isFetching({ queryKey: ["whoami"] })).toBe(0));
+    expect(screen.getByRole("link", { name: "Sign in with Google" })).toBe(link);
+  } finally {
+    app.teardown();
+  }
+});
+
+test("the moved page keeps the address that the 401 named, through a check with no answer", async () => {
+  const canonical = "https://new.example.test";
+  const moved = { error: "sign in", former: true, origins: [canonical] };
+  let refusal = new ApiError(401, moved);
+  const app = renderApp({ whoAmI: () => Promise.reject(refusal) });
+  try {
+    await screen.findByRole("link", { name: canonical });
+    refusal = noAnswer();
+    await checkEnds(app.queryClient, () =>
+      act(() => void app.queryClient.invalidateQueries({ queryKey: ["whoami"] }))
+    );
+    expect(screen.getByRole("link", { name: canonical })).toHaveAttribute("href", canonical);
+  } finally {
+    app.teardown();
+  }
+});
+
+test("another person is asked nothing about the words and the writes of the person before, and sends none of them", async () => {
+  jest.useFakeTimers();
+  let login = "alice";
+  const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    const attempts: string[] = [];
+    void aliceWrite(app.queryClient, attempts, "CORE-1 set to done");
+    void aliceWrite(app.queryClient, attempts, "CORE-2 set to done", true);
+    act(() => setAnswerDraft("ask-1", "x".repeat(DRAFT_KEPT_UNITS + 1)));
+    await waitFor(() => expect(writesOf(app.queryClient).rows()).toHaveLength(2));
+    expect(keptWrites()).toHaveLength(2);
+    expect(asksBeforeLeaving()).toBe(true);
+    const patches = answerIssuePatches();
+
+    login = "bob";
+    act(() => tab.postMessage("bob"));
+    await pageLoadedAgainFor("bob");
+    expect(app.leavePrompts).toBe(0);
+    expect(keptWrites()).toEqual([]);
+    expect(writesOf(app.queryClient).rows()).toEqual([]);
+    const made = attempts.length;
+    const whoAmI = spyOn(api, "whoAmI");
+    const asked = whoAmI.mock.calls.length;
+    act(() => tab.postMessage("bob"));
+    await onRealTurns(
+      () => whoAmI.mock.calls.length > asked,
+      "the loaded page to ask again who is signed in"
+    );
+    await tick(2_500);
+    expect(attempts).toHaveLength(made);
+    expect(patches).not.toHaveBeenCalled();
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    realClock();
+    tab.close();
+    app.teardown();
+  }
+});
+
+test("a page that waits for its reload draws nobody's page, asks for no second one, and offers Reload once it stays", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  let login = "alice";
+  const app = renderApp({
+    reloads: false,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login }),
+  });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await onRealTurns(
+      () => document.title === "Inbox · Dispatch",
+      "alice's page to name the browser tab"
+    );
+    const reads = spyOn(api, "getInbox").mock.calls.length;
+    const whoAmI = spyOn(api, "whoAmI");
+    for (const next of ["bob", "carol", "alice"]) {
+      login = next;
+      const asked = whoAmI.mock.calls.length;
+      act(() => tab.postMessage(next));
+      await onRealTurns(
+        () => whoAmI.mock.calls.length > asked,
+        `the page to ask who is signed in, for ${next}`
+      );
+      await act(realTurn);
+      expect(screen.getByRole("status", { name: "Loading Dispatch" })).toBeInTheDocument();
+      expect(screen.queryByText(/^Signed in as/)).toBeNull();
+      expect(document.title).toBe("Dispatch");
+      expect(app.reload).toHaveBeenCalledTimes(1);
+    }
+
+    await tick(SAVE_BOUND_MS);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+      "Another person signed in."
+    );
+    expect(app.reload).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    expect(app.reload).toHaveBeenCalledTimes(2);
+    expect(spyOn(api, "getInbox")).toHaveBeenCalledTimes(reads);
+  } finally {
+    realClock();
+    tab.close();
+    app.teardown();
+  }
+});
+
+const FAST: Priority = {
+  description: "Builds end before the coffee does.",
+  id: "fast",
+  made_at: "2026-11-10T09:00:00Z",
+  made_by: { id: "alice", kind: "user" },
+  owner: "Build team",
+  rank: "n",
+  state: "live",
+  title: "Fast builds",
+};
+
+async function priorityReadByAlice() {
+  const editors = recordedEditors();
+  const work = {
+    by_status: null,
+    claimed: 0,
+    closed_last_7_days: 0,
+    newest_event_at: null,
+    open_asks: 0,
+  };
+  const list = spyOn(api, "listPriorities").mockResolvedValue({
+    priorities: [{ ...FAST, work }],
+    priority_work_parked: { by_priority: null, count: 0, issues: null },
+    work_under_no_priority: { by_project: null, count: 0, issues: null },
+  });
+  const reads = [
+    list,
+    spyOn(api, "listIssuePage").mockImplementation(async (options) => issuePageOf([], options)),
+    spyOn(api, "getPriorityHistory").mockResolvedValue([]),
+  ];
+  const patches = answerPriorityPatches().mockResolvedValue(FAST);
+  const { app, end, signIn } = renderAppForAlice({
+    at: priorityPath(FAST.id),
+    documents: editors.runtime,
+  });
+  const { handle: description } = await editors.named("Description");
+  const user = userEvent.setup({ delay: null });
+  return {
+    app,
+    end: () => {
+      end();
+      for (const read of reads) read.mockRestore();
+    },
+    list,
+    patches,
+    signIn,
+    typeIn: {
+      description: async () => act(() => writeAtEnd(description, " Alice's words.")),
+      owner: async () => {
+        await user.click(screen.getByRole("button", { name: `Owner ${FAST.owner}` }));
+        await user.type(screen.getByRole("combobox", { name: "Owner" }), " and Alice");
+      },
+      title: async () => {
+        await user.click(screen.getByRole("heading", { level: 1 }));
+        await user.type(screen.getByRole("textbox", { name: "Title" }), ", Alice's words");
+      },
+    },
+    user,
+  };
+}
+
+for (const box of ["title", "owner", "description"] as const) {
+  test(`another person's sign-in neither sends nor keeps the unsaved words in a priority's ${box}`, async () => {
+    const { app, end, patches, signIn, typeIn } = await priorityReadByAlice();
+    const alices = writesOf(app.queryClient);
+    try {
+      await onFakeClock(typeIn[box]);
+      signIn("bob");
+      await screen.findByText(wholeText("Signed in as bob"));
+      expect(patches).not.toHaveBeenCalled();
+      expect(alices.rows()).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+      expect(app.reload).toHaveBeenCalledTimes(1);
+    } finally {
+      end();
+    }
+  });
+}
+
+test("another person's sign-in keeps nothing of the words typed over a title that was refused", async () => {
+  const { app, end, list, patches, signIn, typeIn, user } = await priorityReadByAlice();
+  const alices = writesOf(app.queryClient);
+  try {
+    list.mockReturnValue(Promise.withResolvers<never>().promise);
+    patches.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
+    await onFakeClock(async () => {
+      await typeIn.title();
+      await user.tab();
+      await act(settle);
+      expect(alices.rows()).toMatchObject([{ claimed: true, status: "refused" }]);
+      await typeIn.title();
+    });
+    signIn("bob");
+    await screen.findByText(wholeText("Signed in as bob"));
+    expect(alices.rows()).toEqual([]);
+    expect(keptWrites()).toEqual([]);
+    expect(patches).toHaveBeenCalledTimes(1);
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+  }
+});
+
+test("the unsaved words in a box when the session ends are sent as their writer's once they sign in again", async () => {
+  const { app, end, patches, signIn, typeIn } = await priorityReadByAlice();
+  try {
+    await onFakeClock(typeIn.owner);
+    signIn(undefined);
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(patches).not.toHaveBeenCalled();
+
+    signIn("alice");
+    await waitFor(() => expect(patches).toHaveBeenCalledTimes(1));
+    expect(patches.mock.calls[0]).toEqual([
+      FAST.id,
+      { owner: `${FAST.owner} and Alice` },
+      expect.objectContaining({ login: "alice" }),
+    ]);
+    await waitFor(() => expect(keptWrites()).toEqual([]));
+    expect(app.reload).not.toHaveBeenCalled();
+  } finally {
+    end();
+  }
+});
+
+test("the unsaved words in a box when the session ends go once another person signs in", async () => {
+  const { app, end, patches, signIn, typeIn } = await priorityReadByAlice();
+  try {
+    await onFakeClock(typeIn.owner);
+    signIn(undefined);
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(keptWrites()).toHaveLength(1);
+
+    signIn("bob");
+    await screen.findByText(wholeText("Signed in as bob"));
+    expect(patches).not.toHaveBeenCalled();
+    expect(keptWrites()).toEqual([]);
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+  }
+});
+
+for (const when of [
+  "another person signs in",
+  "the session ends and another person signs in",
+  "its person signs out and no sign-in check is answered",
+] as const) {
+  const signsOut = when.startsWith("its person");
+  test(`an upload that still reads what it replaces is neither sent nor kept once ${when}`, async () => {
+    const { app, end, signIn } = renderAppForAlice();
+    const alices = app.queryClient;
+    const replaced = Promise.withResolvers<ArtifactText>();
+    const base = spyOn(api, "ownerArtifactText").mockReturnValue(replaced.promise);
+    const uploads = spyOn(api, "uploadArtifact").mockReturnValue(
+      Promise.withResolvers<never>().promise
+    );
+    const { result, unmount } = renderHook(() => useDraftUpload(() => {}), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={alices}>{children}</QueryClientProvider>
+      ),
+    });
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      const plan = new File(["Alice's plan"], "plan.md", { type: "text/markdown" });
+      act(() => result.current.take([plan], { issue: issue.key }));
+      expect(base).toHaveBeenCalledTimes(1);
+      if (signsOut) {
+        signIn(noAnswer());
+        await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
+        await waitFor(() => expect(signedInLogin(alices)).toBeUndefined());
+      } else {
+        if (when.startsWith("the session")) {
+          signIn(undefined);
+          await screen.findByRole("link", { name: "Sign in with Google" });
+        }
+        signIn("bob");
+        await screen.findByText(wholeText("Signed in as bob"));
+      }
+
+      await act(async () =>
+        replaced.resolve({ markdown: "", token: "sha256:plan", unsettled: false, version: 1 })
+      );
+      await waitFor(() =>
+        expect(uploads.mock.calls.length > 0 || result.current.error !== null).toBe(true)
+      );
+      expect(uploads).not.toHaveBeenCalled();
+      expect(result.current.error).toBeInstanceOf(SendStoppedError);
+      expect(writesOf(alices).rows()).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+      expect(app.reload).toHaveBeenCalledTimes(signsOut ? 0 : 1);
+    } finally {
+      unmount();
+      end();
+      base.mockRestore();
+      uploads.mockRestore();
+    }
+  });
+}
+
+test("a sign-out that still waits for another tab asks the next person nothing, and does not sign them out", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { app, end, signIn } = renderAppForAlice({ reloads: false });
+  const silent = otherTab("tab-2", "silent");
+  const told = (field: string, value: unknown) =>
+    silent.told.some((message) => Reflect.get(Object(message), field) === value);
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await onRealTurns(() => told("here", true), "the page to know of the other tab");
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await onRealTurns(() => told("unsentOf", "alice"), "the page to ask what the other tab holds");
+    signIn("bob");
+    await onRealTurns(() => app.reload.mock.calls.length > 0, "the page to ask for its reload");
+
+    await tick(OTHER_TABS_ANSWER_MS);
+    for (let turn = 0; turn < 5; turn += 1) await act(realTurn);
+    expect(app.asked).toEqual([]);
+    expect(app.logout).not.toHaveBeenCalled();
+    expect(told("signingOut", "alice")).toBe(false);
+  } finally {
+    realClock();
+    silent.close();
+    end();
+  }
+});
+
+function stubNavigator(name: "locks" | "serviceWorker", value: unknown): () => void {
+  const own = Object.getOwnPropertyDescriptor(navigator, name);
+  Object.defineProperty(navigator, name, { configurable: true, value });
+  return () => {
+    if (own === undefined) Reflect.deleteProperty(navigator, name);
+    else Object.defineProperty(navigator, name, own);
+  };
+}
+
+test("a sign-out that still cleans up this browser's notifications does not sign the next person out", async () => {
+  const cleaned = Promise.withResolvers<void>();
+  const restores = [
+    stubNavigator("serviceWorker", {}),
+    stubNavigator("locks", {
+      request: async (_name: string, run: () => Promise<unknown>) => {
+        await cleaned.promise;
+        return run();
+      },
+    }),
+  ];
+  const { app, end, signIn } = renderAppForAlice({ reloads: false });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("button", { name: "Signing out…" });
+    signIn("bob");
+    await waitFor(() => expect(app.reload).toHaveBeenCalledTimes(1));
+    await act(async () => cleaned.resolve());
+    for (let turn = 0; turn < 5; turn += 1) await act(realTurn);
+    expect(app.logout).not.toHaveBeenCalled();
+  } finally {
+    cleaned.resolve();
+    for (const restore of restores) restore();
+    end();
+  }
+});
+
+test("a page that waits for its reload opens no document again, and the unconfirmed edit stays its writer's", async () => {
+  const connections: DocumentConnection[] = [];
+  const documents: DocumentRuntimeValue = {
+    createEditor,
+    loadTransport: async () => {
+      const connect = await loadDocumentTransport();
+      return (artifactId, callbacks) => {
+        const connection = connect(artifactId, callbacks);
+        connections.push(connection);
+        return connection;
+      };
+    },
+  };
+  const { app, end, signIn } = await issueReadByAlice({ documents, reloads: false });
+  const opened = () => app.sockets.filter((socket) => socket.url.includes("/ws/doc/"));
+  const lose = () => act(() => opened().at(-1)?.drop());
+  const keptFor = async (login: string) => (await readKeptRows(specArtifact.id, login)).length;
+  try {
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    act(() => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText("Alice's edit")]);
+      connections[0]?.doc.getXmlFragment(FRAGMENT_NAME).insert(0, [paragraph]);
+    });
+    await waitFor(async () => expect(await keptFor("alice")).toBe(1));
+
+    jest.useFakeTimers();
+    lose();
+    await tick(5_000);
+    expect(opened()).toHaveLength(2);
+
+    lose();
+    signIn("bob");
+    await onRealTurns(() => app.reload.mock.calls.length > 0, "the page to ask for its reload");
+    await tick(60_000);
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+    expect(opened()).toHaveLength(2);
+    expect(connections).toHaveLength(1);
+    realClock();
+    expect(await keptFor("alice")).toBe(1);
+    expect(await keptFor("bob")).toBe(0);
+  } finally {
+    jest.useRealTimers();
+    end();
+    await discardPendingEdits(
+      (await readKeptRows(specArtifact.id, "alice")).map((kept) => kept.key)
+    );
+  }
+});
+
 test("another person signed in from another tab finds none of the drafts the person before kept", async () => {
   let login = "alice";
   const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
@@ -280,8 +1112,9 @@ test("another person signed in from another tab finds none of the drafts the per
     login = "bob";
     act(() => tab.postMessage("bob"));
     await screen.findByText(wholeText("Signed in as bob"));
-    await waitFor(() => expect(unsent.read("composer")).toBeUndefined());
-    expect(unsent.readAway("composer", null)).toBeUndefined();
+    const bobs = unsentDraftsOf(app.queryClient);
+    expect(bobs.read("composer")).toBeUndefined();
+    expect(bobs.readAway("composer", null)).toBeUndefined();
     expect(answerDraft("ask-1")).toBe("");
     expect(reply.result.current[0].text).toBe("");
   } finally {
@@ -295,10 +1128,11 @@ function keptDrafts(): string[] {
   return entryNames(window.sessionStorage, "dispatch.draft:").sort();
 }
 
-test("reloading as a different reader keeps the earlier drafts private and returns them to their owner", async () => {
+test("another person's sign-in keeps the earlier drafts private and returns them to their owner", async () => {
   let login = "alice";
-  const whoAmI = async () => ({ event_head: "0", kind: "user" as const, login });
-  let app = renderApp({ whoAmI });
+  const app = renderApp({
+    whoAmI: async () => ({ event_head: "0", kind: "user", login }),
+  });
   const tab = new BroadcastChannel("dispatch-sign-in");
   const draft = { body: "Alice's unsent reply", replacement: "" };
   const storedDrafts = () =>
@@ -330,24 +1164,14 @@ test("reloading as a different reader keeps the earlier drafts private and retur
     login = "bob";
     act(() => tab.postMessage("bob"));
     await screen.findByText(wholeText("Signed in as bob"));
-    await waitFor(() => expect(unsent.read("composer")).toBeUndefined());
     expectNoLiveDraft(liveViewsOf(app.queryClient));
-    expect(answerDraft("ask-1")).toBe("");
-    expect(unsent.readAway("composer", null)).toBeUndefined();
-    expect(renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text).toBe("");
-    expect(storedDrafts()).toEqual(keptForAlice);
-
-    endAsAReload(() => app.teardown());
-    app = renderApp({ whoAmI });
-    await screen.findByText(wholeText("Signed in as bob"));
-    expectNoLiveDraft(liveViewsOf(app.queryClient));
-    const reloaded = unsentDraftsOf(app.queryClient);
+    const bobs = unsentDraftsOf(app.queryClient);
     expect({
       alice: keptForAlice.map(({ key }) => key),
-      reloaded: {
+      bob: {
         answer: answerDraft("ask-1"),
-        away: reloaded.readAway("composer", null),
-        composer: reloaded.read("composer"),
+        away: bobs.readAway("composer", null),
+        composer: bobs.read("composer"),
         kept: storedDrafts(),
         reply: renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text,
       },
@@ -359,14 +1183,15 @@ test("reloading as a different reader keeps the earlier drafts private and retur
         "dispatch.draft:reply:ask-1",
         "dispatch.draft:unsent:composer",
       ],
-      reloaded: { answer: "", away: undefined, composer: undefined, kept: keptForAlice, reply: "" },
+      bob: { answer: "", away: undefined, composer: undefined, kept: keptForAlice, reply: "" },
     });
 
     login = "alice";
     act(() => tab.postMessage("alice"));
     await screen.findByText(wholeText("Signed in as alice"));
-    expect(reloaded.read("composer")).toEqual(draft);
-    expect(reloaded.readAway("composer", null)?.draft).toEqual(draft);
+    const returned = unsentDraftsOf(app.queryClient);
+    expect(returned.read("composer")).toEqual(draft);
+    expect(returned.readAway("composer", null)?.draft).toEqual(draft);
     expect(answerDraft("ask-1")).toBe("Alice's unsent answer");
     expect(renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text).toBe(
       "Alice's unsent ask reply"
@@ -809,11 +1634,6 @@ test("the sign-in link of a lapsed tab raises no leave prompt", async () => {
       return { event_head: "0", kind: "user", login: "alice" };
     },
   });
-  const asksBeforeLeaving = () => {
-    const leaving = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(leaving);
-    return leaving.defaultPrevented;
-  };
   const stay = (event: Event) => event.preventDefault();
   window.addEventListener("click", stay);
   try {

@@ -15,6 +15,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import type { VersionTextState } from "../doc/VersionView";
 import { gateStepLabel } from "../issue/gated-steps";
 import { issuePriority } from "../issue/issue-priority";
 import { blockFragment } from "../refs/block-reference";
@@ -24,6 +25,7 @@ import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import {
   ApprovalRequestReview,
+  asksNewer,
   requestDocumentsApproved,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
@@ -32,6 +34,7 @@ import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { rowApprovalGate, threadReferenceRoute } from "./list-row";
+import { artifactQueryOptions } from "./PaneDocument";
 import { gateLineState, gateLineWords } from "./RowMarks";
 import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
@@ -158,6 +161,7 @@ export interface ReadingPaneHeadProps {
   onAnswered: (askId: string) => void;
   onNextChange: (() => void) | undefined;
   onSkipToAnswer: (() => void) | undefined;
+  text?: VersionTextState;
   sectionBlockId: string | undefined;
   viewer: string | undefined;
 }
@@ -169,6 +173,7 @@ export function ReadingPaneHead({
   onNextChange,
   onSkipToAnswer,
   sectionBlockId,
+  text = "loading",
   viewer,
 }: ReadingPaneHeadProps): ReactNode {
   const assign = useAskAssign(ask.id);
@@ -187,9 +192,11 @@ export function ReadingPaneHead({
       <ApprovalChip
         approve={false}
         artifact={lead}
+        newer={asksNewer(lead, requestDocuments)}
         onReviewFailed={() => reviews?.failed(ask.id)}
         onReviewSent={() => reviews?.sent(ask.id)}
         onReviewed={() => onAnswered(ask.id)}
+        read={artifactQueryOptions(lead.id).queryKey}
         variant="header"
       />
     );
@@ -255,6 +262,7 @@ export function ReadingPaneHead({
           ask={ask}
           documents={requestDocuments}
           onAnswered={onAnswered}
+          text={text}
         />
       )}
       {reviewDocument === undefined ? leadChip : null}

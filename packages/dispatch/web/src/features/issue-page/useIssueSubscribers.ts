@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef } from "react";
 
 import { api } from "../../api/client";
 import type { Subscriber } from "../../api/types";
@@ -25,15 +24,13 @@ export function useIssueSubscribers(issueKey: string): IssueSubscribers {
     queryFn: () => api.getIssueSubscribers(issueKey),
   });
   const rows = subscribers.data ?? [];
-  const lastFailure = useRef<unknown>(null);
-  if (subscribers.error !== null) lastFailure.current = subscribers.error;
   const unsubscribe = useUnsubscribe(subscribedIssue(issueKey), rows);
   return {
     counted: subscribers.data !== undefined,
     error: standsFailed(subscribers),
     errorUpdateCount: subscribers.errorUpdateCount,
-    failure: subscribers.error ?? lastFailure.current,
-    fetching: subscribers.isFetching,
+    failure: subscribers.error,
+    fetching: subscribers.fetchStatus !== "idle",
     refetch: retryRead(subscribers),
     rows,
     unsubscribe,

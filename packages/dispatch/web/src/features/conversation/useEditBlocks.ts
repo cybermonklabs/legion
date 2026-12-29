@@ -9,10 +9,16 @@ export interface EditSnapshot {
   readonly id: string;
 }
 
+export interface FailedEditRead {
+  readonly error: unknown;
+  readonly retrying: boolean;
+  readonly stateNow: () => { readonly kind: "current" | "failed" };
+}
+
 export interface EditRead {
   readonly snapshot: EditSnapshot | undefined;
   readonly reading: boolean;
-  readonly failed: { readonly error: unknown } | undefined;
+  readonly failed: FailedEditRead | undefined;
   readonly newerRead: boolean;
   readonly retry: () => void;
 }
@@ -42,16 +48,23 @@ export function useEditBlocks({
     readonly save: number | undefined;
   }>();
   const [retries, setRetries] = useState(0);
+  const answered = useRef(false);
   const latest = useRef({ changedSave, editBody, newer });
   latest.current = { changedSave, editBody, newer };
 
   const read = (id: string): (() => void) => {
     let current = true;
     const save = latest.current.changedSave;
-    setOutcome({ reading: true, save });
+    answered.current = false;
+    setOutcome((before) => ({
+      ...(before?.save === save ? { error: before?.error } : {}),
+      reading: true,
+      save,
+    }));
     api.getCommentBody(id).then(
       ({ answer, etag }) => {
         if (!current) return;
+        answered.current = true;
         const opened = latest.current.editBody ?? answer.body;
         const value = textareaValue(answer.body);
         const spans = answer.indexed
@@ -95,11 +108,20 @@ export function useEditBlocks({
     outcome?.error !== undefined &&
     (changedSave === undefined ? shown === undefined : outcome.save === changedSave);
   return {
-    failed: failedNow ? { error: outcome?.error } : undefined,
+    failed: failedNow
+      ? {
+          error: outcome?.error,
+          retrying: outcome.reading,
+          stateNow: () => ({ kind: answered.current ? "current" : "failed" }),
+        }
+      : undefined,
     newerRead:
       changedSave === undefined ||
       (outcome?.save === changedSave && !outcome.reading && outcome.error === undefined),
-    reading: editId !== undefined && shown === undefined && outcome?.error === undefined,
+    reading:
+      editId !== undefined &&
+      shown === undefined &&
+      (outcome?.error === undefined || outcome.reading),
     retry: () => setRetries((count) => count + 1),
     snapshot: shown,
   };

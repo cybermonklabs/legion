@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { armAcceptedPress } from "../../components/focus-place";
+import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -208,10 +210,12 @@ export function DueDateControl({
               }}
               ref={box}
               type="date"
+              {...heldField(false)}
               value={draft ?? dueDate ?? ""}
             />
             {dueDate === null ? null : (
               <button
+                data-acts-at-once=""
                 aria-label={`Clear the due date of ${issueKey}`}
                 className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
                 disabled={disabled}
@@ -225,8 +229,9 @@ export function DueDateControl({
                         }
                       }
                 }
-                onClick={() => {
-                  if (page !== null) box.current?.focus();
+                onClick={(event) => {
+                  box.current?.focus();
+                  armAcceptedPress(box.current ?? event.currentTarget);
                   setDraft(null);
                   write.submit(null);
                   setOpened(false);

@@ -3,6 +3,7 @@ import { useCallback, useMemo } from "react";
 
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
+import { readOut } from "../../../components/read-button";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
@@ -22,6 +23,7 @@ import {
 type DecisionsRead = "issue-decisions" | "asks";
 
 interface DecisionsEntries {
+  readonly errors: Readonly<Record<DecisionsRead, unknown>>;
   readonly failures: Readonly<Record<DecisionsRead, number>>;
   readonly parts: DecisionsParts;
   readonly readsHeld: boolean;
@@ -69,8 +71,8 @@ export function useDecisionsEntries({
     ],
     [asksRefused, decisionsRefused]
   );
-  const decisionsFetching = decisionsRead.isFetching;
-  const asksFetching = asksRead.isFetching;
+  const decisionsFetching = readOut(decisionsRead);
+  const asksFetching = readOut(asksRead);
   const retrying = useMemo<readonly DecisionsRead[]>(
     () => [
       ...(decisionsFetching ? (["issue-decisions"] as const) : []),
@@ -84,6 +86,7 @@ export function useDecisionsEntries({
     () => ({ asks: asksFailures, "issue-decisions": decisionsFailures }),
     [asksFailures, decisionsFailures]
   );
+  const errors = { asks: asksRead.error, "issue-decisions": decisionsRead.error };
   const refetchDecisions = decisionsRead.refetch;
   const refetchAsks = asksRead.refetch;
   const retry = useCallback(
@@ -133,7 +136,7 @@ export function useDecisionsEntries({
     (asks === undefined && !asksRefused) || (decisions === undefined && !decisionsRefused)
       ? undefined
       : restating;
-  return { failures, parts, readsHeld, retry, retrying, unreadable, writeUps };
+  return { errors, failures, parts, readsHeld, retry, retrying, unreadable, writeUps };
 }
 
 function newestFirst(

@@ -1,9 +1,10 @@
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryKey, useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
-import { ApiError, api, isArtifactDeleted } from "../../api/client";
+import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
+import { usePageRead } from "../../api/page-error";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
@@ -27,24 +28,24 @@ export function useIssueDetail(route: IssueRoute) {
     artifactRoute !== undefined &&
     issue.data?.artifact_count !== undefined &&
     !isPrimaryDocumentArtifactRoute(artifactRoute, listed);
+  const artifactKey: QueryKey =
+    byId === undefined ? ["artifacts", route.key, slug] : ["artifact", byId];
   const artifact = useQuery({
     enabled: readArtifact,
-    queryKey: byId === undefined ? ["artifacts", route.key, slug] : ["artifact", byId],
+    queryKey: artifactKey,
     queryFn: () => {
       if (slug === undefined) throw new Error("An artifact read needs its slug.");
       if (byId !== undefined) return api.getArtifact(byId);
       return api.getIssueArtifact(route.key, slug);
     },
   });
-  const artifactRead = readArtifact && artifact.data === undefined ? artifact : undefined;
-  const artifactMissing =
-    readArtifact &&
-    ((artifact.error instanceof ApiError && artifact.error.status === 404) ||
-      isArtifactDeleted(artifact.error));
+  const ownRead = usePageRead(artifactKey, artifact);
+  const artifactRead = readArtifact ? ownRead : undefined;
+  const ownArtifact = artifactRead?.replaced === false ? artifact.data : undefined;
   const { activeTab, drawn, isPrimaryArtifactRoute } = issueDocuments(
     route,
     issue.data,
-    (readArtifact && !artifactMissing ? artifact.data : undefined) ?? listed
+    ownArtifact ?? listed
   );
   const conversationFocusItemId =
     route.kind === "ask" || route.kind === "comment" || route.kind === "message"
@@ -55,9 +56,8 @@ export function useIssueDetail(route: IssueRoute) {
   return {
     activeTab,
     artifactRoute,
-    artifactMissing,
-    artifactPending: artifactRead?.isPending === true,
-    artifactFailure: !artifactMissing && artifactRead?.isError === true ? artifactRead : undefined,
+    artifactRead,
+    artifactReadKey: ownArtifact === undefined ? issueQuery(route.key).queryKey : artifactKey,
     askId,
     commentId,
     conversationFocusItemId,

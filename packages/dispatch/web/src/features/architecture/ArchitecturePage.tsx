@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { architectureSourcesQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type {
@@ -15,7 +16,8 @@ import { Chip } from "../../components/Chip";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import {
   addressPath,
@@ -145,6 +147,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     queryFn: () => api.getArchitecture(project),
     staleTime: 15_000,
   });
+  const read = usePageRead(["architecture", project], tree);
   const readTree = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
@@ -160,33 +163,30 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     reread: () => readWithinBound(readTree()),
   });
 
-  if (tree.isPending) {
+  if (read.replaced) {
+    return <PageError message="Could not load the architecture." reads={[read]} />;
+  }
+  if (tree.data === undefined) {
     return <LoadingSkeleton label="Loading architecture" />;
   }
-  if (tree.isError) {
-    return (
-      <QueryError
-        message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
-        retrying={tree.isFetching}
-      />
-    );
-  }
   return (
-    <ArchitectureTreeView
-      onRefresh={(repo) => refresh.mutate(repo)}
-      project={project}
-      refresh={
-        refresh.isPending
-          ? {
-              error: null,
-              pending: true,
-              repo: refresh.variables,
-            }
-          : null
-      }
-      tree={tree.data}
-    />
+    <>
+      <RefreshFailed className="mb-3" reads={[read]} what="the architecture" />
+      <ArchitectureTreeView
+        onRefresh={(repo) => refresh.mutate(repo)}
+        project={project}
+        refresh={
+          refresh.isPending
+            ? {
+                error: null,
+                pending: true,
+                repo: refresh.variables,
+              }
+            : null
+        }
+        tree={tree.data}
+      />
+    </>
   );
 }
 

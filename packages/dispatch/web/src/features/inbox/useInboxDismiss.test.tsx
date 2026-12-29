@@ -44,7 +44,9 @@ function seededPage(client: QueryClient): QueryClient {
     queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
   });
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-  return seedInbox(client, [replyRow("c1"), replyRow("c9")], [], restores);
+  seedInbox(client, [replyRow("c1"), replyRow("c9")], [], restores);
+  restores.push(spyOn(api, "getComment").mockReturnValue(new Promise<never>(() => {})));
+  return client;
 }
 
 async function dismissRow(id: string): Promise<void> {
