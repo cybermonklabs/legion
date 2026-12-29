@@ -78,7 +78,7 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		t.Parallel()
 		harness := newListenerDeliveryHarness(t)
 		const role, holder = "origin-stale-forward", "ses_origin_stale_holder"
-		const arrival = "notifications.role.ORIGIN.arrival"
+		const arrival = "notifications.role._." + role
 		claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "origin-stale-forward")
 		forward, ok := resolveRoleForward(harness.config, item, arrival)

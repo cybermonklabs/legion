@@ -54,6 +54,7 @@ type listenerDeps struct {
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
 	finishedBodyLimit            bool
+	finishedBodyRefused          *metrics.Counter
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
@@ -1075,6 +1076,7 @@ func main() {
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 	deliverySeries := newListenerDeliverySeries(met)
 	registrationRefusals := deliverySeries.refusals
+	finishedBodyRefused := newFinishedBodyRefusedCounter(met)
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	checkCounters := newProductionCheckCounters(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
@@ -1389,7 +1391,7 @@ func main() {
 
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger, finishedBodyLimit: finishedBodyLimit}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
@@ -1584,6 +1586,7 @@ func main() {
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		finishedBodyLimit:            finishedBodyLimit,
+		finishedBodyRefused:          finishedBodyRefused,
 		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)

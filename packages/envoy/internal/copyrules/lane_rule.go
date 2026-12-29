@@ -20,22 +20,12 @@ const (
 	LaneRefusedMessageID = "lane_message_id"
 )
 
-// The names of the headers the lane rule reads, as NATS writes them: the message id a writer stores
-// under, and the four a direct get's answer adds.
-const (
-	HeaderMsgID     = "Nats-Msg-Id"
-	HeaderStream    = "Nats-Stream"
-	HeaderSubject   = "Nats-Subject"
-	HeaderSequence  = "Nats-Sequence"
-	HeaderTimeStamp = "Nats-Time-Stamp"
-)
-
 // LaneRefusals is every reason LaneMessageRefusal gives.
 func LaneRefusals() []string {
 	return []string{LaneRefusedHeaderBlock, LaneRefusedDirectGet, LaneRefusedMessageID}
 }
 
-var directGetHeaders = [...]string{HeaderStream, HeaderSubject, HeaderSequence, HeaderTimeStamp}
+var directGetHeaders = [...]string{native.HeaderNatsStream, native.HeaderNatsSubject, native.HeaderNatsSequence, native.HeaderNatsTimeStamp}
 
 // OnEnvoyLane reads a lane subject as native.LaneMessageIDAllowed reads one.
 func OnEnvoyLane(subject string) bool {
@@ -65,7 +55,7 @@ func LaneMessageRefusal(subject string, headerBlock []byte) string {
 	if len(headerBlock) == 0 {
 		return LaneRefusedMessageID
 	}
-	msgIDName := []byte(HeaderMsgID)
+	msgIDName := []byte(native.HeaderNatsMsgID)
 	if bytes.Count(headerBlock, msgIDName) > 1 {
 		return LaneRefusedHeaderBlock
 	}
