@@ -346,6 +346,53 @@ func TestACredentialOfSeveralProjectsReachesTheHoldersOfThoseAlone(t *testing.T)
 	}
 }
 
+// TestAPostWithoutARecordedListReachesTheHoldersOfItsOwnProject takes the list off a post's first intent, as a build before
+// the list left it. The control of each writer is the same post with its list.
+func TestAPostWithoutARecordedListReachesTheHoldersOfItsOwnProject(t *testing.T) {
+	t.Parallel()
+	rig := newMessageRecipientRig(t, messageRecipientOptions{})
+	insider := rig.person(recipientInsider)
+	role := legionclaim.RoleToken("open", "OPEN-9002", "reviewer")
+	rig.hold(role, recipientInVault)
+	rig.answering.Store(true)
+	for _, row := range []struct {
+		name, issue string
+		recorded    bool
+		reaches     bool
+	}{
+		{"a public issue's post with its list", rig.issue, true, true},
+		{"a public issue's post without it", rig.issue, false, false},
+		{"the private issue's post without it", rig.vaultIssue, false, true},
+	} {
+		for _, kind := range []string{"messages", "comments"} {
+			t.Run(row.name+" among the "+kind, func(t *testing.T) {
+				body := messageTo("role:" + role)
+				if kind == "comments" {
+					body = mentioning("role:" + role)
+				}
+				answer := insider.send(t, http.MethodPost, "/api/v2/issues/"+row.issue+"/"+kind, body)
+				if answer.Code != http.StatusCreated {
+					t.Fatalf("post to the role: %d %s, want 201", answer.Code, answer.Body.String())
+				}
+				post := decodeBody[struct {
+					ID string `json:"id"`
+				}](t, answer).ID
+				if !row.recorded {
+					seedExec(t, rig.database, "a post of a build before the list", `update delivery_intents set writer_projects = null where post_id = $1::uuid`, post)
+				}
+				rig.relayOnce(t, post)
+				want := settledTry{State: "queued", Attempts: 1, Intent: "queued", NextTry: "none"}
+				if row.reaches {
+					want.State, want.Session, want.Intent = "sent", recipientInVault, "sent"
+				}
+				if got := rig.settledTry(t, post, role); got != want {
+					t.Errorf("the post settles as %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestAStoredPostReachesOnlyASessionThatItsAuthorSees(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRecipientRig(t, messageRecipientOptions{})

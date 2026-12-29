@@ -214,10 +214,11 @@ func writerCredential(table, target string) string {
 }
 
 // writerProjects is the list of the credential that wrote item, null once that credential is gone. A row records the
-// project of a credential that is held to one. Any other list is on the first intent of the post for target: whoever
-// tries the post again, its writer is the one who wrote it. An event has no intent, and a post of an earlier build has no
-// list there, so for those the list of a personal token is the token's own. A revoked token's event reaches nobody, while
-// its post keeps the list, as a post with a list on its intent does.
+// project of a credential that is held to one. Any other list is on the first intent of the post for target, an empty one
+// for a credential that lists none: whoever tries the post again, its writer is the one who wrote it. An event has no
+// intent, and a post of an earlier build has no list there, so for those the list of a personal token is the token's own.
+// A revoked token's event reaches nobody, while its post keeps the list, as a post with a list on its intent does. Nobody
+// knows the list of any other post of an earlier build, so its writer counts as one held to the post's own project.
 func writerProjects(table, target string) string {
 	_, project := writerKeys(table)
 	tokenList := func(state string) string {
@@ -234,7 +235,10 @@ func writerProjects(table, target string) string {
 		kinds = `'` + model.IntentPostComment + `'`
 	}
 	return `coalesce(
-			(select sent.writer_projects from public.delivery_intents sent
+			(select coalesce(sent.writer_projects, case
+					when nullif(` + project + `, '') is null and not coalesce(item.` + writerActor(table) + `->'act' ? 'token_id', false)
+					then array[coalesce(item.project_key, '')] end)
+				from public.delivery_intents sent
 				where sent.post_kind in (` + kinds + `) and sent.post_id = item.id
 				order by sent.target = ` + target + ` desc, sent.attempt limit 1),
 			` + tokenList("") + `)`

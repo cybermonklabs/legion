@@ -31,10 +31,14 @@ type deliveryIntentInsert struct {
 // senderProjects is the list of a sending credential that its post's row does not record: the row holds the writer's
 // person, and the one project of a credential that is held to it. The list of any other credential, a personal token of
 // one project among them, goes on the post's first intents alone, since whoever tries the post again is not its writer.
+// It is empty, and not nil, for a credential that lists none: a null list says that nobody recorded one.
 func senderProjects(ctx context.Context) []string {
 	lazy, carried := requestViewerIn(ctx)
-	if !carried || lazy.caller.Credential == nil || lazy.caller.Project != nil || len(lazy.caller.Credential.Projects) == 0 {
+	if !carried || lazy.caller.Project != nil {
 		return nil
+	}
+	if lazy.caller.Credential == nil || lazy.caller.Credential.Projects == nil {
+		return []string{}
 	}
 	return lazy.caller.Credential.Projects
 }
