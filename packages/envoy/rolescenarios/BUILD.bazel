@@ -20,6 +20,7 @@ _PARTS = {
         "TestASuspendedHolderIsWoken",
         "TestASuspendedHolderKeepsItsRoles",
     ],
+    "rolescenarios_window_test": ["TestALateOlderEndKeepsTheWholeLiveWindow"],
     "rolescenarios_wake_test": ["TestASuspendedHolderIsWokenWithinTwoSeconds"],
 }
 

@@ -31,12 +31,17 @@ func (m suspendMarks) Read(ctx context.Context, name rolelease.MarkName) (rolele
 	return m.judged(reading), nil
 }
 
+// judged takes an end without the store's time for a mark that cannot be read: nobody knows how long its agent has had to
+// come back.
 func (m suspendMarks) judged(reading markstore.Reading) rolelease.Mark {
 	switch standing, mark := reading.Judge(m.owners); standing {
 	case marks.Stands:
 		return rolelease.Mark{Stands: rolelease.Yes, ID: mark.ID, SetAt: mark.At, OwnerGone: reading.IsOwnerGone()}
 	case marks.Ended:
-		return rolelease.Mark{Stands: rolelease.No, ID: mark.ID, EndedAt: mark.At, By: &reading}
+		if reading.Mark.Stored.IsZero() {
+			return rolelease.Mark{Spoiled: true}
+		}
+		return rolelease.Mark{Stands: rolelease.No, ID: mark.ID, EndedAt: mark.At, StoredAt: reading.Mark.Stored, By: &reading}
 	case marks.Absent:
 		return rolelease.Mark{Stands: rolelease.No, By: &reading}
 	default:

@@ -577,7 +577,7 @@ func TestTheWholeHubComesBack(t *testing.T) {
 	steals("two hours later")
 
 	r.resumes(early)
-	r.endsMark(early, lost)
+	r.endsMark(early, lost, r.clock.Now())
 	steals("just after its mark")
 	if got := early.claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= earlyBefore {
 		t.Errorf("the suspended agent claims again and hears %+v, its epoch was %d", got, earlyBefore)

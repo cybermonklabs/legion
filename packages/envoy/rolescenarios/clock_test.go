@@ -47,6 +47,7 @@ func (c *movingClock) on(stores roleservice.Stores) roleservice.Stores {
 	stores.Groups = movedGroups{stores.Groups, c}
 	stores.Presence = movedPresence{stores.Presence, c}
 	stores.Mail = movedMail{stores.Mail, c}
+	stores.Marks = movedMarks{stores.Marks, c}
 	return stores
 }
 
@@ -70,6 +71,26 @@ func (p movedPresence) Read(ctx context.Context, session, process string) (rolel
 	presence, err := p.Presence.Read(ctx, session, process)
 	presence.Seen, presence.Since = p.clock.of(presence.Seen), p.clock.of(presence.Since)
 	return presence, err
+}
+
+type movedMarks struct {
+	roleservice.Marks
+	clock *movingClock
+}
+
+func (m movedMarks) Read(ctx context.Context, name rolelease.MarkName) (rolelease.Mark, error) {
+	mark, err := m.Marks.Read(ctx, name)
+	mark.StoredAt = m.clock.of(mark.StoredAt)
+	return mark, err
+}
+
+func (m movedMarks) All(ctx context.Context) (roleservice.AllMarks, error) {
+	all, err := m.Marks.All(ctx)
+	for name, mark := range all.Marks {
+		mark.StoredAt = m.clock.of(mark.StoredAt)
+		all.Marks[name] = mark
+	}
+	return all, err
 }
 
 type movedMail struct {

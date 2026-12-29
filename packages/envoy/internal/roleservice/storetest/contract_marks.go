@@ -49,6 +49,22 @@ func TestMarks(t *testing.T, open func(t *testing.T) MarkRig) {
 			r.Set(ofOwner, ended)
 			r.want(t, marks{ofOwner: ended}, nil, nil)
 		},
+		"an end has the time at which the store took it": func(t *testing.T, r MarkRig) {
+			older, last := at.Add(-time.Hour), time.Time{}
+			for _, endedAt := range []time.Time{ended.EndedAt, older} {
+				r.Set(ofOwner, stands)
+				r.Set(ofOwner, rolelease.Mark{Stands: rolelease.No, ID: stands.ID, EndedAt: endedAt})
+				read, err := r.Store.Read(t.Context(), ofOwner)
+				all, listErr := r.Store.All(t.Context())
+				if err != nil || listErr != nil || read.StoredAt.IsZero() || read.StoredAt.Before(last) || !read.StoredAt.Equal(all.Marks[ofOwner].StoredAt) {
+					t.Errorf("the end of %v is read as %+v (%v) and listed as %+v (%v), after one taken at %v", endedAt, read, err, all.Marks[ofOwner], listErr, last)
+				}
+				last = read.StoredAt
+			}
+			if !last.After(older) {
+				t.Errorf("the store took an end of %v at %v", older, last)
+			}
+		},
 		"a mark goes": func(t *testing.T, r MarkRig) {
 			r.Set(ofOwner, stands)
 			r.Drop(ofOwner)
@@ -133,7 +149,7 @@ func (r MarkRig) want(t *testing.T, listed map[rolelease.MarkName]rolelease.Mark
 	t.Helper()
 	all, err := r.Store.All(t.Context())
 	for name, mark := range all.Marks {
-		mark.By = nil
+		mark.By, mark.StoredAt = nil, time.Time{}
 		all.Marks[name] = mark
 	}
 	if err != nil || all.Marks == nil || !maps.Equal(all.Marks, listed) || !slices.Equal(all.Incomplete, incomplete) {
@@ -142,7 +158,7 @@ func (r MarkRig) want(t *testing.T, listed map[rolelease.MarkName]rolelease.Mark
 	for _, each := range []map[rolelease.MarkName]rolelease.Mark{listed, others} {
 		for name, want := range each {
 			got, err := r.Store.Read(t.Context(), name)
-			if got.By = nil; err != nil || got != want {
+			if got.By, got.StoredAt = nil, (time.Time{}); err != nil || got != want {
 				t.Errorf("the mark of %+v is read as %+v (%v), want %+v", name, got, err, want)
 			}
 		}

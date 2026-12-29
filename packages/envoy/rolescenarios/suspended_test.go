@@ -70,15 +70,16 @@ func (r *rig) answersAreGone(when string, agents ...*agent) {
 	}
 }
 
-// endsMark writes the end of a mark that is not there any more, as an owner does that finds its answer.
-func (r *rig) endsMark(a *agent, mark string) {
+// endsMark writes an end over whatever is at the mark's key, as an owner does that finds the answer to a mark that is not
+// there any more, or whose write was long on its way.
+func (r *rig) endsMark(a *agent, mark string, at time.Time) {
 	r.t.Helper()
 	key, err := native.MarkKey(owner, a.by.identity)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	value, err := native.EncodeMark(native.Mark{
-		State: native.MarkStateEnded, ID: mark, At: r.clock.Now().UTC().Truncate(time.Second), Host: "host", Title: "agent", Reason: native.MarkEndResumed,
+		State: native.MarkStateEnded, ID: mark, At: at.UTC().Truncate(time.Second), Host: "host", Title: "agent", Reason: native.MarkEndResumed,
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -414,14 +415,102 @@ func (r *rig) keyOf(role rolelease.Role) rolelease.SuspendedRole {
 	return key
 }
 
+// isForgotten takes the agent's presence away, as the store does after an hour without a heartbeat.
+func (a *agent) isForgotten() {
+	a.r.t.Helper()
+	key, err := native.PresenceKey(a.by.identity, a.process)
+	if err != nil {
+		a.r.t.Fatal(err)
+	}
+	rolestoretest.Drop(a.r.t, a.r.admin, native.PresenceBucket, key)
+}
+
+// next is a new process of the same session.
+func (a *agent) next() *agent {
+	b := *a
+	b.process = "p2"
+	return &b
+}
+
+func TestALateOlderEndKeepsTheWholeLiveWindow(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	other := r.agent("ses_other")
+	silent, stopped, between, runs := r.holder("ses_silent", "reviewer"), r.holder("ses_stopped", "author"),
+		r.holder("ses_between", "planner"), r.holder("ses_runs", "tester")
+	all := []*agent{silent, stopped, between, runs}
+	r.suspends(all...)
+	r.pass()
+	r.clock.Pass(2 * time.Minute)
+	between.beat()
+	r.resumes(all...)
+	r.pass()
+	older := r.clock.Now().Add(-time.Minute)
+	for _, a := range all {
+		r.endsMark(a, a.mark, older)
+	}
+	runs.beat()
+
+	fresh := r.replica()
+	stays := func(when string) {
+		t.Helper()
+		for which, p := range map[string]*replica{"a process that saw the newer end": r.replicas[0], "one that starts after the older": fresh} {
+			r.onlyThrough(p, func() {
+				if err := p.engine.Pass(testwait.Context(t)); err != nil {
+					t.Errorf("%s, a pass of %s: %v", when, which, err)
+				}
+				silent.nobodyKnows(when+", through "+which, other)
+				if key := r.keyOf(silent.role); key.Session != silent.by.identity {
+					t.Errorf("%s, after a pass of %s the key names %q", when, which, key.Session)
+				}
+				if got := between.next().triesToClaim(soft); got.Result != native.RoleClaimResultUnavailable {
+					t.Errorf("%s, through %s: a new process beside one seen between the two times hears %+v", when, which, got)
+				}
+				if got := runs.next().claim(soft); got.Reason != native.RoleClaimRefusalHeldByOther {
+					t.Errorf("%s, through %s: a new process beside one that runs hears %+v", when, which, got)
+				}
+			})
+		}
+	}
+	stays("at once")
+	if got := stopped.next().triesToClaim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= stopped.epoch {
+		t.Errorf("a new process after one seen before both times hears %+v, want the role at once", got)
+	}
+	r.clock.Pass(liveWindow - 30*time.Second)
+	stays("30 s before the window is over")
+
+	r.clock.Pass(time.Minute)
+	r.pass()
+	silent.losesTo("after the window", other, soft)
+	if got := between.next().claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= between.epoch {
+		t.Errorf("after the window a new process hears %+v with %+v", got, got.Holder)
+	}
+
+	r.endsMark(runs, runs.mark, older)
+	runs.nobodyKnows("after its end was written again", other)
+	const text = "to one whose end was written again"
+	if got := r.send(other.by, runs.role, text, text); got.Outcome != rolelease.SendStored && got.Outcome != rolelease.SendDelivered {
+		t.Errorf("a send to it hears %+v", got)
+	}
+	if got := runs.claim(soft); got.HolderEpoch != runs.epoch {
+		t.Errorf("the holder whose end was written again hears %+v, want its epoch %d", got, runs.epoch)
+	}
+	if got := runs.handles(); !slices.Equal(got, []string{text}) {
+		t.Errorf("the holder whose end was written again reads %q", got)
+	}
+}
+
 func TestASuspendedAgentComesBack(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	sender, other := r.agent("ses_sender").by, r.agent("ses_other")
-	same, under, after, runs, unread := r.holder("ses_same", "author"), r.holder("ses_under", "planner"),
-		r.holder("ses_after", "reviewer"), r.holder("ses_runs", "tester"), r.holder("ses_unread", "critic")
-	all := []*agent{same, under, after, runs, unread}
-	r.clock.Pass(time.Minute)
+	same, under, after, slept, runs, unread := r.holder("ses_same", "author"), r.holder("ses_under", "planner"),
+		r.holder("ses_after", "reviewer"), r.holder("ses_slept", "scribe"), r.holder("ses_runs", "tester"), r.holder("ses_unread", "critic")
+	all := []*agent{same, under, after, slept, runs, unread}
+	r.clock.Pass(liveWindow + time.Second)
+	for _, a := range all {
+		a.beat()
+	}
 	r.suspends(all...)
 	r.pass()
 	for _, a := range all {
@@ -430,11 +519,6 @@ func TestASuspendedAgentComesBack(t *testing.T) {
 		}
 	}
 	r.clock.Pass(time.Minute)
-	next := func(a *agent) *agent {
-		b := *a
-		b.process = "p2"
-		return &b
-	}
 	handles := func(a *agent) {
 		t.Helper()
 		if got := a.handles(); !slices.Equal(got, []string{"to " + a.role.Name}) {
@@ -447,7 +531,7 @@ func TestASuspendedAgentComesBack(t *testing.T) {
 		if got := other.triesToClaim(soft); got.Result == native.RoleClaimResultHeld {
 			t.Errorf("a soft claim of another session takes the %s: %+v", a.role.Name, got)
 		}
-		b := next(a)
+		b := a.next()
 		got := b.triesToClaim(soft)
 		if got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= a.epoch {
 			t.Fatalf("the new process of the %s hears %+v with %+v, want the role with an epoch above %d", a.role.Name, got, got.Holder, a.epoch)
@@ -477,17 +561,19 @@ func TestASuspendedAgentComesBack(t *testing.T) {
 		t.Errorf("after the mark the new process hears %+v, want its own epoch %d", got, woken.epoch)
 	}
 
-	r.resumes(after, runs)
+	slept.isForgotten()
+	r.resumes(after, slept, runs)
 	r.clock.Pass(5 * time.Second)
 	comesBack(after)
+	comesBack(slept)
 
 	runs.beat()
-	if got := next(runs).claim(soft); got.Reason != native.RoleClaimRefusalHeldByOther {
+	if got := runs.next().claim(soft); got.Reason != native.RoleClaimRefusalHeldByOther {
 		t.Errorf("beside an old process that runs the new one hears %+v", got)
 	}
 
 	rolestoretest.Delete(t, r.admin, marksStore)
-	if got := next(unread).triesToClaim(soft); got.Result != native.RoleClaimResultUnavailable {
+	if got := unread.next().triesToClaim(soft); got.Result != native.RoleClaimResultUnavailable {
 		t.Errorf("while nobody can read the mark the new process hears %+v", got)
 	}
 }

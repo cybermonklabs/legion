@@ -88,6 +88,7 @@ func TestStoreContract(t *testing.T) {
 			}
 		})
 	})
+	t.Run("an end without a time in the store", func(t *testing.T) { endsWithoutATime(t, r) })
 	t.Run("projects", func(t *testing.T) {
 		storetest.TestProjects(t, func(t *testing.T) (roleservice.Projects, func(string, rolelease.Answer)) {
 			stores := open(t, projectsStream)
