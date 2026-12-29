@@ -25,8 +25,8 @@ const (
 
 // At each step the webhook listener host receives both advisories from the stream's holder.
 // A fixed batch lets the test check the crossing even if the stream sender exits before
-// emitting some deletes. It requires a complete crossing and reports any lifecycle whose
-// delete advisory was absent throughout the observation.
+// emitting some deletes. It requires a complete crossing and reports lifecycles where
+// neither observer recorded a delete.
 func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -270,6 +270,9 @@ collect:
 				}
 			}
 			if want == collected {
+				if len(observers[0].deletes) != 0 || len(observers[1].deletes) != 0 {
+					continue
+				}
 				return collected
 			}
 		}
