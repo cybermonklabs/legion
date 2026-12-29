@@ -49,7 +49,8 @@ export interface MarkedEntries<T> {
 export function readMarkedEntries<T>(
   markdown: string,
   section: string,
-  parse: (raw: unknown) => T
+  parse: (raw: unknown) => T,
+  accepts?: (raw: unknown) => boolean
 ): MarkedEntries<T> {
   const entries: T[] = [];
   const bad: MarkedEntries<T>["bad"] = [];
@@ -95,7 +96,7 @@ export function readMarkedEntries<T>(
             .map((part) => part.text)
             .join("\n")
         );
-        entries.push(parse(raw));
+        if (accepts === undefined || accepts(raw)) entries.push(parse(raw));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         bad.push({

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
   type RecordDeps,
   recordName,
@@ -49,6 +50,21 @@ const CLOSED = entry({
   },
   evidence: ["slack:C1/1"],
   reason: "The counterparty's later message settles it.",
+});
+
+test("the legacy graph reader can read its own entries beside a typed ledger entry", () => {
+  const typed = newEntry({
+    kind: "graph_items",
+    type: "found",
+    at: `${DAY}T12:01:00.000Z`,
+    item: "dispatch://REC-1/ask/graph",
+    revision: null,
+    session: "proxy",
+    actor: "proxy",
+    mode: "shadow",
+  });
+  const markdown = `## graph_items\n\n${renderGraphEntry(LISTED)}\n${renderEntry(typed)}`;
+  expect(readRecordEntries(markdown)).toEqual({ entries: [LISTED], bad: [] });
 });
 
 const OTHERS = `# Owner proxy record ${DAY}\n\n## graph_items\n\n## code_owner_reviews\n\n**code_owner_reviews** \`acme/app#4\` · approve (shadow) · The change touches only tests.\n`;
