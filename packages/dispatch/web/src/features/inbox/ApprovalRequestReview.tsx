@@ -199,6 +199,7 @@ export function ApprovalRequestReview({
   artifact,
   ask,
   documents,
+  held = false,
   look,
   note,
   onAnswered,
@@ -206,6 +207,7 @@ export function ApprovalRequestReview({
   artifact: Artifact;
   ask: InboxRow;
   documents: readonly RequestDocument[];
+  held?: boolean;
   look?: "foot";
   note?: () => string;
   onAnswered: (askId: string) => void;
@@ -299,7 +301,7 @@ export function ApprovalRequestReview({
           className={`${look === "foot" ? `${dsControlBox} font-semibold` : "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1"} ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
           ref={approveButton}
-          {...heldPress(pending, () =>
+          {...heldPress(pending || held, () =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);

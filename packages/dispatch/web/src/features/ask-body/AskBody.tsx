@@ -299,7 +299,7 @@ export interface AskBodyProps {
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
   documents?: ReactNode;
-  approvalFoot?: (note: () => string) => ReactNode;
+  approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
   holdsFoot?: boolean;
   framed?: boolean;
   questionTestId?: string;
@@ -728,7 +728,7 @@ export function AskBody({
                 {ASK_APPROVAL_WORDS.reply}
               </RefusableButton>
               {menu.splitButton({ look: "card", menuOnly: true })}
-              {approvalFoot(words.read)}
+              {approvalFoot({ held: questionBackOut || uploading, note: words.read })}
               {!(displayedAsk.options ?? []).some((option) =>
                 requiresReason(option.label)
               ) ? null : (

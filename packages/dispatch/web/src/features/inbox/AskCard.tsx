@@ -75,7 +75,7 @@ export interface AskCardProps {
   documentPanel?: ReactNode;
   documentLoading?: boolean;
   documents?: ReactNode;
-  approvalFoot?: (note: () => string) => ReactNode;
+  approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
   changesRefusal?: string | null;
   questionTestId?: string;
   getAskThread?: (id: string) => Promise<AskRead>;

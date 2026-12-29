@@ -2,7 +2,8 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
+import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -2262,11 +2263,12 @@ function approvalNoteCard(
     <NoteWrites>
       <AskCard
         approvalAwaits={approvalAwaits}
-        approvalFoot={(note) => (
+        approvalFoot={({ held, note }) => (
           <ApprovalRequestReview
             artifact={noteDocument(ask.id)}
             ask={ask as unknown as InboxRow}
             documents={documents}
+            held={held}
             look="foot"
             note={note}
             onAnswered={onAnswered}
@@ -2379,6 +2381,71 @@ test("an approval that no longer awaits review keeps its Reply while a pick the 
     expect(scope.queryByRole("button", { name: "Approve" })).toBeNull();
   } finally {
     drawn.view.unmount();
+  }
+});
+
+test("the approval's foot holds Approve while the reply it sent is out", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-reply-holds-approve" };
+  const answer = answerAskAnswers();
+  const posted = answerIssueComments().mockImplementation(
+    () => Promise.withResolvers<Comment>().promise
+  );
+  const drawn = renderCard(approvalNoteCard(open, () => {}));
+  const scope = within(drawn.view.container);
+  try {
+    await user.type(await scope.findByRole("textbox", NOTE), APPROVAL_NOTE);
+    await user.click(scope.getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    const approve = scope.getByRole("button", { name: "Approve" });
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    await user.click(approve);
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+  } finally {
+    drawn.view.unmount();
+  }
+});
+
+test("the approval's foot holds Approve while a picture pasted into the note uploads, then sends the note with it", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-upload-holds-approve" };
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const answer = answerAskAnswers().mockResolvedValue({ ...open, state: "answered" });
+  const drawn = renderCard(approvalNoteCard(open, () => {}));
+  const scope = within(drawn.view.container);
+  try {
+    const box = (await scope.findByRole("textbox", NOTE)) as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste(APPROVAL_NOTE);
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await scope.findByText("Uploading file…");
+    const approve = scope.getByRole("button", { name: "Approve" });
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    await user.click(approve);
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = `${APPROVAL_NOTE} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
+    await waitFor(() => expect(box.value).toBe(withPicture));
+    await user.click(scope.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    expect(answer.mock.calls[0]?.[1]).toMatchObject({
+      selected: ["Approve"],
+      text: withPicture,
+    });
+  } finally {
+    drawn.view.unmount();
+    uploadArtifact.mockRestore();
   }
 });
 

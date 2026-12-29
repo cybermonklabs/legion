@@ -94,11 +94,13 @@ function columnHead({ ask, viewer }: PaneFlowProps) {
 function ApprovalFoot({
   artifact,
   ask,
+  held,
   note,
   onAnswered,
 }: {
   artifact: Artifact;
   ask: InboxRow;
+  held: boolean;
   note: () => string;
   onAnswered: AskAnswered;
 }): ReactNode {
@@ -108,6 +110,7 @@ function ApprovalFoot({
       artifact={artifact}
       ask={ask}
       documents={documents}
+      held={held}
       look="foot"
       note={note}
       onAnswered={onAnswered}
@@ -123,10 +126,10 @@ function approvalFoot({
   artifact: Artifact | undefined;
   ask: InboxRow;
   onAnswered: AskAnswered;
-}): ((note: () => string) => ReactNode) | undefined {
+}): ((foot: { held: boolean; note: () => string }) => ReactNode) | undefined {
   if (artifact === undefined || ask.approval === undefined) return undefined;
-  return (note) => (
-    <ApprovalFoot artifact={artifact} ask={ask} note={note} onAnswered={onAnswered} />
+  return ({ held, note }) => (
+    <ApprovalFoot artifact={artifact} ask={ask} held={held} note={note} onAnswered={onAnswered} />
   );
 }
 
