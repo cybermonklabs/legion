@@ -320,7 +320,7 @@ func (s *server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, ok := s.actingPerson(w, r)
 		if ok {
-			person, ok = actSessionFromBody(w, r, person, supplied)
+			person, ok = s.actSessionFromBody(w, r, person, supplied)
 		}
 		return person, true, ok
 	}

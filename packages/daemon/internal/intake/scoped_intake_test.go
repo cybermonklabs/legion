@@ -186,7 +186,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if _, err := stream.Consumer(ctx, githubConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("the new daemon opened the retired GitHub intake lane: %v", err)
 	}
-	if position, err := consumers.ReconcilePosition(ctx); err != nil || position.Idle {
+	if position, err := consumers.ReconcilePosition(ctx, 0); err != nil || position.Idle {
 		t.Fatalf("Dispatch position = %+v, %v, want pending backlog", position, err)
 	}
 	waiting := 0
@@ -229,7 +229,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		}
 		want[kind]--
 	}
-	if pos, err := consumers.ReconcilePosition(ctx); err != nil || !pos.Idle {
+	if pos, err := consumers.ReconcilePosition(ctx, 0); err != nil || !pos.Idle {
 		t.Fatalf("idle Dispatch read = %+v, %v", pos, err)
 	}
 	stop()
@@ -757,7 +757,7 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 	}
 	reached := func(target int64) (bool, DispatchConsumerPosition) {
 		t.Helper()
-		position, err := consumers.DispatchPosition(ctx)
+		position, err := consumers.DispatchPosition(ctx, target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -810,12 +810,12 @@ func TestAScopedDispatchPositionIsHeldByAnEventThatTheServerHasNotCounted(t *tes
 	if err := message.DoubleAck(ctx); err != nil {
 		t.Fatal(err)
 	}
-	publish(t, served, "notifications.dispatch.project.CAPTURE.project.updated", []byte(`{}`))
+	rank := publish(t, served, "notifications.dispatch.project.CAPTURE.project.updated", []byte(`{}`))
 	standIn.uncounted = true
-	for name, read := range map[string]func(context.Context) (DispatchConsumerPosition, error){
+	for name, read := range map[string]func(context.Context, int64) (DispatchConsumerPosition, error){
 		"DispatchPosition": consumers.DispatchPosition, "ReconcilePosition": consumers.ReconcilePosition,
 	} {
-		position, err := read(ctx)
+		position, err := read(ctx, int64(rank.Sequence))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

@@ -33,10 +33,12 @@ import {
   newReviewer,
   oldImplementer,
   oldReviewer,
+  plannerSession,
   seedCollaboratorsFixture,
   setInterests,
   setListsState,
   setLiveSessions,
+  setSessionSendStatus,
 } from "./agents";
 import {
   answerAsk,
@@ -60,6 +62,7 @@ import {
   getIssueCoverage,
   getIssueEvents,
   getMyState,
+  listComments,
   patchIssue,
   putArchitectureSource,
   putIssueRoleHolders,
@@ -75,6 +78,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { PRESS_SQUARE } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -86,7 +90,8 @@ import {
   scrollOffsets,
   viewPlaces,
 } from "./frames";
-import { handTo as handCardTo } from "./hand-on";
+import { handTo as handCardTo, handOnPerson } from "./hand-on";
+import { holdRequests } from "./held-press";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -206,7 +211,7 @@ import {
   type Response,
   test,
 } from "./test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -776,6 +781,102 @@ test("a mention that could not be delivered reads as not delivered in the focuse
   }
 });
 
+const suggestionReader = {
+  ...plannerSession,
+  capabilities: ["steer"],
+  session_id: "e2e-suggestion-reader",
+  title: "Suggestion reader",
+};
+
+async function drawFramesBeforeTimers(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const browserWindow: Window = window;
+    const schedule = browserWindow.setTimeout.bind(browserWindow);
+    const afterFrames = (frames: number, run: () => void): void => {
+      if (frames === 0) run();
+      else browserWindow.requestAnimationFrame(() => afterFrames(frames - 1, run));
+    };
+    browserWindow.setTimeout = (handler: TimerHandler, delay = 0, ...args: unknown[]) =>
+      typeof handler === "function" && delay === 0
+        ? schedule(() => afterFrames(3, () => handler(...args)))
+        : schedule(handler, delay, ...args);
+  });
+}
+
+for (const [name, write] of [
+  ["Accept", "accept"],
+  ["Reject", "reject"],
+  ["Retry", "deliveries"],
+] as const) {
+  test(`${name} pressed by keyboard in the focused row's facts leaves the focus in Details once the button is gone`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([suggestionReader]);
+    await setSessionSendStatus(suggestionReader.session_id, 404);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The quick brown fox",
+      title: "A suggestion its author decides",
+    });
+    const comment = await createComment(
+      issue.key,
+      {
+        anchor: { artifact: "spec", quote: "brown" },
+        body: "Suggested replacement.",
+        delivery: "steer",
+        mentions: [{ target: `session:${suggestionReader.session_id}` }],
+        suggestion: { replace_with: "red" },
+      },
+      { login: "alice" }
+    );
+    await expect
+      .poll(async () =>
+        (await listComments(issue.key)).flatMap((one) =>
+          (one.deliveries ?? []).map((sent) => sent.state)
+        )
+      )
+      .toEqual(["failed"]);
+    await setSessionSendStatus(suggestionReader.session_id, 200);
+
+    const alice = await reader(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const traffic = watchApiRequests(page);
+      const facts = await rowFacts(page, issue.key, comment.id);
+      const pressed = facts.getByRole("button", { exact: true, name });
+      await expectQueriesSettled(page, traffic, () => expect(pressed).toHaveCount(1));
+      const answer = await holdRequests(
+        page,
+        "POST",
+        new RegExp(`/api/v1/comments/${comment.id}/${write}$`, "u")
+      );
+      await drawFramesBeforeTimers(page);
+      try {
+        await pressed.focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(answer.count, `${name} sent no write`).toBe(1);
+        await expect(pressed, `${name} does not wait for its answer`).toHaveAttribute(
+          "aria-busy",
+          "true"
+        );
+        await expect(pressed, `${name} lost the focus while it waits`).toBeFocused();
+      } finally {
+        await answer.release();
+      }
+      await expect(pressed, `${name} stayed once it had worked`).toHaveCount(0);
+      await expect
+        .poll(
+          () => marginShell(page).evaluate((details) => details.contains(document.activeElement)),
+          `${name} took the focus out of Details with it`
+        )
+        .toBe(true);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
 test("the history draws an agent's comment longer than one event whole, linked to its address", async ({
   browser,
 }) => {
@@ -995,6 +1096,112 @@ test("the history has one line per recorded handoff version", async ({ browser }
     }
     await expect(page.locator("[data-handoff-line]")).toHaveCount(2);
     await expect(historyPanel(page).locator('[data-history-entry^="event:"]')).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one load of
+// the issue page, which the press squares are read from
+test("on a touch screen the history's Reply and Hide fields are the shared button, and their press squares keep off the controls around them", async ({
+  browser,
+}) => {
+  const key = await seedHandoffs();
+  for (const body of [
+    "A note of the reviewer's, for an answer.",
+    "A second note, so that a turn stands right under the first.",
+  ]) {
+    await createComment(key, { body }, asReviewerAgent);
+  }
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    await gotoIssue(page, `/issues/${key}/activity`);
+    await expect(historyPanel(page)).toBeVisible();
+    await handoffLinesDrawn(page, key);
+    const replies = historyPanel(page).locator("[data-history-reply]");
+    await expect(replies, "the two notes draw no Reply each").toHaveCount(2);
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "UNKNOWN: the window has no coarse pointer, so no press square stands"
+    ).toBe(true);
+
+    const controls = [
+      ["Reply", replies.first()],
+      [
+        CONTROL_LABELS.hide_fields,
+        handoffLine(page, 2).getByRole("button", { name: CONTROL_LABELS.hide_fields }),
+      ],
+    ] as const;
+    for (const [name, control] of controls) {
+      await expect(control, `${name} is not one control`).toHaveCount(1);
+      await expect(control, `${name} is not the shared button`).toHaveAttribute(
+        "data-design-focus",
+        ""
+      );
+      await expect(control, `${name} does not draw in the page's palette`).toHaveAttribute(
+        "data-palette",
+        "page"
+      );
+      await control.scrollIntoViewIfNeeded();
+      const read = await control.evaluate((element, square) => {
+        const pressed = (one: Element) => {
+          const box = one.getBoundingClientRect();
+          const before = getComputedStyle(one, "::before");
+          const width = Number.parseFloat(before.width);
+          const height = Number.parseFloat(before.height);
+          if (before.content === "none" || before.position !== "absolute") return box;
+          if (!Number.isFinite(width) || !Number.isFinite(height)) return box;
+          return new DOMRect(
+            box.x + box.width / 2 - width / 2,
+            box.y + box.height / 2 - height / 2,
+            width,
+            height
+          );
+        };
+        const words = (one: Element) => one.textContent?.trim() ?? one.tagName;
+        const own = pressed(element);
+        const misses: string[] = [];
+        const over: string[] = [];
+        const middle = own.y + own.height / 2;
+        for (const away of [1 - square / 2, 0, square / 2 - 1]) {
+          const hit = document.elementFromPoint(own.x + own.width / 2, middle + away);
+          if (hit === null || !element.contains(hit)) {
+            misses.push(
+              `${Math.round(away)} px from its middle reads ${hit?.tagName ?? "nothing"}`
+            );
+          }
+        }
+        const panel = element.closest('[data-testid="issue-history"]');
+        if (panel === null) throw new Error("the control stands in no history panel");
+        let scanned = 0;
+        for (const other of panel.querySelectorAll("a, button")) {
+          if (other === element || other.contains(element) || element.contains(other)) continue;
+          const box = other.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) continue;
+          scanned += 1;
+          const near = pressed(other);
+          const across = Math.min(own.right, near.right) - Math.max(own.left, near.left);
+          const down = Math.min(own.bottom, near.bottom) - Math.max(own.top, near.top);
+          if (across > 0.5 && down > 0.5) {
+            over.push(`${words(other)} by ${Math.round(down)} px`);
+          }
+        }
+        return { high: Math.round(own.height), misses, over, scanned };
+      }, PRESS_SQUARE);
+      expect(read.high, `${name} holds no press area ${PRESS_SQUARE} px high`).toBe(PRESS_SQUARE);
+      expect(read.misses, `${name} answers no press over the whole of its square`).toEqual([]);
+      expect(read.over, `${name}'s press square covers a control beside it`).toEqual([]);
+      expect(
+        read.scanned,
+        `the history drew no control beside ${name} to read the square against`
+      ).toBeGreaterThan(0);
+    }
   } finally {
     await alice.close();
   }
@@ -2665,10 +2872,10 @@ function cardHandOn(card: Locator): Locator {
 
 async function handTo(control: Locator, login: string): Promise<void> {
   await control.click();
-  const person = control
-    .page()
-    .getByRole("listbox", { name: "Hand this question to options" })
-    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  const person = handOnPerson(
+    control.page().getByRole("listbox", { name: "Hand this question to options" }),
+    login
+  );
   await expect(person).toHaveCount(1);
   await expect(person).toHaveAttribute("aria-selected", "false");
   await person.click();

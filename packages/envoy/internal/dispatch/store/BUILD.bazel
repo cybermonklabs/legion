@@ -28,6 +28,9 @@ RANKERS = {
 # keep
 _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 
+# keep
+_TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -72,7 +75,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _READS_REST_ON + [
+        anchored(ISOLATED.values() + _READS_REST_ON + _TABLE_CLASSES + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -81,14 +84,13 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
         ":files_migrations_any",  # keep
+        ":table_classes.txt",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
-        "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":store"],
-    env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
     shards = 30,  # keep
@@ -107,7 +109,6 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
@@ -123,7 +124,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/store/storetest/checkwords",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
@@ -131,9 +131,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
-        "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
-        "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -142,7 +140,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",
-        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -194,6 +191,22 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "store_table_classes_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
 [
     go_test_part(
         name = name,
@@ -237,6 +250,16 @@ filegroup(
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = [
+        "migrations/20261222010748_artifact_versions_text_form.up.sql",
+        "migrations/20261222010749_artifact_version_text_functions.up.sql",
+    ],
+    visibility = ["//scripts/search-measure:__pkg__"],
 )
 
 # keep

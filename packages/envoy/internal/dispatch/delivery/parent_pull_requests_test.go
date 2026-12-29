@@ -832,7 +832,7 @@ func TestAParentPullRequestIsHeldByItsHeadRepositorysID(t *testing.T) {
 				mustEncode(t, w, pull)
 			})
 			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
-				mustEncode(t, w, []any{})
+				mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "the work"}}})
 			})
 			client := fake.newTestClient()
 			check := func(read string) {

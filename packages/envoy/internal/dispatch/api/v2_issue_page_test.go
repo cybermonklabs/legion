@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1138,7 +1139,7 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 		case term == "" && (node.Alias == "c" || strings.HasPrefix(node.Alias, "c_")):
 			add(&children)
 			lookups(node, page)
-		case term == "" && (node.Alias == "blocker" || strings.HasPrefix(node.Alias, "blocker_")):
+		case term == "page_targets":
 			add(&blockers)
 			lookups(node, s.blockers)
 		case term == "" && (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")):
@@ -1493,10 +1494,38 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 	if err := fillHistoricalSummaryFields(t.Context(), database, summaries); err != nil {
 		t.Fatalf("read the fields added since the gathering text: %v", err)
 	}
+	fillGatheringEligibility(t, database, items)
 	if !paged {
 		total = len(items)
 	}
 	return items, total
+}
+
+func fillGatheringEligibility(t *testing.T, database *store.Store, items []issueListItemV2) {
+	t.Helper()
+	places := make(map[string]int, len(items))
+	for place, item := range items {
+		places[item.Key] = place
+	}
+	rows, err := database.Pool.Query(t.Context(), `select listed.key,
+		array(select l.target_key from issue_links l join issues t on t.key = l.target_key
+		      where l.issue_key = listed.key and l.kind = 'blocked_by' and t.status <> 'done' order by l.target_key)
+		from unnest($1::text[]) as listed(key)`, slices.Collect(maps.Keys(places)))
+	if err != nil {
+		t.Fatalf("read the unmet blockers of the gathering text's items: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var unmet []string
+		if err := rows.Scan(&key, &unmet); err != nil {
+			t.Fatalf("scan the unmet blockers of a gathering item: %v", err)
+		}
+		items[places[key]].IssueEligibility = model.NewIssueEligibility(unmet)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the unmet blockers of the gathering text's items: %v", err)
+	}
 }
 
 func v2AttachRosterJudgement(items []issueListItemV2, roster routeRoster, now time.Time) {

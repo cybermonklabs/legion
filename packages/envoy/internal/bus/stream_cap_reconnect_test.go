@@ -89,7 +89,7 @@ func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 		}
 		return natsversion.ConnectedVersion(ctx, conn)
 	}
-	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()), withConnectedVersion(read))
+	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()), WithConnectedVersion(read))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
