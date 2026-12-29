@@ -85,6 +85,8 @@ export function ThreadHead({
   const needsIssue = issue !== undefined && (issueStatus === undefined || priority === undefined);
   const issueRead = useQuery({ ...issueQuery(issue?.key), enabled: needsIssue });
   const status = issueStatus ?? issueRead.data?.status;
+  const issueClosed =
+    issueRead.data === undefined ? status === "done" : issueRead.data.closed_at !== null;
   const within = useWithinIssue(issue?.key);
   const showOwner = !inReadingView && owner !== null && !within;
   const shownPriority =
@@ -155,6 +157,7 @@ export function ThreadHead({
           <RefusalHost.Provider value={refusalHost}>
             <PriorityControl
               compact
+              disabled={issueClosed}
               issueKey={issue.key}
               priority={shownPriority}
               variant="design"
