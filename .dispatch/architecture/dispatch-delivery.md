@@ -1,7 +1,28 @@
 ---
 title: Delivery timeline intake and reconcile
 parent: dispatch-deploys
-depends_on: {contracts: build, envoy: build, clock: build, envoy-listener: build, envoy-ci-evidence: build, daemon-api: runtime, dispatch-architecture: build, dispatch-checks: build, dispatch-github: build, dispatch-duty: build, dispatch-events: build, dispatch-graph: build, dispatch-issues: build, dispatch-legion: build, dispatch-lib: build, dispatch-model: build, dispatch-platform: build, dispatch-refs: build, dispatch-store: build, dispatch-text: build}
+depends_on:
+  clock: build
+  contracts: build
+  daemon-api: runtime
+  dispatch-architecture: build
+  dispatch-checks: build
+  dispatch-duty: build
+  dispatch-events: build
+  dispatch-github: build
+  dispatch-graph: build
+  dispatch-issues: build
+  dispatch-legion: build
+  dispatch-lib: build
+  dispatch-model: build
+  dispatch-platform: build
+  dispatch-refs: build
+  dispatch-store: build
+  dispatch-text: build
+  envoy: build
+  envoy-ci-evidence: build
+  envoy-eventline: build
+  envoy-listener: build
 paths:
   - packages/envoy/cmd/merge-window
   - packages/envoy/cmd/merge-groups
