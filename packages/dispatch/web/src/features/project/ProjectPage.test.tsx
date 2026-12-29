@@ -16,6 +16,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
@@ -24,6 +25,7 @@ import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { ProjectPage } from "./ProjectPage";
 
 beforeAll(async () => {
@@ -448,60 +450,294 @@ test("while an access change is out, the Remove that sent it keeps the focus and
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const sent: string[] = [];
-  const change = async ({ request }: { request: Request }) => {
-    sent.push(`${request.method} ${new URL(request.url).pathname}`);
-    await saved.promise;
-    return Response.json({ ...coreAccess, people: [] });
-  };
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
-    http.delete("/api/v2/projects/CORE/access/persons/:email", change),
-    http.put("/api/v2/projects/CORE/access/persons/:email", change)
+    http.delete("/api/v2/projects/CORE/access/persons/:email", async ({ request }) => {
+      sent.push(`${request.method} ${new URL(request.url).pathname}`);
+      await saved.promise;
+      return Response.json({ ...coreAccess, people: [] });
+    })
   );
+  const listUsers = signedIn("new@example.com");
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
   try {
     const remove = await screen.findByRole("button", { name: "Remove guest@example.com" });
-    await user.type(screen.getByLabelText("Email to add"), "new@example.com");
-    await user.type(screen.getByLabelText("New owner's email"), "new@example.com");
     await pressHeld(user, remove, { name: "Remove", sent: () => sent.length });
     expect(remove).toHaveAttribute("aria-busy", "true");
-    for (const name of ["Add person", "Transfer ownership"]) {
-      const submit = screen.getByRole<HTMLButtonElement>("button", { name });
-      expect(heldNotDisabled(submit, name), `${name} is held`).toBe(true);
-      await user.click(submit);
-    }
-    expect(screen.queryByRole("dialog")).toBeNull();
+    const transfer = screen.getByRole<HTMLButtonElement>("button", { name: "Choose new owner" });
+    expect(heldNotDisabled(transfer, "Choose new owner")).toBe(true);
+    await user.click(transfer);
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(sent).toHaveLength(1);
     saved.resolve();
     await screen.findByText("No people on the access list.");
   } finally {
     saved.resolve();
     page.restore();
+    listUsers.mockRestore();
   }
 });
 
-test("transferring ownership moves focus back to the Access heading", async () => {
+function signedIn(...logins: string[]) {
+  return spyOn(api, "listUsers").mockResolvedValue(logins.map((login) => ({ login })));
+}
+
+interface HeldChange {
+  readonly change: string;
+  readonly answer: (refusal?: { readonly code: string; readonly error: string }) => void;
+}
+
+function heldAccess(first = coreAccess) {
+  let record = first;
+  const out: HeldChange[] = [];
+  const hold =
+    (after: (people: string[], email: string) => string[]) =>
+    async ({ params, request }: { params: Record<string, unknown>; request: Request }) => {
+      const email = String(params.email);
+      const answered = Promise.withResolvers<Parameters<HeldChange["answer"]>[0]>();
+      out.push({ answer: answered.resolve, change: `${request.method} ${email}` });
+      const refusal = await answered.promise;
+      if (refusal !== undefined) return Response.json(refusal, { status: 409 });
+      record = { ...record, people: after(record.people, email).sort() };
+      return Response.json(record);
+    };
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.put(
+      "/api/v2/projects/CORE/access/persons/:email",
+      hold((people, email) => [...people, email])
+    ),
+    http.delete(
+      "/api/v2/projects/CORE/access/persons/:email",
+      hold((people, email) => people.filter((person) => person !== email))
+    )
+  );
+  const answer = async (at: number, refusal?: { code: string; error: string }) => {
+    await waitFor(() => expect(out.length).toBeGreaterThan(at));
+    await act(async () => out[at]?.answer(refusal));
+  };
+  return {
+    answer,
+    changes: () => out.map(({ change }) => change),
+    release: () => {
+      for (const change of out) change.answer();
+    },
+  };
+}
+
+async function openAddPeople(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Add people" }));
+  const list = await screen.findByRole("listbox", { name: "People on the access list options" });
+  await within(list).findAllByRole("option");
+  const ticked = () =>
+    within(list)
+      .queryAllByRole("option", { selected: true })
+      .map((row) => row.textContent?.replace("✓", ""));
+  const row = (name: string) => within(list).getByRole("option", { name });
+  return { list, row, ticked };
+}
+
+const onTheList = () =>
+  within(screen.getByRole("region", { name: "People on the access list" }))
+    .queryAllByRole("listitem")
+    .map((row) => row.querySelector("p")?.textContent);
+
+test("people ticked while an access change is out wait their turn, and each stays ticked", async () => {
+  const user = userEvent.setup();
+  const access = heldAccess();
+  const listUsers = signedIn(
+    "alan@example.com",
+    "barbara@example.com",
+    "donald@example.com",
+    "guest@example.com",
+    coreAccess.owner
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const { list, row, ticked } = await openAddPeople(user);
+    expect(rows(list)).toEqual([
+      "alan@example.com",
+      "barbara@example.com",
+      "donald@example.com",
+      "✓guest@example.com",
+    ]);
+    for (const name of ["alan@example.com", "donald@example.com", "barbara@example.com"]) {
+      await user.click(row(name));
+    }
+    const everyone = [
+      "alan@example.com",
+      "barbara@example.com",
+      "donald@example.com",
+      "guest@example.com",
+    ];
+    await waitFor(() => expect(ticked()).toEqual(everyone));
+    expect(access.changes()).toEqual(["PUT alan@example.com"]);
+    await access.answer(0);
+    await access.answer(1);
+    expect(ticked()).toEqual(everyone);
+    await access.answer(2);
+    await waitFor(() => expect(onTheList()).toEqual(everyone));
+    expect(ticked()).toEqual(everyone);
+    expect(access.changes()).toEqual([
+      "PUT alan@example.com",
+      "PUT donald@example.com",
+      "PUT barbara@example.com",
+    ]);
+
+    await user.click(row("donald@example.com"));
+    await access.answer(3);
+    const rest = everyone.filter((email) => email !== "donald@example.com");
+    await waitFor(() => expect(onTheList()).toEqual(rest));
+    expect(ticked()).toEqual(rest);
+    expect(access.changes().slice(3)).toEqual(["DELETE donald@example.com"]);
+  } finally {
+    access.release();
+    page.restore();
+    listUsers.mockRestore();
+  }
+});
+
+test("a tick that Dispatch refuses goes back and says why, while the tick after it lands", async () => {
+  const user = userEvent.setup();
+  const access = heldAccess();
+  const listUsers = signedIn("alan@example.com", "barbara@example.com");
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const { row, ticked } = await openAddPeople(user);
+    await user.click(row("alan@example.com"));
+    await user.click(row("barbara@example.com"));
+    await access.answer(0, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
+    await waitFor(() => expect(ticked()).toEqual(["barbara@example.com", "guest@example.com"]));
+    await access.answer(1);
+    await waitFor(() => expect(onTheList()).toEqual(["barbara@example.com", "guest@example.com"]));
+    expect(ticked()).toEqual(["barbara@example.com", "guest@example.com"]);
+    expect(screen.getByRole("alert")).toHaveTextContent("the list holds 500 people");
+
+    await user.click(row("alan@example.com"));
+    await access.answer(2);
+    await waitFor(() => expect(onTheList()).toContain("alan@example.com"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    access.release();
+    page.restore();
+    listUsers.mockRestore();
+  }
+});
+
+test("ticks that wait their turn are made after the reader leaves the page, where a refused one says so in the corner", async () => {
+  const user = userEvent.setup();
+  const access = heldAccess();
+  const listUsers = signedIn("alan@example.com", "barbara@example.com");
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const corner = render(
+    <QueryClientProvider client={page.queryClient}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  try {
+    const { row } = await openAddPeople(user);
+    await user.click(row("alan@example.com"));
+    await user.click(row("barbara@example.com"));
+    await user.click(screen.getByRole("tab", { name: "Issues" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
+    await access.answer(0, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
+    await within(corner.container).findByText("Not saved: CORE access — the list holds 500 people");
+    await user.click(screen.getByRole("tab", { name: "Access" }));
+    const again = await openAddPeople(user);
+    expect(again.ticked()).toEqual(["barbara@example.com", "guest@example.com"]);
+    await access.answer(1);
+    await waitFor(() => expect(onTheList()).toEqual(["barbara@example.com", "guest@example.com"]));
+    expect(access.changes()).toEqual(["PUT alan@example.com", "PUT barbara@example.com"]);
+  } finally {
+    access.release();
+    corner.unmount();
+    page.restore();
+    listUsers.mockRestore();
+  }
+});
+
+test("a typed address that is not in the list is added, stays a row when it is unticked, and the owner has no row", async () => {
+  const user = userEvent.setup();
+  const access = heldAccess();
+  const listUsers = signedIn("joann@example.com", coreAccess.owner);
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const { list, row, ticked } = await openAddPeople(user);
+    const search = screen.getByRole("combobox", { name: "Search people" });
+    await user.type(search, coreAccess.owner);
+    expect(within(list).queryByRole("option")).toBeNull();
+    await user.clear(search);
+    await user.type(search, "ann@example.com");
+    expect(rows(list)).toEqual(["joann@example.com", "+Add ann@example.com"]);
+    await user.click(row("Add ann@example.com"));
+    await waitFor(() => expect(ticked()).toEqual(["ann@example.com", "guest@example.com"]));
+    await access.answer(0);
+    await waitFor(() => expect(onTheList()).toEqual(["ann@example.com", "guest@example.com"]));
+
+    await user.click(row("ann@example.com"));
+    await access.answer(1);
+    await waitFor(() => expect(onTheList()).toEqual(["guest@example.com"]));
+    expect(rows(list)).toEqual(["ann@example.com", "✓guest@example.com", "joann@example.com"]);
+    expect(access.changes()).toEqual(["PUT ann@example.com", "DELETE ann@example.com"]);
+  } finally {
+    access.release();
+    page.restore();
+    listUsers.mockRestore();
+  }
+});
+
+test("an owner who is on the access list, as after a transfer, is a row that can be unticked", async () => {
+  const user = userEvent.setup();
+  const access = heldAccess({ ...coreAccess, people: [coreAccess.owner] });
+  const listUsers = signedIn(coreAccess.owner);
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const { row } = await openAddPeople(user);
+    await user.click(row(coreAccess.owner));
+    await access.answer(0);
+    await screen.findByText("No people on the access list.");
+    expect(access.changes()).toEqual([`DELETE ${coreAccess.owner}`]);
+  } finally {
+    access.release();
+    page.restore();
+    listUsers.mockRestore();
+  }
+});
+
+test("the new owner is chosen from the people who have signed in, and the transfer moves focus back to the Access heading", async () => {
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
+  const attempted: unknown[] = [];
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
-    http.put("/api/v2/projects/CORE/access", async () => {
+    http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+      attempted.push(await request.json());
       await saved.promise;
       return Response.json({ ...coreAccess, owner: "new@example.com" });
     })
   );
+  const listUsers = signedIn("new@example.com", coreAccess.owner);
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
   try {
-    await user.type(await screen.findByLabelText("New owner's email"), "new@example.com");
-    await user.click(screen.getByRole("button", { name: "Transfer ownership" }));
+    await user.click(await screen.findByRole("button", { name: "Choose new owner" }));
+    const list = await screen.findByRole("listbox", { name: "Choose new owner options" });
+    await within(list).findByRole("option");
+    expect(rows(list)).toEqual(["new@example.com"]);
+    await user.keyboard("nobody@example.com");
+    expect(within(list).queryByRole("option")).toBeNull();
+    await user.clear(screen.getByRole("combobox", { name: "Search people" }));
+    await user.click(within(list).getByRole("option", { name: "new@example.com" }));
     const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Give ownership of CORE to new@example.com?");
     await user.click(within(dialog).getByRole("button", { name: "Transfer ownership" }));
     saved.resolve();
     await screen.findByText("new@example.com");
     expect(screen.getByRole("heading", { name: "Project access" })).toHaveFocus();
+    expect(attempted).toEqual([{ owner: "new@example.com" }]);
   } finally {
     saved.resolve();
     page.restore();
+    listUsers.mockRestore();
   }
 });
 

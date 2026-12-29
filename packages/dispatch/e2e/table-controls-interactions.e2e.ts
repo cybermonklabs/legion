@@ -1008,7 +1008,6 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     await page.keyboard.press("Enter");
     const filters = page.getByRole("dialog", { name: "Filter" });
     await expect(filters, `${where}: Enter on Filter opened no panel`).toBeVisible();
-    const author = filters.getByRole("searchbox", { name: "Author" });
     const lastChip = filters.getByRole("button", { name: REMOVE_CHIP }).last();
     const panelSteps = [
       {
@@ -1017,7 +1016,13 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
         next: filters.getByRole("button", { exact: true, name: "Status" }),
         nextName: "the Status menu",
       },
-      { menu: "Status", option: "Todo", next: lastChip, nextName: "the panel's last chip" },
+      {
+        menu: "Status",
+        option: "Todo",
+        next: filters.getByRole("button", { exact: true, name: "Author" }),
+        nextName: "the Author menu",
+      },
+      { menu: "Author", option: "alice", next: lastChip, nextName: "the panel's last chip" },
     ] as const;
     for (const { menu, option, next, nextName } of panelSteps) {
       const opener = filters.getByRole("button", { exact: true, name: menu });
@@ -1034,10 +1039,6 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
       ).toHaveCount(0);
       await focusOn(where, `Enter on the ${menu} menu's ${option}`, next, nextName);
     }
-    await author.fill("alice");
-    await page.keyboard.press("Enter");
-    await expect(author, `${where}: Enter on the Author box left it drawn`).toHaveCount(0);
-    await focusOn(where, "Enter on the Author box", lastChip, "the panel's last chip");
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
