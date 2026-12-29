@@ -702,6 +702,47 @@ for (const row of ROWS) {
   });
 }
 
+test("a correction finds the post by its id, whichever kind its event and the kept copy name", () => {
+  const crossed = ROWS.flatMap((row) => {
+    const named = row.kind === "comment" ? ("message" as const) : ("comment" as const);
+    const anchored = JSON.stringify(row.answer).includes(INSERT_ANCHOR.mark_id);
+    return row.deleted !== undefined || (named === "message" && anchored) ? [] : [{ named, row }];
+  });
+  expect(new Set(crossed.map(({ row }) => row.family))).toEqual(
+    new Set([
+      "agents",
+      "comment",
+      "comments",
+      "events",
+      "issue",
+      "me answers",
+      "me replies",
+      "people",
+      "reference-targets",
+      "references to",
+      "search",
+    ])
+  );
+  for (const { named, row } of crossed) {
+    const what = `${named}.deleted in ${JSON.stringify(row.key)}`;
+    const client = new QueryClient();
+    client.setQueryData(row.key, row.answer);
+    markCorrectedPost(client, correction(named, POST, true));
+    expect(
+      row.copies(client.getQueryData(row.key)).map((copy) => copy.edited_at),
+      what
+    ).toEqual(row.copies(row.answer).map(() => EDITED_AT));
+    markCorrectedPost(client, POST_DELETES[named]);
+    const answer = client.getQueryData(row.key);
+    const marked = [...row.copies(answer), ...(row.deletedCopies?.(answer) ?? [])];
+    expect(
+      marked.map((copy) => copy.deleted_at),
+      what
+    ).toEqual(marked.map(() => DELETION.deleted_at));
+    expect(JSON.stringify(answer), what).not.toContain(OLD_WORDS);
+  }
+});
+
 test("a delete empties the name of an issue's references row whose node is the post or a block of it, and leaves another post's row as it was", () => {
   const reads = [
     {

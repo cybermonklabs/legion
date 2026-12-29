@@ -1592,6 +1592,7 @@ dispatch_build_test(
     test = "TestEachDirectPostFramePassesTheGuardsEdgeListener",
 )
 
+# keep
 go_test_part(
     name = "listener_multiprocess_state_test",
     size = "small",

@@ -443,7 +443,7 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
   if (id !== undefined) {
     targets.push({ queryKey: ["comment", id] });
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
-      targets.push(itemBlockReads("comment", id));
+      targets.push(postBlockReads(id));
     }
   }
   const root = payloadString(event, "reply_to");
@@ -478,9 +478,17 @@ function appendCommentConversations(targets: RefreshTarget[], event: DispatchEve
     if (typeof target === "string") appendAgentConversation(targets, target);
   }
 }
-function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget {
-  const prefix = `${kind}/${id}#`;
-  return referencePanels(({ node }) => node.kind === "block" && node.id.startsWith(prefix));
+
+/**
+ * Whether the block node belongs to the post. A post is known by its id alone: older text and an
+ * older server's events name a comment as a message.
+ */
+export function isBlockOfPost(node: string, id: string): boolean {
+  return node.startsWith(`comment/${id}#`) || node.startsWith(`message/${id}#`);
+}
+
+function postBlockReads(id: string): RefreshTarget {
+  return referencePanels(({ node }) => node.kind === "block" && isBlockOfPost(node.id, id));
 }
 
 function documentAddressReads(document: string): RefreshTarget {
@@ -707,7 +715,7 @@ function appendMovedPostReads(targets: RefreshTarget[], event: DispatchEvent): v
   if (id !== undefined) {
     targets.push({ queryKey: ["comment", id] });
     if (event.type === "message.edited" || event.type === "message.deleted") {
-      targets.push(itemBlockReads("message", id), itemBlockReads("comment", id));
+      targets.push(postBlockReads(id));
     }
   }
   const answered = payloadString(event, "in_reply_to");
@@ -1790,11 +1798,11 @@ function askThreadsOn(issue: string): RefreshTarget {
   };
 }
 
-const POST_CORRECTIONS: Partial<Record<EventType, "comment" | "message">> = {
-  "comment.edited": "comment",
-  "comment.deleted": "comment",
-  "message.edited": "message",
-  "message.deleted": "message",
+const POST_CORRECTIONS: Partial<Record<EventType, true>> = {
+  "comment.edited": true,
+  "comment.deleted": true,
+  "message.edited": true,
+  "message.deleted": true,
 };
 
 const SEARCH_ANSWERS: RefreshTarget = { queryKey: ["search"] };
@@ -1855,16 +1863,15 @@ function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | 
 export function correctedPostAddresses(
   event: DispatchEvent
 ): ((address: string) => boolean) | undefined {
-  const kind = POST_CORRECTIONS[event.type];
   const id = payloadString(event, "id");
-  if (kind === undefined || id === undefined || !STORED_ID.test(id)) {
+  if (POST_CORRECTIONS[event.type] !== true || id === undefined || !STORED_ID.test(id)) {
     return undefined;
   }
   const owned = eventAddresses(event);
   return (address) => {
     const route = parseNodeReference(address);
     const item = route === undefined ? undefined : routeItem(route);
-    if (item?.kind !== kind) {
+    if (item?.kind !== "comment" && item?.kind !== "message") {
       return false;
     }
     return (
@@ -1941,7 +1948,7 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));
   }
-  if (POST_CORRECTIONS[event.type] !== undefined) {
+  if (POST_CORRECTIONS[event.type] === true) {
     targets.push(SEARCH_ANSWERS);
   }
   return targets;
