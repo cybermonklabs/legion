@@ -439,8 +439,13 @@ def capture(args):
                 git(tree, "checkout", "--quiet", "--force", "--detach", commit)
                 print(f"Bun registration capture on {side}: {len(labels)} public test actions", flush=True)
                 startup = (executable, "--batch", f"--output_base={output_base}")
+                effective_output = output_base
+                if labels:
+                    effective_output = Path(subprocess.check_output(
+                        [*startup, "info", "output_base"], cwd=tree, text=True,
+                    ).strip()).resolve(strict=True)
                 manifest[side] = capture_side(root, work, bundle, side, commit, trusted, recorder, labels,
-                                              tree, output_base, startup, legacy=not present and side == "base")
+                                              tree, effective_output, startup, legacy=not present and side == "base")
         (bundle / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
         bundle.replace(out)
         for item in out.rglob("*"):

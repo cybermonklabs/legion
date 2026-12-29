@@ -30,6 +30,7 @@ const workspace = process.env.LEGION_BUN_REGISTRATION_ROOT!;
 const cwd = process.env.LEGION_BUN_REGISTRATION_CWD!;
 const maxU32 = 0xffffffff;
 const bunDefault = 5000;
+const completionTimeoutMs = 30_000;
 const modes: Readonly<Record<string, true>> = {
   skip: true, todo: true, failing: true, only: true, concurrent: true, serial: true,
 };
@@ -397,7 +398,7 @@ function installRecorder(): void {
     completed = true;
     const receipt: ProcessReceipt = { entry: expected, worker, scopes, rows };
     writeFileSync(receiptPath, stringify(receipt), { flag: "wx" });
-  });
+  }, completionTimeoutMs);
 }
 
 function decodeXML(escaped: string): string {
