@@ -59,7 +59,7 @@ begin
         return query select false, false, false;
         return;
     end if;
-    if result is distinct from previous then
+    if true then
         update public.event_delivery_state s set
             published_at = result.published_at, attempt_count = result.attempt_count,
             next_attempt_at = result.next_attempt_at, published_destinations = result.published_destinations,
