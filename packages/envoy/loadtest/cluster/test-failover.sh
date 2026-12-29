@@ -1,0 +1,164 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2154
+
+failover_setup() {
+  shape_setup
+  reset_fake
+  rm -rf -- "$fake/stepdir/failover" "$fake/runner/work/steps/failover"
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-$1 FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 2"
+  jq --arg image example.io/x@sha256:00 '.items |= (map(select(.metadata.labels["dispatch-loadtest/role"] != "dispatch")) + [
+      ("a1", "a2", "a3") as $n | {name: "dispatch-\($n)", d: "dispatch", api: "true", ip: "10.0.0.\($n[1:])"}
+    ] + [("w1", "w2") as $n | {name: "dispatch-worker-\($n)", d: "dispatch-worker", api: "false", ip: "10.0.1.\($n[1:])"}] | map(if .d then
+      {metadata: {name: .name, uid: ("uid-" + .name), labels: {"dispatch-loadtest/role": "dispatch", "dispatch-loadtest/deployment": .d, "dispatch-loadtest/api": .api}},
+       spec: {nodeName: "node-1", containers: [{name: "envoy-dispatch", image: $image, resources: {}}, {name: "pprof", image: $image, resources: {}}]},
+       status: {phase: "Running", podIP: .ip, containerStatuses: [{name: "envoy-dispatch", restartCount: 0, lastState: {}}, {name: "pprof", restartCount: 0, lastState: {}}]}}
+      else . end))' "$fake/pods.json" >"$fake/pods.failover.json"
+  mv -- "$fake/pods.failover.json" "$fake/pods.json"
+  jq '.items |= map(select(.metadata.labels["dispatch-loadtest/role"] == "dispatch"))' "$fake/pods.json" >"$fake/pods.role.dispatch.json"
+  run_inst=${cloudsql_prefix}kept-a1b2c3 part=before-m1
+  inst=$(scratch_full "$part")
+  scratch_env "$run_inst"
+  failover_args=(failover "${up_args[@]}" --dispatch-commit "$commit_ok" --instance "$run_inst" --earlier-part "$part" --delete-after "$da" --reuse-copy "$reuse"
+    --prod-address "$cloudsql_prod_addr" "${tool_args[@]}" --mix "$replay_mix_file" --rate-multiple 11.7 --session-multiple 1 --mix-hour peak --duration 25m --warmup 1m
+    "${embed_args[@]}" --layout split --api-replicas 3 --worker-replicas 2 --harness-commit "$commit_ok" --intake-merge none --intake-requirement "R1 of EXAMPLE-1" "${sql_proxy_args[@]}")
+}
+
+failover_with() {
+  local i
+  args=("${failover_args[@]}")
+  while (($# > 1)); do
+    for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[i]}" != "$1" ] || break; done
+    args[i]=$1 args[i + 1]=$2
+    shift 2
+  done
+}
+
+part_failover_refusals() {
+
+local bad flags run_inst
+local -a failover_args args
+failover_setup failover-refusals
+for bad in "--instance main-db|'main-db' is not a scratch instance's name" "--harness-commit abc|--harness-commit 'abc' is not a full 40-hex commit sha" \
+  "--intake-merge yes|--intake-merge 'yes' is neither none nor" "--duration 10m|--duration 10m is under --failover-lead, --failover-wait and --failover-tail together (1200 s)" \
+  "--kill-at 1m --kill all|takes no --kill-at: the failover is the run's one disturbance" "--probe both|takes no --probe: the access probe's writes are not in the journal" \
+  "--failover-wait soon|--failover-wait 'soon' is not a whole number" "--api-replicas 2|--layout split --api-replicas 3 --worker-replicas 2 is required" \
+  "--worker-replicas 1|--layout split --api-replicas 3 --worker-replicas 2 is required" "--layout all|--layout split --api-replicas 3 --worker-replicas 2 is required" \
+  "--delete-after 2020-01-01T00:00:00Z|DELETE_AFTER '2020-01-01T00:00:00Z' is not a UTC time" "--reuse-copy /nowhere|--reuse-copy '/nowhere' is not a file"; do
+  read -r -a flags <<<"${bad%%|*}"
+  failover_with "${flags[@]}"
+  run_cluster "${args[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "failover took '${bad%%|*}': $(cat "$tmp/out")"
+done
+run_cluster "${failover_args[@]:0:${#failover_args[@]}-${#sql_proxy_args[@]}}"
+{ ((RC != 0)) && grep -qF -- '--sql-proxy-image, --sql-proxy-service-account and --sql-proxy-admin-address are required' "$tmp/out"; } ||
+  fail "failover ran with no Auth Proxy: $(cat "$tmp/out")"
+no_create || fail "a refused failover created something"
+[ ! -s "$fake/scratch-sql-calls" ] || fail "a refused failover ran the tool: $(cat "$fake/scratch-sql-calls")"
+
+run_cluster "${failover_args[@]}"
+{ ((RC != 0)) && grep -qF "the tool answers that $run_inst is ZONAL, so it has no standby to fail over to; give --make-regional" "$tmp/out"; } ||
+  fail "failover took a zonal instance: $(cat "$tmp/out")"
+[ "$(scratch_verbs)" = "start $run_inst" ] || fail "failover of a zonal instance did more than start it: $(scratch_verbs)"
+pass "failover refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance and commits that are none, and, before it makes a clone, an instance that is not regional"
+}
+
+part_failover_run() {
+
+local run_inst started dir want
+local -a failover_args
+failover_setup failover-run
+run_cluster "${failover_args[@]}" --make-regional
+((RC == 0)) || fail "failover exited $RC: $(tail -n 40 "$tmp/out")"
+[ "$(scratch_verbs | paste -sd'|')" = "set $run_inst --regional|clone $run_inst $part $da|failover $run_inst|delete $inst" ] ||
+  fail "failover did not make its instance regional, clone it before the load, fail it over and delete the clone alone: $(scratch_verbs)"
+grep -qF 'for at most 3600 s' "$tmp/out" || fail "failover states no bound of the change to regional: $(cat "$tmp/out")"
+started=$(grep '^replay-mix-failover ' "$fake/runner-starts")
+for want in "/work/loadgen failover -out /work/steps/failover/failover -instance $run_inst -dsn-file /work/secrets/failover." "-earlier-instance $inst " \
+  "-instance-prefix $cloudsql_prefix " "-prod-address $cloudsql_prod_addr " "-proxy-address 127.0.0.1:5432 " "-instance-file /work/steps/failover/instance.json " \
+  "-web dispatch-a1=http://10.0.0.1:8766 -web dispatch-a2=http://10.0.0.2:8766 -web dispatch-a3=http://10.0.0.3:8766 -failover-command" \
+  " -workers 2 -proxy-image ${sql_proxy_args[1]} -lead 3m -tail 2m -wait 15m -harness-commit $commit_ok -intake-merge none -intake-requirement R1 of EXAMPLE-1 -- -source mix " "-rate-multiple 11.7 "; do
+  [[ $started == *"$want"* ]] || fail "loadgen failover is not started with '$want': $started"
+done
+grep -qE '^replay-mix-failover pg-url 600 700 postgres://[^@]+@127\.0\.0\.1:5432/dispatch\?sslmode=disable$' "$fake/runner-credentials" ||
+  fail "the load does not go through the proxy: $(grep '^replay-mix-failover pg-url' "$fake/runner-credentials" | sed 's|//[^@]*@|//LOGIN@|')"
+[ "$(sed 's|//[^@]*@|//LOGIN@|' "$fake/failover-logins" | paste -sd' ')" = "direct postgres://LOGIN@$scratch_addr:5432/dispatch?sslmode=require earlier postgres://LOGIN@10.9.8.11:5432/dispatch?sslmode=require" ] ||
+  fail "the two databases' logins are not the instance's and the clone's own: $(sed 's|//[^@]*@|//LOGIN@|' "$fake/failover-logins")"
+[ "$(cat "$fake/runner/work/steps/failover/failover.answer")" = 0 ] || fail "loadgen was not told that the failover ended: $(cat "$fake/runner/work/steps/failover/failover.answer")"
+[ "$(cat "$fake/runner/work/steps/failover/failover.answer.operation")" = "operation {\"clock\": \"sqladmin.googleapis.com\", \"endTime\": \"2026-12-29T08:17:23.123456789Z\", \"instance\": \"$run_inst\", \"operation\": \"op-0\", \"operationType\": \"FAILOVER\"}" ] ||
+  fail "loadgen was not given the tool's own line of the operation: $(cat "$fake/runner/work/steps/failover/failover.answer.operation")"
+[ -z "$(find "$fake/runner/work/secrets" -maxdepth 1 -name 'failover.*')" ] || fail "the databases' logins stay in the runner"
+dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
+[ "$(jq -r .verdict "$dir/steps/failover/failover/failover.json")" = PASSED ] && grep -qF '**Failover: PASSED**' "$tmp/out" ||
+  fail "failover does not keep and print its result: $(tail -n 5 "$tmp/out")"
+grep -qE '^failover/failover [^ ]+ failover.json failover.md failover.log operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz failover-run.log.gz$' "$fake/job-files-runs" ||
+  fail "the run's evidence does not go to the Job's log: $(cat "$fake/job-files-runs")"
+for want in acknowledged.jsonl unacknowledged.jsonl failover-run.log; do
+  gzip -dc -- "$dir/steps/failover/failover/$want.gz" | cmp -s - "$dir/steps/failover/failover/$want" || fail "the packed $want is not the file whole"
+done
+grep -qF 'the load ran' "$dir/steps/failover/failover/failover-run.log" || fail "the run's own log is not with its files"
+[ ! -f "$fake/lock.json" ] || fail "failover left its run up"
+pass "failover makes the instance regional when asked, clones it before the load, drives the load through the Auth Proxy with each web server's own address, runs the tool's failover when loadgen asks and gives it the tool's line of the operation, puts the result, both journals and the logs in the Job's log, prints the result, and deletes the clone alone"
+}
+
+part_failover_failed() {
+
+local run_inst
+local -a failover_args
+failover_setup failover-failed
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_FAILOVER_VERDICT=FAILED run_cluster "${failover_args[@]}" --keep-earlier --drop-neighbours
+((RC == 3)) || fail "a run that failed exited $RC: $(tail -n 20 "$tmp/out")"
+[ "$(scratch_verbs | paste -sd'|')" = "start $run_inst|clone $run_inst $part $da|failover $run_inst" ] || fail "--keep-earlier did not keep the clone: $(scratch_verbs)"
+grep -qF -- '(--drop-neighbours' "$tmp/out" || fail "--drop-neighbours looked for no neighbour database: $(tail -n 20 "$tmp/out")"
+pass "failover starts a regional instance as it is, exits 3 for a result that FAILED, and drops the neighbour databases and keeps the clone where it is told to"
+}
+
+part_failover_not_judged() {
+
+local run_inst dir
+local -a failover_args
+failover_setup failover-not-judged
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_FAILOVER_VERDICT="NOT JUDGED" FAKE_STEP_TAR_FAIL=1 run_cluster "${failover_args[@]}"
+{ ((RC == 4)) && grep -qF "copying the step's files back from the runner failed" "$tmp/out" && grep -qF '**Failover: NOT JUDGED**' "$tmp/out"; } ||
+  fail "a run not judged, whose replay did not copy the step back, exited $RC or lost its result: $(tail -n 20 "$tmp/out")"
+grep -q '^failover/failover .*failover.json .*unacknowledged.jsonl.gz' "$fake/job-files-runs" || fail "a run that is not judged keeps no evidence in the Job's log: $(cat "$fake/job-files-runs")"
+dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
+[ -s "$dir/steps/failover/failover/acknowledged.jsonl" ] || fail "a run that is not judged has no journal beside its result"
+pass "failover exits 4 for a result that is NOT JUDGED, and keeps the journal, the logs and the result in the Job's log and here where the replay did not copy the step back"
+}
+
+part_failover_unshipped() {
+
+local run_inst
+local -a failover_args
+failover_setup failover-unshipped
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_FAILOVER_SHIP_FAIL=1 run_cluster "${failover_args[@]}"
+{ ((RC == 1)) && grep -qF "to the Job's log failed" "$tmp/out" && grep -qF "the run passed and not every file that supports it reached the Job's log" "$tmp/out" && grep -qF '**Failover: PASSED**' "$tmp/out"; } ||
+  fail "a run whose evidence did not reach the Job's log exited $RC: $(tail -n 20 "$tmp/out")"
+[ ! -f "$fake/lock.json" ] && [ "$(scratch_verbs | tail -n1)" = "delete $inst" ] || fail "a run whose evidence did not ship left its run or its clone: $(scratch_verbs)"
+pass "failover exits 1, and not 0, for a run that passed and whose files did not reach the Job's log"
+}
+
+part_failover_no_verdict() {
+
+local run_inst
+local -a failover_args
+failover_setup failover-no-verdict
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_FAILOVER_VERDICT=none FAKE_RC_FAIL_JOB=replay-mix-failover run_cluster "${failover_args[@]}"
+{ ((RC == 1)) && grep -qF 'loadgen failover left no verdict' "$tmp/out" && grep -qF 'the runner holds no failover.json failover.md failover.log, so' "$tmp/out"; } ||
+  fail "a run that ended with no verdict exited $RC, or does not name what it lacks: $(tail -n 20 "$tmp/out")"
+grep -qE '^failover/failover [^ ]+ operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz failover-run.log.gz$' "$fake/job-files-runs" ||
+  fail "a run with no verdict does not put the files that it has in the Job's log: $(cat "$fake/job-files-runs")"
+[ "$(scratch_verbs | tail -n1)" = "delete $inst" ] || fail "a run with no verdict left its clone: $(scratch_verbs)"
+pass "failover exits 1 for a run that ended with no verdict, and still puts the operation, both journals and the run's log in the Job's log"
+}
+
+part_failover_unasked() {
+
+local run_inst
+local -a failover_args
+failover_setup failover-unasked
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_FAILOVER_UNASKED=1 FAKE_RC_FAIL_JOB=replay-mix-failover run_cluster "${failover_args[@]}"
+{ ((RC == 1)) && grep -qF 'loadgen failover left no verdict' "$tmp/out" && [ "$(scratch_verbs | paste -sd'|')" = "start $run_inst|clone $run_inst $part $da|delete $inst" ]; } ||
+  fail "a loadgen that refused before the load exited $RC, or the instance failed over all the same: $(scratch_verbs); $(tail -n 5 "$tmp/out")"
+pass "failover starts no failover for a loadgen that ended before it asked, exits 1 and deletes the clone"
+}

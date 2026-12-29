@@ -1,0 +1,447 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const failoverTestIntakeRule = "R1 of EXAMPLE-1"
+
+func TestTheFailoverJournalHoldsEachWriteAndCountsACutLine(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	journal, err := openWriteJournal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const route = "/api/v1/issues/LGA-1/comments"
+	tag := markerTag(newMarkerNonce(), 1)
+	answered := time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)
+	result := func(status int, body string, err error) callResult {
+		return callResult{status: status, body: []byte(body), err: err, start: answered.Add(-time.Second).UnixNano(), end: answered.UnixNano()}
+	}
+	payload := []byte(`{"body":"` + tag + ` words"}`)
+	journal.record(http.MethodPost, route+"?wait=1", "person-1", "key-1", payload, result(http.StatusCreated, `{"id":"c1","write_recipients":{"event_ids":[7,8]}}`, nil))
+	journal.record(http.MethodPost, route, "", "", payload, result(http.StatusServiceUnavailable, `{}`, nil))
+	journal.record(http.MethodPost, route, "", "", payload, result(0, "", errors.New("connection reset")))
+	journal.record(http.MethodPost, "/api/v1/no-such-route", "", "", nil, result(http.StatusOK, `{}`, nil))
+	<-journal.firstAcknowledged
+	if err := journal.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if acknowledged, not := journal.acknowledged.Load(), journal.unacknowledged.Load(); acknowledged != 2 || not != 2 {
+		t.Errorf("the journal counted %d acknowledged writes and %d others, want 2 and 2", acknowledged, not)
+	}
+
+	acknowledged := filepath.Join(dir, journalAcknowledgedFile)
+	text, err := os.ReadFile(acknowledged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(acknowledged, append(text, `{"seq":5,"sent":"20`...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writes, cut, err := readWriteJournal(dir)
+	if err != nil || cut != 1 || len(writes) != 4 {
+		t.Fatalf("the journal reads as %d writes and %d cut lines (%v), want 4 and 1", len(writes), cut, err)
+	}
+	if shipped, cut := readShippedJournal(t, dir); cut != 1 || !reflect.DeepEqual(shipped, writes) {
+		t.Errorf("the journal that a Job's log carried reads as %+v and %d cut lines, want %+v and 1", shipped, cut, writes)
+	}
+	first := writes[0]
+	if first.name() != failoverDoubledRoute || first.Path != route || first.Key != "key-1" || first.Person != "person-1" || first.Marker != tag ||
+		first.Named["id"] != "c1" || first.Named["path.key"] != "LGA-1" || !slices.Equal(first.Events, []int64{7, 8}) || !first.Answered.Equal(answered) {
+		t.Errorf("the acknowledged comment reads as %+v", first)
+	}
+	if writes[1].name() != "POST /api/v1/no-such-route" || !writes[1].acknowledged() {
+		t.Errorf("the write of a route with no rule reads as %+v", writes[1])
+	}
+	if writes[2].Status != http.StatusServiceUnavailable || writes[3].Status != 0 || writes[3].Error != "connection reset" {
+		t.Errorf("the writes with no acknowledgement read as %+v and %+v", writes[2], writes[3])
+	}
+	if _, err := openWriteJournal(dir); !errors.Is(err, os.ErrExist) {
+		t.Errorf("a second run opened the journal of the first: %v", err)
+	}
+}
+
+func readShippedJournal(t *testing.T, dir string) ([]journalWrite, int) {
+	t.Helper()
+	var log bytes.Buffer
+	for _, name := range []string{journalAcknowledgedFile, journalUnacknowledgedFile} {
+		text, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var packed bytes.Buffer
+		zip := gzip.NewWriter(&packed)
+		if _, err := zip.Write(text); err != nil {
+			t.Fatal(err)
+		}
+		if err := zip.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".gz"), packed.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := frameStepFile(&log, dir, "run-1", name+".gz"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := newFileAssembler()
+	for line := range strings.Lines(log.String()) {
+		files.line("run-1", line)
+	}
+	fetched, refused := files.assemble()
+	if len(refused) > 0 {
+		t.Fatalf("the files do not come whole from the Job's log: %v", refused)
+	}
+	into := t.TempDir()
+	for name, text := range fetched {
+		if err := os.WriteFile(filepath.Join(into, name), text, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writes, cut, err := readWriteJournal(into)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writes, cut
+}
+
+func TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "dsn")
+	if err := os.WriteFile(dsn, []byte("postgres://u:p@192.0.2.7/dispatch"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instance := filepath.Join(dir, "instance.json")
+	own := []string{"-out", filepath.Join(dir, "out"), "-instance", "scratch-1", "-dsn-file", dsn, "-earlier-instance", "scratch-0", "-earlier-dsn-file", dsn,
+		"-instance-prefix", "scratch-", "-prod-address", "192.0.2.1", "-proxy-address", "127.0.0.1:1", "-instance-file", instance,
+		"-web", "web-0=http://127.0.0.1:1", "-failover-command", "exit 9", "-workers", "2", "-proxy-image", "proxy:1", "-harness-commit", "h", "-intake-merge", "none", "-intake-requirement", failoverTestIntakeRule}
+	load := []string{"-source", sourceMix, "-out", dir, "-rate-multiple", "11.7", "-pg-file", dsn, "-token-file", dsn, "-url", "http://127.0.0.1:1"}
+	with := func(args []string, name, value string) []string {
+		args = slices.Clone(args)
+		args[slices.Index(args, name)+1] = value
+		return args
+	}
+	for name, c := range map[string]struct {
+		own, load []string
+		want      string
+	}{
+		"no instance":              {with(own, "-instance", ""), load, "required: -instance"},
+		"an instance off prefix":   {with(own, "-instance", "main"), load, "scratch-"},
+		"production's address":     {with(own, "-prod-address", "192.0.2.7"), load, "production"},
+		"no worker":                {with(own, "-workers", "0"), load, "-workers must be more than 0"},
+		"no proxy image":           {with(own, "-proxy-image", ""), load, "required: -proxy-image"},
+		"a web server twice":       {append(slices.Clone(own), "-web", "web-0=http://127.0.0.1:2"), load, "given twice"},
+		"another load":             {own, with(load, "-source", "synthetic"), "-source mix"},
+		"no rate multiple":         {own, with(load, "-rate-multiple", ""), "needs -rate-multiple"},
+		"the load's own end":       {own, append(slices.Clone(load), "-window-end-file", dsn), "-window-end-file"},
+		"the access probe":         {own, append(slices.Clone(load), "-probe", "both"), "-probe"},
+		"a warm-up that is none":   {own, append(slices.Clone(load), "-warmup", "soon"), "the load's -warmup"},
+		"load flags without a --":  {append(slices.Clone(own), "stray"), load, `"stray" is no flag`},
+		"no web server's commit":   {with(own, "-harness-commit", ""), load, "required: -harness-commit"},
+		"no word about the intake": {with(own, "-intake-merge", ""), load, "required: -intake-merge"},
+		"no requirement to name":   {with(own, "-intake-requirement", ""), load, "required: -intake-requirement"},
+	} {
+		if err := runFailover(slices.Concat(c.own, []string{"--"}, c.load)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the run answered %v, want %q", name, err, c.want)
+		}
+	}
+	for text, want := range map[string]string{
+		`{"name":"scratch-2","availabilityType":"REGIONAL"}`: "describes scratch-2",
+		`{"name":"scratch-1","availabilityType":"ZONAL"}`:    "no standby",
+		`[]`: "-instance-file",
+	} {
+		if err := os.WriteFile(instance, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := &failoverRun{record: &failoverRecord{}}
+		r.instanceFile, r.target.instance = instance, "scratch-1"
+		if err := r.readInstance(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the instance %s: %v, want %q", text, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out", journalAcknowledgedFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused run left a journal: %v", err)
+	}
+}
+
+var failoverTestStart = time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)
+
+func failoverSecond(seconds float64) *time.Time {
+	when := failoverTestStart.Add(time.Duration(seconds * float64(time.Second)))
+	return &when
+}
+
+type probeSpan struct {
+	from, to float64
+	ok       bool
+}
+
+func probesOf(spans ...probeSpan) (log []failoverProbe) {
+	for _, span := range spans {
+		for at := span.from; at < span.to; at++ {
+			log = append(log, failoverProbe{Sent: *failoverSecond(at), Answered: *failoverSecond(at + 0.5), OK: span.ok})
+		}
+	}
+	return log
+}
+
+func watchOf(back, started float64) *databaseWatch {
+	before, after := databaseServer{Started: *failoverSecond(-600)}, databaseServer{Started: *failoverSecond(started)}
+	watch := &databaseWatch{}
+	for at := -2.0; at < 2; at++ {
+		watch.add(*failoverSecond(at), *failoverSecond(at + 0.1), before, before, nil)
+	}
+	for at := 2.0; at < back; at++ {
+		watch.add(*failoverSecond(at), *failoverSecond(at + 0.1), before, databaseServer{}, errors.New("gone"))
+	}
+	watch.add(*failoverSecond(back), *failoverSecond(back + 0.1), before, after, nil)
+	return watch
+}
+
+func operationAt(seconds float64) *failoverOperation {
+	kind, end := failoverOperationType, failoverSecond(seconds).Format(time.RFC3339Nano)
+	return &failoverOperation{Clock: failoverOperationClock, EndTime: &end, Instance: "scratch-1", Operation: "op-1", OperationType: &kind}
+}
+
+func recordOf(times failoverTimes, back float64, servers ...[]failoverProbe) *failoverRecord {
+	probes := &failoverProbes{direct: watchOf(back, back-1), proxied: watchOf(90, back-1)}
+	for i, answers := range servers {
+		watch := &webWatch{webServer: webServer{name: fmt.Sprintf("web-%d", i)}}
+		watch.reads.answers, watch.writes.answers = answers, answers
+		probes.servers = append(probes.servers, watch)
+	}
+	times.Started = failoverTestStart
+	return &failoverRecord{IntakeMerge: failoverNoIntakeMerge, IntakeRule: failoverTestIntakeRule, Workers: 2, ProxyImage: "proxy:1", Times: probes.read(times),
+		Moments: failoverMoments{Before: 5, LastSeconds: 2, After: 5}, Load: failoverLoad{Multiple: "11.7", OfferedPerS: 40, SentPerS: 39},
+		Match:   &matchResult{Total: matchCount{Acknowledged: 10, Matched: 10}},
+		Earlier: &earlierControl{Total: matchCount{Missing: 9}},
+		Double:  &doubledControl{Before: matchCount{Matched: 10}, After: matchCount{Matched: 9, Doubled: 1}}}
+}
+
+func TestTheFailoverTimesAServerFromItsLastFailedProbe(t *testing.T) {
+	t.Parallel()
+	well := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true})
+	for name, c := range map[string]struct {
+		operation *failoverOperation
+		direct    float64
+		server    []failoverProbe
+		verdict   string
+		again     float64
+	}{
+		"back 20 s after the end":                           {operationAt(20), 30, well, failoverPassed, 40.5},
+		"good at 10 s and failing until 90 s":               {operationAt(20), 20, probesOf(probeSpan{0, 9, false}, probeSpan{9, 12, true}, probeSpan{12, 90, false}, probeSpan{90, 200, true}), failoverFailed, 90.5},
+		"the operation ends at 20 s and is read at 120 s":   {operationAt(20), 95, probesOf(probeSpan{0, 90, false}, probeSpan{90, 200, true}), failoverFailed, 90.5},
+		"the database is back at 20 s, the proxy at 90 s":   {operationAt(100), 20, probesOf(probeSpan{0, 90, false}, probeSpan{90, 200, true}), failoverFailed, 90.5},
+		"back at the limit, as near as the probes can tell": {operationAt(100), 20, probesOf(probeSpan{0, 79, false}, probeSpan{79, 200, true}), failoverNotJudged, 79.5},
+		"never seen to fail":                                {operationAt(30), 20, probesOf(probeSpan{0, 200, true}), failoverPassed, 0.5},
+		"failing until the end":                             {operationAt(20), 20, probesOf(probeSpan{0, 40, true}, probeSpan{40, 200, false}), failoverFailed, 0},
+	} {
+		record := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: c.operation}, c.direct, well, c.server)
+		record.Waited = 15 * time.Minute
+		record.judge()
+		if record.Verdict != c.verdict {
+			t.Errorf("%s: %s (failed: %v, not judged: %v), want %s", name, record.Verdict, record.Failures, record.Unjudged, c.verdict)
+		}
+		again, ok := record.Times.Servers[1].again()
+		if ok != (c.again > 0) || (ok && !again.Equal(*failoverSecond(c.again))) {
+			t.Errorf("%s: the server reads as back at %v (%t), want %v s", name, again, ok, c.again)
+		}
+	}
+}
+
+func TestTheFailoverIsNotJudgedAfterASecondStart(t *testing.T) {
+	t.Parallel()
+	type answer struct{ sent, answered, started float64 }
+	const old, first, second = -600, 19, 45
+	well := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true})
+	late := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 120, false}, probeSpan{120, 200, true})
+	for name, c := range map[string]struct {
+		early, direct, proxied []answer
+		server                 []failoverProbe
+		missing                int
+		verdict                string
+		proven                 bool
+	}{
+		"one start":             {server: well, verdict: failoverPassed, proven: true},
+		"one start, seen again": {direct: []answer{{50, 50.1, first}}, proxied: []answer{{95, 95.1, first}}, server: well, verdict: failoverPassed, proven: true},
+		"a second start":        {direct: []answer{{50, 50.1, second}}, server: well, verdict: failoverNotJudged},
+		"a second start that answered before the first was recorded":  {early: []answer{{50, 50.1, second}}, server: well, verdict: failoverNotJudged},
+		"a second start that only the proxy reached":                  {proxied: []answer{{95, 95.1, second}}, server: well, verdict: failoverNotJudged},
+		"the old server, asked after the new one had answered":        {direct: []answer{{21, 21.1, old}}, server: well, verdict: failoverNotJudged},
+		"the old server, asked before the new one had answered":       {direct: []answer{{20.05, 21, old}}, server: well, verdict: failoverPassed, proven: true},
+		"the old server behind the proxy, after the new one answered": {proxied: []answer{{30, 30.1, old}}, server: well, verdict: failoverNotJudged},
+		"a second start and a missing write":                          {direct: []answer{{50, 50.1, second}}, server: well, missing: 1, verdict: failoverFailed},
+		"a second start and a server that came back late":             {direct: []answer{{50, 50.1, second}}, server: late, verdict: failoverFailed},
+	} {
+		record := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, c.server)
+		add := func(watch *databaseWatch, answers []answer) {
+			for _, a := range answers {
+				watch.add(*failoverSecond(a.sent), *failoverSecond(a.answered), databaseServer{Started: *failoverSecond(old)}, databaseServer{Started: *failoverSecond(a.started)}, nil)
+			}
+		}
+		direct, proxied := &databaseWatch{}, watchOf(90, first)
+		add(direct, c.early)
+		add(direct, []answer{{-2, -1.9, old}, {20, 20.1, first}})
+		add(direct, c.direct)
+		add(proxied, c.proxied)
+		record.Times.Direct, record.Times.Proxied = direct.times(), proxied.times()
+		record.Match.Total.Missing = c.missing
+		record.judge()
+		if record.Verdict != c.verdict {
+			t.Errorf("%s: %s (failed: %v, not judged: %v), want %s", name, record.Verdict, record.Failures, record.Unjudged, c.verdict)
+		}
+		proof := record.proof()
+		if proof.serverAfter == nil || !proof.serverAfter.Equal(*failoverSecond(first)) || (proof.acceptedFrom != nil) != c.proven {
+			t.Errorf("%s: the match takes the new server's start as %v and its first answer as %v, want %v and an answer only where one start is shown (%t)",
+				name, proof.serverAfter, proof.acceptedFrom, failoverSecond(first), c.proven)
+		}
+	}
+}
+
+func TestTheFailoverTakesGooglesEndOfItsOwnOperationAlone(t *testing.T) {
+	t.Parallel()
+	const line = `operation {"clock": "sqladmin.googleapis.com", "endTime": "2026-12-29T07:00:20.123456789Z", "instance": "scratch-1", "operation": "op-1", "operationType": "FAILOVER"}`
+	read := *failoverSecond(120)
+	operation, err := readFailoverOperation("scratch-1: operation op-1 done\n"+line+"\n", "scratch-1", failoverTestStart, read)
+	if err != nil || operation.EndTime == nil || *operation.EndTime != "2026-12-29T07:00:20.123456789Z" {
+		t.Fatalf("the operation reads as %+v (%v)", operation, err)
+	}
+	if end, ok := operation.end(); !ok || !end.Equal(time.Date(2026, 12, 29, 7, 0, 20, 123456789, time.UTC)) {
+		t.Errorf("the operation ended at %v (%t)", end, ok)
+	}
+	for name, c := range map[string]struct{ text, want string }{
+		"no line":              {"scratch-1: operation op-1 done\n", "0 lines"},
+		"two lines":            {line + "\n" + line + "\n", "2 lines"},
+		"a line cut short":     {line[:60] + "\n", "does not parse"},
+		"another instance":     {strings.Replace(line, "scratch-1", "scratch-2", 1), "scratch-2"},
+		"no name":              {strings.Replace(line, `"op-1"`, `""`, 1), "no name"},
+		"another operation":    {strings.Replace(line, "FAILOVER", "RESTART", 1), "RESTART"},
+		"no type":              {strings.Replace(line, `"FAILOVER"`, "null", 1), "no operationType"},
+		"another clock":        {strings.Replace(line, "sqladmin.googleapis.com", "runner", 1), "runner"},
+		"no end":               {strings.Replace(line, `"2026-12-29T07:00:20.123456789Z"`, "null", 1), "no endTime"},
+		"an end that is none":  {strings.Replace(line, "2026-12-29T07:00:20.123456789Z", "soon", 1), "soon"},
+		"an end before it":     {strings.Replace(line, "07:00:20", "06:59:59", 1), "is not between"},
+		"an end after reading": {strings.Replace(line, "07:00:20", "07:02:01", 1), "is not between"},
+	} {
+		if _, err := readFailoverOperation(c.text, "scratch-1", failoverTestStart, read); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+func TestTheFailoverVerdictAndItsExitStatus(t *testing.T) {
+	t.Parallel()
+	well := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true})
+	for name, c := range map[string]struct {
+		change  func(*failoverRecord)
+		verdict string
+	}{
+		"as it should be":          {func(*failoverRecord) {}, failoverPassed},
+		"a missing write":          {func(r *failoverRecord) { r.Match.Total.Missing = 1 }, failoverFailed},
+		"a doubled write":          {func(r *failoverRecord) { r.Match.Total.Doubled = 1 }, failoverFailed},
+		"a double of no answer":    {func(r *failoverRecord) { r.Match.Total.Unexplained = 1 }, failoverNotJudged},
+		"cut short after the wait": {func(r *failoverRecord) { r.Interrupted = "the load ended before its last 2m0s were over" }, failoverNotJudged},
+		"cut short before it is":   {func(r *failoverRecord) { r.Times.Servers[0].Served, r.Interrupted = nil, "stopped" }, failoverNotJudged},
+		"the same database server": {func(r *failoverRecord) { r.Times.Direct.Accepted = nil }, failoverNotJudged},
+		"a command that failed":    {func(r *failoverRecord) { r.Times.Operation, r.Times.OperationError = nil, "exit status 1" }, failoverNotJudged},
+		"no end of the operation":  {func(r *failoverRecord) { r.Times.Operation, r.Times.OperationRead = nil, nil }, failoverNotJudged},
+		"no write just before":     {func(r *failoverRecord) { r.Moments.LastSeconds = 0 }, failoverNotJudged},
+		"a cut line":               {func(r *failoverRecord) { r.JournalCut = 1 }, failoverNotJudged},
+		"no match":                 {func(r *failoverRecord) { r.Match, r.MatchError = nil, "connection refused" }, failoverNotJudged},
+		"a route with no rule":     {func(r *failoverRecord) { r.Match.Routes = []*matchRoute{{matchCount: matchCount{NotJudged: 1}}} }, failoverNotJudged},
+		"an earlier copy with it":  {func(r *failoverRecord) { r.Earlier.Total.Missing = 0 }, failoverNotJudged},
+		"a rule that is blind":     {func(r *failoverRecord) { r.Earlier.Blind = []string{failoverDoubledRoute} }, failoverNotJudged},
+		"a double that is unseen":  {func(r *failoverRecord) { r.Double.After = r.Double.Before }, failoverNotJudged},
+		"a load with no summary":   {func(r *failoverRecord) { r.Load.SummaryError = "no such file" }, failoverNotJudged},
+		"a load that sent none":    {func(r *failoverRecord) { r.Load.SentPerS = 0 }, failoverNotJudged},
+		"a load that offers none":  {func(r *failoverRecord) { r.Load.OfferedPerS = 0 }, failoverNotJudged},
+		"a loss and a cut line":    {func(r *failoverRecord) { r.Match.Total.Missing, r.JournalCut = 1, 1 }, failoverFailed},
+	} {
+		r := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, well)
+		c.change(r)
+		r.judge()
+		status := 0
+		var exit exitStatusError
+		if errors.As(r.exit(), &exit) {
+			status = exit.status
+		}
+		if want := map[string]int{failoverPassed: 0, failoverFailed: failoverExitFailed, failoverNotJudged: failoverExitNotJudged}[c.verdict]; r.Verdict != c.verdict || status != want {
+			t.Errorf("%s: %s with exit status %d (failed: %v, not judged: %v), want %s and %d", name, r.Verdict, status, r.Failures, r.Unjudged, c.verdict, want)
+		}
+		if report := r.markdown(); !strings.Contains(report, "under load: "+c.verdict+"**") || !strings.Contains(report, "\n"+fmt.Sprintf(failoverIntakeWarning, failoverTestIntakeRule)+"\n") {
+			t.Errorf("%s: the report reads\n%s", name, report)
+		}
+		if claimed, shown := strings.Contains(r.markdown(), "at least one of each route that stores a row"), r.Earlier.Total.Missing > 0 && len(r.Earlier.Blind) == 0; claimed != shown {
+			t.Errorf("%s: the report says that the control misses a write of each route: %t, want %t", name, claimed, shown)
+		}
+	}
+}
+
+func TestAnAcknowledgedPersonalWriteIsNotJudgedWithoutItsPerson(t *testing.T) {
+	t.Parallel()
+	_, route, _ := strings.Cut(failoverThreadReadRoute, " ")
+	write := journalWrite{Seq: 1, Status: http.StatusOK, Method: http.MethodPut, Route: route, Named: map[string]string{"path.id": "t-1", "read_through": "2026-12-29T07:00:00Z"}}
+	rule := failoverRules[failoverThreadReadRoute]
+	if why := rule.lacks(write); why != "the request names no person" {
+		t.Errorf("the write lacks %q, want its person", why)
+	}
+	write.Person = "person-1"
+	other := write
+	other.Person = "person-2"
+	if rule.lacks(write) != "" || rule.slot(write) == rule.slot(other) {
+		t.Errorf("two people's marks on one thread share the slot %s", rule.slot(write))
+	}
+}
+
+func TestTheFailoverWaitsForTheLoadsWarmup(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		load []string
+		want time.Duration
+	}{{nil, loadWarmupDefault}, {[]string{"-warmup", "30m"}, 30 * time.Minute}, {[]string{"-warmup=0", "-grace", "1s"}, 0}} {
+		if got, err := loadWarmup(c.load); err != nil || got != c.want {
+			t.Errorf("the load %v warms up for %s (%v), want %s", c.load, got, err, c.want)
+		}
+	}
+}
+
+func TestTheFailoverRecordReadsTheLoadsOfferedRate(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "summary.json")
+	text, err := json.Marshal(map[string]any{"requests": requestsSummary{SentPerS: 39}, "mix": map[string]any{"entries": []mixEntryRecord{{PerSecond: 30}, {PerSecond: 10}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, text, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &failoverRun{lg: newLogger("failover", os.Stderr), record: &failoverRecord{}}
+	r.readLoad(path)
+	if r.record.Load.OfferedPerS != 40 || r.record.Load.SentPerS != 39 {
+		t.Errorf("the load reads as %+v, want 40 requests/s offered and 39 sent", r.record.Load)
+	}
+	if err := os.WriteFile(path, text[:20], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, unreadable := range []string{path, path + ".none"} {
+		r := &failoverRun{lg: newLogger("failover", os.Stderr), record: &failoverRecord{}}
+		if r.readLoad(unreadable); r.record.Load.SummaryError == "" {
+			t.Errorf("the summary %s reads as %+v with no error", unreadable, r.record.Load)
+		}
+	}
+}
