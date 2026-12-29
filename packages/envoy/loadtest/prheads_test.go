@@ -24,6 +24,12 @@ import (
 
 const prHeadsSourceIssues = 10
 
+const prHeadsFixtureLargest = `case lower(h.repo) when 'acme/widgets' then 140 else 12 end`
+
+const prHeadsPlaced = `select h.*, h.number > ` + prHeadsFixtureLargest + ` as replica,
+	row_number() over (partition by lower(h.repo), h.number > ` + prHeadsFixtureLargest + ` order by h.number) as place
+	from pull_request_heads h`
+
 func writePRHeadsIssues(t *testing.T, tx pgx.Tx, multiple int) {
 	t.Helper()
 	ctx := context.Background()
@@ -227,7 +233,7 @@ func TestTheHeadSeedRemapsCommitKeysWithoutReusingReadInputs(t *testing.T) {
 		}
 	}
 	before := map[string]string{}
-	rows, err := tx.Query(ctx, `select head_ref, to_jsonb(h)::text from pull_request_heads h`)
+	rows, err := tx.Query(ctx, `select h.repo || '#' || h.number, to_jsonb(h)::text from pull_request_heads h`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +258,7 @@ func TestTheHeadSeedRemapsCommitKeysWithoutReusingReadInputs(t *testing.T) {
 	check := func() {
 		t.Helper()
 		var joined, current, stale, missing, noInputs, unattributed int
-		if err := tx.QueryRow(ctx, `
+		if err := tx.QueryRow(ctx, `with placed as (`+prHeadsPlaced+`)
 			select count(*),
 				count(*) filter (where s.repo = 'acme/widgets' and s.number = 101 and r.commit_keys_head = r.head_sha
 					and r.commit_keys_base = r.base_ref and r.commit_keys = '{PRH-11,PRH-13,PRH-99,OTHER-1,PRH-11,PRH-5}'
@@ -265,7 +271,8 @@ func TestTheHeadSeedRemapsCommitKeysWithoutReusingReadInputs(t *testing.T) {
 				count(*) filter (where r.read_inputs_digest = ''),
 				count(*) filter (where s.issue_key is null and r.issue_key is null and r.commit_keys_head = r.head_sha
 					and r.commit_keys_base = r.base_ref and r.commit_keys = '{}' and r.commit_trailer_keys = '{}')
-			from pull_request_heads s join pull_request_heads r on r.repo = s.repo and r.head_ref = s.head_ref || '-r1'
+			from placed s join placed r on r.repo = s.repo and r.place = s.place and r.replica
+			where not s.replica
 		`).Scan(&joined, &current, &stale, &missing, &noInputs, &unattributed); err != nil {
 			t.Fatal(err)
 		}
@@ -273,7 +280,7 @@ func TestTheHeadSeedRemapsCommitKeysWithoutReusingReadInputs(t *testing.T) {
 			t.Errorf("replica heads: joined %d, current keys %d, stale keys %d, NULL inputs %d, no-input stamps %d, unattributed %d; want 7, 1, 1, 3, 3, 1",
 				joined, current, stale, missing, noInputs, unattributed)
 		}
-		rows, err := tx.Query(ctx, `select head_ref, to_jsonb(h)::text from pull_request_heads h where head_ref not like '%-r1'`)
+		rows, err := tx.Query(ctx, `select h.repo || '#' || h.number, to_jsonb(h)::text from pull_request_heads h where h.number <= `+prHeadsFixtureLargest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -292,6 +299,68 @@ func TestTheHeadSeedRemapsCommitKeysWithoutReusingReadInputs(t *testing.T) {
 		t.Fatalf("a second seed wrote %d heads (%v), want none", again.Written, err)
 	}
 	check()
+}
+
+func TestTheHeadSeedKeepsEachReplicaOnItsSourcesBranchAndRepository(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	writePRHeadsFixture(t, tx, 2)
+	for _, stmt := range []string{
+		`update pull_request_heads set head_ref = 'PRH-4' where repo = 'acme/widgets' and number = 140`,
+		`update pull_request_heads set head_ref = 'legion/PRH-2-p1' where repo = 'acme/widgets' and number = 102`,
+		`insert into merge_bot_pull_request_claims (repo, number, head_sha, body_issue_key, head_in_repo)
+			select repo, number, head_sha, '', false from pull_request_heads where repo = 'acme/widgets' and number = 101`,
+	} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, 2, sample); err != nil || seeded.Written != 7 {
+		t.Fatalf("the seed wrote %d replica heads (%v), want 7", seeded.Written, err)
+	}
+	want := map[string]struct {
+		ref    string
+		inRepo bool
+	}{
+		"acme/gears#7": {"branch-7", true}, "acme/gears#9": {"branch-9", true}, "acme/gears#12": {"branch-12", true},
+		"acme/widgets#90": {"branch-90", true}, "acme/widgets#101": {"branch-101", false},
+		"acme/widgets#102": {"legion/PRH-2-p1", true}, "acme/widgets#140": {"PRH-14", true},
+	}
+	rows, err := tx.Query(ctx, `with placed as (`+prHeadsPlaced+`)
+		select s.repo || '#' || s.number, pull_request_head_in_repo(s.repo, s.number), r.repo || '#' || r.number, r.head_ref,
+			pull_request_head_in_repo(r.repo, r.number)
+		from placed s join placed r on r.repo = s.repo and r.place = s.place and r.replica
+		where not s.replica`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var source, replica, ref string
+	var sourceInRepo, replicaInRepo bool
+	paired := 0
+	if _, err := pgx.ForEachRow(rows, []any{&source, &sourceInRepo, &replica, &ref, &replicaInRepo}, func() error {
+		paired++
+		held, ok := want[source]
+		if !ok || sourceInRepo != held.inRepo || ref != held.ref || replicaInRepo != held.inRepo {
+			t.Errorf("source %s (in its repository: %v) has the replica %s on %q (in its repository: %v), want one on %q in its repository: %v",
+				source, sourceInRepo, replica, ref, replicaInRepo, held.ref, held.inRepo)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if paired != len(want) {
+		t.Errorf("%d source heads have a replica, want %d", paired, len(want))
+	}
 }
 
 func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {

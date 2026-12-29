@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +71,38 @@ func TestCopyResumesWhereItStopped(t *testing.T) {
 	}
 	if twice != 0 {
 		t.Errorf("%d steps of the copy are written twice", twice)
+	}
+}
+
+// TestACopyStopsBeforeAReplicaThatWouldEndItAfterItsEndBy copies at multiple 3 with an -end-by
+// already passed: once replica 1 is written, the one replica left would end the multiply after
+// it, so the copy stops naming -end-by, and replica 2 has no replicate step.
+func TestACopyStopsBeforeAReplicaThatWouldEndItAfterItsEndBy(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	writeResumeCopySource(t, database)
+	ctx := context.Background()
+	opts := copyOptions{CopyID: "end-by-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		RecoveryPoint: time.Now().UTC(), EndBy: time.Now().Add(-time.Minute)}
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+	if err == nil || !strings.Contains(err.Error(), "after -end-by") {
+		t.Fatalf("a copy whose -end-by has passed ended with %v, want a stop before replica 2 naming -end-by", err)
+	}
+	steps := map[int]int{}
+	rows, err := database.Pool.Query(ctx, `select replica, count(*)::int from public.loadtest_copy_progress
+		where copy_id = 'end-by-test' and step = 'replicate' group by replica`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replica, n int
+	if _, err := pgx.ForEachRow(rows, []any{&replica, &n}, func() error {
+		steps[replica] = n
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if steps[1] == 0 || steps[2] != 0 {
+		t.Errorf("the stopped copy wrote replicate steps by replica %v, want replica 1's and none of replica 2", steps)
 	}
 }
 
@@ -172,7 +207,7 @@ func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
 
 // TestCopyResumedAfterTheIndexDropRebuildsEveryHNSWIndex stops a copy at its first replicate step,
 // after its dropindex step and before its buildindex step (StopAfterSteps counts replicate
-// steps), finds no HNSW index of embeddings there, then resumes the copy under the same copy id
+// steps and index builds), finds no HNSW index of embeddings there, then resumes the copy under the same copy id
 // and finds every HNSW index the migrated database held back with the same definition: the
 // resumed copy rebuilds them from the definitions the drop step recorded, since the catalog no
 // longer holds them.
@@ -203,6 +238,232 @@ func TestCopyResumedAfterTheIndexDropRebuildsEveryHNSWIndex(t *testing.T) {
 		t.Fatalf("the resumed copy: %v", err)
 	}
 	requireHNSWIndexesRebuilt(t, ctx, database.Pool, before)
+}
+
+type indexFile struct{ OID, Filenode uint32 }
+
+func embeddingsHNSWFiles(t *testing.T, ctx context.Context, pool *store.Pool) map[string]indexFile {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select i.relname::text, i.oid, i.relfilenode
+		from pg_index x join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+		where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'`)
+	if err != nil {
+		t.Fatalf("read the files of embeddings' HNSW indexes: %v", err)
+	}
+	files := map[string]indexFile{}
+	var name string
+	var file indexFile
+	if _, err := pgx.ForEachRow(rows, []any{&name, &file.OID, &file.Filenode}, func() error {
+		files[name] = file
+		return nil
+	}); err != nil {
+		t.Fatalf("read the files of embeddings' HNSW indexes: %v", err)
+	}
+	return files
+}
+
+func writeSourceOfTwoHNSWIndexes(t *testing.T, ctx context.Context, database *store.Store) map[string]string {
+	t.Helper()
+	writeSmallCopySource(t, database, "HNSW", 2)
+	for name := range migratedHNSWIndexes(t, ctx, database.Pool) {
+		if _, err := database.Pool.Exec(ctx, `drop index public.`+quoteIdent(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range []string{"issue", "comment"} {
+		if _, err := database.Pool.Exec(ctx, `create index loadtest_hnsw_`+kind+` on public.embeddings
+			using hnsw (embedding vector_cosine_ops) where kind = '`+kind+`' and embedding is not null`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return embeddingsHNSWIndexes(t, ctx, database.Pool)
+}
+
+// TestACopyStoppedBetweenTwoIndexBuildsBuildsOnlyTheOneLeft stops a copy once the first of two
+// HNSW indexes of embeddings is built and resumes it: the first keeps its oid and its file, the
+// second is there with its definition, and -check-complete refuses the stopped copy and passes the
+// resumed one.
+func TestACopyStoppedBetweenTwoIndexBuildsBuildsOnlyTheOneLeft(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	before := writeSourceOfTwoHNSWIndexes(t, ctx, database)
+	opts := copyOptions{CopyID: "index-resume", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 1, RecoveryPoint: time.Now().UTC()}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the first run of the copy ended with %v, want errCopyStopped after its first index", err)
+	}
+	first := embeddingsHNSWFiles(t, ctx, database.Pool)
+	if len(first) != 1 {
+		t.Fatalf("the copy stopped after its first index holds the HNSW indexes %v, want one", slices.Sorted(maps.Keys(first)))
+	}
+	if err := checkCopyComplete(ctx, database, "index-resume", nil); err == nil {
+		t.Error("checkCopyComplete passed a copy with one of its two indexes built")
+	}
+	opts.StopAfterSteps = 0
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("the resumed copy: %v", err)
+	}
+	requireHNSWIndexesRebuilt(t, ctx, database.Pool, before)
+	after := embeddingsHNSWFiles(t, ctx, database.Pool)
+	for name, file := range first {
+		if after[name] != file {
+			t.Errorf("the resumed copy built %s again: %+v before it, %+v after", name, file, after[name])
+		}
+	}
+	if err := checkCopyComplete(ctx, database, "index-resume", nil); err != nil {
+		t.Errorf("checkCopyComplete on the resumed copy: %v", err)
+	}
+}
+
+// TestAResumedCopyTakesTheSingleIndexStepAsBuilt gives a copy whose indexes are all built the
+// progress an earlier build of loadgen left, one buildindex row for them all, and resumes it: the
+// copy ends, and each index keeps its oid and its file.
+func TestAResumedCopyTakesTheSingleIndexStepAsBuilt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSourceOfTwoHNSWIndexes(t, ctx, database)
+	opts := copyOptions{CopyID: "index-single", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 2, RecoveryPoint: time.Now().UTC()}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the first run of the copy ended with %v, want errCopyStopped after its second index", err)
+	}
+	built := embeddingsHNSWFiles(t, ctx, database.Pool)
+	if len(built) != 2 {
+		t.Fatalf("the stopped copy holds the HNSW indexes %v, want two", slices.Sorted(maps.Keys(built)))
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from public.loadtest_copy_progress where copy_id = 'index-single' and step like 'buildindex%'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica) values ('index-single', 'buildindex', '', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	opts.StopAfterSteps = 0
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("the resumed copy: %v", err)
+	}
+	if after := embeddingsHNSWFiles(t, ctx, database.Pool); !maps.Equal(after, built) {
+		t.Errorf("the resumed copy holds the indexes %+v, want them as they were built: %+v", after, built)
+	}
+}
+
+// TestACopyStopsBeforeAnIndexBuildThatWouldEndItAfterItsEndBy copies at multiple 1, which has no
+// replica to check, with an -end-by already passed: the first index is built, as none was measured
+// before it, and the copy stops before the second, naming -end-by.
+func TestACopyStopsBeforeAnIndexBuildThatWouldEndItAfterItsEndBy(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSourceOfTwoHNSWIndexes(t, ctx, database)
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{CopyID: "index-end-by", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true,
+		RecoveryPoint: time.Now().UTC(), EndBy: time.Now().Add(-time.Minute)})
+	if err == nil || !strings.Contains(err.Error(), "after -end-by") {
+		t.Fatalf("a copy whose -end-by has passed ended with %v, want a stop before its second index naming -end-by", err)
+	}
+	if built := embeddingsHNSWIndexes(t, ctx, database.Pool); len(built) != 1 {
+		t.Errorf("the stopped copy holds the HNSW indexes %v, want the first alone", slices.Sorted(maps.Keys(built)))
+	}
+}
+
+// TestTheIndexesLeftAreForecastAtTheLongestBuild holds the check before an index build to the time
+// of the longest build so far, and to none before the first build is measured or with no -end-by.
+func TestTheIndexesLeftAreForecastAtTheLongestBuild(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		took  []time.Duration
+		endBy time.Time
+		stops bool
+	}{
+		{"two left at the longest end at -end-by", []time.Duration{3 * time.Hour, time.Hour}, now.Add(6 * time.Hour), false},
+		{"two left at the longest end after -end-by", []time.Duration{3 * time.Hour, time.Hour}, now.Add(6*time.Hour - time.Second), true},
+		{"no build measured", nil, now.Add(-time.Hour), false},
+		{"no -end-by", []time.Duration{3 * time.Hour}, time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := copyIndexEndCheck(tc.took, 2, now, tc.endBy); (err != nil) != tc.stops {
+				t.Errorf("the check before the next index build answered %v, want a stop: %t", err, tc.stops)
+			}
+		})
+	}
+}
+
+// TestTheReplicasLeftAreForecastWithTheIndexBuildsAllowance holds the check after a replica to the
+// replicas left at its time and the index builds' allowance after them.
+func TestTheReplicasLeftAreForecastWithTheIndexBuildsAllowance(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		allowance time.Duration
+		endBy     time.Time
+		stops     bool
+	}{
+		{"both end at -end-by", 3 * time.Hour, now.Add(5 * time.Hour), false},
+		{"both end after -end-by", 3 * time.Hour, now.Add(5*time.Hour - time.Second), true},
+		{"no allowance, the replicas end at -end-by", 0, now.Add(2 * time.Hour), false},
+		{"no allowance, the replicas end after -end-by", 0, now.Add(2*time.Hour - time.Second), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := copyReplicaEndCheck(newLogger("copy", io.Discard), 1, time.Hour, 2, tc.allowance, now, tc.endBy); (err != nil) != tc.stops {
+				t.Errorf("the check after the replica answered %v, want a stop: %t", err, tc.stops)
+			}
+		})
+	}
+}
+
+// TestACopyStopsBeforeItsIndexBuildsWhenTheirAllowanceEndsAfterItsEndBy copies at multiple 2 with
+// an -end-by an hour away. An allowance of two hours stops the copy after its one replica, with no
+// index built; the copy resumed with half an hour ends; and one run again with two hours, its
+// indexes now built, is not held to them.
+func TestACopyStopsBeforeItsIndexBuildsWhenTheirAllowanceEndsAfterItsEndBy(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	before := writeSourceOfTwoHNSWIndexes(t, ctx, database)
+	opts := copyOptions{CopyID: "index-allowance", Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true,
+		RecoveryPoint: time.Now().UTC(), EndBy: time.Now().Add(time.Hour), IndexAllowance: 2 * time.Hour}
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+	if err == nil || !strings.Contains(err.Error(), "after -end-by") {
+		t.Fatalf("a copy whose index builds are allowed past its -end-by ended with %v, want a stop naming -end-by", err)
+	}
+	if built := embeddingsHNSWIndexes(t, ctx, database.Pool); len(built) != 0 {
+		t.Errorf("the stopped copy built the HNSW indexes %v, want none", slices.Sorted(maps.Keys(built)))
+	}
+	opts.IndexAllowance = 30 * time.Minute
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("the copy resumed with an allowance that ends before its -end-by: %v", err)
+	}
+	requireHNSWIndexesRebuilt(t, ctx, database.Pool, before)
+	opts.IndexAllowance = 2 * time.Hour
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Errorf("the copy run again with its indexes built: %v", err)
+	}
+}
+
+// TestTheCopyFlagTakesTheIndexBuildsAllowance parses -index-allowance: a duration reaches the
+// copy's options, and one below zero, which would bring the forecast's end forward, is refused.
+func TestTheCopyFlagTakesTheIndexBuildsAllowance(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "dsn")
+	if err := os.WriteFile(dsn, []byte("postgres://user@127.0.0.1:5432/dispatch?sslmode=disable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parse := func(allowance string) (copyOptions, error) {
+		_, opts, err := parseCopyCLI([]string{
+			"-dsn-file", dsn, "-target", "cloudsql", "-instance", "loadtest-clone-1",
+			"-prod-address", "192.0.2.10", "-instance-prefix", "loadtest-clone-",
+			"-multiple", "1", "-out", dir, "-private-projects", "none", "-index-allowance", allowance,
+		})
+		return opts, err
+	}
+	if opts, err := parse("90m"); err != nil || opts.IndexAllowance != 90*time.Minute {
+		t.Errorf("-index-allowance 90m gave %s, %v; want 1h30m0s", opts.IndexAllowance, err)
+	}
+	if _, err := parse("-1h"); err == nil || !strings.Contains(err.Error(), "-index-allowance") {
+		t.Errorf("-index-allowance -1h answered %v, want a refusal naming the flag", err)
+	}
 }
 
 // TestEachReplicaTakesARankOfItsOwnInOrder copies two projects at m = 3 and verifies that every

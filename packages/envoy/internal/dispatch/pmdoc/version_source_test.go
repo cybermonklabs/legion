@@ -585,3 +585,90 @@ func TestNestedTypedSourceRangesDoNotNormalize(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionSourceSpansCutEachTextLineAndTypedValue(t *testing.T) {
+	t.Parallel()
+	const markdown = "---\ntitle: Secret\n---\n\n# Heading words\n\n> :::callout{#c1 kind=\"warning\" title=\"T&amp;x\"}\n> Quoted line.\n> :::\n\n" +
+		"- Item <span data-proof=\"comment\" data-id=\"c-7\" data-by=\"alice\">marked</span> line.\n\n  :::callout{id=\"a&#x22;b\" kind=\"note\"}\n  Callout line.\n  :::\n\n```go\ncode line\n```\n\n| a | b |\n|---|---|\n| c | d |\n"
+	wantText := []string{"title: Secret", "Heading words", "Quoted line.", "Item", "marked", "line.", "Callout line.", "go", "code line", "a", "b", "c", "d"}
+	wantMarks := []string{`<span data-proof="comment" data-id="c-7" data-by="alice">`, "</span>"}
+	wantTyped := [][]VersionValueSpan{
+		{{Name: BlockIDAttr, Value: "c1"}, {Name: "kind", Value: "warning"}, {Name: "title", Value: "T&x"}},
+		{{Name: BlockIDAttr, Value: `a"b`}, {Name: "kind", Value: "note"}},
+	}
+	wantRaw := [][]string{{"c1", "warning", "T&amp;x"}, {"a&#x22;b", "note"}}
+	for _, ending := range []string{"\n", "\r\n"} {
+		stored := strings.ReplaceAll(markdown, "\n", ending)
+		for _, mark := range []string{"", "\ufeff"} {
+			stored := mark + stored
+			spans, err := VersionSourceSpans(stored)
+			if err != nil {
+				t.Fatalf("VersionSourceSpans(%q): %v", stored, err)
+			}
+			var text []string
+			for index, span := range spans.Text {
+				cut := stored[span.From:span.To]
+				if strings.ContainsAny(cut, "\r\n") || index > 0 && span.From < spans.Text[index-1].To {
+					t.Errorf("text span %d cuts %q at [%d,%d), past a line or the span before it", index, cut, span.From, span.To)
+				}
+				text = append(text, strings.TrimSpace(cut))
+			}
+			if !reflect.DeepEqual(text, wantText) {
+				t.Errorf("text spans cut %q, want %q", text, wantText)
+			}
+			if len(spans.Typed) != len(wantTyped) {
+				t.Fatalf("typed spans %+v, want %d", spans.Typed, len(wantTyped))
+			}
+			for index, typed := range spans.Typed {
+				if opener := stored[typed.From:typed.To]; !strings.HasPrefix(opener, ":::") || !strings.HasSuffix(opener, "}") {
+					t.Errorf("typed span %d cuts the opener %q", index, opener)
+				}
+				if len(typed.Values) != len(wantTyped[index]) {
+					t.Fatalf("typed span %d holds values %+v, want %+v", index, typed.Values, wantTyped[index])
+				}
+				for at, value := range typed.Values {
+					want := wantTyped[index][at]
+					if value.Name != want.Name || value.Value != want.Value || stored[value.From:value.To] != wantRaw[index][at] {
+						t.Errorf("typed span %d value %d is %s=%q cutting %q, want %s=%q cutting %q", index, at, value.Name, value.Value, stored[value.From:value.To], want.Name, want.Value, wantRaw[index][at])
+					}
+				}
+			}
+			if spans.Typed[0].Block.Path != "2.0" || spans.Typed[1].Block.Path != "3.0.1" || spans.Text[2].Typed != 0 || spans.Text[6].Typed != 1 || spans.Text[3].Typed != -1 {
+				t.Errorf("the spans name blocks %+v and owners %+v", spans.Typed, spans.Text)
+			}
+			if len(spans.Marks) != len(wantMarks) {
+				t.Fatalf("mark spans %+v, want %q", spans.Marks, wantMarks)
+			}
+			for index, mark := range spans.Marks {
+				if got := stored[mark.From:mark.To]; got != wantMarks[index] {
+					t.Errorf("mark span %d cuts %q, want %q", index, got, wantMarks[index])
+				}
+			}
+			if values := spans.Marks[0].Values; len(values) != 3 || values[1].Name != "data-id" || stored[values[1].From:values[1].To] != "c-7" ||
+				values[2].Name != "data-by" || stored[values[2].From:values[2].To] != "alice" {
+				t.Errorf("the comment mark's values are %+v", values)
+			}
+		}
+	}
+}
+
+func TestVersionSourceSpansCutAFootnoteDefinitionsLabel(t *testing.T) {
+	t.Parallel()
+	for _, ending := range []string{"\n", "\r\n"} {
+		stored := strings.ReplaceAll("See it[^n1].\n\n[^n1]: Note line.\n", "\n", ending)
+		spans, err := VersionSourceSpans(stored)
+		if err != nil {
+			t.Fatalf("VersionSourceSpans(%q): %v", stored, err)
+		}
+		if len(spans.Labels) != 1 || stored[spans.Labels[0].From:spans.Labels[0].To] != "n1" || spans.Labels[0].From != strings.LastIndex(stored, "[^n1]")+2 {
+			t.Errorf("label spans %+v of %q, want the definition's n1", spans.Labels, stored)
+		}
+		var text []string
+		for _, span := range spans.Text {
+			text = append(text, stored[span.From:span.To])
+		}
+		if !reflect.DeepEqual(text, []string{"See it[^n1].", "Note line."}) {
+			t.Errorf("text spans cut %q", text)
+		}
+	}
+}

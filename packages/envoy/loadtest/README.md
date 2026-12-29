@@ -311,6 +311,20 @@ A fenced CronJob in the deployment repository dumps production's `dispatch` data
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
 `start --reuse-copy` restarts a finished copy.
+When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
+It requires the complete version/name/checksum ledger of a supported server, a copy rule for every public table or its partitioned parent, and the triggers and functions that maintain the tables no longer filled by boot work.
+The recognized migration ledgers are `084016198` and `f860341665d982f7cabc517f5904162d4977b4d6`; recognizing a ledger does not bypass the table-rule or behavior checks.
+The `loadtest_copy_target_catalog_test` target checks table and column coverage against the latter server's own catalog and expects exactly the refusals that `testdata/fillcompat/f860341/refusals.txt` names.
+A change that adds a rule for one of them removes its line there; the runtime guard refuses each table without a rule by name before copying.
+This mode records `image_migrated` in *copy.json* and leaves the search rebuild to `copy-fills`; copy ranking and `-mark-ready` recheck the ledger and require that copy's `search-fill` success record, even when a later invocation omits `-image-migrated`.
+Image-migrated copies leave `text_trees` and its fill cursor empty by default, for the server's native fill.
+`-write-display-trees` explicitly uses the load generator's parser instead, and *copy.json* records that choice as `write_display_trees`.
+A resumed multiply must keep the same choice; completion requires the load generator's tree receipt only when that choice requested it.
+Ordinary copies keep their existing display-tree build.
+Before the multiply, after migrations and the scrub, this mode saves `search_sources`: eligible issue, document, comment, ask and message counts in the census progress record and *copy.json*.
+A resumed copy keeps that baseline instead of counting already-multiplied rows.
+A stopped multiply accepts disabled triggers only from its own unfinished pause record, with the same copy ID and multiple.
+The multiply restores them before it ends; completion, copy ranking, `copy-fills` and `-mark-ready` still require every required trigger enabled.
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
 `cluster.sh probe-visibility --namespace <ns> private` makes both private for a replay with `--probe`, and `public` sets them back.
 `replay-mix --probe` is refused while either is public; `replay-mix` without it, and `prepare`'s freeze, are refused while the copy holds a private project or a limited member.
