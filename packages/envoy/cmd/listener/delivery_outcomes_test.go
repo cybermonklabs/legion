@@ -216,7 +216,7 @@ func viewOf(record *relayRecord) relayView {
 	}
 	slices.Sort(view.identities)
 	for _, done := range record.done {
-		view.done = append(view.done, *done...)
+		view.done = append(view.done, done.all...)
 	}
 	return view
 }
@@ -1982,7 +1982,7 @@ func newFloorRig(created time.Time) *floorRig {
 }
 
 func (r *floorRig) start(created time.Time) {
-	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})
+	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})()
 }
 
 func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
@@ -2014,7 +2014,7 @@ func (r *floorRig) done(streamID string) []seqRange {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	if done := r.run.relay.done[streamID]; done != nil {
-		return slices.Clone(*done)
+		return slices.Clone(done.all)
 	}
 	return nil
 }
@@ -2041,7 +2041,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	rig := newFloorRig(created)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: floorStream, Created: true, LastSeq: 100, PriorDelivered: 90, CreatedAt: created,
-	})
+	})()
 	old := rig.frame(floorStream, 80)
 	acker := &countingAcker{}
 	old.acker = acker
@@ -2053,7 +2053,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	const nextStream = "stream-recreated"
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 2, CreatedAt: created.Add(time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 3)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 0,
@@ -2070,7 +2070,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	}
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, LastSeq: 10, PriorDelivered: 4, CreatedAt: created.Add(time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 4, 80)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 3, handoverReceiptsMetric: 1,
@@ -2078,11 +2078,11 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	})
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 10, CreatedAt: created.Add(2 * time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 5)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 6, CreatedAt: created.Add(3 * time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 7, 11)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 4, handoverReceiptsMetric: 3,
@@ -2132,7 +2132,7 @@ func TestWhichStartsRaiseARelaysBoundary(t *testing.T) {
 				rig.frame(floorStream, 3)
 			}
 			row.start.StreamID, row.start.CreatedAt = floorStream, created
-			rig.relays.relayStarted(rig.run, row.start)
+			rig.relays.relayStarted(rig.run, row.start)()
 			rig.complete(floorStream, 3, 20, 21)
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): row.received, handoverReceiptsMetric: row.handedOver})
 			var raised []uint64

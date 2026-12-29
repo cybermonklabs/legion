@@ -72,6 +72,47 @@ func TestAnOpenSetClosesOnlyOnceItsSessionHasCaughtUp(t *testing.T) {
 	}
 }
 
+func TestEachProofOfOnePositionCounts(t *testing.T) {
+	t.Parallel()
+	before, since := ExpiryProof{From: 1, Through: 9}, ExpiryProof{From: 8, Through: 20}
+	reads := func(waiting []ExpiryCandidate, answered uint64, proofs ...ExpiryProof) []ExpiryRead {
+		var reads []ExpiryRead
+		for _, proof := range proofs {
+			read := positionRead(2, proof)
+			read.Unanswered, read.Answered = waiting, func(sequence uint64) bool { return sequence == answered }
+			reads = append(reads, read)
+		}
+		return reads
+	}
+	for _, proofs := range [][]ExpiryProof{{before, since}, {since, before}} {
+		e := KnownExpiry{Open: openAfter(4, 60*time.Hour)}
+		e.ReconcileEach(reads(nil, 0, proofs...))
+		if len(e.Open) != 1 || e.Open[0].Sequence != 20 || len(e.Lost) != 0 {
+			t.Fatalf("%+v: the set after 4 stands at %+v with the losses %+v, want it at 20: the proof from 1 carries it to the one from 8", proofs, e.Open, e.Lost)
+		}
+		e = KnownExpiry{Owed: []ExpiryCandidate{positionMail(5, 60*time.Hour)}}
+		waiting := []ExpiryCandidate{positionMail(12, 60*time.Hour), positionMail(30, 60*time.Hour), positionMail(40, 60*time.Hour)}
+		e.ReconcileEach(reads(waiting, 30, proofs...))
+		if len(e.Owed) != 1 || e.Owed[0].Sequence != 40 {
+			t.Fatalf("%+v: the session is owed %+v, want 40 alone: 5 and 12 are proven, and 30 is answered, though a relay lists it", proofs, e.Owed)
+		}
+	}
+}
+
+func TestProofsThatEndAtOnePlaceTakeTheLatestTimeOfIt(t *testing.T) {
+	t.Parallel()
+	alone := ExpiryProof{From: 1, Through: 9}
+	relay := ExpiryProof{From: 1, Through: 9, StoredAt: positionNow.Add(-time.Hour).UnixMilli()}
+	for _, proofs := range [][]ExpiryProof{{alone, relay}, {relay, alone}} {
+		e := KnownExpiry{Open: openAfter(4, 60*time.Hour)}
+		e.ReconcileEach([]ExpiryRead{positionRead(2, proofs[0]), positionRead(2, proofs[1])})
+		e.Reconcile(positionRead(2, ExpiryProof{From: 1, Through: 20, At: positionNow.Add(13 * time.Hour)}))
+		if len(e.Open) != 1 || e.Open[0].Sequence != 20 || len(e.Lost) != 0 {
+			t.Fatalf("%+v: 13 hours later the set stands at %+v with the losses %+v, want it at 20: nothing after 9 is as old as the message after 4 was", proofs, e.Open, e.Lost)
+		}
+	}
+}
+
 func TestTheMarginIsCountedOnTheConsumersClock(t *testing.T) {
 	t.Parallel()
 	e := KnownExpiry{Open: openAfter(4, positionAge-time.Second)}

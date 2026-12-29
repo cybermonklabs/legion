@@ -13,8 +13,7 @@ const ExpiryLossPatience = time.Hour
 // ExpiryRead is what the writer of a record knows of the stream and of the session. First, the stream's first
 // sequence, was read after the position that Proof rests on: the other way round, a message that expired between the
 // two reads would count as read. FirstAt is when that first message was stored. Unanswered are the old messages that
-// were handed to the session and wait for its answer. Answered holds what the listener has seen the session answer. Relay
-// is the relay that Proof was judged with, nil where none ran.
+// were handed to the session and wait for its answer. Answered holds what the listener has seen the session answer.
 type ExpiryRead struct {
 	StreamID   string
 	First      uint64
@@ -22,7 +21,6 @@ type ExpiryRead struct {
 	MaxAge     time.Duration
 	Now        time.Time
 	Proof      ExpiryProof
-	Relay      *ExpiryProgress
 	Unanswered []ExpiryCandidate
 	Answered   func(sequence uint64) bool
 }
@@ -100,6 +98,26 @@ func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 		if read.Proof.CaughtUp || e.Stopped || !read.Now.Before(time.UnixMilli(lost.DueAt)) {
 			e.Lost[i].DueAt = 0
 		}
+	}
+}
+
+// ReconcileEach reconciles by reads that differ in their proof alone. The proof that reaches furthest can begin too late
+// for a set that a shorter one carries on to it, so each counts, the shortest first. A message that one of them covers, or
+// that the session has answered, waits for no answer, whichever relay still lists it. Proofs that end at one place all
+// take the latest time that one of them has for it.
+func (e *KnownExpiry) ReconcileEach(reads []ExpiryRead) {
+	reads = slices.SortedStableFunc(slices.Values(reads), func(a, b ExpiryRead) int {
+		return cmp.Or(cmp.Compare(a.Proof.Through, b.Proof.Through), cmp.Compare(b.Proof.StoredAt, a.Proof.StoredAt))
+	})
+	for i, read := range reads {
+		if i > 0 && read.Proof.Through == reads[i-1].Proof.Through {
+			reads[i].Proof.StoredAt = reads[i-1].Proof.StoredAt
+			read = reads[i]
+		}
+		read.Unanswered = slices.DeleteFunc(slices.Clone(read.Unanswered), func(waiting ExpiryCandidate) bool {
+			return slices.ContainsFunc(reads, func(other ExpiryRead) bool { return other.hasRead(waiting) })
+		})
+		e.Reconcile(read)
 	}
 }
 
