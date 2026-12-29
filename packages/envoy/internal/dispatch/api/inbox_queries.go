@@ -29,7 +29,7 @@ func (s askServer) QueueReplies(b *pgx.Batch, askIDs []string) *asking.Replies {
 			var askID string
 			comment, err := scanComment(rows, &askID)
 			if err != nil {
-				return fmt.Errorf("scan inbox ask reply: %w", err)
+				return fmt.Errorf("scan a reply to an ask: %w", err)
 			}
 			span, held := replies.Spans[askID]
 			if !held {
@@ -40,7 +40,7 @@ func (s askServer) QueueReplies(b *pgx.Batch, askIDs []string) *asking.Replies {
 			replies.Spans[askID] = span
 		}
 		if err := rows.Err(); err != nil {
-			return fmt.Errorf("load inbox ask replies: %w", err)
+			return fmt.Errorf("load the replies to asks: %w", err)
 		}
 		return nil
 	})

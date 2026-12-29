@@ -3,11 +3,15 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -145,4 +149,30 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	}
 	_, given = ask("alice")
 	counts("alice", given, "2")
+}
+
+func TestAPersonWhoClosesAHiddenAskForASessionLearnsNothingOfItsAuthor(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	rig, seeds := newUnreadableRowSeeds(t, issuer)
+	seed := seeds.question("Which words may this caller not read?")
+	hidden, _ := seed(t, seeds.place(privateTestProject))
+	readable, _ := seed(t, seeds.place(brokerTestProject))
+	rig.makePrivate(t)
+	caller := newUnreadableRowCallers(t, rig, issuer).personalToken
+	resolve := func(ask string) (code, answer string) {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, caller.request(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve?session=session-of-the-request",
+			map[string]any{"kind": "resolved", "reason": unreadableRowReason, "actor": map[string]any{"kind": "session", "id": "session-of-the-body"}}))
+		code, _ = unreadableRowRefusal(response)
+		return code, response.Body.String()
+	}
+	if code, answer := resolve(readable); code != apicode.ActorSessionMismatch.V1Name() {
+		t.Fatalf("an ask that %s reads, closed for two sessions at once, answers %s, want %s", caller.name, answer, apicode.ActorSessionMismatch.V1Name())
+	}
+	missing := uuid.NewString()
+	_, absent := resolve(missing)
+	if _, answer := resolve(hidden); answer != strings.ReplaceAll(absent, missing, hidden) {
+		t.Errorf("the ask that %s may not read answers %s, and an id that no ask has %s, want one answer", caller.name, answer, absent)
+	}
 }

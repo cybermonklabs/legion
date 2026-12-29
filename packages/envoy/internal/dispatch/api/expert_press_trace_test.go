@@ -54,8 +54,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 
 	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             17 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             15 + timeoutBookkeepingStatements,
+		"cookie-get-ask":             19 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             17 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
