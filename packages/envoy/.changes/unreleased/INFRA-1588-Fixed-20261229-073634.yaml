@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar message row says delivered unknown, with the listener's words, when its last attempt failed with a reason that leaves open that the message arrived."
+time: 2026-12-29T07:36:34Z
+custom:
+  Issue: INFRA-1588

@@ -471,10 +471,10 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 		if !ok {
 			return goingplan.Call{}, nil, errGoingMutation
 		}
-		m.delivered = func(attempts []model.CommentDelivery) {
+		m.delivered = func(attempts []model.CommentDelivery, tried map[string]bool) {
 			for i := range line.Fields {
 				if line.Fields[i].Field == "comment" {
-					line.Fields[i].Message, line.Fields[i].Reached = deliveredWords(effect.Delivered, attempts)
+					line.Fields[i].Message, line.Fields[i].Reached = deliveredWords(effect.Delivered, attempts, tried)
 				}
 			}
 		}

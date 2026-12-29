@@ -30,7 +30,8 @@
         "sent",
         "queued",
         "waiting",
-        "refused"
+        "refused",
+        "unknown"
       ],
       "type": "string"
     },

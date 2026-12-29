@@ -696,3 +696,34 @@ func TestARequestForTwoAgentsGetsBothPastOneBatch(t *testing.T) {
 		}
 	}
 }
+
+// A restricted member sends a message to an agent only on an issue. When the bar can find no issue
+// for the message, it leaves out that message alone, with a line, and keeps the rest of the plan;
+// for everyone else the message is planned with no issue.
+func TestAMessageWithNoIssueIsLeftOutAloneForARestrictedMember(t *testing.T) {
+	t.Parallel()
+	triage := Agent{ID: "session-triage-01", Title: "Triage agent", Role: "triage", State: "live"}
+	for name, tc := range map[string]struct {
+		restricted bool
+		want       []string
+		line       bool
+	}{
+		"a restricted member": {true, []string{`dispatch_issue_update {"issue":"DEMO-6","priority":1}`}, true},
+		"a full member": {false, []string{`dispatch_issue_update {"issue":"DEMO-6","priority":1}`,
+			`dispatch_send_to_agent {"body":"DEMO-6 is P1 now.","delivery":"aside","session":"session-triage-01"}`}, false},
+	} {
+		var notes []string
+		source := scripted{issues: board(demo("DEMO-6", nil)), agents: map[string][]Agent{"": {triage}}, notes: &notes,
+			yes:     yesTo("op:priority", "only:priority", "op:send", "pick:send:session-triage-01"),
+			choices: map[string]string{"priority:DEMO-6": "1", "val:send:session-triage-01:delivery": "aside"},
+			bodies:  `{"items":[{"id":"send:session-triage-01","body":"DEMO-6 is P1 now."}]}`}
+		got := calls(t, source, Request{Words: "make DEMO-6 P1 and tell the triage agent", Project: "DEMO", Restricted: tc.restricted})
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: plan = %q; want %q", name, got, tc.want)
+		}
+		line := "Left out: the message to Triage agent, since I could not tell which issue it goes on, and you send a message to an agent only on an issue"
+		if slices.Contains(notes, line) != tc.line {
+			t.Errorf("%s: notes = %q; want the line %q: %t", name, notes, line, tc.line)
+		}
+	}
+}

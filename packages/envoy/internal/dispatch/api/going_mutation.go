@@ -33,8 +33,9 @@ type goingRouteMutation struct {
 	target        string
 	deletes       string
 	// delivered reads, under the comment's lock and before the delete stops them, the delivery
-	// attempts of a comment that an Undo deletes.
-	delivered func([]model.CommentDelivery)
+	// attempts of a comment that an Undo deletes, with the targets whose send Dispatch had already
+	// tried.
+	delivered func(attempts []model.CommentDelivery, tried map[string]bool)
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {

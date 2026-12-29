@@ -83,6 +83,9 @@ type Request struct {
 	Project string
 	Person  string
 	Now     time.Time
+	// Restricted says that the person is a restricted member, who sends a message to an agent only
+	// on an issue.
+	Restricted bool
 }
 
 // Turn is an earlier request of the conversation. Reply is what the bar asked back. Done says that

@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar leaves out a message that goes on no issue, with a line, instead of losing the whole plan, where the person is a restricted member who sends a message to an agent only on an issue."
+time: 2026-12-29T07:36:35Z
+custom:
+  Issue: INFRA-1588

@@ -45,8 +45,10 @@ type Observation struct {
 // already reached agents (undone_delivered), or whether a sent row stays sent (sent_not_undone).
 // Delivered says of a done message row whether the listener sent the message to the running
 // session (sent), keeps it for a session that is not running (queued), has not taken it yet
-// (waiting), or refused it (refused, with the listener's words in Reason). Only a read of the plan
-// fills these, from what the rows' landings and the message's delivery attempts recorded.
+// (waiting), or refused it (refused, with the listener's words in Reason). It is unknown when the
+// last attempt failed with a reason that leaves open that the message arrived all the same. Only a
+// read of the plan fills these, from what the rows' landings and the message's delivery attempts
+// recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
@@ -57,7 +59,7 @@ type Row struct {
 	Created   string                `json:"created,omitempty"`
 	Reason    string                `json:"reason,omitempty"`
 	Result    string                `json:"result,omitempty" enum:"undone,undone_delivered,sent_not_undone"`
-	Delivered string                `json:"delivered,omitempty" enum:"sent,queued,waiting,refused"`
+	Delivered string                `json:"delivered,omitempty" enum:"sent,queued,waiting,refused,unknown"`
 	Observation
 }
 

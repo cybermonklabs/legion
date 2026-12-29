@@ -13,9 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -276,7 +278,12 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	asked := changeplan.Request{Words: w.run.Words, Person: login, Now: w.a.s.clock().Now()}
+	restricted, err := access.MemberKind(ctx, pool, login)
+	if err != nil {
+		return "", err
+	}
+	asked := changeplan.Request{Words: w.run.Words, Person: login, Now: w.a.s.clock().Now(),
+		Restricted: restricted == model.MemberRestricted}
 	if page != nil {
 		asked.Issue, asked.Project = page.Issue, page.Project
 	}

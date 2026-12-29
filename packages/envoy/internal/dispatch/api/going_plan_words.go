@@ -148,6 +148,9 @@ func (b *planBackend) tellSent(ctx context.Context, plan *goingplan.Plan, landin
 		case len(tried) != 0 && tried[len(tried)-1].state == model.DeliveryStateFailed:
 			row.Delivered = "refused"
 			row.Reason = cmp.Or(tried[len(tried)-1].error, "the listener refused the message")
+			if deliveryMayHaveArrived(row.Reason) {
+				row.Delivered = "unknown"
+			}
 		}
 		if row.Delivered != "sent" && row.Delivered != "queued" {
 			row.Result = ""

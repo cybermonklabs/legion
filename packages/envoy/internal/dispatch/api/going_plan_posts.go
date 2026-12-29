@@ -284,22 +284,33 @@ func goingPostUndo(effect *goingplan.Effect, line *goingplan.UndoLine) (goingpla
 
 // deliveredWords says what an Undo's delete of a comment did to each target the comment named,
 // from the comment's delivery attempts as the delete read them under the comment's lock: a target
-// the listener took (sent or queued) had already been sent it, one still pending is stopped by the
-// delete, one whose attempts failed never got it, and of one with no attempt it cannot be known.
-// It also gives the targets that had been sent it.
-func deliveredWords(named []string, attempts []model.CommentDelivery) (string, []string) {
+// the listener took (sent or queued) had already been sent it, one still pending and never tried
+// is stopped by the delete, one whose attempts failed never got it, and of one with no attempt it
+// cannot be known. Of a pending attempt that Dispatch had tried, in tried, and of a failure whose
+// reason leaves the arrival open, it cannot be known either: the send is on its way, and between
+// retries an attempt stays pending for as long as model.IntentMaxRetryAge. It also gives the
+// targets that had been sent it.
+func deliveredWords(named []string, attempts []model.CommentDelivery, tried map[string]bool) (string, []string) {
 	targets := slices.Clone(named)
 	state, attempt := map[string]string{}, map[string]int{}
 	for _, one := range attempts {
 		if !slices.Contains(targets, one.Target) {
 			targets = append(targets, one.Target)
 		}
+		held := one.State
+		switch {
+		case held == model.DeliveryStatePending && tried[one.Target]:
+			held = "unknown"
+		case held == model.DeliveryStateFailed && one.Error != nil && deliveryMayHaveArrived(*one.Error):
+			held = "unknown"
+		}
 		switch {
 		case state[one.Target] == "took":
 		case one.State == model.DeliveryStateSent || one.State == model.DeliveryStateQueued:
 			state[one.Target] = "took"
+		case held == "unknown" && state[one.Target] == "unknown":
 		case one.Attempt >= attempt[one.Target]:
-			state[one.Target], attempt[one.Target] = one.State, one.Attempt
+			state[one.Target], attempt[one.Target] = held, one.Attempt
 		}
 	}
 	var reached, stopped, never, unknown []string
@@ -332,6 +343,15 @@ func deliveredWords(named []string, attempts []model.CommentDelivery) (string, [
 		return "reversed", nil
 	}
 	return "deleted; " + strings.Join(parts, "; "), reached
+}
+
+// deliveryMayHaveArrived says that the stored reason of a failed attempt leaves open that the
+// message reached its session: the listener's own causes that say so
+// (rolesend.PossiblyDeliveredCauses), a retry in another mode that replaced a try already sent
+// (model.MessageSupersededByModeChange), and an intent the relay could not settle within its
+// retry age. All of them end in those words, which are a stored format.
+func deliveryMayHaveArrived(reason string) bool {
+	return strings.Contains(reason, "may already have been delivered")
 }
 
 func listedTargets(targets []string) string {

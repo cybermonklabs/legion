@@ -57,6 +57,25 @@ func timedMessageAttempt(ctx context.Context, q queryer, attempt model.MessageDe
 	return attempts[0], err
 }
 
+// triedCommentTargets names the targets of a comment whose delivery Dispatch has already tried, so
+// a pending attempt of theirs may have reached its session although no answer has come back yet.
+func triedCommentTargets(ctx context.Context, q queryer, comment string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, `select target from delivery_intents
+		where post_kind = $1 and post_id = $2::uuid and first_tried_at is not null`, model.IntentPostComment, comment)
+	if err != nil {
+		return nil, fmt.Errorf("read which of the comment's deliveries were tried: %w", err)
+	}
+	tried := map[string]bool{}
+	var target string
+	if _, err := pgx.ForEachRow(rows, []any{&target}, func() error {
+		tried[target] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which of the comment's deliveries were tried: %w", err)
+	}
+	return tried, nil
+}
+
 func loadCommentAttemptTimes(ctx context.Context, q queryer, failed []failedAttempt) error {
 	return loadFailedAttemptTimes(ctx, q, failed, `target`, model.IntentPostComment)
 }

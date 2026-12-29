@@ -1,0 +1,5 @@
+kind: Fixed
+body: "Undo of a command-bar comment no longer says that it was deleted before it reached an agent whose send Dispatch had already tried, or that an agent never got it when the stored failure leaves open that it arrived: in both the row now says that it cannot be known."
+time: 2026-12-29T07:36:33Z
+custom:
+  Issue: INFRA-1588

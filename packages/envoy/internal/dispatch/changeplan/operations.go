@@ -359,8 +359,12 @@ func (p *planner) words(asked intent) error {
 	if len(picked) == 0 {
 		return nil
 	}
-	if err := p.place(picked, found); err != nil {
+	picked, err = p.place(picked, found)
+	if err != nil {
 		return err
+	}
+	if len(picked) == 0 {
+		return nil
 	}
 	bodies, err := p.writeBodies(picked, found)
 	if err != nil {
@@ -474,7 +478,7 @@ func agentNames(agents map[string]any) []string {
 // message. When that is unsure between issues, or the request means more than one, the bar asks.
 // The answer to that very question settles it when it names one of the agent's issues and the
 // judgment does not say no to that issue.
-func (p *planner) place(picked []chosen, found answers) error {
+func (p *planner) place(picked []chosen, found answers) ([]chosen, error) {
 	state, questions := map[string]any{}, map[string]agentloop.Question{}
 	var keys []string
 	for _, c := range picked {
@@ -498,18 +502,22 @@ func (p *planner) place(picked []chosen, found answers) error {
 		}
 	}
 	if len(questions) == 0 {
-		return nil
+		return picked, nil
 	}
 	if len(keys) != 0 {
 		state["message_on"] = p.shown(keys)
 	}
 	answered, err := p.decide(state, questions)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	maps.Copy(found, answered)
+	var placeless []int
 	for at, c := range picked {
 		if len(c.target.on) == 0 {
+			if p.request.Restricted {
+				placeless = append(placeless, at)
+			}
 			continue
 		}
 		question := whichIssue(c.target)
@@ -532,6 +540,11 @@ func (p *planner) place(picked []chosen, found answers) error {
 		switch {
 		case len(meant) == 0:
 			picked[at].target.issue = ""
+			if p.request.Restricted {
+				// A restricted member sends a message to an agent only on an issue, so this message
+				// cannot be planned. It goes alone: the rest of the plan stays.
+				placeless = append(placeless, at)
+			}
 		case len(c.target.on) == 1 || len(meant) == 1 && sure:
 			picked[at].target.issue = meant[0]
 		case answered:
@@ -539,13 +552,33 @@ func (p *planner) place(picked []chosen, found answers) error {
 			// message goes on one issue, so it goes on the first the person meant, with a line.
 			picked[at].target.issue = meant[0]
 			if err := p.source.Note(p.ctx, fmt.Sprintf("The message to %s goes on %s only, since a message goes on one issue", agentName(c.target), meant[0])); err != nil {
-				return err
+				return nil, err
 			}
 		default:
-			return ask("%s", question)
+			return nil, ask("%s", question)
 		}
 	}
-	return nil
+	return p.leaveOutPlaceless(picked, placeless)
+}
+
+// leaveOutPlaceless drops the messages of a restricted member that go on no issue, each with a
+// line, and gives back the rest. The member may send a message to an agent only on an issue, so a
+// message with none would lose the whole plan when the row is written.
+func (p *planner) leaveOutPlaceless(picked []chosen, placeless []int) ([]chosen, error) {
+	if len(placeless) == 0 {
+		return picked, nil
+	}
+	kept := make([]chosen, 0, len(picked))
+	for at, c := range picked {
+		if !slices.Contains(placeless, at) {
+			kept = append(kept, c)
+			continue
+		}
+		if err := p.leftOut(c.action.name(c.target) + ", since I could not tell which issue it goes on, and you send a message to an agent only on an issue"); err != nil {
+			return nil, err
+		}
+	}
+	return kept, nil
 }
 
 // whichIssue is the question the bar asks when it cannot tell which of an agent's issues its
