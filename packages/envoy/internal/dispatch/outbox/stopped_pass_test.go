@@ -30,7 +30,7 @@ type stoppedPass struct {
 	failsBeforeTurn   map[string]error
 	beforeTurn        map[string]model.IntentOutcome
 	retriesUnsent     map[string]bool
-	settledByAnother  map[string]bool
+	afterTurn         map[string]model.IntentOutcome
 	taken             []laneStateBatch
 	handOn            chan struct{}
 	handOnce          sync.Once
@@ -86,8 +86,8 @@ func (p *stoppedPass) relay(ctx context.Context, intent model.DeliveryIntent, tu
 	if err := <-p.relays[intent.ID]; err != nil {
 		return model.IntentOutcome{}, err
 	}
-	if p.settledByAnother[intent.ID] {
-		return model.IntentOutcome{}, nil
+	if outcome, ok := p.afterTurn[intent.ID]; ok {
+		return outcome, nil
 	}
 	return model.IntentOutcome{Settled: true}, nil
 }
@@ -179,6 +179,25 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		second := chains[0].sends[1]
 		if settled := (Deps{}).settleEvent(second.event, false); settled.state != published || !slices.Equal(settled.reached, []string{second.dest.subject}) {
 			t.Errorf("the terminal relay's event settled %s with %v reached, want it published with its intent's destination", settled.state, settled.reached)
+		}
+	}
+	leftToLaterPending := func(t *testing.T, _ *stoppedPass, chains []*chain) {
+		t.Helper()
+		send := chains[0].sends[0]
+		settled := (Deps{}).settleEvent(send.event, false)
+		if settled.state != blocked || settled.attempts != 0 || settled.failure != "" ||
+			len(settled.reached) != 0 || len(settled.refused) != 0 ||
+			settled.delay == nil || *settled.delay != mentionPendingDelay {
+			t.Errorf("the relay's event settled %+v, want it blocked on the pending intent with no attempt, failure or destination recorded", settled)
+		}
+	}
+	roleServicePending := func(t *testing.T, _ *stoppedPass, chains []*chain) {
+		t.Helper()
+		send := chains[0].sends[0]
+		settled := (Deps{}).settleEvent(send.event, false)
+		if settled.state != backedOff || settled.attempts != 1 || !strings.Contains(settled.failure, "Envoy could not take it") ||
+			len(settled.reached) != 0 || len(settled.refused) != 0 || settled.delay == nil {
+			t.Errorf("the relay's event settled %+v, want it backed off once while the role service waits, with no destination recorded", settled)
 		}
 	}
 	for _, row := range []struct {
@@ -698,7 +717,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		{
 			name: "a relay launched ahead whose settle found its attempt another sender's after its send, behind one that had not answered",
 			chains: func(p *stoppedPass) []*chain {
-				p.settledByAnother = map[string]bool{"second": true}
+				p.afterTurn = map[string]model.IntentOutcome{"second": {}}
 				return []*chain{p.relayChain("T-1", "first", "second")}
 			},
 			before: func(_ *testing.T, p *stoppedPass) { close(p.relays["second"]) },
@@ -717,6 +736,27 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			sent:    []int64{},
 		},
 		{
+			name: "a relay left to a later release before its turn, with no loss before it",
+			chains: func(p *stoppedPass) []*chain {
+				p.beforeTurn = map[string]model.IntentOutcome{"first": {LeftToLaterRelease: true, Unsent: true}}
+				return []*chain{p.relayChain("T-1", "first")}
+			},
+			want:  [][]sendState{{waiting}},
+			sent:  []int64{},
+			check: leftToLaterPending,
+		},
+		{
+			name: "a relay left to a later release after its send, with no loss before it",
+			chains: func(p *stoppedPass) []*chain {
+				p.afterTurn = map[string]model.IntentOutcome{"first": {LeftToLaterRelease: true}}
+				return []*chain{p.relayChain("T-1", "first")}
+			},
+			before: func(_ *testing.T, p *stoppedPass) { close(p.relays["first"]) },
+			want:   [][]sendState{{waiting}},
+			sent:   []int64{1},
+			check:  leftToLaterPending,
+		},
+		{
 			name: "a relay whose message the role service may have stored, with no loss before it",
 			chains: func(p *stoppedPass) []*chain {
 				p.beforeTurn = map[string]model.IntentOutcome{"first": {Retry: true, Error: "Envoy could not take it", AwaitsRoleService: true}}
@@ -725,6 +765,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			want:    [][]sendState{{failed}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="role_service"} 1`},
 			sent:    []int64{1},
+			check:   roleServicePending,
 		},
 		{
 			name: "a relay that waits for the role service and made no send, with no loss before it",
@@ -735,6 +776,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			want:    [][]sendState{{failed}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="role_service"} 1`},
 			sent:    []int64{},
+			check:   roleServicePending,
 		},
 		{
 			name:    "a window refusal at the run's preflight, the pin finding no connection",
@@ -904,6 +946,14 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 					}
 					if sent, firstID, lastID := sentRange(events); sent != len(row.sent) || firstID != first || lastID != last {
 						t.Errorf("the pass counts %d events sent, ids %d to %d; want %d, ids %d to %d", sent, firstID, lastID, len(row.sent), first, last)
+					}
+					prior := &priorSends{}
+					prior.startTurn(0)
+					prior.note(events)
+					for _, event := range events {
+						if got, want := prior.mayInclude(event.event.ID), slices.Contains(row.sent, event.event.ID); got != want {
+							t.Errorf("event %d counts as possibly sent before: %t, want %t", event.event.ID, got, want)
+						}
 					}
 				}
 				if row.check != nil {

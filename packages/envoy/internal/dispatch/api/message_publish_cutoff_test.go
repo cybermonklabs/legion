@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -168,8 +169,70 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 				t.Fatalf("stored attempts = %#v, want attempt 1 pending with no error or envelope", got)
 			}
 			requireIntentPendingAndClaimed(t, database, message.ID)
+			if intentOfPost(t, database, message.ID).FirstTriedAt == nil {
+				t.Fatal("the intent keeps no first try, want the try that the cutoff ended")
+			}
 			if receipts := messageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 0 {
 				t.Fatalf("delivery receipts = %#v, want none for the pending attempt", receipts)
+			}
+		})
+	}
+}
+
+func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T) {
+	t.Parallel()
+	const notQueued = "no live session ghost; Dispatch could not queue it for the session: "
+	for _, row := range []struct {
+		name, target     string
+		blank, late      bool
+		sends, publishes int
+		failure          string
+	}{
+		{name: "the stream does not confirm the publish", target: "ghost", publishes: 1,
+			failure: notQueued + "the stream did not acknowledge the publish, so it may hold the message"},
+		{name: "the envelope cannot be built", target: "ghost", blank: true, failure: notQueued + "payload_summary is required"},
+		{name: "the limit passes before the publish", target: "ghost", late: true, failure: "no live session ghost"},
+		{name: "the limit passes between the listener's send and the publish", target: "s1", late: true, sends: 1,
+			failure: "no live session s1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener, sends := sendFindsNoSessionListener(t)
+			fake, publishes := newFixedStartFake(), 0
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.URL, clock: fake, takeoverWindow: shortTakeoverWindow,
+				agentPublisher: agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
+					publishes++
+					return false, bus.ErrUnacknowledged
+				}),
+			})
+			message := requireCreatedMessage(t, postAgentMessage(t, handler, row.target, map[string]any{
+				"body": "Can you pick up the deploy?", "delivery": "steer",
+			}, "alice"))
+			if row.blank {
+				if _, err := database.Pool.Exec(t.Context(), `update messages set body = ' ' where id = $1`, message.ID); err != nil {
+					t.Fatalf("leave a body that no envelope summarizes: %v", err)
+				}
+			}
+			intent := intentOfPost(t, database, message.ID)
+			fake.Set(intent.DayEnd().Add(-time.Minute))
+			outcome, err := served.background().RelayIntent(t.Context(), intent, nil, model.Fence{OnAnswered: func() {
+				if row.late {
+					fake.Set(intent.DayEnd().Add(time.Minute))
+				}
+			}})
+			if err != nil || !outcome.Settled || outcome.State != model.IntentFailed {
+				t.Fatalf("the relay answered %+v, %v; want the intent settled failed", outcome, err)
+			}
+			if sent := len(sends()); sent != row.sends || publishes != row.publishes {
+				t.Errorf("the relay made %d sends and %d publishes, want %d and %d", sent, publishes, row.sends, row.publishes)
+			}
+			if unsent := row.sends+row.publishes == 0; outcome.Unsent != unsent {
+				t.Errorf("the relay answered %+v, saying it made no send: %t; want %t", outcome, outcome.Unsent, unsent)
+			}
+			if stored := intentOfPost(t, database, message.ID); stored.State != model.IntentFailed ||
+				deref(stored.LastError) != row.failure || stored.FirstTriedAt == nil {
+				t.Errorf("the relay left %+v, want it failed with %q and its first try kept", stored, row.failure)
 			}
 		})
 	}

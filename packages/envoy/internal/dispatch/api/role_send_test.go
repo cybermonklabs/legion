@@ -364,7 +364,7 @@ func TestAnAttemptOfALaterReleaseIsNotSentToTheRoleService(t *testing.T) {
 				taken = true
 				laterReleaseTakesTheAttempt(t, rig.database, post.ID)
 			})
-			if outcome, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true}) {
+			if outcome, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}) {
 				t.Errorf("the relay answered %+v (%v), want the attempt left to the later release", outcome, err)
 			}
 			if !taken {
