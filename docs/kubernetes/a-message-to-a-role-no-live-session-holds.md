@@ -35,7 +35,7 @@ What Envoy keeps:
 
 - A message published on a topic a stopped session follows reaches the session from its own consumer when it runs again, for as long as the stream keeps the message (72 hours), and Envoy keeps the session's own subscriptions for 30 days after its last registration.
 
-What the daemon's own messages do:
+What the daemon's own messages do on a stack whose listener serves the roles:
 
 - The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
   Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`); while the wake pacing holds the role's launch, the row waits for that launch and the hour does not end it.
@@ -59,7 +59,12 @@ What the daemon's own messages do:
   The workflow writes one for an attestation: the attested head of an input task to the implementation task that reads it, and a rejected review to its reviewer or to the implementation tasks it failed.
   It ends with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no comment on the issue;
 
-- a merge-queue removal message, which tells a merger that GitHub took its pull request out of the merge queue at the head the record holds and that the daemon's read found no merge or could not be made, and a merge forward's message wait in their rows until the session of the role's current launch holds the role (`deliverHeld`, `internal/daemon/merge_queue_removal.go`), and end undelivered once the role's claim has failed to start.
-  The merge-queue removal message also ends once the issue has left `merging` at that head, and a merge forward's message once the merge forward no longer stands at the row's head;
+- a merge-conflict notice, which tells a role that its pull request conflicts with its base, waits in its row until the session of the role's current launch holds the role (`deliverHeld`, `internal/daemon/conflict_notice.go`).
+  It ends undelivered once the role's claim has failed to start, or once the workflow no longer owes it, as when the conflict is gone;
 
 - the daemon's informational role message (`outbox.roleMessage`: a head's `CI settled` message, a design gate's move, an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).
+
+With `role_service: true`, the role service keeps a message for a suspended agent (`stored`), whatever the message is, and starts the agent for it.
+The daemon's row then ends, and no record says that the agent has the message.
+For a role that nobody holds, the service keeps nothing, and the daemon does what the list above says.
+The hour of a hook prompt, a phase-ended message and a kept prompt then ends the row only on an answer that refuses the message, so a service that does not answer drops none ([Sending role messages through the role service](sending-role-messages-through-the-role-service.md)).

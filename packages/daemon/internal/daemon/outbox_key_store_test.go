@@ -445,7 +445,7 @@ func TestAReportOfAnAttemptAfterARefusalFindsItsRow(t *testing.T) {
 		t.Fatalf("UNKNOWN: publishes under %v, the holder took %v; want the attempt after the refusal delivered under %s, so the report tests nothing",
 			keys, service.takenKeys(), retried)
 	}
-	sent := listener.publishes()[1]
+	sent := listener.publishAt(t, 1)
 	report := func(eventID, key string) {
 		t.Helper()
 		if err := runner.rehold(ctx, laneReport{eventID, "delivery_failed", sent.Topic, sent.Message, json.RawMessage(*sent.Payload), key, "ses_live"}.envelope(t)); err != nil {

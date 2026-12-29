@@ -76,13 +76,29 @@ func TestAClearAtALowerEpochLeavesTheClaimAsItWas(t *testing.T) {
 
 func blockedBy(t *testing.T, st *Store, what string, waiter, holder int32) {
 	t.Helper()
+	if overtakes(t, st, what, waiter, holder, nil) {
+		t.Fatalf("%s: it did not wait", what)
+	}
+}
+
+// overtakes waits until the waiter is blocked by the holder, and reports whether it ended instead, as one that waits for nothing does.
+func overtakes(t *testing.T, st *Store, what string, waiter, holder int32, ended chan error) (past bool) {
+	t.Helper()
 	testwait.Eventually(t, what, func() bool {
+		select {
+		case err := <-ended:
+			ended <- err
+			past = true
+			return true
+		default:
+		}
 		var blocked bool
 		if err := st.Pool().QueryRow(context.Background(), `select $2 = any(pg_blocking_pids($1))`, waiter, holder).Scan(&blocked); err != nil {
 			t.Fatal(err)
 		}
 		return blocked
 	})
+	return past
 }
 
 func begun(t *testing.T, st *Store, what string, effect func(context.Context, pgx.Tx) error) (backend int32, ended chan error) {
@@ -133,12 +149,24 @@ func TestAnEpochIsRaisedPastAClearOnlyOnceTheClearIsCommitted(t *testing.T) {
 	newer, raised := begun(t, st, "the raise to epoch 7", func(ctx context.Context, tx pgx.Tx) error {
 		return RaiseRoleEpoch(ctx, tx, string(held.Token), 7)
 	})
-	blockedBy(t, st, "the raise to epoch 7 to wait for the clear that was compared with a lower one", newer, clear)
+	overtaken := overtakes(t, st, "the raise to epoch 7 to wait for the clear that was compared with a lower one, or to go past it", newer, clear, raised)
 	free()
 	for what, ended := range map[string]chan error{"the row's holder": blocked, "the clear": cleared, "the raise": raised} {
 		if err := testwait.Receive(t, what+" to end", ended); err != nil {
 			t.Fatalf("%s = %v", what, err)
 		}
+	}
+	c, found, err := st.ReadClaim(ctx, held.Token)
+	if err != nil || !found {
+		t.Fatalf("read the claim: found %t, %v", found, err)
+	}
+	highest, err := st.HighestRoleEpoch(ctx, string(held.Token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overtaken || c.Session != "" || highest != 7 {
+		t.Fatalf("epoch 7 was seen before the clear at epoch 6 ended: %t, and after both the claim records the session %q at the highest epoch %d; want the clear to end first, then no session and 7",
+			overtaken, c.Session, highest)
 	}
 }
 
@@ -150,6 +178,7 @@ func TestAnEpochIsRaisedPastAForwardOnlyOnceItsRecordIsCommitted(t *testing.T) {
 		t.Fatalf("receive the question: %v", err)
 	}
 	var raised chan error
+	var overtaken bool
 	st.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, _ workerevent.Event) error {
 		var writing, newer int32
 		if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writing); err != nil {
@@ -158,7 +187,7 @@ func TestAnEpochIsRaisedPastAForwardOnlyOnceItsRecordIsCommitted(t *testing.T) {
 		newer, raised = begun(t, st, "the raise to epoch 7", func(ctx context.Context, tx pgx.Tx) error {
 			return RaiseRoleEpoch(ctx, tx, string(q.Token), 7)
 		})
-		blockedBy(t, st, "the raise to epoch 7 to wait for the forward that was compared with a lower one", newer, writing)
+		overtaken = overtakes(t, st, "the raise to epoch 7 to wait for the forward that was compared with a lower one, or to go past it", newer, writing, raised)
 		return nil
 	})
 	q.State, q.ForwardDelivered = QuestionForwarded, true
@@ -168,6 +197,9 @@ func TestAnEpochIsRaisedPastAForwardOnlyOnceItsRecordIsCommitted(t *testing.T) {
 	}
 	if raised == nil {
 		t.Fatal("UNKNOWN: the forward queued no record, so this case tests nothing")
+	}
+	if overtaken {
+		t.Fatal("epoch 7 was seen before the forward that was compared with epoch 6 ended, and its record was written all the same")
 	}
 	if err := testwait.Receive(t, "the raise to epoch 7 to commit", raised); err != nil {
 		t.Fatal(err)
