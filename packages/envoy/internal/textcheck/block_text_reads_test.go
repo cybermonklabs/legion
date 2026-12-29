@@ -42,6 +42,12 @@ var blockTextsUses = map[string][]tableUse{
 	"packages/envoy/internal/dispatch/refs/refstest/main-c38ec898-loaders/ask.sql": {
 		{"from document_block_texts", "the statement of a release before the view, which a test runs beside this one's"},
 	},
+	"packages/envoy/internal/dispatch/store/row_security_classes.go": {
+		{"document_block_texts", "the list that says which row gives the table's rows a project"},
+	},
+	"packages/envoy/internal/dispatch/store/row_security_content.go": {
+		{"document_block_texts", "the list of the tables whose triggers one migration makes"},
+	},
 	"packages/envoy/cmd/dispatch-seed/report.go": {
 		{"document_block_texts", "the tables whose rows the seed counts"},
 		{"document_block_texts", "the row count that the seed compares with its estimate"},

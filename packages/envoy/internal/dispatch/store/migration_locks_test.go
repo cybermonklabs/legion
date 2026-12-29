@@ -238,12 +238,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225194952_issue_inheritance_function":         {},
 		"20261225194953_issue_search_function":              {},
 		"20261227193000_priority_members_lock_shared_grant": {},
+		"20261228185300_rank_revision_readers":              {},
 		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
 		"20261228110421_qualified_need_reader_floor": {
 			"server_processes": {"ShareRowExclusiveLock"},
 		},
 		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
 		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
+		"20261229063508_delivery_rank_trigger_owners":                   {},
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
@@ -398,6 +400,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Helper()
 		name := m.Name
 		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
+		const issueRowSecurityChecksum = "78c036f960fb42c7fa5ddaca00c848bdfef84ef1fdba28c2b012b74c4d7c32f3"
 		existing := map[string]bool{}
 		for relation := range standing {
 			existing[relation] = true
@@ -405,7 +408,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
-		const issueRowSecurityChecksum = "78c036f960fb42c7fa5ddaca00c848bdfef84ef1fdba28c2b012b74c4d7c32f3"
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {
