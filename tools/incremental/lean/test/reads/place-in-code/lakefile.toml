@@ -1,0 +1,12 @@
+name = "place_in_code"
+defaultTargets = ["D", "X"]
+
+# `ROOT` is the whole path of this checkout. The code uses how long it is, and not its text, so the place of the
+# project is in what the compile makes and is no text of it.
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLeancArgs = ["-include", "native/shim.h", "-DROOT=@TREE@"]
+
+[[lean_lib]]
+name = "X"

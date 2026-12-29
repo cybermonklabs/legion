@@ -643,6 +643,15 @@ BESIDE = {
     "beside-whole": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@",
                      "runs_anyway": True},
     "beside-elsewhere": {"of": "beside-named", "files": {"shim.h": SHIM}, "runs": C_O, "at": "@BESIDE@", "one": True},
+    # a link below a directory of the search list, and not the directory itself. gcc 14.2.0 names the header it found
+    # there by the name from the root (`native/sys/shim.h`) and not by its real path beside the project, so the
+    # question is of this checkout and each answers it with its own file
+    "beside-isystem": {"files": {"sys/shim.h": SHIM}, "runs": C_O},
+    # the place of the project is in what the compile makes (how long `ROOT` is) and is no text of it, so a look for
+    # that place in the output finds nothing. The identity of the C compiler holds the arguments as they are, with
+    # `-DROOT=<whole path>` among them, so the two checkouts have two identities and neither takes the other's object.
+    # Both trials do the same here, since nothing lies beside this project.
+    "place-in-code": {"files": {}, "runs": C_O, "at": "@TREE@", "whole": True, "runs_anyway": True},
 }
 
 
@@ -684,7 +693,10 @@ def beside(builds, cases, number):
                     # a whole path that the lakefile makes from the directory where this checkout builds, as
                     # `{__dir__}/../shared` does, or one that is the same in both checkouts. It is made from the path
                     # where the build runs, because the C compiler walks each `..` over the directories that are there.
-                    at = str(where) if how.get("one") else f"{builds_at}/../{where.name}"
+                    if how.get("whole"):
+                        at = str(builds_at)
+                    else:
+                        at = str(where) if how.get("one") else f"{builds_at}/../{where.name}"
                     lakefile = tree / "lakefile.toml"
                     lakefile.write_text(lakefile.read_text().replace(mark, at))
                 return where
