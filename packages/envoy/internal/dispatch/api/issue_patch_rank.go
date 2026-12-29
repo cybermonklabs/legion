@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,24 +18,60 @@ const rankMoveAttempts = 3
 
 const closeCheckAttempts = 3
 
+const closeLockRetryWindow = 2 * time.Second
+const closeLockRetryDelay = 100 * time.Millisecond
+
+var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
+
+type closeLockRetry struct {
+	ctx  context.Context
+	stop context.CancelFunc
+}
+
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	return s.writeIssueReadAgain(ctx, call, nil)
 }
 
 func (s *server) writeIssueReadAgain(ctx context.Context, call issueWriteCall, readAgain func(context.Context) (*closeCheckRead, error)) (issueWriteResult, error) {
 	ctx = withCloseRequest(ctx)
+	retry := &closeLockRetry{}
+	if call.close != nil {
+		call.closeRetry = retry
+	}
+	defer func() {
+		if retry.stop != nil {
+			retry.stop()
+		}
+	}()
 	var written issueWriteResult
 	err := s.closeWindows(ctx, []string{call.key}, map[string]*closeCheckRead{call.key: call.closeRead}, closeCheckAttempts,
 		func(ctx context.Context, _ string, read *closeCheckRead) error {
-			var err error
-			if read == nil && readAgain != nil {
-				if read, err = readAgain(ctx); err != nil {
+			for {
+				if err := ctx.Err(); err != nil {
 					return err
 				}
+				if retry.ctx != nil && retry.ctx.Err() != nil {
+					return closeCheckInputsChanged(call.key)
+				}
+				var err error
+				if read == nil && readAgain != nil {
+					if read, err = readAgain(ctx); err != nil {
+						return err
+					}
+				}
+				call.closeRead = read
+				written, err = s.writeIssueWithRank(ctx, call)
+				if !errors.Is(err, errCloseLocksContended) {
+					return err
+				}
+				delay := s.clock().NewTimer(closeLockRetryDelay)
+				select {
+				case <-delay.C():
+				case <-retry.ctx.Done():
+				}
+				delay.Stop()
+				read = nil
 			}
-			call.closeRead = read
-			written, err = s.writeIssueWithRank(ctx, call)
-			return err
 		})
 	return written, err
 }
@@ -42,7 +79,7 @@ func (s *server) writeIssueReadAgain(ctx context.Context, call issueWriteCall, r
 func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {
-		return s.writeIssueAttempt(ctx, call)
+		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
 	for _, neighbour := range []*string{move.After, move.Before} {
 		if neighbour != nil {
@@ -62,7 +99,7 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 	}
 	changed := 0
 	for {
-		written, err := s.writeIssueAttempt(ctx, call)
+		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 		var contended *boardrank.Contended
 		switch {
 		case errors.As(err, &contended):
@@ -128,6 +165,7 @@ func (s *server) appendRankRunEvents(
 		}
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
+		markParkUnchanged(&payload)
 		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err

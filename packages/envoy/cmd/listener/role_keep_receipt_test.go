@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
@@ -116,7 +117,7 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 	} {
 		held := stored
 		held.MsgID = tc.msgID
-		letter, _ := keptRoleDeadLetter(role, held, tc.item, at, keptRoleDrop{reason: deadLetterExpired})
+		letter, _ := keptRoleDeadLetter(role, held, tc.item, at, rolenotice.Drop{Reason: rolenotice.Expired})
 		if got := field(t, "dead letter", letter); got != idempotencyKey {
 			t.Errorf("%s: the dead letter's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}
@@ -127,7 +128,7 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		}
 		unasked := held
 		unasked.Keep.Receipts = false
-		letter, _ = keptRoleDeadLetter(role, unasked, tc.item, at, keptRoleDrop{reason: deadLetterExpired})
+		letter, _ = keptRoleDeadLetter(role, unasked, tc.item, at, rolenotice.Drop{Reason: rolenotice.Expired})
 		if got := field(t, "dead letter", letter); got != "" {
 			t.Errorf("%s: the dead letter of a copy whose sender asked for no receipts carries source_dedupe_key %q, want none", tc.name, got)
 		}

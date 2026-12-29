@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,6 +61,21 @@ type Branches struct {
 	known map[string]cachedBranch
 }
 
+// BranchWrite is what a writer's read records a repository's default branch through. The server
+// holds the pool and the broker for the process and passes them on each write; Branches, which the
+// server also holds for the process, keeps neither, so a read-only results read records nothing
+// through it (headsreads).
+type BranchWrite struct {
+	Pool   *store.Pool
+	Broker *events.Broker
+}
+
+func (c *Branches) CacheState() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return fmt.Sprintf("branches=%+v", c.known)
+}
+
 // BranchCarry keeps repository metadata learned by one read-only request. Its entries take
 // precedence over the process cache for the rest of that request. A writer passes nil and
 // updates the process cache instead.
@@ -94,15 +110,15 @@ type cachedBranch struct {
 }
 
 func (c *Branches) DefaultBranchOf(
-	ctx context.Context, client *githubapp.Client, repoFull string, now time.Time,
+	ctx context.Context, client *githubapp.Client, write *BranchWrite, repoFull string, now time.Time,
 ) (string, RepositoryRead) {
-	return c.branchOf(ctx, client, nil, repoFull, now, true)
+	return c.branchOf(ctx, client, write, nil, repoFull, now, true)
 }
 
 func (c *Branches) ReadDefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time,
 ) (string, RepositoryRead) {
-	return c.branchOf(ctx, client, carry, repoFull, now, true)
+	return c.branchOf(ctx, client, nil, carry, repoFull, now, true)
 }
 
 type RepositoryFacts struct {
@@ -128,12 +144,13 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // have stored (UpsertPullRequestHead).
 //
 // It also returns the comparison it asked GitHub for, or nil when it asked none, which a later
-// call can pass as fetched in place of asking again, and whether it stored the answer.
+// call can pass as fetched in place of asking again, and whether it stored the answer. A writer
+// passes write to record a default branch it reads; nil records none.
 func (c *Branches) ApplyCommitOnBranch(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
+	ctx context.Context, write *BranchWrite, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
 ) (answer BranchAnswer, asked *BranchComparison, stored bool) {
-	read := c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	read := c.readCommitOnBranch(ctx, write, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
 	if carry == nil && read.asked {
 		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
@@ -187,6 +204,7 @@ type branchRead struct {
 
 func (c *Branches) readCommitOnBranch(
 	ctx context.Context,
+	write *BranchWrite,
 	pool *store.Pool,
 	client *githubapp.Client,
 	answers HeadAnswers,
@@ -197,11 +215,11 @@ func (c *Branches) readCommitOnBranch(
 	read := RepositoryReadable
 	switch {
 	case branch == DefaultBranch:
-		if branch, read = c.branchOf(ctx, client, carry, repoFull, now, false); branch == "" {
+		if branch, read = c.branchOf(ctx, client, write, carry, repoFull, now, false); branch == "" {
 			return branchRead{answer: BranchUnknown}
 		}
 	case c.isDefaultBranch(carry, repoFull, branch):
-		_, read = c.branchOf(ctx, client, carry, repoFull, now, false)
+		_, read = c.branchOf(ctx, client, write, carry, repoFull, now, false)
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
 	if err != nil {
@@ -241,7 +259,7 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 }
 
 func (c *Branches) branchOf(
-	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
+	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
 ) (string, RepositoryRead) {
 	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
 		return held.branch, held.read
@@ -249,10 +267,17 @@ func (c *Branches) branchOf(
 	var answer githubapp.RepositoryAnswer
 	read := RepositoryUnseen
 	if client != nil {
+		readAt := time.Now()
 		named, err := readRepository(ctx, client, repoFull)
 		switch {
 		case err == nil:
 			answer, read = named, RepositoryReadable
+			if carry == nil && write != nil && write.Pool != nil && write.Broker != nil {
+				if err := recordRepositoryBranch(ctx, write.Pool, write.Broker, repoFull, answer.DefaultBranch, readAt); err != nil {
+					slog.Warn("dispatch: save repository default branch", "error", err)
+					now = now.Add(-BranchCommitStaleAfter)
+				}
+			}
 		case !cannotSeeRepository(err):
 			slog.Warn("dispatch: read the default branch of a repository", "repo", repoFull, "error", err)
 			read = RepositoryReadFailed

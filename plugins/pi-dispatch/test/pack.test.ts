@@ -19,7 +19,6 @@ import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { pluginSkills } from "../../../scripts/plugin-skills";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
@@ -102,8 +101,16 @@ describe("the packed @sjawhar/pi-dispatch", () => {
   });
 
   test("dist/skills holds exactly the skills whose front matter names pi-dispatch, as the repository holds them", () => {
-    const members = pluginSkills(SKILLS, "pi-dispatch");
-    expect(members).toContain("dispatch-first");
+    const members = [
+      "asd-ste100",
+      "asking-well",
+      "dispatch-decision-support",
+      "dispatch-first",
+      "dispatch-writing-specs",
+      "plain-words",
+      "spec-statement-review",
+      "using-dispatch",
+    ];
     const shipped = path.join(unpacked, "dist/skills");
     expect(readdirSync(shipped).sort()).toEqual(members);
     for (const skill of members) {

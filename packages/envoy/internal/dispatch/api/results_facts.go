@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -28,12 +29,16 @@ type checkFacts interface {
 	Predicate(ctx context.Context, repo, sha, issue string) predicateAnswer
 	IssueRepository(ctx context.Context, issue string) repositoryAnswer
 	OnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer
+	ExactOnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer
 	PrefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison)
 	Merges(ctx context.Context, issue string) ([]delivery.MergedPullRequest, error)
 	MergesIn(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, error)
 	LinkedRepositories(ctx context.Context, issue string) ([]linkedRepository, error)
 	Landings(ctx context.Context, repo, branch string) ([]delivery.MergedPullRequest, error)
 	MergedPull(ctx context.Context, repo string, number int) (learned refreshedMerge, refreshed bool)
+	MergedRow(ctx context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error)
+	ContainingMerges(ctx context.Context, issue, repo string) ([]workflowstore.ContainingMerge, error)
+	Uncontained(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error)
 	Holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer
 	LacksHold(repo, commit, merge string) bool
 	DefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead)
@@ -175,6 +180,13 @@ func (f *liveFacts) branchCarry() *delivery.BranchCarry {
 	return nil
 }
 
+func (f *liveFacts) branchWrite() *delivery.BranchWrite {
+	if f.readOnly {
+		return nil
+	}
+	return f.server.branchWrite()
+}
+
 func (f *liveFacts) Discovers() bool {
 	return f.server.deps.resultsGitHub() != nil
 }
@@ -249,7 +261,7 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 	request := f.requestOf(ctx)
 	key := [3]string{strings.ToLower(repo), branch, sha}
 	answer, asked, stored := s.branches.ApplyCommitOnBranch(
-		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), f.answers,
+		ctx, f.branchWrite(), s.deps.Store.Pool, s.deps.resultsGitHub(), f.answers,
 		f.branchCarry(), repo, branch, sha, s.resultsNow(), request.branches[key])
 	if asked != nil && ctx.Err() == nil {
 		keepAnswer(&request.branches, key, asked)
@@ -258,6 +270,10 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 		f.storedShared = true
 	}
 	return answer
+}
+
+func (f *liveFacts) ExactOnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+	return f.server.exactBranchAnswer(ctx, repo, branch, sha)
 }
 
 func (f *liveFacts) PrefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
@@ -281,7 +297,7 @@ func (f *liveFacts) PrefetchDefaultBranch(ctx context.Context, check displaymode
 	planned := map[[3]string]bool{}
 	for _, result := range check.Results {
 		key := [3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}
-		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] {
+		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] || compared.exactRefs[key] {
 			continue
 		}
 		if _, answered := c.commits[key]; answered {
@@ -354,6 +370,18 @@ func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (re
 	return refreshedMerge{pull: pull, found: found}, true
 }
 
+func (f *liveFacts) MergedRow(ctx context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error) {
+	return delivery.MergedPullRequestOf(ctx, f.server.deps.Store.Pool, repo, number, f.answers)
+}
+
+func (f *liveFacts) ContainingMerges(ctx context.Context, issue, repo string) ([]workflowstore.ContainingMerge, error) {
+	return childContainingMerges(ctx, f.server.deps.Store.Pool, issue, repo)
+}
+
+func (f *liveFacts) Uncontained(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error) {
+	return delivery.WithoutContainedMerges(ctx, f.server.deps.Store.Pool, repo, pulls)
+}
+
 func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
 	request := f.requestOf(ctx)
 	key := [3]string{strings.ToLower(repo), commit, merge}
@@ -378,7 +406,7 @@ func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, del
 	if answer, held := request.defaults[key]; held {
 		return answer.branch, answer.read
 	}
-	branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), repo, s.resultsNow())
+	branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), s.branchWrite(), repo, s.resultsNow())
 	keepAnswer(&request.defaults, key, defaultBranchAnswer{spelled: repo, branch: branch, read: read})
 	return branch, read
 }
@@ -757,10 +785,12 @@ func (f *liveFacts) headStoredAt(ctx context.Context, repo, sha, issueKey string
 }
 
 type closeCopies struct {
-	holds    map[[3]string]delivery.HoldAnswer
-	defaults map[string]defaultBranchAnswer
-	deploys  map[string]currentDeploysAnswer
-	request  *closeRequest
+	holds      map[[3]string]delivery.HoldAnswer
+	defaults   map[string]defaultBranchAnswer
+	deploys    map[string]currentDeploysAnswer
+	exact      map[[3]string]delivery.BranchAnswer
+	containing map[[2]string][]workflowstore.ContainingMerge
+	request    *closeRequest
 }
 
 type closeMisses struct {
@@ -768,6 +798,7 @@ type closeMisses struct {
 	holds    []delivery.CloseHoldQuery
 	defaults []string
 	deploys  []string
+	exact    [][3]string
 	ci       []missedCI
 	other    bool
 }
@@ -778,7 +809,7 @@ type missedCI struct {
 }
 
 func (m closeMisses) any() bool {
-	return m.keys.size() > 0 || len(m.holds) > 0 || len(m.defaults) > 0 || len(m.deploys) > 0 || len(m.ci) > 0 || m.other
+	return m.keys.size() > 0 || len(m.holds) > 0 || len(m.defaults) > 0 || len(m.deploys) > 0 || len(m.exact) > 0 || len(m.ci) > 0 || m.other
 }
 
 func (m *closeMisses) add(other closeMisses) {
@@ -786,6 +817,7 @@ func (m *closeMisses) add(other closeMisses) {
 	m.holds = append(m.holds, other.holds...)
 	m.defaults = append(m.defaults, other.defaults...)
 	m.deploys = append(m.deploys, other.deploys...)
+	m.exact = append(m.exact, other.exact...)
 	m.ci = append(m.ci, other.ci...)
 	m.other = m.other || other.other
 }
@@ -908,6 +940,15 @@ func (f *storedFacts) OnBranch(_ context.Context, repo, branch, sha string) deli
 	return fact.Answer(f.now)
 }
 
+func (f *storedFacts) ExactOnBranch(_ context.Context, repo, branch, sha string) delivery.BranchAnswer {
+	key := [3]string{repo, branch, sha}
+	if answer, held := f.copies.exact[key]; held {
+		return answer
+	}
+	f.misses.exact = append(f.misses.exact, key)
+	return delivery.BranchUnknown
+}
+
 func (f *storedFacts) PrefetchDefaultBranch(context.Context, displaymodel.CheckBlock, comparison) {}
 
 func (f *storedFacts) Merges(_ context.Context, issue string) ([]delivery.MergedPullRequest, error) {
@@ -953,6 +994,26 @@ func (f *storedFacts) MergedPull(_ context.Context, repo string, number int) (re
 	}
 	pull, found := f.merged[mergeRowOf(repo, number)]
 	return refreshedMerge{pull: pull, found: found}, false
+}
+
+func (f *storedFacts) MergedRow(_ context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error) {
+	if !f.asked.merged[delivery.CloseMergedQuery{Repo: strings.ToLower(repo), Number: number}] {
+		f.misses.keys.merge(repo, number)
+		return delivery.MergedPullRequest{}, false, errCloseFactMissing
+	}
+	pull, found := f.merged[mergeRowOf(repo, number)]
+	return pull, found, nil
+}
+
+func (f *storedFacts) ContainingMerges(ctx context.Context, issue, repo string) ([]workflowstore.ContainingMerge, error) {
+	if !f.closingIssue(issue) {
+		return nil, errCloseFactMissing
+	}
+	return childContainingMerges(ctx, f.q, issue, repo)
+}
+
+func (f *storedFacts) Uncontained(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error) {
+	return delivery.WithoutContainedMerges(ctx, f.q, repo, pulls)
 }
 
 func (f *storedFacts) Holds(_ context.Context, repo, commit, merge string) delivery.HoldAnswer {

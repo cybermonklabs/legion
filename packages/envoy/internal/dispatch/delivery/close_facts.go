@@ -312,23 +312,30 @@ func landingAsksSQL(head, merge string) string {
 	return "(" + merge + " <> '' and " + head + " <> " + merge + ")"
 }
 
+func landedCommitOf(through, joiner, merge string) string {
+	return "(case when " + through + " then " + joiner + " else " + merge + " end)"
+}
+
+var (
+	landedRowCommit  = landedCommitOf("j.number is not null", "coalesce(j.delivered_merge, '')", "coalesce(h.merge_commit_sha, '')")
+	landedPullCommit = landedCommitOf("(element.pull->>'MergedThrough')::boolean", "element.pull->>'JoinerCommit'", "element.pull->>'MergeCommitSHA'")
+)
+
 const closeHeadsCTE = `close_heads ("Repo", "Number", "HeadSHA", "HeadRef", "BaseRef", "MergeCommitSHA", "Open", "CheckedAt", "EventAt",
 			"LinkedRepo", "PullRepo", "MergedAt", "AttributionRule", "MergeRank", "InRepo", "CIReadWholeSHA") as (
 			`
 
 var closeLinkedCTE = `close_linked as (
 			select merged.linked_repo as repo,
-				jsonb_agg(jsonb_build_object(
-					'Repo', merged.repo, 'Number', merged.number, 'BaseRef', merged.base_ref, 'HeadSHA', merged.head_sha,
-					'MergeCommitSHA', merged.merge_commit_sha, 'MergedAt', merged.merged_at, 'AttributionRule', merged.attribution_rule)
-					order by merged.merged_at desc nulls last, merged.number desc, merged.repo) as pulls
+				jsonb_agg(to_jsonb(merged) - 'linked_repo'
+					order by merged."MergedAt" desc nulls last, merged."Number" desc, merged."Repo") as pulls
 			from (
-				select distinct l.repo as linked_repo, h.repo, h.number, h.base_ref, h.head_sha,
-					h.merge_commit_sha, h.merged_at, h.attribution_rule
+				select distinct l.repo, ` + mergedColumns + `
 				from linked_pulls l
 				` + linkedHeadJoin + `
+				` + store.PullRequestMergeTargetJoin + `
 				where h.state = 'merged'
-			) merged
+			) merged (linked_repo, ` + mergedNames + `)
 			group by merged.linked_repo
 		)`
 
@@ -342,7 +349,7 @@ var closeFactsStoredHead = `with recursive ` + linkedPullRequestTerms() + `,
 
 var closeFactsStoredTail = `,
 		` + closeHeadsCTE + headsAttributedQuery + `
-		), close_own as (` + mergeOfIssueQuery + `),
+		), close_own as (select * from (` + mergeOfIssueQuery + `) own (` + mergedNames + `)),
 		` + closeLinkedCTE + `,
 		close_predicates as (
 			select key.repo, key.commit,
@@ -359,9 +366,10 @@ var closeFactsStoredTail = `,
 			select key.repo, key.branch, key.merge, 1
 			from unnest($7::text[], $8::text[], $9::text[]) key(repo, branch, merge)
 			union
-			select walk.repo, h.base_ref, coalesce(h.merge_commit_sha, ''), walk.depth + 1
+			select walk.repo, h.base_ref, ` + landedRowCommit + `, walk.depth + 1
 			from close_walk walk
 			join pull_request_heads h on lower(h.repo) = walk.repo and h.head_ref = walk.branch and h.state = 'merged'
+			` + store.PullRequestMergeTargetJoin + `
 			left join commit_holds stored on stored.repo = walk.repo and stored.commit_sha = h.head_sha and stored.merge_sha = walk.merge
 			left join unnest($15::text[], $16::text[], $17::text[]) held(repo, commit, merge)
 				on held.repo = walk.repo and held.commit = h.head_sha and held.merge = walk.merge
@@ -370,25 +378,34 @@ var closeFactsStoredTail = `,
 		), close_walked as (
 			select distinct repo, branch, merge from close_walk
 		), close_landed as (
-			select walk.repo, walk.merge, h.head_sha, coalesce(h.merge_commit_sha, '') as landed
+			select walk.repo, walk.merge, h.head_sha, ` + landedRowCommit + ` as landed
 			from close_walked walk
 			join pull_request_heads h on lower(h.repo) = walk.repo and h.head_ref = walk.branch and h.state = 'merged'
+			` + store.PullRequestMergeTargetJoin + `
 		), close_landings as (
-			select key.repo, key.branch, coalesce(jsonb_agg(jsonb_build_object(
-				'Repo', h.repo, 'Number', h.number, 'BaseRef', h.base_ref, 'HeadSHA', h.head_sha,
-				'MergeCommitSHA', h.merge_commit_sha, 'MergedAt', h.merged_at, 'AttributionRule', h.attribution_rule)
-				order by h.merged_at desc nulls last, h.number desc, h.repo) filter (where h.repo is not null), '[]'::jsonb) as pulls
+			select key.repo, key.branch, coalesce(jsonb_agg(to_jsonb(landing)
+				order by landing."MergedAt" desc nulls last, landing."Number" desc, landing."Repo")
+				filter (where landing."Repo" is not null), '[]'::jsonb) as pulls
 			from (select distinct repo, branch from close_walked) key
-			left join pull_request_heads h on lower(h.repo) = key.repo and h.head_ref = key.branch and h.state = 'merged'
+			left join lateral (
+				select ` + mergedColumns + ` from pull_request_heads h
+				` + store.PullRequestMergeTargetJoin + `
+				where lower(h.repo) = key.repo and h.head_ref = key.branch and h.state = 'merged'
+			) landing (` + mergedNames + `) on true
 			group by key.repo, key.branch
 		), close_merged as (
-			select h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule
+			select merged.*
 			from unnest($10::text[], $11::int[]) key(repo, number)
-			join pull_request_heads h on lower(h.repo) = lower(key.repo) and h.number = key.number and h.state = 'merged'
+			join lateral (
+				select ` + mergedColumns + ` from pull_request_heads h
+				` + store.PullRequestMergeTargetJoin + `
+				where lower(h.repo) = lower(key.repo) and h.number = key.number and h.state = 'merged'
+			) merged (` + mergedNames + `) on true
 		), close_candidates as (
-			select lower(own.repo) as repo, own.merge_commit_sha as merge from close_own own
+			select lower(own."Repo") as repo, ` + landedCommitOf(`own."MergedThrough"`, `own."JoinerCommit"`, `own."MergeCommitSHA"`) + ` as merge
+			from close_own own
 			union
-			select lower(element.pull->>'Repo'), element.pull->>'MergeCommitSHA'
+			select lower(element.pull->>'Repo'), ` + landedPullCommit + `
 			from close_linked linked cross join lateral jsonb_array_elements(linked.pulls) element(pull)
 			union
 			select repo, landed from close_landed
@@ -411,14 +428,10 @@ var closeFactsStoredTail = `,
 			` + closeHeadsJSON + `,
 			coalesce((select jsonb_agg(to_jsonb(p)) from close_predicates p), '[]'::jsonb),
 			coalesce((select jsonb_agg(to_jsonb(b)) from close_branches b), '[]'::jsonb),
-			coalesce((select jsonb_agg(jsonb_build_object('Repo', m.repo, 'Number', m.number, 'BaseRef', m.base_ref,
-				'HeadSHA', m.head_sha, 'MergeCommitSHA', m.merge_commit_sha, 'MergedAt', m.merged_at, 'AttributionRule', m.attribution_rule)
-				order by m.merged_at desc nulls last, m.number desc, m.repo) from close_own m), '[]'::jsonb),
+			coalesce((select jsonb_agg(to_jsonb(m) order by m."MergedAt" desc nulls last, m."Number" desc, m."Repo") from close_own m), '[]'::jsonb),
 			` + closeLinkedJSON + `,
 			coalesce((select jsonb_agg(to_jsonb(l)) from close_landings l), '[]'::jsonb),
-			coalesce((select jsonb_agg(jsonb_build_object('Repo', m.repo, 'Number', m.number, 'BaseRef', m.base_ref,
-				'HeadSHA', m.head_sha, 'MergeCommitSHA', m.merge_commit_sha, 'MergedAt', m.merged_at, 'AttributionRule', m.attribution_rule)
-				order by m.repo, m.number) from close_merged m), '[]'::jsonb),
+			coalesce((select jsonb_agg(to_jsonb(m) order by m."Repo", m."Number") from close_merged m), '[]'::jsonb),
 			coalesce((select jsonb_agg(to_jsonb(held)) from close_holds held), '[]'::jsonb)
 		from issues i ` + refs.IssueRepoJoin + ` where i.key = $1`
 
@@ -432,7 +445,7 @@ var closeFactsProposedHead = `with recursive projected as (
 		` + linkedPullsTerm(storedIssueLinkURLs+` and not $24::boolean
 			union all
 			select unnest($25::text[]) where $24::boolean`,
-	"join projected i on i.key = $1 "+refs.IssueRepoJoin, "not "+attributionHeld("link.repo")) + `,
+	"join projected i on i.key = $1 "+refs.IssueRepoJoin, "not "+attributionNamed("link.repo")) + `,
 		`
 
 var closeFactsProposedTail = `,
@@ -441,10 +454,10 @@ var closeFactsProposedTail = `,
 		close_holds as (
 			select wanted.repo, wanted.commit_sha, wanted.merge_sha, stored.holds
 			from (
-				select distinct lower(element.pull->>'Repo') as repo, result.commit as commit_sha, element.pull->>'MergeCommitSHA' as merge_sha
+				select distinct lower(element.pull->>'Repo') as repo, result.commit as commit_sha, ` + landedPullCommit + ` as merge_sha
 				from close_linked linked cross join lateral jsonb_array_elements(linked.pulls) element(pull)
 				cross join unnest($18::text[]) result(commit)
-				where ` + landingAsksSQL("result.commit", "element.pull->>'MergeCommitSHA'") + `
+				where ` + landingAsksSQL("result.commit", landedPullCommit) + `
 			) wanted
 			left join commit_holds stored
 				on stored.repo = wanted.repo and stored.commit_sha = wanted.commit_sha and stored.merge_sha = wanted.merge_sha

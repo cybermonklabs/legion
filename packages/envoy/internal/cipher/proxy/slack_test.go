@@ -603,6 +603,22 @@ func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 		sendSlack(t, r, channelsOnlyClient, channelsOnlyPlaceholder, p).served(t, "a read of conversations.info", p, slackValue)
 	})
 
+	t.Run("an argument the method does not document, which ends the reading of the body", func(t *testing.T) {
+		for _, c := range []struct{ name, body, words string }{
+			{"a key of no meaning before a body that breaks off", `{"unknown":1,`, `"unknown" is no argument conversations.history documents`},
+			{"a documented key given twice before a body that breaks off", `{"limit":1,"limit":2,`, "the JSON body carries a key twice"},
+		} {
+			p := on(slackAPIHost, slackPost{method: http.MethodPost, path: "/api/conversations.history", header: [][2]string{{"Content-Type", slackJSON}}, body: c.body})
+			got := sendSlack(t, r, channelsOnlyClient, channelsOnlyPlaceholder, p)
+			got.refusedAs(t, c.name, p, codeChannelsOnly, channelsOnly+": "+c.words)
+		}
+	})
+
+	t.Run("a post that carries a token of the command's own, which asks nothing", func(t *testing.T) {
+		p := on(slackAPIHost, jsonPost(postTo(freshChannel)))
+		sendSlack(t, r, channelsOnlyClient, "a-token-of-the-commands-own", p).served(t, "a post with the command's own token", p, "a-token-of-the-commands-own")
+	})
+
 	t.Run("the conversations.info lookup", func(t *testing.T) {
 		lookupRig := slackHostsRig(t)
 		grantSlack(lookupRig, channelsOnlyPlaceholder, "grant-slack-lookups", onlyChannels)

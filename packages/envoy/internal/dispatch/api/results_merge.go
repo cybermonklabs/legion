@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const mergeLandings = 8
@@ -167,6 +168,13 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	if !set.read {
 		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
 	}
+	if len(set.pulls) == 0 && !linked {
+		pulls, read := c.childContainingPulls(ctx, issueKey, repo)
+		if !read {
+			return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
+		}
+		set.pulls = pulls
+	}
 	absent := mergeAnswer{state: mergeAbsent}
 	if len(set.pulls) == 0 {
 		return afterMergeSelection{merge: absent}
@@ -176,6 +184,54 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(read)}
 	}
 	return afterMergeSelection{branch: branch, merge: c.newestAfterMerge(ctx, repo, branch, set.pulls)}
+}
+
+func childContainingMerges(ctx context.Context, q queryer, issue, repository string) ([]workflowstore.ContainingMerge, error) {
+	project, _, err := issueProject(ctx, q, issue)
+	if err != nil || project == "" {
+		return nil, err
+	}
+	return workflowstore.ChildContainingMerges(taskDependencyContext(ctx, project), q, issue, repository)
+}
+
+func (c *comparisonReader) childContainingPulls(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, bool) {
+	candidates, err := c.facts.ContainingMerges(ctx, issue, repo)
+	if err != nil {
+		if !errors.Is(err, errCloseFactMissing) {
+			slog.WarnContext(ctx, "dispatch: read protected containing merges", "issue", issue, "error", err)
+		}
+		return nil, false
+	}
+	if len(candidates) == 0 {
+		return nil, true
+	}
+	var pulls []delivery.MergedPullRequest
+	for _, candidate := range candidates {
+		c.asked.merge(repo, candidate.Pull)
+		pull, held, err := c.facts.MergedRow(ctx, repo, candidate.Pull)
+		if err != nil || !held || pull.HeadSHA != candidate.Head || pull.MergeCommitSHA != candidate.Finalized.Revision {
+			return nil, false
+		}
+		carries := true
+		for _, input := range candidate.Inputs {
+			switch c.holds(ctx, pull.Repo, pull.MergeCommitSHA, input.Revision) {
+			case delivery.HoldUnknown:
+				return nil, false
+			case delivery.DoesNotHold:
+				carries = false
+			}
+		}
+		if carries {
+			pulls = append(pulls, pull)
+		}
+	}
+	if len(pulls) != 0 {
+		if c.containingMerges == nil {
+			c.containingMerges = make(map[[2]string][]workflowstore.ContainingMerge)
+		}
+		c.containingMerges[[2]string{issue, repo}] = candidates
+	}
+	return pulls, true
 }
 
 type afterMergeStep struct {
@@ -209,17 +265,48 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 			return unknown
 		}
 	}
+	pull, state := c.selectMergeCandidate(ctx, repo, candidates)
+	if state != mergeHeld {
+		return mergeAnswer{state: state}
+	}
+	pull, learned := c.mergeCommitOf(ctx, pull)
+	if !learned || pull.BaseRef != branch {
+		return unknown
+	}
+	return mergeAnswer{state: mergeHeld, commit: pull.MergeCommitSHA}
+}
+
+func (c *comparisonReader) selectMergeCandidate(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
+	var candidates []delivery.MergedPullRequest
+	seen := make(map[mergeRow]struct{}, len(pulls))
+	for _, pull := range pulls {
+		if !strings.EqualFold(pull.Repo, repo) {
+			continue
+		}
+		landed, known := pull.LandedMerge()
+		if !known {
+			return delivery.MergedPullRequest{}, mergeUnknown
+		}
+		key := mergeRowOf(landed.Repo, landed.Number)
+		if _, duplicate := seen[key]; !duplicate {
+			seen[key] = struct{}{}
+			candidates = append(candidates, landed)
+		}
+	}
+	candidates, err := c.facts.Uncontained(ctx, repo, candidates)
+	if err != nil {
+		if !errors.Is(err, errCloseFactMissing) {
+			slog.Warn("dispatch: read stored containment of branch merge candidates", "repo", repo, "error", err)
+		}
+		return delivery.MergedPullRequest{}, mergeUnknown
+	}
 	if len(candidates) == 0 {
-		return mergeAnswer{state: mergeAbsent}
+		return delivery.MergedPullRequest{}, mergeAbsent
 	}
 	if !c.inMergeOrder(ctx, candidates) {
-		return unknown
+		return delivery.MergedPullRequest{}, mergeUnknown
 	}
-	commit, learned := c.mergeCommitOf(ctx, candidates[0])
-	if !learned {
-		return unknown
-	}
-	return mergeAnswer{state: mergeHeld, commit: commit}
+	return candidates[0], mergeHeld
 }
 
 func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
@@ -240,7 +327,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 	}
 	for index := 0; index < len(queue); index++ {
 		step := &queue[index]
-		set := c.landingsFrom(ctx, repo, step.pull.BaseRef, step.pull.MergeCommitSHA)
+		set := c.landingsFrom(ctx, repo, step.pull.BaseRef, landedCommit(step.pull))
 		if !set.read {
 			return nil, false
 		}
@@ -256,7 +343,8 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 				continue
 			}
 			if !sourceRead {
-				source, _ = c.mergeCommitOf(ctx, step.pull)
+				landed, _ := c.mergeCommitOf(ctx, step.pull)
+				source = landed.MergeCommitSHA
 				sourceRead = true
 			}
 			if source == "" {
@@ -302,30 +390,31 @@ func (c *comparisonReader) mergeOn(ctx context.Context, issueKey, repo, branch s
 
 func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, branch string, linked bool) mergeAnswer {
 	set := c.mergesIn(ctx, issueKey, repo, linked)
-	switch {
-	case !set.read || !c.inMergeOrder(ctx, set.pulls):
+	if !set.read {
 		return mergeAnswer{state: mergeUnknown}
-	case len(set.pulls) == 0:
-		return mergeAnswer{state: mergeAbsent}
 	}
-	pull, state := c.followMerge(ctx, repo, branch, set.pulls[0])
+	pull, state := c.selectMergeCandidate(ctx, repo, set.pulls)
+	if state != mergeHeld {
+		return mergeAnswer{state: state}
+	}
+	pull, state = c.followMerge(ctx, repo, branch, pull)
 	return mergeAnswer{state: state, commit: pull.MergeCommitSHA}
 }
 
 func (c *comparisonReader) followMerge(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
 	for landed := 0; ; landed++ {
-		merge, learned := c.mergeCommitOf(ctx, pull)
+		var learned bool
+		pull, learned = c.mergeCommitOf(ctx, pull)
 		switch {
 		case !learned || pull.BaseRef == noMergedBranch:
 			return delivery.MergedPullRequest{}, mergeUnknown
 		case pull.BaseRef == branch:
-			pull.MergeCommitSHA = merge
 			return pull, mergeHeld
 		case landed == mergeLandings:
 			return delivery.MergedPullRequest{}, mergeAbsent
 		}
 		var state mergeState
-		if pull, state = c.landingOf(ctx, repo, pull.BaseRef, merge); state != mergeHeld {
+		if pull, state = c.landingOf(ctx, repo, pull.BaseRef, pull.MergeCommitSHA); state != mergeHeld {
 			return delivery.MergedPullRequest{}, state
 		}
 	}
@@ -363,12 +452,20 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch, merge
 	return set
 }
 
-func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (string, bool) {
-	if pull.MergeCommitSHA != "" {
-		return pull.MergeCommitSHA, true
+func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
+	if pull.MergeCommitSHA == "" {
+		learned := c.mergedPull(ctx, pull.Repo, pull.Number)
+		if !learned.found || learned.pull.MergeCommitSHA == "" {
+			return delivery.MergedPullRequest{}, false
+		}
+		pull = learned.pull
 	}
-	learned := c.mergedPull(ctx, pull.Repo, pull.Number)
-	return learned.pull.MergeCommitSHA, learned.found && learned.pull.MergeCommitSHA != ""
+	return pull.LandedMerge()
+}
+
+func landedCommit(pull delivery.MergedPullRequest) string {
+	landed, _ := pull.LandedMerge()
+	return landed.MergeCommitSHA
 }
 
 func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {

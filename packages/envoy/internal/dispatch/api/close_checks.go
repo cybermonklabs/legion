@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
@@ -69,11 +70,16 @@ type closeCheckInputs struct {
 	artifact, version    string
 	update               string
 	results, retractions []string
+	supersessions        []string
+	approvedVersion      int
+	approvalRequired     bool
 }
 
 func (a closeCheckInputs) equal(b closeCheckInputs) bool {
 	return a.basis.equal(b.basis) && a.artifact == b.artifact && a.version == b.version && a.update == b.update &&
-		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions)
+		a.approvedVersion == b.approvedVersion && a.approvalRequired == b.approvalRequired &&
+		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions) &&
+		slices.Equal(a.supersessions, b.supersessions)
 }
 
 func (input statusChangeInput) proposedCloseBasis(status string) (*delivery.CloseBasisEdit, error) {
@@ -139,7 +145,7 @@ func (s *server) closeBasisMoves(ctx context.Context, q queryer, key string, bef
 	if _, _, err := scan.resolve(key); err != nil {
 		return false, false, err
 	}
-	proposed, err := closeCheckBasisOf(key, *snapshot.Proposed)
+	proposed, err := closeCheckBasisOf(key, *snapshot.Proposed, false)
 	if err != nil {
 		return false, false, err
 	}
@@ -173,8 +179,8 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 	return slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return !head.Open })
 }
 
-func closeCheckBasisOf(key string, facts delivery.CloseFacts) (closeCheckBasis, error) {
-	if !hasMergedCloseHead(facts.Heads) {
+func closeCheckBasisOf(key string, facts delivery.CloseFacts, includeUnmerged bool) (closeCheckBasis, error) {
+	if !includeUnmerged && !hasMergedCloseHead(facts.Heads) {
 		return closeCheckBasis{}, nil
 	}
 	scan := repoScan{resolved: facts.Repo, tooDeep: facts.RepoTooDeep}
@@ -186,7 +192,7 @@ func closeCheckBasisOf(key string, facts delivery.CloseFacts) (closeCheckBasis, 
 }
 
 func closeCheckBasisAt(repo *string, heads []delivery.AttributedHead) closeCheckBasis {
-	basis := closeCheckBasis{merged: true}
+	basis := closeCheckBasis{merged: hasMergedCloseHead(heads)}
 	if repo != nil {
 		basis.repo = *repo
 	}
@@ -208,37 +214,47 @@ func closeCheckBasisAt(repo *string, heads []delivery.AttributedHead) closeCheck
 	return basis
 }
 
-func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string) (closeCheckInputs, error) {
+func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string, verified bool) (closeCheckInputs, model.Artifact, error) {
 	snapshot, err := delivery.ReadCloseFacts(ctx, q, key, delivery.CloseFactQueries{})
 	if err != nil {
-		return closeCheckInputs{}, err
+		return closeCheckInputs{}, model.Artifact{}, err
 	}
-	return s.closeCheckInputsOf(ctx, q, key, snapshot.Stored)
+	return s.closeCheckInputsOf(ctx, q, key, snapshot.Stored, verified)
 }
 
-func (s *server) closeCheckInputsOf(ctx context.Context, q queryer, key string, stored delivery.CloseFacts) (closeCheckInputs, error) {
-	basis, err := closeCheckBasisOf(key, stored)
+func (s *server) closeCheckInputsOf(ctx context.Context, q queryer, key string, stored delivery.CloseFacts, verified bool) (closeCheckInputs, model.Artifact, error) {
+	basis, err := closeCheckBasisOf(key, stored, verified)
 	inputs := closeCheckInputs{basis: basis}
-	if err != nil || !basis.merged {
-		return inputs, err
+	if err != nil || (!verified && !basis.merged) {
+		return inputs, model.Artifact{}, err
 	}
 	artifact, held, err := s.verificationDocument(ctx, q, key, "")
 	if err != nil || !held {
-		return inputs, err
+		return inputs, model.Artifact{}, err
 	}
 	inputs.artifact = artifact.ID
+	if verified {
+		inputs.approvedVersion, inputs.approvalRequired, err = readVerificationApproval(ctx, q, artifact.ID)
+		if err != nil || (inputs.approvalRequired && inputs.approvedVersion == 0) {
+			return inputs, artifact, err
+		}
+	}
 	err = q.QueryRow(ctx, `
-		select coalesce((select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), ''),
-		       coalesce((select version::text || ':' || xmin::text from doc_updates
-		                 where artifact_id = $1 order by version desc limit 1), ''),
+		select case when $2 then coalesce(
+		         (select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), '') else '' end,
+		       case when $2 then coalesce((select version::text || ':' || xmin::text from doc_updates
+		                 where artifact_id = $1 order by version desc limit 1), '') else '' end,
 		       coalesce(array_agg(result.id::text order by result.id), '{}'),
 		       coalesce(array_agg(retraction.result_id::text order by result.id)
-		         filter (where retraction.result_id is not null), '{}')
+		         filter (where retraction.result_id is not null), '{}'),
+		       coalesce(array_agg(supersession.later_result_id::text order by result.id)
+		         filter (where supersession.later_result_id is not null), '{}')
 		  from check_results result
 		  left join check_result_retractions retraction on retraction.result_id = result.id
+		  left join check_result_supersessions supersession on supersession.later_result_id = result.id
 		 where result.check_artifact_id = $1
-	`, artifact.ID).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions)
-	return inputs, err
+	`, artifact.ID, inputs.approvedVersion == 0).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions, &inputs.supersessions)
+	return inputs, artifact, err
 }
 
 type closeCheckRead struct {
@@ -246,6 +262,7 @@ type closeCheckRead struct {
 	edit         *delivery.CloseBasisEdit
 	storedShared bool
 	basisRefused bool
+	verified     bool
 	refusal      error
 	copies       closeCopies
 	run          *closeRun
@@ -288,7 +305,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 	if err != nil {
 		return nil, err
 	}
-	inputs, err := s.closeCheckInputsOf(ctx, pool, key, snapshot.Stored)
+	inputs, _, err := s.closeCheckInputsOf(ctx, pool, key, snapshot.Stored, false)
 	if err != nil {
 		return nil, err
 	}
@@ -322,19 +339,9 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 	if reader == nil {
 		return read, nil
 	}
-	read.copies = closeCopiesOf(reader)
-	if read.run, err = s.closeRunOf(ctx, reader); err != nil {
+	flushed, err := s.runCloseChecks(ctx, pool, key, read, reader, results.Checks)
+	if err != nil {
 		return nil, err
-	}
-	read.run.answers = make(map[string]string, len(results.Checks))
-	for _, check := range results.Checks {
-		read.run.answers[check.BlockID] = check.PassStands.Answer
-	}
-	prepared := s.prepareCloseRun(ctx, pool, key, read)
-	flushed := read.run.live.requestOf(ctx).flushWholeReads(ctx, pool)
-	read.storedShared = read.run.live.storedShared
-	if prepared != nil {
-		return nil, prepared
 	}
 	if flushed != nil {
 		read.refusal, read.run = flushed, nil
@@ -342,8 +349,23 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 	return read, nil
 }
 
+func (s *server) runCloseChecks(ctx context.Context, pool *store.Pool, key string, read *closeCheckRead, reader *comparisonReader, checks []displaymodel.CheckBlock) (flushed, err error) {
+	read.copies = closeCopiesOf(reader)
+	if read.run, err = s.closeRunOf(ctx, reader); err != nil {
+		return nil, err
+	}
+	read.run.answers = make(map[string]string, len(checks))
+	for _, check := range checks {
+		read.run.answers[check.BlockID] = check.PassStands.Answer
+	}
+	prepared := s.prepareCloseRun(ctx, pool, key, read)
+	flushed = read.run.live.requestOf(ctx).flushWholeReads(ctx, pool)
+	read.storedShared = read.run.live.storedShared
+	return flushed, prepared
+}
+
 func (s *server) readCloseChecksReadOnly(ctx context.Context, q queryer, key string, edit *delivery.CloseBasisEdit) (*closeCheckRead, error) {
-	inputs, err := s.readCloseCheckInputs(ctx, q, key)
+	inputs, _, err := s.readCloseCheckInputs(ctx, q, key, false)
 	if err != nil {
 		return nil, err
 	}
@@ -371,10 +393,12 @@ func (s *server) readCloseChecksReadOnly(ctx context.Context, q queryer, key str
 
 func closeCopiesOf(reader *comparisonReader) closeCopies {
 	copies := closeCopies{
-		holds:    maps.Clone(reader.holdAnswers),
-		defaults: maps.Clone(reader.defaults),
-		deploys:  make(map[string]currentDeploysAnswer, len(reader.deploys)),
-		request:  reader.live().request,
+		holds:      maps.Clone(reader.holdAnswers),
+		defaults:   maps.Clone(reader.defaults),
+		deploys:    make(map[string]currentDeploysAnswer, len(reader.deploys)),
+		exact:      maps.Clone(reader.exactCommits),
+		containing: maps.Clone(reader.containingMerges),
+		request:    reader.live().request,
 	}
 	maps.Copy(copies.deploys, reader.deploys)
 	return copies
@@ -472,6 +496,12 @@ func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeChe
 			filled = true
 		}
 	}
+	for _, key := range misses.exact {
+		if _, held := copies.exact[key]; !held {
+			copies.exact[key] = live.ExactOnBranch(ctx, key[0], key[1], key[2])
+			filled = true
+		}
+	}
 	if len(misses.ci) > 0 && live.readMissedCI(ctx, key, misses.ci) {
 		filled = true
 	}
@@ -554,7 +584,7 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if err != nil {
 		return false, err
 	}
-	inputs, err := s.closeCheckInputsOf(ctx, q, key, snapshot.Stored)
+	inputs, _, err := s.closeCheckInputsOf(ctx, q, key, snapshot.Stored, read.verified)
 	if err != nil {
 		return false, err
 	}
@@ -572,6 +602,9 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		if err := s.decideCloseAgain(ctx, q, key, read, snapshot); err != nil {
 			return false, err
 		}
+	}
+	if err := confirmContainingMerges(ctx, q, read.copies.containing); err != nil {
+		return false, err
 	}
 	for repo, before := range read.copies.deploys {
 		if before.err != nil {
@@ -592,6 +625,21 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		}
 	}
 	return recheck, read.refusal
+}
+
+func confirmContainingMerges(ctx context.Context, q queryer, read map[[2]string][]workflowstore.ContainingMerge) error {
+	for key, before := range read {
+		now, err := childContainingMerges(ctx, q, key[0], key[1])
+		if err != nil {
+			return err
+		}
+		if !slices.EqualFunc(before, now, func(a, b workflowstore.ContainingMerge) bool {
+			return a.Pull == b.Pull && a.Head == b.Head && a.Finalized == b.Finalized && slices.Equal(a.Inputs, b.Inputs)
+		}) {
+			return errStaleCloseChecks
+		}
+	}
+	return nil
 }
 
 func closeChecksRefusal(key string, results issueCheckResults) error {

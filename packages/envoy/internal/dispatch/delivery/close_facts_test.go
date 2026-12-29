@@ -76,8 +76,10 @@ func describeCloseHeads(heads []AttributedHead) []string {
 func describeCloseMerges(pulls []MergedPullRequest) []string {
 	described := make([]string, len(pulls))
 	for index, pull := range pulls {
-		described[index] = fmt.Sprintf("%s#%d base=%s head=%s merge=%s rule=%d merged=%s",
-			pull.Repo, pull.Number, pull.BaseRef, pull.HeadSHA, pull.MergeCommitSHA, pull.AttributionRule, describeFoldTime(pull.MergedAt))
+		landed, known := pull.LandedMerge()
+		described[index] = fmt.Sprintf("%s#%d base=%s head=%s merge=%s rule=%d merged=%s landed=%t:%s#%d@%s head=%s rule=%d merged=%s",
+			pull.Repo, pull.Number, pull.BaseRef, pull.HeadSHA, pull.MergeCommitSHA, pull.AttributionRule, describeFoldTime(pull.MergedAt),
+			known, landed.Repo, landed.Number, landed.MergeCommitSHA, landed.HeadSHA, landed.AttributionRule, describeFoldTime(landed.MergedAt))
 	}
 	return described
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func (s *server) resultsNow() time.Time {
@@ -20,6 +21,15 @@ func (s *server) resultsNow() time.Time {
 		return s.resultsClock()
 	}
 	return time.Now()
+}
+
+// branchWrite is what a writer's results read records a repository's default branch through. The
+// server holds the pool and the broker for the process; its Branches cache holds neither.
+func (s *server) branchWrite() *delivery.BranchWrite {
+	if s.deps.Store == nil {
+		return nil
+	}
+	return &delivery.BranchWrite{Pool: s.deps.Store.Pool, Broker: s.deps.Events}
 }
 
 type comparisonReader struct {
@@ -39,11 +49,13 @@ type comparisonReader struct {
 	linkedMerges      map[string]linkedMergesAnswer
 	mergeSets         map[[2]string]mergeSet
 	afterMerges       map[[2]string]afterMergeSelection
+	containingMerges  map[[2]string][]workflowstore.ContainingMerge
 	landingSets       map[[2]string]mergeSet
 	merges            map[[3]string]mergeAnswer
 	holdAnswers       map[[3]string]delivery.HoldAnswer
 	readThroughs      map[[3]string]struct{}
 	commits           map[[3]string]delivery.BranchAnswer
+	exactCommits      map[[3]string]delivery.BranchAnswer
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
 	fills             *mergeTimeFills
 	deploys           map[string]currentDeploysAnswer
@@ -76,6 +88,7 @@ type comparison struct {
 	live         bool
 	program      string
 	deploy       *displaymodel.CheckDeploy
+	exactRefs    map[[3]string]bool
 	deployHolds  model.ResultCommitStands
 	deployReason string
 	unplaced     map[string]bool
@@ -140,6 +153,7 @@ func newReader(s *server, at string, facts checkFacts, repos map[string]reposito
 		holdAnswers:  map[[3]string]delivery.HoldAnswer{},
 		readThroughs: map[[3]string]struct{}{},
 		commits:      map[[3]string]delivery.BranchAnswer{},
+		exactCommits: map[[3]string]delivery.BranchAnswer{},
 		fills:        &mergeTimeFills{},
 		spellings:    map[string]string{},
 	}
@@ -174,6 +188,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
+	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
 	c.facts.PrefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
 		return err
@@ -584,6 +599,7 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 func (c *comparisonReader) onNamedBranch(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
+	exactRefs := compared.exactRefs
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
@@ -613,7 +629,12 @@ func (c *comparisonReader) onNamedBranch(
 	}
 	defaultBranch, read := c.defaultBranchIn(ctx, walked)
 	basis := compared.bases[0]
-	answer := c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
+	var answer delivery.BranchAnswer
+	if exactRefs[[3]string{strings.ToLower(walked), basis.Branch, result.CommitSHA}] {
+		answer = c.onExactBranch(ctx, walked, basis.Branch, result.CommitSHA)
+	} else {
+		answer = c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
+	}
 	if check.When == checkWhenAfterMerge && read == delivery.RepositoryUnseen &&
 		answer == delivery.BranchUnknown && merge.state != mergeUnknown {
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: named}
@@ -731,4 +752,32 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 	answer := c.facts.OnBranch(ctx, repo, branch, sha)
 	c.commits[memo] = answer
 	return answer
+}
+
+func (c *comparisonReader) onExactBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+	key := [3]string{repo, branch, sha}
+	if answer, ok := c.exactCommits[key]; ok {
+		return answer
+	}
+	answer := c.facts.ExactOnBranch(ctx, repo, branch, sha)
+	c.exactCommits[key] = answer
+	return answer
+}
+
+func (c *comparisonReader) supersessionBranchCommits(ctx context.Context, check displaymodel.CheckBlock, live bool) map[[3]string]bool {
+	if live || check.When != checkWhenAfterMerge && check.When != checkWhenDefaultBranch {
+		return nil
+	}
+	var commits map[[3]string]bool
+	for _, result := range check.Results {
+		if result.Supersession == nil || result.Retracted != nil {
+			continue
+		}
+		if commits == nil {
+			commits = make(map[[3]string]bool)
+		}
+		repo := cmp.Or(c.rowRepository(ctx, check.IssueKey, result.CommitRepo), check.Repo)
+		commits[[3]string{strings.ToLower(repo), result.Supersession.LaterContext.Branch, result.CommitSHA}] = true
+	}
+	return commits
 }
