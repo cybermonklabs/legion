@@ -91,6 +91,28 @@ pub struct Module {
     pub several: bool,
 }
 
+/// The names that a library takes for its own modules, whether or not their files are there.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Claim {
+    roots: Vec<String>,
+    globs: Vec<(String, String)>,
+}
+
+impl Claim {
+    /// Whether an import of `name` is one of this library's modules (`Lake.LeanLib.isBuildableModule`).
+    pub fn has(&self, name: &str) -> bool {
+        let is_below = |of: &str, name: &str| name.strip_prefix(of).is_some_and(|rest| rest.starts_with('.'));
+        let globs = |name: &str| {
+            self.globs.iter().any(|(kind, of)| match kind.as_str() {
+                "one" => of == name,
+                "below" => is_below(of, name),
+                _ => of == name || is_below(of, name),
+            })
+        };
+        globs(name) || self.roots.iter().any(|root| (root == name || is_below(root, name)) && globs(root))
+    }
+}
+
 /// A module of the toolchain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OfToolchain {
@@ -121,6 +143,7 @@ struct Loaded {
     targets: Vec<String>,
     others: Vec<String>,
     programs: Vec<String>,
+    claims: Vec<Claim>,
     libs: Vec<Lib>,
     modules: Vec<Module>,
 }
@@ -152,6 +175,8 @@ pub struct Project {
     pub others: Vec<String>,
     /// The roots of programs that are in no library.
     pub programs: Vec<String>,
+    /// Which names the libraries take for their own.
+    pub claims: Vec<Claim>,
     pub libs: Vec<Lib>,
     pub modules: Vec<Module>,
     names: HashMap<String, usize>,
@@ -270,6 +295,7 @@ impl Project {
             targets: of.targets,
             others: of.others,
             programs: of.programs,
+            claims: of.claims,
             libs: of.libs,
             modules: of.modules,
             names,

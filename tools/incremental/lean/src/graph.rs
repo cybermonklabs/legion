@@ -190,6 +190,16 @@ impl Graph {
         }
         for (at, header) in found.into_iter().enumerate() {
             let Some(header) = header else { continue };
+            // Lake looks for a module that a library takes for its own there alone.
+            let is_lost = |import: &&Import| {
+                project.module(&import.module).is_none() && project.claims.iter().any(|claim| claim.has(&import.module))
+            };
+            if let Some(import) = header.imports.iter().find(is_lost) {
+                let node = &mut graph.nodes[at];
+                (node.is_module, node.sha256, node.size) = (header.is_module, header.sha256, header.size);
+                node.problem = Some(format!("a library has the module {}, and its file is not there", import.module));
+                continue;
+            }
             let edges = graph.edges(&header.imports);
             let is_strict = graph.nodes[at].module.is_none_or(|module| {
                 let lib = project.lib(&project.modules[module]);

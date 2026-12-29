@@ -59,14 +59,45 @@ def defaults (ws : Workspace) : IO (Array Lake.Module × Array String) := do
 /-- Why the plug-in does not compile a module of this library as Lake does, as far as the configuration says
 (`Project.unsupported?` without what the source or the other modules say). -/
 def unsupported? (ws : Workspace) (m : Lake.Module) : Option String :=
-  if m.lib.shouldPrecompile || m.shouldPrecompileImports then some "its library is compiled to native code that Lean loads"
-  else if !m.dynlibs.isEmpty || !m.plugins.isEmpty then some "its library loads native code"
+  if !m.dynlibs.isEmpty || !m.plugins.isEmpty then some "its library loads native code that it names itself"
+  else if m.shouldPrecompileImports && !m.pkg.externLibs.isEmpty then
+    some "its package has external libraries, which its compile loads"
   else if !m.lib.extraDepTargets.isEmpty || !m.pkg.extraDepTargets.isEmpty ||
       !m.lib.config.needs.all fun key => (inputPath? ws m.lib key).isSome then
     some "its library needs targets that `lake build` builds first, and this plug-in builds modules alone"
   else if let some file := [m.oleanFile, m.cFile].find? fun file => (FilePath.mk (relName ws.root.dir file)).isAbsolute then
     some s!"its package is at {m.pkg.dir} and would write {file}, and the engine keeps only files below the project"
   else none
+
+/-- Why the plug-in does not build the native code of this library as Lake does: objects or libraries that it links
+beside its modules' own, or the LLVM backend. -/
+def nativeUnsupported? (lib : LeanLib) : Option String :=
+  if !lib.moreLinkObjs.isEmpty || !lib.moreLinkLibs.isEmpty || !lib.pkg.externLibs.isEmpty then
+    some "its native code links other objects or libraries"
+  else if Lean.Internal.hasLLVMBackend () then some "its native code is made by the LLVM backend"
+  else none
+
+/-- What the native code of a library is (`LeanLib.recBuildShared`, `Module.recBuildDynlib`): its switches, its shared
+library, the modules from which `localModules` starts (`LeanLib.getModuleArray`), and the arguments of its compiles
+and links. -/
+def nativeOf (lib : LeanLib) : IO Json := do
+  let roots := (← lib.getModuleArray).map (·.name.toString)
+  return Json.mkObj [
+    ("precompile_modules", toJson lib.precompileModules), ("precompile_imports", toJson lib.precompileImports),
+    ("should_precompile", toJson lib.shouldPrecompile), ("is_plugin", toJson lib.isPlugin),
+    ("lib_name", toJson lib.libName), ("shared_file", toJson lib.sharedLibFile.toString), ("roots", toJson roots),
+    ("weak_leanc_args", toJson lib.weakLeancArgs), ("leanc_args", toJson lib.leancArgs),
+    ("link_args", toJson (lib.weakLinkArgs ++ lib.linkArgs)), ("unsupported", toJson (nativeUnsupported? lib))]
+
+/-- What the toolchain's native compiles and links use (`LeanInstall`, `nativeSpawnArgs`): the C compiler, its flags,
+the flags of a shared library's link, and the environment of a native action, `PATH` first. -/
+def toolsOf (lean : LeanInstall) : IO Json := do
+  let env ← ccEnv
+  let path := if env.any (·.1 == "PATH") then #[] else #[("PATH", defaultNativePath)]
+  return Json.mkObj [
+    ("cc", toJson lean.cc.toString), ("cc_flags", toJson lean.ccFlags), ("link_flags", toJson (lean.ccLinkFlags true)),
+    ("include_dir", toJson lean.includeDir.toString), ("lean_lib_dir", toJson lean.leanLibDir.toString),
+    ("env", Json.arr ((path ++ env).map fun (k, v) => Json.arr #[toJson k, toJson v]))]
 
 /-- The flags of a compile of `m` as Lake's `Module.compileFlags` gives them, for a source that has the `module` header or
 not. -/
@@ -249,7 +280,8 @@ def load (cache : FilePath) : IO Json := do
           ("elab_in_server", toJson (m.leanOptions.values.find? `Elab.inServer matches some (.ofBool true))),
           ("postpone_compile", toJson m.postponeCompile), ("unsupported", toJson (unsupported? ws m)),
           ("needs", toJson (lib.config.needs.filterMap (inputPath? ws lib ·) |>.map (·.toString))),
-          ("identity", identity), ("identity_flags", toJson flags), ("identity_flags_module", toJson flagsModule)]
+          ("identity", identity), ("identity_flags", toJson flags), ("identity_flags_module", toJson flagsModule),
+          ("native", ← nativeOf lib)]
         libIndex := libIndex.insert key (libs.size - 1)
         pure (libs.size - 1)
     -- a target that names the module in another library than Lake's search: which one `lake build` takes depends on
@@ -269,11 +301,17 @@ def load (cache : FilePath) : IO Json := do
       ("path", toJson ("/".intercalate (m.name.components.map (·.toString (escape := false))))),
       ("source", toJson m.leanFile.toString),
       ("source_name", toJson (FilePath.join "." (relPathFrom m.pkg.dir m.leanFile)).toString),
-      ("clash", toJson clash), ("several", toJson several)]
+      ("clash", toJson clash), ("several", toJson several), ("dynlib", toJson m.dynlibName)]
   let programs := ws.packages.foldl (init := #[]) fun acc pkg =>
     pkg.leanExes.foldl (init := acc) fun acc exe =>
       if (ws.findModules exe.config.root).isEmpty then acc.push (toJson exe.config.root.toString) else acc
-  let places := ws.packages.flatMap placesOf |>.filterMap fun (name, d) =>
+  -- By which names a library takes an import for its own (`LeanLib.isBuildableModule`), whether or not the file is there.
+  let claims := ws.packages.flatMap fun pkg => pkg.leanLibs.map fun lib =>
+    let globs := lib.config.globs.map fun
+      | .one n => #["one", n.toString] | .submodules n => #["below", n.toString] | .andSubmodules n => #["all", n.toString]
+    Json.mkObj [("roots", toJson (lib.config.roots.map (·.toString))), ("globs", toJson globs)]
+  let nativePlaces := ws.packages.map fun pkg => (s!"native {pkg.keyName}", pkg.sharedLibDir)
+  let places := (ws.packages.flatMap placesOf ++ nativePlaces) |>.filterMap fun (name, d) =>
     let rel := relName root d
     if (FilePath.mk rel).isAbsolute then none else some (Json.arr #[toJson name, toJson rel])
   return Json.mkObj [
@@ -286,7 +324,7 @@ def load (cache : FilePath) : IO Json := do
     ("toolchain_digest", toJson toolchain.hex), ("toolchain_graph", toJson graph.toString),
     ("toolchain_graph_sha256", toJson graphSha), ("places", Json.arr places),
     ("targets", toJson (named.map (·.name.toString))), ("others", toJson others), ("programs", Json.arr programs),
-    ("libs", Json.arr libs), ("modules", Json.arr mods)]
+    ("claims", Json.arr claims), ("libs", Json.arr libs), ("modules", Json.arr mods), ("native", ← toolsOf lean)]
 
 /-- The reply to `headers`. -/
 def headers (paths : Array String) : IO Json := do
