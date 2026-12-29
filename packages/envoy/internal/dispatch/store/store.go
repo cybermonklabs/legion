@@ -866,6 +866,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
 		}
+		if migration.Name == ownerLockGateContractMigration {
+			if err := s.awaitOwnerLockGateDrain(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}

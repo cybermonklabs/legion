@@ -111,7 +111,7 @@ type StatementCapture struct {
 // Use the typed take constructors rather than forming parameters from Key. Statements holds the
 // text of each take, unexported, so code outside the registry reads it only from a take
 // (take.go). A lock that only the SQL of a migration's function or trigger takes, such as
-// owner-lock-gate, is a row with no Statements that names in ReachedBy the statement which
+// meaning-vectors-owner, is a row with no Statements that names in ReachedBy the statement which
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
 // Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both.
 type Row struct {
@@ -135,8 +135,6 @@ const (
 	// OwnerLockNamespace, "OWNR" in ASCII, is the first of the owner lock's two keys:
 	// pg_advisory_xact_lock(OwnerLockNamespace, hashtext('<kind>:<key>')) (store.Owner.LockKey).
 	OwnerLockNamespace             int32 = 0x4F574E52
-	OwnerLockGateNamespace         int32 = 0x4F574E47
-	OwnerLockGateKey               int32 = 0
 	PersonMarksNamespace           int32 = 0x4D41524B
 	TestHookNamespace              int32 = 0x484F4F4B
 	ConditionalEditQueueNamespace  int32 = 0x51554555
@@ -319,18 +317,7 @@ var (
 	OwnerIssue    = ownerRow("issue", "An issue's state, its event order and the reads that decide its writes.")
 	OwnerArtifact = ownerRow("artifact", "An artifact's state, its event order and the reads that decide its writes.")
 	OwnerProject  = ownerRow("project", "A project's state, its event order and the reads that decide its writes.")
-	// No statement of this build's server reaches OwnerLockGate: owner_lock and the protocol-0
-	// refusals take no gate (migration 20261221082654_owner_lock_gate_retired), and the row stands
-	// only while owner_lock_fleet, which tries it, does. Its two keys are OwnerLockGateNamespace,
-	// "OWNG" in ASCII, and OwnerLockGateKey.
-	OwnerLockGate = Row{
-		Name: "owner-lock-gate", Key: pair(literal(int64(OwnerLockGateNamespace)), literal(int64(OwnerLockGateKey))),
-		Modes: Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:    "The last release's read-phase choice of owner locking protocol against an earlier build's arrival.",
-		Why:       "An earlier build had to be seen by every writer before it could use a different locking protocol, regardless of the owner it writes.",
-		ReachedBy: "owner_lock_fleet tries the gate shared; only the last release's owner_lock body calls it, in a call that resumes after migration 20261221082654_owner_lock_gate_retired commits.",
-	}
-	SessionOwner = Row{
+	SessionOwner  = Row{
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
@@ -786,7 +773,7 @@ var (
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
-	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
+	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
@@ -807,7 +794,6 @@ var SQLFunctions = map[string][]*Row{
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
 	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
-	"owner_lock_fleet":                      {&OwnerLockGate},
 	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":                 {&PriorityMembers},
 	"priority_members_lock_shared":          {&PriorityMembers},
