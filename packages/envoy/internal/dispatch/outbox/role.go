@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -195,6 +196,19 @@ func (h *holderReads) holder(ctx context.Context, role string) (roles.Resolution
 // neither: a holder that is not answering keeps its claim. Events that are not due are resolved
 // too: their unreached role destinations hold later events back from the holder's agent subject.
 func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
+	resolveHoldersOf(ctx, deps, events, func(*batchEvent, destination) bool { return true })
+}
+
+func (e *batchEvent) holderDecides(dest destination) bool {
+	if dest.intent != nil {
+		return slices.ContainsFunc(e.destinationsOf, func(beside destination) bool {
+			return beside.postIntentComment != "" && !e.delivered.has(beside.subject)
+		})
+	}
+	return dest.role != "" && (dest.postIntentComment != "" || e.item.SourceSession != "" || !roles.Valid(dest.role))
+}
+
+func resolveHoldersOf(ctx context.Context, deps Deps, events []*batchEvent, needed func(*batchEvent, destination) bool) {
 	var routed []string
 	seen := map[string]struct{}{}
 	wantRole := func(role string) {
@@ -208,7 +222,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 	}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if event.delivered.has(dest.subject) {
+			if event.delivered.has(dest.subject) || !needed(event, dest) {
 				continue
 			}
 			if dest.intent != nil {

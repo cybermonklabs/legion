@@ -380,6 +380,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
   The publisher hold's holder makes that read beside its sends, in one read-only snapshot under one deadline, and a scrape of `/metrics` reads only its last answer.
   A read that cannot name what every event owes publishes no count at all, since a partial count reads as a smaller backlog.
+  It asks for a role's holder only where the holder decides a copy: for an event that a session wrote, a comment's copy that waits behind the comment's own mentions, and a role no claim can name.
+  So a role bucket that does not answer hides no other count.
 
 - The outbox sends on a NATS connection of its own.
   Only a process that runs the `worker` role opens it, so an inbox that the server refuses holds back no `api` or `rooms` process.

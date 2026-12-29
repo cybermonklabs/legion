@@ -109,6 +109,7 @@ go_test(
         "ask_answer_cases_test.go",
         "ask_opened_test.go",
         "attempt_test.go",
+        "backlog_load_test.go",
         "backlog_test.go",
         "claim_test.go",
         "controller_feed_test.go",

@@ -15,10 +15,10 @@ import (
 )
 
 // UnsentMetric is the gauge of how many events the outbox still owes a destination of each kind,
-// UnsentAgeMetric the gauge of the age, in whole seconds, of the oldest of them as the read behind
-// them started, and UnsentReadAtMetric the gauge of that start. The three come from one read and are
-// absent together. UnsentReadFailuresMetric is the counter of the reads that answered nothing. The
-// process that holds the publisher hold alone serves the gauges.
+// UnsentAgeMetric the gauge of the age, in seconds and their fraction, of the oldest of them as the
+// read behind them started, and UnsentReadAtMetric the gauge of that start. The three come from one
+// read and are absent together. UnsentReadFailuresMetric is the counter of the reads that answered
+// nothing. The process that holds the publisher hold alone serves the gauges.
 const (
 	UnsentMetric             = "envoy_dispatch_outbox_unsent"
 	UnsentAgeMetric          = "envoy_dispatch_outbox_unsent_age_seconds"
@@ -101,7 +101,7 @@ func (b *backlog) register(registry *metrics.Registry, publishing func() bool) {
 		"Reads of "+UnsentMetric+" that failed, could not resolve an event's destinations or ran out of time. After one, "+UnsentMetric+", its ages and its timestamp have no sample until a read answers.")
 	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
 		{Name: UnsentMetric, Help: "Events the outbox still owes a destination, by the destination's kind: owner_topic, session, task_dependency, role_forward (a role's route, held or vacant), role_kept (a role's expired copy to keep again), delivery_intent (a delivery not yet settled) or other (an event whose destinations cannot all be named). An event counts once under each kind it owes, before its first try as after it. Served by the process that holds the publisher hold alone, with no sample when its last read failed or is older than 30 s."},
-		{Name: UnsentAgeMetric, Help: "The age in whole seconds, at " + UnsentReadAtMetric + ", of the oldest event " + UnsentMetric + " counts under each destination kind, 0 where it counts none."},
+		{Name: UnsentAgeMetric, Help: "The age in seconds and their fraction, at " + UnsentReadAtMetric + ", of the oldest event " + UnsentMetric + " counts under each destination kind, 0 where it counts none."},
 		{Name: UnsentReadAtMetric, Help: "The Unix time at which the read behind " + UnsentMetric + " and " + UnsentAgeMetric + " started: two scrapes with one value saw one read."},
 	}, func() [][]metrics.GaugeSample {
 		if !publishing() {
@@ -120,12 +120,12 @@ func (b *backlog) samples() [][]metrics.GaugeSample {
 	counts, ages := []metrics.GaugeSample{}, []metrics.GaugeSample{}
 	for _, name := range append([]string{metrics.Other}, destinationKinds...) {
 		kind, labels := b.kinds[name], [][2]string{{"destination", name}}
-		var age int64
+		var age float64
 		if kind.count > 0 {
-			age = int64(max(b.read.Sub(kind.since), 0) / time.Second)
+			age = max(b.read.Sub(kind.since), 0).Seconds()
 		}
 		counts = append(counts, metrics.GaugeSample{Labels: labels, Value: kind.count})
-		ages = append(ages, metrics.GaugeSample{Labels: labels, Value: age})
+		ages = append(ages, metrics.GaugeSample{Labels: labels, FloatValue: age})
 	}
 	return [][]metrics.GaugeSample{counts, ages, {{FloatValue: float64(b.read.UnixMilli()) / 1000}}}
 }

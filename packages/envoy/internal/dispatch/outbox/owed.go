@@ -256,7 +256,7 @@ func (r *owedReader) resolve(ctx context.Context, events []*batchEvent) ([]owedE
 			}
 		}
 	}
-	resolveRoleHolders(ctx, deps, events)
+	resolveHoldersOf(ctx, deps, events, (*batchEvent).holderDecides)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("resolve the unsent events' role holders: %w", err)
 	}
@@ -301,7 +301,7 @@ func (r *owedReader) owedBy(ctx context.Context, deps Deps, event *batchEvent) (
 }
 
 func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent, dest destination) (bool, error) {
-	if dest.forward != nil && dest.forward.heldState == heldStateUnresolved && (dest.postIntentComment != "" || event.item.SourceSession != "") {
+	if dest.forward != nil && dest.forward.heldState == heldStateUnresolved && event.holderDecides(dest) {
 		return false, dest.forward.err
 	}
 	if dest.postIntentComment == "" {

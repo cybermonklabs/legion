@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -39,13 +40,18 @@ func unsentKinds(t testing.TB, deps Deps) map[string]unsentKind {
 	return kinds
 }
 
+func unsentCounts(t testing.TB, deps Deps) map[string]int64 {
+	t.Helper()
+	counts := map[string]int64{}
+	for name, kind := range unsentKinds(t, deps) {
+		counts[name] = kind.count
+	}
+	return counts
+}
+
 func requireUnsent(t *testing.T, deps Deps, state string, want map[string]int64) {
 	t.Helper()
-	got := map[string]int64{}
-	for name, kind := range unsentKinds(t, deps) {
-		got[name] = kind.count
-	}
-	if !maps.Equal(got, want) {
+	if got := unsentCounts(t, deps); !maps.Equal(got, want) {
 		t.Fatalf("%s: the outbox owes %v by destination, want %v", state, got, want)
 	}
 }
@@ -96,6 +102,14 @@ func TestTheBacklogIsTheSameBeforeAndAfterTheFirstRecord(t *testing.T) {
 		{name: "a vacant role's route", claims: vacantRoleClaims{}, seed: routed(backlogAlice), want: map[string]int64{sendOwnerTopic: 50, sendRoleForward: 50}},
 		{name: "the route of a role whose holder cannot be read", claims: unreadableRoleClaims{}, seed: routed(backlogAlice), want: map[string]int64{sendOwnerTopic: 50, sendRoleForward: 50}},
 		{name: "the route of a role whose holder wrote the events", seed: routed(model.Actor{Kind: "session", ID: roleHolder}), want: map[string]int64{sendOwnerTopic: 50}},
+		{
+			name:   "the route of a role no claim can name",
+			claims: vacantRoleClaims{},
+			seed: func(t *testing.T, database *store.Store) []model.Event {
+				return routedEvents(t, database, events.NewBroker(), "T-1", "-"+role, backlogAlice, 50)
+			},
+			want: map[string]int64{sendOwnerTopic: 50},
+		},
 		{
 			name: "another issue's wake",
 			seed: func(t *testing.T, database *store.Store) []model.Event {
@@ -352,6 +366,190 @@ func TestAnIncompleteBacklogReadServesNoSample(t *testing.T) {
 	requireBacklogSample(t, registry, "a sample older than 30 s", false, 4)
 }
 
+func servedBacklog(budget time.Duration) (*backlog, *metrics.Registry) {
+	registry, read := metrics.New(), newBacklog(clocktest.New(fixtureTime))
+	read.budget = budget
+	read.register(registry, func() bool { return true })
+	return read, registry
+}
+
+type silentRoleClaims struct{}
+
+func (silentRoleClaims) RoleClaim(ctx context.Context, _ string) (roleresolution.RoleClaim, error) {
+	<-ctx.Done()
+	return roleresolution.RoleClaim{}, ctx.Err()
+}
+
+// A person's event goes to its role whoever holds it, and a delivery to a role is owed whoever holds
+// it, so a claim store that never answers hides neither their counts nor the oldest thing owed. A
+// role no claim can name is owed nothing once its claim has been read, so a claim that cannot be
+// read leaves that event undecided and serves nothing.
+func TestARoleReadThatDecidesNothingHidesNothing(t *testing.T) {
+	t.Parallel()
+	t.Run("a role a claim can name", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		first := routedEvents(t, database, events.NewBroker(), "T-1", "reviewer", backlogAlice, 50)[0]
+		direct := appendEvent(t, database, events.NewBroker(), model.Event{
+			IssueKey: new("T-1"), Type: "message.created", Actor: backlogAlice,
+			Payload: model.MessageEventPayload{Message: model.Message{
+				ID: uuid.NewString(), IssueKey: new("T-1"), Body: "For the role alone.", Target: new("role:tester"),
+			}},
+		})
+		oweDelivery(t, database, &direct.ID, "tester", direct.CreatedAt)
+		if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set target = 'role:tester'`); err != nil {
+			t.Fatalf("address the delivery to the role: %v", err)
+		}
+		deps := withHeldRoles(Deps{Store: database})
+		deps.RoleClaims = silentRoleClaims{}
+		read, registry := servedBacklog(10 * time.Second)
+		read.readAt(t.Context(), deps, read.clock.Now())
+		requireBacklogSample(t, registry, "with the claim store silent", true, 0)
+		for kind, want := range map[string]float64{sendOwnerTopic: 51, sendRoleForward: 50, sendIntent: 1} {
+			if count := metricValue(t, registry, UnsentMetric+`{destination="`+kind+`"}`); count != want {
+				t.Errorf("with the claim store silent %s counts %v events, want %v", kind, count, want)
+			}
+		}
+		requireOldestOwed(t, deps, "with the claim store silent", &Owed{
+			EventID: first.ID, Owner: "T-1", Since: first.CreatedAt,
+			Destinations: []OwedDestination{
+				{Kind: sendOwnerTopic, Key: model.OwedTopicFamily},
+				{Kind: sendRoleForward, Key: contracts.RoleTopicPrefix + "reviewer"},
+			},
+		})
+	})
+	t.Run("a role no claim can name", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		routedEvents(t, database, events.NewBroker(), "T-1", "-reviewer", backlogAlice, 1)
+		deps := withHeldRoles(Deps{Store: database})
+		deps.RoleClaims = unreadableRoleClaims{}
+		read, registry := servedBacklog(ampleBudget)
+		read.readAt(t.Context(), deps, read.clock.Now())
+		requireBacklogSample(t, registry, "with the claim unreadable", false, 1)
+	})
+}
+
+// The copy a role's holder is owed of a comment that mentions the holder is the mention's to decide:
+// a pending mention counts as its delivery alone, a delivered one leaves the role nothing, and a
+// failed one leaves it the copy.
+func TestTheBacklogCountsAMentionedRoleHolderOnce(t *testing.T) {
+	t.Parallel()
+	for state, want := range map[string]map[string]int64{
+		model.DeliveryStatePending: {sendOwnerTopic: 1, sendIntent: 1},
+		model.DeliveryStateSent:    {sendOwnerTopic: 1},
+		model.DeliveryStateFailed:  {sendOwnerTopic: 1, sendRoleForward: 1},
+	} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", new("role:reviewer"))
+			comment := seedThreadComment(t, database, "T-1", "", backlogAlice, nil)
+			event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", backlogAlice, model.Comment{ID: comment}, roleHolder)
+			seedMentionDelivery(t, database, comment, roleHolder, model.DeliveryStatePending)
+			seedIntents(t, database, event, comment)
+			if state != model.DeliveryStatePending {
+				settleMentions(t, database, comment, state)
+			}
+			requireUnsent(t, withHeldRoles(Deps{Store: database}), "the holder's mention "+state, want)
+		})
+	}
+}
+
+type slowRoleClaims struct{}
+
+func (slowRoleClaims) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	time.Sleep(time.Second)
+	return roleresolution.RoleClaim{}, nil
+}
+
+// One backlog read asks for each role's holder once, 16 side by side and no more: 40 claims of a
+// second each take three seconds, where one at a time would take 40 and all together one. Asked for
+// again, they take none.
+func TestABacklogReadAsksForSixteenHoldersAtOnce(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		deps := withHeldRoles(Deps{})
+		deps.RoleClaims = slowRoleClaims{}
+		reader := newOwedReader(deps, nil)
+		names := make([]string, 40)
+		for index := range names {
+			names[index] = fmt.Sprintf("reader-%d", index)
+		}
+		for _, want := range []time.Duration{3 * time.Second, 0} {
+			began := time.Now()
+			resolved := resolveRoles(t.Context(), reader.deps, names)
+			if took := time.Since(began); took != want || len(resolved) != len(names) {
+				t.Fatalf("%d of %d holders were read in %s, want all in %s", len(resolved), len(names), took, want)
+			}
+		}
+	})
+}
+
+// The age is served to its fraction, so a limit of 2 s refuses an event 2.001 s old. An event dated
+// after the read started is 0 s old, and so is a kind that counts none.
+func TestTheBacklogServesAnAgeToItsFraction(t *testing.T) {
+	t.Parallel()
+	read, registry := servedBacklog(ampleBudget)
+	at := read.clock.Now()
+	for _, tc := range []struct {
+		old  time.Duration
+		want float64
+	}{
+		{1999 * time.Millisecond, 1.999},
+		{2 * time.Second, 2},
+		{2001 * time.Millisecond, 2.001},
+		{2999 * time.Millisecond, 2.999},
+		{-time.Millisecond, 0},
+	} {
+		read.set(at, map[string]unsentKind{sendSession: {count: 1, since: at.Add(-tc.old)}})
+		for kind, want := range map[string]float64{sendSession: tc.want, sendOwnerTopic: 0} {
+			if age := metricValue(t, registry, UnsentAgeMetric+`{destination="`+kind+`"}`); age != want {
+				t.Errorf("with the oldest event %v old, %s is %v s old, want %v", tc.old, kind, age, want)
+			}
+		}
+	}
+}
+
+// An event whose row cannot be read counts as other alone. A role's expired copy counts as role_kept
+// although its event is sent, once for the event however many roles lost their copy of it. Each kind
+// has the age of its own oldest.
+func TestTheBacklogCountsUnreadableEventsAndExpiredCopies(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	lastUnreadable := messagesOn(t, database, "T-1", 5)[1].ID
+	read, registry := servedBacklog(ampleBudget)
+	at := read.clock.Now()
+	for _, change := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"make the first two events unreadable", `
+			update events set published_destinations = array[null]::text[], created_at = $2 where id <= $1`,
+			[]any{lastUnreadable, at.Add(-20 * time.Second)}},
+		{"publish the other three", `update events set published_at = now() where id > $1`, []any{lastUnreadable}},
+		{"expire two roles' copies of each of the three", `
+			insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, received_at)
+			select id, role, 1, 1, 'key', now(), now(), $2 from events, unnest(array['reviewer', 'tester']) role where id > $1`,
+			[]any{lastUnreadable, at.Add(-30 * time.Second)}},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), change.sql, change.args...); err != nil {
+			t.Fatalf("%s: %v", change.what, err)
+		}
+	}
+	read.readAt(t.Context(), withHeldRoles(Deps{Store: database}), at)
+	requireBacklogSample(t, registry, "with every readable event sent", true, 0)
+	for kind, want := range map[string]struct{ count, age float64 }{
+		metrics.Other: {2, 20}, sendRoleKept: {3, 30}, sendOwnerTopic: {0, 0},
+	} {
+		label := `{destination="` + kind + `"}`
+		if count, age := metricValue(t, registry, UnsentMetric+label), metricValue(t, registry, UnsentAgeMetric+label); count != want.count || age != want.age {
+			t.Errorf("%s counts %v events, the oldest %v s old, want %v and %v s", kind, count, age, want.count, want.age)
+		}
+	}
+}
+
 // With one session's copies blocked, /metrics counts all 50 events under session and their age rises
 // from tick to tick while the outbox keeps trying; once the block lifts and the outbox drains, both
 // read 0. A process that gave the hold up serves nothing.
@@ -422,10 +620,10 @@ func TestRoundTripsAreTimedByDestinationKind(t *testing.T) {
 	}
 }
 
-// BenchmarkTheBacklogReadOf100000Events times one whole read of 100,000 unsent events on 100 issues,
+// BenchmarkTheBacklogReadOf100000Events times whole reads of 100,000 unsent events on 100 issues,
 // each owed to its owner's topics and a session, and one read of the oldest, and logs the plan of
 // the events' query: once with every event's recipients recorded by its write, and once with none
-// recorded. It is what owedReadBudget and the 5 s between reads are to be set from.
+// recorded. It is the least such a read costs, with the database beside it and no other lookup.
 func BenchmarkTheBacklogReadOf100000Events(b *testing.B) {
 	for _, marked := range []bool{true, false} {
 		b.Run(fmt.Sprintf("marked=%v", marked), func(b *testing.B) { benchmarkBacklogRead(b, marked) })
@@ -457,36 +655,6 @@ func benchmarkBacklogRead(b *testing.B, marked bool) {
 			b.Fatalf("seed the backlog: %v", err)
 		}
 	}
-	rows, err := database.Pool.Query(b.Context(), "explain (analyze, buffers) "+owedEventsSQL, model.RecordEventTypes)
-	if err != nil {
-		b.Fatalf("explain the events' query: %v", err)
-	}
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			b.Fatalf("read the plan: %v", err)
-		}
-		b.Log(line)
-	}
-	if err := rows.Err(); err != nil {
-		b.Fatalf("read the plan: %v", err)
-	}
-	deps := withHeldRoles(Deps{Store: database})
-	began := time.Now()
-	if err := readOwed(b.Context(), deps, ampleBudget, func(ctx context.Context, reader *owedReader) error {
-		oldest, err := reader.oldest(ctx)
-		if err == nil && oldest == nil {
-			err = fmt.Errorf("the read found nothing owed")
-		}
-		return err
-	}); err != nil {
-		b.Fatalf("read the oldest: %v", err)
-	}
-	oldest := time.Since(began)
-	for b.Loop() {
-		if kinds := unsentKinds(b, deps); kinds[sendSession].count != issues*each || kinds[sendOwnerTopic].count != issues*each {
-			b.Fatalf("the read counted %+v, want %d under each of two kinds", kinds, issues*each)
-		}
-	}
-	b.ReportMetric(float64(oldest.Milliseconds()), "ms/oldest")
+	measureBacklog(b, database, withHeldRoles(Deps{Store: database}),
+		map[string]int64{sendOwnerTopic: issues * each, sendSession: issues * each})
 }
