@@ -407,11 +407,12 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 // no attempt and appends no receipt, and the record outlives the retention by which the prune
 // deletes every other post's, so the release that wrote the post reads it and settles its own
 // attempts (internal/dispatch/api, keptDeliveryEnded). The settle reads the flag before it asks
-// for the post's owner lock, which a direct post of that release has none to give, and every
-// role's forward notices share one cursor: a notice that cannot be settled would hold all of them.
+// for the post's owner lock, which a direct post of that release has none to give (LockOwners
+// refuses a post that names no issue and no artifact), and every role's forward notices share one
+// cursor: a notice that cannot be settled would hold all of them where they stand.
 func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	t.Parallel()
-	const laterRole, ownRole = "kept-forward-later-release", "kept-forward-this-release"
+	const laterRole, ownRole, directRole = "kept-forward-later-release", "kept-forward-this-release", "kept-forward-later-direct"
 	const holder = "ses_kept_forward_later_holder"
 	rig := newRoleRig(t)
 	seedIssue(t, rig.database, "T-1", nil)
@@ -421,14 +422,23 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 		select id, issue_key, author, body, $2 from comments where id = $1
 	`, later.ID, "role:"+laterRole)
 	own := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, ownRole)
+	direct := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, directRole)
+	laterExec(t, rig.database, "the drop of comments_one_owner, as this package's release-1 tests drop it",
+		`alter table comments drop constraint comments_one_owner`)
+	laterExec(t, rig.database, "the later release's direct post, which names no issue and no artifact",
+		`update comments set issue_key = null, artifact_id = null where id = $1`, direct.ID)
 
 	laterKept, ownKept := keepDelivery(t, rig, laterRole, later), keepDelivery(t, rig, ownRole, own)
+	directKept := keepDelivery(t, rig, directRole, direct)
 	laterQueued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, laterKept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
 	ownQueued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, ownKept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+	directQueued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, directKept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
 	seedRoleAttempts(t, rig.database, later, laterRole, laterQueued)
 	seedRoleAttempts(t, rig.database, own, ownRole, ownQueued)
+	seedRoleAttempts(t, rig.database, direct, directRole, directQueued)
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	forward(t, rig.client, laterRole, holder, laterKept)
+	forward(t, rig.client, directRole, holder, directKept)
 	forward(t, rig.client, ownRole, holder, ownKept)
 	last := lastNotice(t, rig, bus.KeptForwardedSubject(ownRole))
 	passExpiries(t, outbox)
@@ -436,8 +446,14 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	if cursor := forwardCursor(t, rig.database); cursor != int64(last) {
 		t.Fatalf("the forward notices' cursor is %d, want it past every notice, to %d", cursor, last)
 	}
+	if got := roleAttempts(t, rig.database, direct); !slices.Equal(got, []roleAttempt{directQueued}) {
+		t.Errorf("the later release's direct post has the attempts %+v after its forward notice, want its queued one as it stood, %+v", got, directQueued)
+	}
 	if got := roleAttempts(t, rig.database, later); !slices.Equal(got, []roleAttempt{laterQueued}) {
 		t.Errorf("the later release's post has the attempts %+v after its forward notice, want its queued one as it stood, %+v", got, laterQueued)
+	}
+	if receipts := deliveryReceipts(t, rig.database, direct); len(receipts) != 0 {
+		t.Errorf("the later release's direct post took %d receipts from its forward notice, want none", len(receipts))
 	}
 	if receipts := deliveryReceipts(t, rig.database, later); len(receipts) != 0 {
 		t.Errorf("the later release's post took %d receipts from its forward notice, want none", len(receipts))
@@ -447,7 +463,7 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	if got := roleAttempts(t, rig.database, own); !slices.Equal(got, []roleAttempt{settled}) {
 		t.Errorf("this build's own post has the attempts %+v after its forward notice, want its queued one sent to %s", got, holder)
 	}
-	records := map[string]string{envelopeOf(t, laterKept).EventID: holder, envelopeOf(t, ownKept).EventID: holder}
+	records := map[string]string{envelopeOf(t, laterKept).EventID: holder, envelopeOf(t, ownKept).EventID: holder, envelopeOf(t, directKept).EventID: holder}
 	if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, records) {
 		t.Fatalf("the forward records are %v, want each copy recorded reaching %s: %v", got, holder, records)
 	}
@@ -457,9 +473,9 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	if _, err := deleteKeptDeliveryForwards(context.Background(), rig.database.Pool, outbox.instance); err != nil {
 		t.Fatalf("prune the records of forwarded kept deliveries: %v", err)
 	}
-	want := map[string]string{envelopeOf(t, laterKept).EventID: holder}
+	want := map[string]string{envelopeOf(t, laterKept).EventID: holder, envelopeOf(t, directKept).EventID: holder}
 	if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, want) {
-		t.Errorf("the forward records past their retention are %v, want the later release's post's alone, %v", got, want)
+		t.Errorf("the forward records past their retention are %v, want the later release's posts' alone, %v", got, want)
 	}
 }
 
@@ -484,6 +500,12 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 // the node, at the statement that records the session, in that order, never behind the project's
 // row, and then commit the attempt sent to the session, with its one receipt and the session's
 // node, so the run followed is the one that committed.
+//
+// On a comment the settle reads events before the owner lock, so that table is left out of the
+// comment's list: the attempts query reads there whether a later release wrote the post
+// (model.LaterReleasePostSQL, through keptCommentAttempts), which this settle and the expiry
+// settle both read before they ask for any lock. The read takes ACCESS SHARE alone, which no row
+// write conflicts with. A message's attempts carry no such flag, so its settle reads no events.
 func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	for _, kind := range keptDeliveryKinds {
@@ -518,7 +540,7 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 			owner := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{
 				Name: "issue T-1's owner lock", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: "T-1",
 				Statement: lockstep.OwnerLockStatement,
-				Unlocked:  []string{"kept_delivery_forwards", "issues", "events", "graph_nodes", "graph_tuples", "outbox_kept_forward_cursor"},
+				Unlocked:  append([]string{"kept_delivery_forwards", "issues", "graph_nodes", "graph_tuples", "outbox_kept_forward_cursor"}, kind.unlockedBeforeOwner...),
 			}, store.IssueOwner("T-1"))
 			row := lockstep.HoldRow(t, rig.database, &lockstep.Hold{
 				Name: "issue T-1's row", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: "T-1",

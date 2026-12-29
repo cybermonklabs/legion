@@ -20,11 +20,16 @@ import (
 type keptDeliveryKind struct {
 	post     string
 	unpinned string
+	// unlockedBeforeOwner names the tables a settle of this kind must not have locked when it
+	// waits for a post's owner lock. A comment's attempts carry whether a later release wrote the
+	// post, which the query reads from events (model.LaterReleasePostSQL), so a comment's settle
+	// reads that table before it asks for any lock, and events is left out of its list.
+	unlockedBeforeOwner []string
 }
 
 var keptDeliveryKinds = []keptDeliveryKind{
 	{post: listenerwire.DispatchPostComment, unpinned: sqlNull},
-	{post: listenerwire.DispatchPostMessage, unpinned: ""},
+	{post: listenerwire.DispatchPostMessage, unpinned: "", unlockedBeforeOwner: []string{"events"}},
 }
 
 const sqlNull = "<null>"
