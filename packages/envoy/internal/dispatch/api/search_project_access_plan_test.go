@@ -215,8 +215,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		list = append(list,
 			search("pastKeyword"+suffix, cut(searchAsOfQuery(versions, ranked, 0)), filter, false, false),
-			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0)), filter, true, false),
-			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningQueryComparing(versions, ranked, meaningOneProject, searchEveryKindWhole, 0)), func(p *searchParameters) {
+			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, meaningEveryProject, searchWholeUnlessRanked(ranked), 0)), filter, true, false),
+			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, meaningOneProject, searchEveryKindWhole, 0)), func(p *searchParameters) {
 				one(p)
 				if filter != nil {
 					filter(p)

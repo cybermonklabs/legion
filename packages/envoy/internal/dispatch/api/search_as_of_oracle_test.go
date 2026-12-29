@@ -198,7 +198,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	database, cut := built.database, built.cut
 	args := searchMeaningArgumentsAtACut(t, database, cut, searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, true, (&fakeEmbedder{}).Identity())
-	liveSQL, err := asof.Bind(searchAsOfMeaningQueryComparing(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject, searchEveryKindWhole, 0), cut)
+	liveSQL, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject, searchEveryKindWhole, 0), cut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // Each of these tests runs before the parallel tests of its shard: beside them its searches get too
 // little CPU to end within the cap on a busy machine.
 //
-// In each case it holds the search of the project searched (searchAsOfMeaningQueryComparing against
+// In each case it holds the search of the project searched (searchAsOfMeaningQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
 // In original each case holds three searches more by rules 1 to 6, each a case of its own: the
 // search that names no project (searchAsOfMeaningQuery against main's meaningEveryProject), whose
@@ -675,7 +675,12 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 	return scanned[0].response
 }
 
-const searchEveryKindWhole = searchWholeKinds(searchMeaningIndexedKinds)
+func searchWholeUnlessRanked(ranksFirst bool) searchWholeKinds {
+	if ranksFirst {
+		return 0
+	}
+	return searchEveryKindWhole
+}
 
 func searchMeaningArgumentsAtACut(t testing.TB, database *store.Store, cut asof.Cut, parameters searchParameters, ranksFirst bool, identity string) []any {
 	t.Helper()
@@ -700,7 +705,11 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
 	parameters.versions = &versions
-	statement, _ := meaningStatementAtACut(parameters, searchEveryKindWhole&^searchWholeKinds(parameters.kinds))
+	whole := searchEveryKindWhole &^ searchWholeKinds(parameters.kinds)
+	if parameters.project == "" && !parameters.filtered() {
+		whole = 0
+	}
+	statement, _ := meaningStatementAtACut(parameters, whole)
 	query, scope := url.Values{"q": {parameters.text}, "limit": {strconv.Itoa(parameters.limit)}}, meaningEveryProject
 	if parameters.project != "" {
 		query.Set("project", parameters.project)

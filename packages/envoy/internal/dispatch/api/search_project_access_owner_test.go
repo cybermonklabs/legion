@@ -96,7 +96,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 					t.Errorf("%s: %s reads %s at the cut: %t, want %t (items %v)", form.name, reader.name, item, found, reader.want, answer.items)
 				}
 			}
-			meaning, err := asof.Bind(searchAsOfMeaningQuery(versions, form.ranksFirst, 0), cut)
+			meaning, err := asof.Bind(searchAsOfMeaningQuery(versions, form.ranksFirst, meaningEveryProject, searchWholeUnlessRanked(form.ranksFirst), 0), cut)
 			if err != nil {
 				t.Fatalf("bind the %s historical meaning statement: %v", form.name, err)
 			}

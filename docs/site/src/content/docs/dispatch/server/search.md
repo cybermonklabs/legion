@@ -199,13 +199,18 @@ The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 A search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
-For one project it compares every embedded text of a kind (issues, asks or messages) while the project holds no more than `searchWholeTexts` of them at that time.
+A search with a status, an author or `updated_since` compares every embedded text of each kind (issues, asks and messages), because such a filter can leave the walk of a vector index short of its limit.
+A search of one project with none of these compares every text of a kind while the project holds no more than `searchWholeTexts` of them at that time.
 To compare them all it orders by the distance plus 0, which no vector index can serve.
-Above that number, and for a search of every project, PostgreSQL chooses between a sort and the walk of the vector index of the kind by their estimated costs.
+Above that number, and for a search of every project with none of these filters, PostgreSQL chooses between a sort and the walk of the vector index of the kind by their estimated costs.
 The walk is approximate and can miss a text, and the cost of the tests hides the difference between the two, so keep the test of one text cheap.
 The number is 32,000, above the highest count that PostgreSQL sorted by its own choice in our runs on a generated database of production's size, 28,387.
 A higher number costs blocks from the disk: to compare every kind whole in the largest project there read about a third more blocks from an empty cache than to walk the indexes.
 The search counts the texts first (`searchAsOfFewTexts`): by the index of kind and project, and by the rows at the past time only for a kind that holds more than the number today.
+A search by meaning at a past time with none of these filters ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
+The page's statement takes that ranking as a parameter, and reads an issue or a document only when its rank can put it on the page.
+So the search holds its connection while it waits for the embedding, as a search of the present does.
+A search that names a project its reader may not see searches by keywords alone, so that its time does not tell how many texts the project holds.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
 In a search of the present, a walk of a vector index that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.

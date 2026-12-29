@@ -230,7 +230,7 @@ func TestTheTestOfATextAtACutCostsNoMoreOverMoreIssues(t *testing.T) {
 			parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit,
 				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 			filter.set(&parameters)
-			bound, err := asof.Bind(searchAsOfMeaningQuery(at, parameters.ranksFirstAtACut(), 0), cut)
+			bound, err := asof.Bind(searchAsOfMeaningQuery(at, parameters.ranksFirstAtACut(), meaningEveryProject, searchWholeUnlessRanked(parameters.ranksFirstAtACut()), 0), cut)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -290,7 +290,7 @@ func TestASearchWalksNoApproximateIndexOfAKindItComparesWhole(t *testing.T) {
 			}
 		}
 		slices.Sort(want)
-		if got := walked(built.project, searchAsOfMeaningQueryComparing(at, true, meaningOneProject, whole, 0)); !slices.Equal(got, want) {
+		if got := walked(built.project, searchAsOfMeaningQuery(at, true, meaningOneProject, whole, 0)); !slices.Equal(got, want) {
 			t.Errorf("with no sort the search that compares the kinds %05b whole walks %v, want the vector index of each other kind, %v", whole, got, want)
 		}
 	}
@@ -348,7 +348,7 @@ func TestASearchAtACutComparesAKindWholeUpToItsLimit(t *testing.T) {
 						whole |= 1 << other.kind
 					}
 				}
-				want, err := asof.Bind(searchAsOfMeaningQueryComparing(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject, whole, asked), cut)
+				want, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject, whole, asked), cut)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -357,6 +357,33 @@ func TestASearchAtACutComparesAKindWholeUpToItsLimit(t *testing.T) {
 				if sent.SQL != want {
 					t.Errorf("GET %s with %s the limit of %d texts of %s, of %v: the search does not compare the kinds %05b whole, and no other", target, name, limit, of.texts, held, whole)
 				}
+			}
+		}
+	}
+}
+
+func TestASearchAtACutWithAFilterComparesEveryText(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	status, since := cutReadsFilters(t, built.database, built.project, built.cut)
+	statements := &statementCounter{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: built.database, tracer: statements, embedder: &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}})
+	served.searchWholeTexts = 1
+	for project, scope := range map[string]meaningProjectScope{"": meaningEveryProject, built.project: meaningOneProject} {
+		want, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: built.cut.Time()}, false, scope, searchEveryKindWhole, 0), built.cut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range map[string]string{"status": status, "updated_since": since.Format(time.RFC3339Nano)} {
+			target := withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {project}, name: {value}}.Encode(), built.cut)
+			mark := statements.mark()
+			sent := searchStatementSent(t, statements, handler, target, built.cut.String(), "meaning statements",
+				func(sql string) bool { return strings.Contains(sql, "meaning_ask_candidates") }, func(displaymodel.SearchResponse) string { return "" })
+			if sent.SQL != want {
+				t.Errorf("GET %s, with a limit of one text of a kind: the search does not compare every text of each kind", target)
+			}
+			if slices.ContainsFunc(statements.sent[mark:], func(sent sentStatement) bool { return strings.Contains(sent.sql, "held) <= $2") }) {
+				t.Errorf("GET %s: the search counts the texts, and compares them all whatever their number", target)
 			}
 		}
 	}

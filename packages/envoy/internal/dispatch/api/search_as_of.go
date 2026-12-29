@@ -465,16 +465,14 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningEveryProject, 0, kinds)
-}
-
 const (
 	searchNearestByIndex = "x.embedding <=> $9::vector"
 	searchNearestOfAll   = "(x.embedding <=> $9::vector) + 0"
 )
 
 type searchWholeKinds uint8
+
+const searchEveryKindWhole = searchWholeKinds(searchMeaningIndexedKinds)
 
 func searchNearest(whole searchWholeKinds, kind int) string {
 	if whole&(1<<kind) != 0 {
@@ -483,7 +481,7 @@ func searchNearest(whole searchWholeKinds, kind int) string {
 	return searchNearestByIndex
 }
 
-func searchAsOfMeaningQueryComparing(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, whole searchWholeKinds, kinds searchKinds) string {
+func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, whole searchWholeKinds, kinds searchKinds) string {
 	texts := searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
 	if ranksFirst {
 		texts = "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(true, kinds.candidateKinds())
@@ -591,6 +589,9 @@ func searchAsOfFewTexts(cut string, kinds searchKinds) string {
 }
 
 func (s *server) searchKindsComparedWhole(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (whole searchWholeKinds, err error) {
+	if parameters.filtered() {
+		return searchEveryKindWhole, nil
+	}
 	if parameters.project == "" || parameters.kinds&searchMeaningIndexedKinds == searchMeaningIndexedKinds {
 		return 0, nil
 	}

@@ -2129,11 +2129,11 @@ func meaningStatementForSeveral(statements *searchStatements, filtered bool) (st
 }
 
 func meaningStatementAtACut(parameters searchParameters, whole searchWholeKinds) (statement, shape string) {
-	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
+	scope, shape := meaningEveryProject, searchShapeMeaningAsOf
 	if parameters.project != "" {
-		return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningOneProject, whole, parameters.kinds), searchShapeMeaningAsOfScoped
+		scope, shape = meaningOneProject, searchShapeMeaningAsOfScoped
 	}
-	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
+	return searchAsOfMeaningQuery(*parameters.versions, parameters.ranksFirstAtACut(), scope, whole, parameters.kinds), shape
 }
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {

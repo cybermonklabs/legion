@@ -2875,8 +2875,8 @@ var searchAtACutStatements = []searchAtACutStatement{
 	{"searchAsOfKeywordQuery inlined reading whole", false, false, false, true},
 	{"searchAsOfMeaningQuery ranking first", true, true, false, false},
 	{"searchAsOfMeaningQuery reading whole", true, false, false, false},
-	{"searchAsOfMeaningQueryComparing ranking first", true, true, true, false},
-	{"searchAsOfMeaningQueryComparing reading whole", true, false, true, false},
+	{"searchAsOfMeaningQuery ranking first", true, true, true, false},
+	{"searchAsOfMeaningQuery reading whole", true, false, true, false},
 }
 
 // searchAtACutShape is one read of the at-a-cut case: a statement, with the parameters a filter and a
@@ -2968,8 +2968,8 @@ var searchAtACutParts = []searchAtACutPart{
 	{"KeywordReadingWhole", searchAtACutStatementsNamed("searchAsOfQuery reading whole", "searchAsOfKeywordQuery inlined reading whole")},
 	{"MeaningRanking", searchAtACutStatementsNamed("searchAsOfMeaningQuery ranking first")},
 	{"MeaningReadingWhole", searchAtACutStatementsNamed("searchAsOfMeaningQuery reading whole")},
-	{"MeaningScopedRanking", searchAtACutStatementsNamed("searchAsOfMeaningQueryComparing ranking first")},
-	{"MeaningScopedReadingWhole", searchAtACutStatementsNamed("searchAsOfMeaningQueryComparing reading whole")},
+	{"MeaningScopedRanking", searchAtACutStatementsNamed("searchAsOfMeaningQuery ranking first")},
+	{"MeaningScopedReadingWhole", searchAtACutStatementsNamed("searchAsOfMeaningQuery reading whole")},
 }
 
 // searchAtACutPartCases are the parts' cases, in searchAtACutParts' order.
@@ -3160,10 +3160,10 @@ func searchAtACutAnswersMains(t *testing.T) {
 		if statement.meaning {
 			arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
 			settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-			live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
+			live = searchAsOfMeaningQuery(versions, statement.ranksFirst, meaningEveryProject, searchWholeUnlessRanked(statement.ranksFirst), parameters.kinds)
 		}
 		if statement.scoped {
-			live = searchAsOfMeaningQueryComparing(versions, statement.ranksFirst, meaningOneProject, searchEveryKindWhole, parameters.kinds)
+			live = searchAsOfMeaningQuery(versions, statement.ranksFirst, meaningOneProject, searchEveryKindWhole, parameters.kinds)
 		}
 		set := uint8(parameters.kinds)
 		text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
