@@ -1291,7 +1291,7 @@ describe("claims", () => {
       await bench.run(1);
       bench.answer("m1", "handled");
       await bench.run(20 * MINUTE);
-      expect(bench.hears()).toEqual([`${LOST}nobody known`, "reviewer held", "m1, maybe again"]);
+      expect(bench.hears()).toEqual([`${LOST}nobody known`, "reviewer held"]);
       expect(bench.service.role("reviewer").holder?.session).toBe(SESSION);
       expect(bench.asked("release")).toEqual([]);
       const seen = isSeen ? ` seen ${other.epoch}` : "";
@@ -1307,7 +1307,7 @@ describe("claims", () => {
     await late.run(1);
     late.answer("m1", "handled");
     await late.run(20 * MINUTE);
-    expect(late.hears()).toEqual([`${LOST}nobody known`, "reviewer held", "m1, maybe again"]);
+    expect(late.hears()).toEqual([`${LOST}nobody known`, "reviewer held"]);
     expect(late.asked("claim")).toEqual(["claim reviewer hard", "claim reviewer soft"]);
     expect(late.asked("release")).toEqual([]);
     const own = await heldWithOpen("m1");
@@ -2544,6 +2544,36 @@ describe("the end", () => {
       expect([await taken, isFree(bench), bench.service.waiting()]).toEqual(["taken", true, 0]);
     }
   });
+
+  for (const way of ["claims by force", "is told to wait", "has a receipt under way"] as const) {
+    for (const when of ["before", "after"] as const) {
+      test(`E3: lost leases, a won claim without an answer, a host that ${way}, and a message handled ${when} the release`, async () => {
+        for (const late of way === "has a receipt under way" ? [1.5, 3, 4.5] : [0]) {
+          const bench = await heldWithOpen("m1", "m2");
+          bench.service.loseLeases();
+          const raw = encodeRoleCatchupAnswer({ result: "unavailable", retry_after_ms: 60_000 });
+          bench.service.plan("claim", { answer: "lost" }, { answer: { raw } });
+          bench.forgetAsked();
+          while (bench.asked("read").length === 0) await bench.run(0.001);
+          if (late > 0) bench.service.plan("receipt", { request: { lateBy: late * 1_000 } });
+          if (late > 0) bench.answer("m1", "handled");
+          while (bench.asked("claim").length === 0) await bench.run(0.001);
+          await bench.run(way === "is told to wait" ? 5.1 : Math.max(late, 0.1) + 0.05);
+          if (way === "claims by force") bench.program.mail.take(REVIEWER);
+          if (late === 0) bench.answer("m1", "handled");
+          if (when === "before") bench.answer("m2", "handled");
+          void bench.program.mail.release(REVIEWER, "release");
+          await bench.run(6);
+          const won = epochOf(bench);
+          expect(bench.asked("release").length).toBe(when === "before" ? 1 : 0);
+          if (when === "after") bench.answer("m2", "handled");
+          await bench.run(1);
+          expect(bench.asked("release")).toEqual([`release reviewer release ${won}`]);
+          expect([isFree(bench), bench.service.waiting()]).toEqual([true, 0]);
+        }
+      });
+    }
+  }
 
   test("E3: after a renewal that is under way the host's new wish still gets a claim of its own", async () => {
     const bench = await heldWithOpen("m1");

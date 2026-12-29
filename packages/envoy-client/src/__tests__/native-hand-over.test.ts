@@ -4,6 +4,7 @@ import { KNOWN } from "../../test/native/envelope-text";
 import {
   type CopyReading,
   cut,
+  drop,
   ended,
   giveNext,
   type HandOver,
@@ -570,15 +571,18 @@ describe("a loss, a new claim, new rights and a new connection", () => {
     expect(row.run().since()).toEqual(["m1", "m2", "m3"]);
   });
 
-  test("C5: a message that the host finishes after a loss gets no receipt", () => {
-    const row = new Row().store("m1", "m2").run().answer("m1", "handled");
+  test("rule 8: what the host has handled stays owed after a loss, until another one has the role", () => {
+    const row = new Row().store("m1", "m2", "m3").run().answer("m1", "handled");
     row.state = lose(row.state);
     row.answer("m2", "handled");
-    expect(row.sent).toEqual(["receipt m1"]);
+    expect(row.state.endings.map(({ copy }) => copy)).toEqual(["m1", "m2"]);
+    row.state = drop(row.state);
+    row.answer("m3", "handled");
+    expect(row.sent).toEqual(["receipt m1", "receipt m2"]);
     expect(row.state.endings).toEqual([]);
   });
 
-  test("C8: a refusal without an answer stays through a lost connection, and a new hold refuses anew", () => {
+  test("C8: a refusal without an answer stays through a lost connection and a loss, and once another one had the role it is made anew", () => {
     const row = new Row()
       .store("m1")
       .readsAs("m1", { never: { kind: "malformed" } })
@@ -588,6 +592,10 @@ describe("a loss, a new claim, new rights and a new connection", () => {
     expect(row.state.endings).toHaveLength(1);
     expect(row.sent).toEqual(["refuse m1 malformed"]);
     row.state = hold(lose(row.state));
+    row.run();
+    expect(row.state.endings).toHaveLength(1);
+    expect(row.sent).toEqual(["refuse m1 malformed"]);
+    row.state = hold(drop(row.state));
     row.run();
     expect(row.sent).toEqual(["refuse m1 malformed", "refuse m1 malformed"]);
     expect(row.given).toEqual([]);

@@ -482,6 +482,20 @@
         "told to wait",
         "release"
       ]
+    },
+    {
+      "name": "E3: a release that went out is not repeated once its epoch is known as lost",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "leases are lost",
+        "release",
+        "time",
+        "receipt of an ended epoch",
+        "time"
+      ]
     }
   ]
 }

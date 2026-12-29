@@ -88,10 +88,17 @@ A lint rule in `biome.json` refuses them the usual globals and imports that woul
   Heartbeats are 90 seconds apart, so the session looks for 12 minutes, at each heartbeat, for a lease that it does not know of, and keeps or releases it.
   After a change of rights it claims again at each heartbeat for those 12 minutes, since a late claim of the old rights would send the pushes to a name on which nobody listens.
 
+- What the host has handled is owed until its receipt is answered or an answer names another holder.
+  The word that an epoch is over says nothing about a message, so its receipt goes again under the next epoch of this session.
+
+- Nothing goes out under an epoch that is known as lost, neither a receipt nor a release.
+  While a claim without an answer can have won a new one, a role on its way out asks `read` and nothing else.
+  Else it is gone, and needs no release.
+  An epoch that an answer then names is a full hold, so the release waits under it for the host's open calls.
+
 - Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
   Else the service gives the message to the next holder again.
   It waits 10 seconds for them at most, and not at all where the rights refuse the role.
-  Where the service has lost the lease and a claim since then has no answer, the library first looks for the epoch that this claim may have won.
   Behind a `read` or a claim without an answer it waits 5 seconds at most, and behind a pause that was named for another call not at all.
 
 - What the host asked for stays asked until a claim that went for it has a definite answer.
