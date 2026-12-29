@@ -318,11 +318,10 @@ func newTracedRoom(t *testing.T, updates int) (*store.Store, *Service, *PgVersio
 }
 
 // TestNoRoomWriterHoldsASessionLockOnAPooledConnection:
-// every single-transaction room writer takes a transaction advisory lock as the first statement
-// after `begin` on its pool (try form for a compaction that does not wait) and sends its writes of
-// the room after that lock and before that transaction's commit, no room writer holds a session
-// advisory lock on a pooled connection, and PruneAfter runs on a dedicated connection named
-// `dispatch-prune <processID>` behind a capacity-1 semaphore and closes it when done.
+// a snapshot, a history delete and an append take a transaction advisory lock as the first statement
+// after `begin` on their pool and send their writes of the room after that lock and before that
+// transaction's commit, none of them holds a session advisory lock on a pooled connection, and
+// PruneAfter runs on a dedicated connection named `dispatch-prune <processID>` and closes it when done.
 func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

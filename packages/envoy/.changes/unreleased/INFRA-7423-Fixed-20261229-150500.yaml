@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  An edit in the browser no longer fails when its document's history was replaced and the stored document is so large that reading it takes longer than 15 s. A document whose text holds a change that the server did not record closes first, and only then ends the edits that wait. So the browser sends those edits again, and none is reported as dropped.
+  An edit in the browser is now stored when its document's history was replaced and the server takes longer than 15 s to read the stored document. Before, PostgreSQL ended that edit's transaction during the read. When a document's room closes because the server did not record a change in it, the server's log now names that reason, and not an edit that was dropped.
 time: 2026-12-29T15:05:00Z
 custom:
   Issue: INFRA-7423

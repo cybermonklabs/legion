@@ -521,6 +521,10 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 	service := newMeteredService(t, database, registry, func(deps *Deps) { deps.Persistence = stored })
 	const refusal, none, first, second = "the test refuses this commit", "none", "the first", "the second"
 	announced := map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}
+	type outcome struct {
+		refused string
+		want    map[string]int64
+	}
 	for _, statement := range []string{
 		`create table refused_commits (artifact_id uuid primary key, step text not null)`,
 		`create function refuse_the_commit() returns trigger language plpgsql as $$
@@ -546,13 +550,13 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	number := 0
 	for _, sender := range []struct {
-		name string
-		send func(artifactID string) error
-		want map[string]map[string]int64
+		name     string
+		send     func(artifactID string) error
+		outcomes []outcome
 	}{
 		{"prune", func(artifactID string) error {
 			return service.persistence.PruneAfter(ctx, artifactID, 1, nil)
-		}, map[string]map[string]int64{none: {documentHeadChannel: 2, documentChangedChannel: 2}, first: {}, second: announced}},
+		}, []outcome{{none, map[string]int64{documentHeadChannel: 2, documentChangedChannel: 2}}, {first, nil}, {second, announced}}},
 		{"rebuild", func(artifactID string) error {
 			// Only a document whose stored history cannot load is rebuilt.
 			stored.invalid = true
@@ -561,38 +565,38 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 				_, _, err := service.RebuildDocument(ctx, artifactID, &replacement, alice, nil)
 				return err
 			})
-		}, map[string]map[string]int64{none: announced, first: {}}},
+		}, []outcome{{none, announced}, {first, nil}}},
 		{"history delete", func(artifactID string) error {
 			return service.persistence.Delete(ctx, artifactID)
-		}, map[string]map[string]int64{none: announced, first: {}}},
+		}, []outcome{{none, announced}, {first, nil}}},
 		{"retirement", func(artifactID string) error {
 			return joinedWrite(service, func(ctx context.Context) error {
 				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, artifactID, alice, "The test retires it.")
 				return err
 			})
-		}, map[string]map[string]int64{none: {documentRemovedChannel: 1}, first: {}}},
+		}, []outcome{{none, map[string]int64{documentRemovedChannel: 1}}, {first, nil}}},
 	} {
-		for refused, want := range sender.want {
+		for _, commit := range sender.outcomes {
 			number++
 			artifactID := createIssueDocument(t, database, number, "Line 1.\n")
 			writer := newProofHistory(t, crdt.ClientID(990+number))
 			appendUpdates(t, NewPgVersioned(database), artifactID,
 				writer.write("Line 1.\n"),
 				writer.write("Line 1.\n\nLine 2.\n"))
-			if _, err := database.Pool.Exec(ctx, `insert into refused_commits (artifact_id, step) values ($1, $2)`, artifactID, refused); err != nil {
+			if _, err := database.Pool.Exec(ctx, `insert into refused_commits (artifact_id, step) values ($1, $2)`, artifactID, commit.refused); err != nil {
 				t.Fatalf("name the document whose commit is refused: %v", err)
 			}
 			var err error
 			rose := roomSyncRise(t, registry, func() { err = sender.send(artifactID) })
-			if refused == none && err != nil {
+			if commit.refused == none && err != nil {
 				t.Fatalf("the %s: %v", sender.name, err)
 			}
-			if refused != none && (err == nil || !strings.Contains(err.Error(), refusal)) {
-				t.Fatalf("the %s with %s commit refused answered %v, want %q", sender.name, refused, err, refusal)
+			if commit.refused != none && (err == nil || !strings.Contains(err.Error(), refusal)) {
+				t.Fatalf("the %s with %s commit refused answered %v, want %q", sender.name, commit.refused, err, refusal)
 			}
 			delete(rose, documentQueryChannel)
-			if !maps.Equal(rose, want) {
-				t.Errorf("the %s (commit refused: %s) raised %v, want %v", sender.name, refused, rose, want)
+			if !maps.Equal(rose, commit.want) {
+				t.Errorf("the %s (commit refused: %s) raised %v, want %v", sender.name, commit.refused, rose, commit.want)
 			}
 		}
 	}
