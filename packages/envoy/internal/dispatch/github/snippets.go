@@ -130,7 +130,7 @@ func BranchForNobody(ctx context.Context, q store.Queryer, repository, blob stri
 	if err != nil {
 		return File{}, at, false, err
 	}
-	if !now.Before(at.Add(SnippetBranchFresh)) {
+	if now.After(at.Add(SnippetBranchFresh)) {
 		return File{}, at, false, nil
 	}
 	file, held, err := FileForNobody(ctx, q, repository, commit, path)
