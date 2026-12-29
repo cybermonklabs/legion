@@ -191,7 +191,9 @@ func TestSearchVectorsStayEqualThroughRandomWritesBesideTheFill(t *testing.T) {
 				}
 				execSearchVectors(t, db, write)
 			}
-			fillSearchVectors(t, db)
+			if !readSearchVectors[bool](t, db, `select search_vectors_ready()`) {
+				fillSearchVectors(t, db)
+			}
 			requireSearchVectors(t, db, "the writes:\n"+strings.Join(writes, "\n"), true)
 		})
 	}
