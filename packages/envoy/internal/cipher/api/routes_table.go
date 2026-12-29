@@ -1033,8 +1033,8 @@ func routes() []apiRoute {
 		// finished: it stores the path whatever was stored, and a transfer with a place above the
 		// session's newest one records it as that move's change. Over a stored word that this release
 		// does not know, from any and from none first store the path of the session's newest change.
-		// While that setting stands every other request that is not invalid is 503 try_again with
-		// Retry-After, and so is a store that cannot be read.
+		// While that setting stands, from any with an after is 400 invalid, and every other request that
+		// is not invalid is 503 try_again with Retry-After, and so is a store that cannot be read.
 		{http.MethodPut, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).changeSessionPath)},
 		// List each session whose mail path changed at or after ?changed_since= (RFC 3339, by the
 		// database's clock), one page by session id, each with its path now and its newest change; one
