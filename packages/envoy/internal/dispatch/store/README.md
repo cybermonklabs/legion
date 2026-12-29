@@ -102,6 +102,11 @@ The first lock skips a table on which the runner's login holds none of `UPDATE`,
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 Read its header first, since a down file can delete data for good, and run it only once no process serves a build that uses what it removes.
 
+**A SQL function runs wherever a trigger calls it, not only for the table in its name.**
+Before you say what a migration that replaces a function costs, search the migrations for the function's callers, up to the triggers and their tables.
+Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/issue_components_test.go` does.
+`comment_list_mark_scope`, for one, runs for the writes of asks, messages and documents and for some writes of graph nodes (`graph_nodes_scope_marks_*`) too, and twice for each document inserted (the trigger `artifacts_scope_marks`).
+
 **A rollback run by hand is one transaction.**
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, also where its header names another command, but for the `text_trees` recovery below, and again where it ends on the lock timeout.
 For each `psql` command of this page, give the database in libpq's variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`), not as `DATABASE_URL`: every process of the host can read the password in a program's arguments, and `psql` refuses the parameter `search_path` and lets an `options` parameter replace `PGOPTIONS` without an error.
@@ -109,7 +114,8 @@ Where the URL sets the search path, add `-c search_path=public` to `PGOPTIONS`.
 The server's role ends a statement at `RoleStatementTimeout`, and a drop that waits for its lock without a bound holds back every later read and write of the table.
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 For a rollback file of several commands with no `BEGIN` and `COMMIT` of its own, omitting `--single-transaction` lets `psql` commit each command on its own, so a command that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
-With `--single-transaction`, a failure rolls the whole file back; after a success that deletes no `schema_migrations` row, the next upgrade skips the migration: to put it back, run its `.up.sql` by hand the same way.
+With `--single-transaction`, a failure rolls the whole file back; after a success that deletes no `schema_migrations` row, the next upgrade skips the migration.
+Running its `.up.sql` by hand is no general way back: for some files it undoes a later migration's change.
 A single `DO` block without transaction-control statements is atomic with or without `--single-transaction`.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
@@ -213,6 +219,7 @@ In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the 
 The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
 A removal needs that pin at the release that its waiver names, or at a newer one.
 If the pin is older, move it in the same pull request.
+`bazel/dispatch_release_archives.bzl` then still holds the old release's archive, and Bazel builds the new release from Git until the archive step of [`CONTRIBUTING.md`](../../../../../CONTRIBUTING.md) is done for it.
 For a table that no release ever used, the waiver names a release that has already shipped.
 The author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
 Neither test uses every table and column, so a pass does not prove that no use is left.
@@ -242,7 +249,7 @@ Grant the role nothing else: no table privilege, no write, no sequence, no defau
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, and no grants Job runs after them.
-A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there until a later migration grants them.
+A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there unless it grants them itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
 A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` must also delete the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
 
@@ -314,7 +321,6 @@ Its worker sets its transaction and statement bounds with `SET` before its first
 
 A data-only restore with `--disable-triggers` leaves the marking triggers and guards of an ask's kept inbound count (migrations `20261221015400` to `20261221015412`) in mode O, which empties the storage identity (`store.StorageIdentity`): every read counts live until each `alter table ... enable always trigger` statement of those migrations runs again, and the workers (`refs.KeptCounts`) then count every ask.
 After logical replication applies INSERT, UPDATE or DELETE changes to counted tables other than `graph_nodes` and `graph_tuples`, run `insert into public.backlink_pending (kind, key) values ('everything', '')`, because replica apply does not fire their statement-level marking triggers.
-After a rollback past the release that added these triggers, they keep writing marks that no worker takes.
 
 Do not put extracted file text in `artifact_versions.markdown`, which readers treat as a document's content.
 Require `kind = 'file'` when reading `file_text`: an older build can convert a file to a document without removing the extracted row.
@@ -444,20 +450,6 @@ The release that drops it deploys in this order:
 
 3. While the release rolls out, no controller template or rollback target names a build before the reader release.
 
-A rollback to a build that needs the retired graph requires rebuilding it first.
-First replace all retiring processes with a build that neither reads nor retires it, because a starting or retrying retirement worker can drop a rebuilt graph.
-Then drop whatever stands under the graph's name, valid or not, and build it again concurrently: an HNSW walk over a graph that went long without index cleanup can miss rows or return none, and the catalog does not show it.
-Start the earlier reader only after `pg_index` reports the graph valid, ready and live.
-Drop the old graph before rebuilding it because `CREATE INDEX … IF NOT EXISTS` does not repair an INVALID leftover.
-
-```sql
-drop index concurrently if exists public.embeddings_cosine;
-create index concurrently embeddings_cosine on public.embeddings
-  using hnsw (embedding vector_cosine_ops) where embedding is not null;
-```
-
-Run each statement on its own with `PGOPTIONS='-c statement_timeout=0'`, such as one `psql -c` each: the server's role would end the build at `RoleStatementTimeout` and leave an INVALID graph, and psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
-
 ### Retire the narrow Inbox indexes
 
 **`user_threads_unread` and `user_threads_dismissed` are retired.**
@@ -487,77 +479,6 @@ A physical streaming replica replays the primary's write-ahead log in order.
 It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
-Before rolling back to a build that needs the narrow indexes, first replace all retiring processes with a build that keeps the covering indexes and does not retire the narrow ones.
-Read the catalog on the primary to find the next action for each narrow index:
-
-```sql
-with narrow(name, expected_definition, covering_name, expected_covering_definition) as (
-  values
-    ('public.user_threads_unread',
-     'CREATE INDEX user_threads_unread ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread',
-     'public.user_threads_unread_covering',
-     'CREATE INDEX user_threads_unread_covering ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE unread'),
-    ('public.user_threads_dismissed',
-     'CREATE INDEX user_threads_dismissed ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)',
-     'public.user_threads_dismissed_covering',
-     'CREATE INDEX user_threads_dismissed_covering ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)')
-), catalog as (
-  select name, expected_definition, to_regclass(name) as index_name,
-    i.indrelid::regclass as indexed_table, i.indisvalid, i.indisready, i.indislive,
-    pg_get_indexdef(i.indexrelid) as definition, covering_name,
-    exists (
-      select from pg_index c
-      where c.indexrelid = to_regclass(covering_name)
-        and c.indrelid = 'public.user_threads'::regclass
-        and c.indisvalid and c.indisready and c.indislive
-        and pg_get_indexdef(c.indexrelid) = expected_covering_definition
-    ) as covering_usable
-  from narrow left join pg_index i on i.indexrelid = to_regclass(name)
-)
-select name, indexed_table, indisvalid, indisready, indislive, definition, covering_name, covering_usable, case
-  when index_name is null then 'build'
-  when indexed_table is distinct from 'public.user_threads'::regclass then 'stop'
-  when not (indisvalid and indisready and indislive) then 'drop'
-  when definition = expected_definition then 'keep'
-  when covering_usable then 'drop'
-  else 'stop'
-end as action
-from catalog;
-```
-
-Leave indexes marked `keep` in place.
-`covering_usable` means the paired covering index is valid, ready and live on `public.user_threads` and matches its exact definition.
-Drop only an index marked `drop`. A narrow index that is valid, ready and live but has a different definition needs a usable covering index before you drop it.
-If either row says `stop`, resolve the mismatch by hand before continuing.
-For example, a valid, ready and live narrow index with a different `fillfactor` says `stop` when its covering index is absent.
-Run each drop as a separate statement outside a transaction, and read the catalog again afterward.
-
-Run each drop and build with `PGOPTIONS='-c statement_timeout=0'`, as for `embeddings_cosine` above.
-
-```sql
-drop index concurrently public.user_threads_unread;
-drop index concurrently public.user_threads_dismissed;
-```
-
-Run only the builds marked `build`, one statement at a time outside a transaction:
-
-```sql
-create index concurrently user_threads_unread on public.user_threads
-  (login, replied_at desc, thread_id desc) where unread;
-create index concurrently user_threads_dismissed on public.user_threads
-  (login, dismissed_at desc, thread_id desc) where dismissed_at is not null;
-```
-
-Run the catalog query again. Start the earlier build or drop a covering index only when both rows say `keep`.
-An earlier build can use the covering indexes, so leave them in place unless the rollback requires removing them.
-Use the [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) or [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback script to drop the corresponding covering index.
-These rollback scripts keep the migration versions recorded, so startup does not rebuild a covering index that they dropped.
-Retirement leaves the corresponding narrow index in place until the covering index is usable again.
-Before rolling forward to a release that retires the narrow indexes, rebuild each covering index you dropped from its `.up.sql`.
-If an interrupted build left an invalid covering index, drop it with `DROP INDEX CONCURRENTLY` before retrying.
-Otherwise `CREATE INDEX CONCURRENTLY IF NOT EXISTS` skips the invalid index.
-Run each drop and build as a separate statement outside a transaction.
-Repeat step 1 before rolling forward.
 
 ## Repacking search_items after a bm25 index build
 

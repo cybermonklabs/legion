@@ -517,6 +517,14 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 		testwait.Receive(t, "the delivery intake's Run to return once its take-over gave up", stopped)
 	})
 	holdClock.AwaitArmedAt(t, "the delivery intake's take-over bound, takeOverFinishWithin past its start", start.Add(takeOverFinishWithin))
+	for wait := takeOverBackoff.Next(0); ; wait = takeOverBackoff.Next(wait) {
+		next := holdClock.Now().Add(wait)
+		holdClock.AwaitArmedAt(t, "the delivery intake's next try of the refused bind", next)
+		if next.After(start.Add(takeOverFinishWithin)) {
+			break
+		}
+		holdClock.Set(next)
+	}
 	holdClock.Set(start.Add(takeOverFinishWithin))
 	holdClock.AwaitArmedAt(t, "the delivery intake's next take-over bound, takeOverFinishWithin past the first one's", start.Add(2*takeOverFinishWithin))
 	var refusal map[string]any

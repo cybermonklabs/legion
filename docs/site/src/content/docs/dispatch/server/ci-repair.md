@@ -46,9 +46,3 @@ The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer 
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
   Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.
-
-## Rolling back past the stub rows
-
-Before you move Dispatch's image back past migration `20261223055212`, stop every process of this build, then delete the rows whose `stub` is true from `ci_check_runs`, `ci_check_suites` and `ci_workflow_runs`.
-An older build cannot read a stub's nulls, so it parks each later delivery of that object.
-A stub holds only the facts of a read, so the deletion loses no CI result.

@@ -693,7 +693,7 @@ go_srcs(
 # keep
 oci_file(
     name = "hub_image_nats_server",
-    image = "@ci_nats_2_15_4_alpine",
+    image = "@ci_nats_hub",
     path = "/usr/local/bin/nats-server",
 )
 
@@ -701,7 +701,10 @@ oci_file(
 go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
-    data = [":hub_image_nats_server"],
+    data = [
+        ":hub_image_nats_server",
+        "//packages/envoy:go.mod",
+    ],
     deadline = 60,
     env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},
     services = [],

@@ -72,7 +72,6 @@ func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
 	return r
 }
 
-// runner ends a failed command's own case, where cases of one rig run side by side.
 func (r *prepushRig) runner(t *testing.T) fixturegit.Runner {
 	runner := r.setup
 	runner.TB = t

@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,18 +14,10 @@ import (
 
 var accessLogPage = filepath.Join("..", "..", "..", "..", "..", "docs", "site", "src", "content", "docs", "dispatch", "server", "access-log.md")
 
-var lineField = regexp.MustCompile(`(?:^| )([^ ="]+)=(?:"(?:[^"\\]|\\.)*"|[^ ]*)`)
-
-func fieldKeys(t *testing.T, line string) []string {
-	t.Helper()
+func fieldKeys(line string) []string {
 	var keys []string
-	var read strings.Builder
-	for _, field := range lineField.FindAllStringSubmatch(line, -1) {
-		keys = append(keys, field[1])
-		read.WriteString(field[0])
-	}
-	if read.String() != line {
-		t.Fatalf("line %q is not a run of key=value fields", line)
+	for _, member := range accesslogtest.Members(line) {
+		keys = append(keys, member[0])
 	}
 	return keys
 }
@@ -60,8 +51,8 @@ func TestThePageSampleLineHasTheFieldsAnAccessLineCarries(t *testing.T) {
 		Note(r.Context(), KindSession, "session-0123456789abcdef")
 		w.WriteHeader(http.StatusCreated)
 	}), nil).ServeHTTP(httptest.NewRecorder(), request)
-	written := fieldKeys(t, line(t, logged))
-	shown := fieldKeys(t, samples[0])
+	written := fieldKeys(line(t, logged))
+	shown := fieldKeys(samples[0])
 	if !slices.Equal(shown, written) {
 		t.Fatalf("the sample line of %s has the keys\n\t%s\nwant those of the line write emits, in its order:\n\t%s\nthe sample lacks %q and shows %q, which the line does not carry",
 			accessLogPage, strings.Join(shown, " "), strings.Join(written, " "), lacking(shown, written), lacking(written, shown))

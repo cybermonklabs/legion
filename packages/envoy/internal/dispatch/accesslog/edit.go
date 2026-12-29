@@ -2,6 +2,7 @@ package accesslog
 
 import (
 	"context"
+	"log/slog"
 	"time"
 )
 
@@ -160,7 +161,7 @@ const (
 	fieldEditHistoryBytes  = "edit_history_bytes"
 )
 
-func (facts editFacts) attrs(attrs []any) []any {
+func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	for _, part := range []struct {
 		field string
 		spent *time.Duration
@@ -172,14 +173,14 @@ func (facts editFacts) attrs(attrs []any) []any {
 		{fieldEditServersWaitMS, facts.serverWait},
 	} {
 		if part.spent != nil {
-			attrs = append(attrs, part.field, part.spent.Milliseconds())
+			attrs = append(attrs, slog.Int64(part.field, part.spent.Milliseconds()))
 		}
 	}
 	if facts.documentOpen != nil {
-		attrs = append(attrs, fieldEditDocumentOpen, *facts.documentOpen)
+		attrs = append(attrs, slog.Bool(fieldEditDocumentOpen, *facts.documentOpen))
 	}
 	if facts.historyBytes != nil {
-		attrs = append(attrs, fieldEditHistoryBytes, *facts.historyBytes)
+		attrs = append(attrs, slog.Int64(fieldEditHistoryBytes, *facts.historyBytes))
 	}
 	return attrs
 }
