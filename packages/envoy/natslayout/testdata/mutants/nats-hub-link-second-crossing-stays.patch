@@ -1,0 +1,14 @@
+# nats-hub-link-second-crossing-stays: OpenHub does not read its own result, so a crossing that somebody else added stays in an open file.
+# package: ./natslayout/
+# must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/a_crossing_into_another_account
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -126,7 +126,7 @@
+ 	if err != nil {
+ 		return "", "", err
+ 	}
+-	if again, _ := rest.closedParts(); len(again) > 0 {
++	if again, _ := rest.closedParts(); len(again) > 4 {
+ 		return "", "", fmt.Errorf("natslayout: this auth.conf holds %s a second time", strings.Join(again, ", "))
+ 	}
+ 	return opened, linkKey, nil

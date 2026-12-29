@@ -4,6 +4,7 @@ go_library(
     name = "verify",
     srcs = [
         "coverage.go",
+        "hub_link.go",
         "rules.go",
         "verify.go",
     ],
@@ -27,6 +28,7 @@ go_test(
     name = "verify_test",
     size = "small",
     srcs = [
+        "hub_link_test.go",
         "native_buckets_test.go",
         "scan_test.go",
         "verify_test.go",

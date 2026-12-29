@@ -108,6 +108,7 @@ type ClusteredNatsHubArgs struct {
 	AccountLayoutEdgeMachines []string                            `pulumi:"accountLayoutEdgeMachines,optional"`
 	HeldRender                bool                                `pulumi:"heldRender,optional"`
 	RouteAuthorization        *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
+	HubLink                   *ClusteredHubLinkArgs               `pulumi:"hubLink,optional"`
 	Listener                  *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
 	Tailnet                   *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
 	TailnetAuthKey            pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
@@ -200,6 +201,7 @@ type clusteredHubSettings struct {
 	privateProjects              bool
 	websocket                    *ClusteredHubWebsocketArgs
 	route                        *clusteredHubRoute
+	link                         *ClusteredHubLinkArgs
 	tailnet                      *clusteredHubTailnet
 	listener                     *clusteredHubListener
 }
@@ -295,6 +297,9 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 		fields = append(fields, f)
 	}
 	for _, f := range protectedConsumersSeedFields(args.ProtectedConsumers) {
+		fields = append(fields, f)
+	}
+	for _, f := range hubLinkSeedFields(args.HubLink) {
 		fields = append(fields, f)
 	}
 	for _, f := range fields {
@@ -411,6 +416,10 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.route, err = newClusteredHubRoute(args.RouteAuthorization, s.namespace); err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if err := args.HubLink.check(s.name, s.namespace); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	s.link = args.HubLink
 	listenerArgs, listenerPath, err := clusteredHubListenerArgs(args)
 	if err != nil {
 		return clusteredHubSettings{}, err
@@ -437,6 +446,9 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	auth.StaticUsersTCPOnly = s.websocket != nil
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
+	}
+	if s.authConf, err = s.link.authConf(s.authConf); err != nil {
+		return clusteredHubSettings{}, err
 	}
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
