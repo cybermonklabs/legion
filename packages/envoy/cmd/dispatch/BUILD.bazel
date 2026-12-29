@@ -494,7 +494,6 @@ _DISPATCH_TEST_PARTS = [
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
             "TestTheProductionServerAnswersTheNewIssueSettingsOfItsDeployment",
-            "TestTheProductionServerNamesNoHookPath",
             "TestTheProductionServerRefusesToStartWithATestSetting",
             "TestTheProductionServerServesNoHook",
             "TestTheProductionSettingsTableHoldsNoTestSetting",

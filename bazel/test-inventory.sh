@@ -374,33 +374,10 @@ while IFS= read -r path; do
   inventory_error "$path is in no Bazel test target: add it to a test target, or name it in EXCLUDED of bazel/test-inventory.sh with the reason" "$path"
 done < "$scratch/other-missing"
 
-# Prints each Go file with a test whose build line refuses testhooks under some set of its other tags.
-# shellcheck disable=SC2016 # a Python program
-needs_testhooks_off='
-import itertools, re, sys
-
-for path in sys.stdin.read().splitlines():
-    with open(path, encoding="utf-8") as file:
-        text = file.read()
-    line = re.search(r"^//go:build (.*)$", text, re.M)
-    if line is None or "testhooks" not in line[1] or not re.search(r"^func (Test|Benchmark|Example|Fuzz)", text, re.M):
-        continue
-    if not re.fullmatch(r"[\w.\s!&|()]*", line[1]):
-        raise SystemExit(f"{path}: unreadable build line {line[1]}")
-    term = re.sub(r"[\w.]+", lambda tag: f"on[\"{tag[0]}\"]", line[1])
-    built = compile(term.replace("&&", " and ").replace("||", " or ").replace("!", " not ").strip(), path, "eval")
-    tags = sorted(set(re.findall(r"[\w.]+", line[1])) - {"testhooks"})
-    for values in itertools.product((False, True), repeat=len(tags)):
-        on = dict(zip(tags, values))
-        if eval(built, {"on": on | {"testhooks": False}}) and not eval(built, {"on": on | {"testhooks": True}}):
-            print(path)
-            break
-'
-
 # Bazel builds each test of the envoy module with testhooks (packages/envoy/test_tags.bzl).
-python3 -c "$needs_testhooks_off" < "$scratch/go" > "$scratch/needs-testhooks-off"
+python3 bazel/go/testhooks_off.py < "$scratch/go" > "$scratch/needs-testhooks-off"
 while IFS= read -r path; do
-  inventory_error "$path holds a test that its build line leaves out under testhooks, with which Bazel builds every test of the module, so it runs nowhere: test the production binary (dispatch_production_build_test), or take !testhooks off the file and select the test in its package's untagged target" "$path"
+  inventory_error "$path holds a test that its build line leaves out under testhooks, with which Bazel builds every test of the module, so it runs nowhere: test the production binary in dispatch_production_build_test, or take !testhooks off the file" "$path"
 done < "$scratch/needs-testhooks-off"
 
 if [ "$missing" -gt 0 ]; then

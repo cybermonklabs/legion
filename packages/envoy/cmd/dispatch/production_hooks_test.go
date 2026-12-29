@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -46,37 +45,15 @@ func documentedHooks(t *testing.T) []hookOperation {
 	return hooks
 }
 
-func answerWithoutRedirect(t *testing.T, process *dispatchProcess, method, path string) httpAnswer {
-	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), method, process.url(path), strings.NewReader("{}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header = asUser(dispatchTestLogin)
-	request.Header.Set("Content-Type", "application/json")
-	client := &http.Client{
-		Transport:     dispatchTestClient.Transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read the answer of %s %s: %v", method, path, err)
-	}
-	return httpAnswer{status: response.StatusCode, header: response.Header, body: body}
-}
-
 func TestTheProductionServerServesNoHook(t *testing.T) {
 	t.Parallel()
 	process := startProductionServer(t, nil)
 	process.createProject(t, "HOOK", "Hook probe")
 	issueKey, artifactID := process.createIssueIn(t, "HOOK", "Hook seed issue", "# Seed\n\nHook probe document.\n")
 	placed := strings.NewReplacer("{id}", artifactID, "{key}", issueKey, "{session_id}", "11111111-1111-4111-8111-111111111111", "{point}", "after-commit")
-	for _, hook := range documentedHooks(t) {
+	client := openAPILiveClient(t, "127.0.0.1")
+	hooks := documentedHooks(t)
+	for _, hook := range hooks {
 		path, want := placed.Replace(hook.path), "NOT_FOUND"
 		if strings.ContainsAny(path, "{}") {
 			t.Errorf("no value for a parameter of %s", hook.path)
@@ -85,23 +62,26 @@ func TestTheProductionServerServesNoHook(t *testing.T) {
 		if strings.HasPrefix(path, "/api/v2/") {
 			want = "NO_ROUTE"
 		}
-		if answer := answerWithoutRedirect(t, process, hook.method, path); answer.status != http.StatusNotFound || answer.code() != want {
-			t.Errorf("%s %s answered %s, want 404 %s, the answer of a path no route serves", hook.method, path, answer, want)
+		answer := readOpenAPILive(t, client, hook.method, process.url(path), "", asUser(dispatchTestLogin), "{}")
+		if answer.status != http.StatusNotFound || errorCodeOf(string(answer.body)) != want {
+			t.Errorf("%s %s answered %d %s, want 404 %s, the answer of a path no route serves", hook.method, path, answer.status, answer.body, want)
 		}
 	}
-}
-
-func TestTheProductionServerNamesNoHookPath(t *testing.T) {
-	t.Parallel()
-	hooks := documentedHooks(t)
-	for _, command := range [][]string{{"routes", "--version", "1"}, {"routes", "--version", "2"}} {
-		code, out, errOut := runProductionBuild(t, nil, command...)
-		if code != 0 || !strings.Contains(out, "/issues/{key}") {
-			t.Errorf("%q ended with %d and names no issue route:\n%s%s", command, code, out, errOut)
+	for _, root := range []string{"/api/v1", "/api/v2"} {
+		index := openAPILiveJSON[struct {
+			Total         int
+			Routes, Items []struct{ Method, Path string }
+		}](t, readOpenAPILive(t, client, http.MethodGet, process.url(root), "", asUser(dispatchTestLogin), ""))
+		listed := map[hookOperation]bool{}
+		for _, route := range slices.Concat(index.Routes, index.Items) {
+			listed[hookOperation{route.Method, route.Path}] = true
+		}
+		if len(index.Items) != index.Total || !listed[hookOperation{http.MethodGet, root + "/issues/{key}"}] {
+			t.Errorf("GET %s lists %d routes, want all of its routes, that of an issue among them", root, len(listed))
 		}
 		for _, hook := range hooks {
-			if strings.Contains(out, hook.path) {
-				t.Errorf("%q names the test hook %s %s", command, hook.method, hook.path)
+			if listed[hook] {
+				t.Errorf("GET %s lists the test hook %s %s", root, hook.method, hook.path)
 			}
 		}
 	}
