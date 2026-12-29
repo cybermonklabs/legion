@@ -1398,6 +1398,9 @@ def collect(args):
                     if "length" in item and item["length"] != report.stat().st_size:
                         raise ValueError(f"{name} differs from BEP output length")
                     if name == "test.xml":
+                        # A failed command has no native report digest in its receipt.
+                        if exit_code and not item.get("digest"):
+                            continue
                         unverified_xml.discard(source)
                         root = report_root(report)
                         skipped = xml_skip_cases(root)

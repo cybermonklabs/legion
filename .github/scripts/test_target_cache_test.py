@@ -378,6 +378,34 @@ esac
                 else:
                     self.assertEqual(proof["xml_skips"], [])
 
+    def test_collect_marks_failed_command_skips_without_an_event_digest_unverified(self):
+        self.prepare()
+        original = '<testsuite failures="1"><testcase name="TestFailure"><failure/></testcase></testsuite>'
+        self.write_test_result(xml=original, exit_code=3)
+        receipt_path = self.output / "bazel-result.json"
+        receipt = json.loads(receipt_path.read_text())
+        receipt["reports"] = {}
+        receipt_path.write_text(json.dumps(receipt))
+
+        report = self.root / "testlogs/example/proof_test/test.xml"
+        substituted = original.replace(
+            "</testsuite>", '<testcase name="TestAddedSkip"><skipped/></testcase></testsuite>',
+        )
+        report.write_text(substituted)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   bazel_step_outcome="failure", succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["exit_code"], 3)
+        self.assertEqual(proof["execution_status"], "failed")
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+        self.assertIn("status=FAILED", result.stdout)
+        row, = proof["xml_skips"]
+        self.assertEqual(row["cases"], [{"name": "TestAddedSkip", "classname": None}])
+        self.assertEqual(row.get("evidence"), "UNVERIFIED")
+        self.assertEqual((self.output / row["report"]).read_text(), substituted)
+        self.assertEqual(proof["report_evidence"], {})
+
     def test_collect_reports_unverified_skips_when_exit_receipt_is_missing(self):
         self.prepare()
         xml = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'

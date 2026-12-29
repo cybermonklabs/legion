@@ -16,3 +16,15 @@ test("the package exports its Dispatch startup entry", () => {
 test.each(entrypoints)("loads the shipped entry %s", async (entry) => {
   await settled(`the import of ${entry}`, import(entry));
 });
+
+test("the build has an entry point for each module that the package exports from it", () => {
+  const entries = new Set(manifest.scripts.build.split(" "));
+  const missing = Object.values(manifest.exports).flatMap((target) =>
+    "default" in target &&
+    target.default.startsWith("./dist/") &&
+    !entries.has(target.default.replace("./dist/", "src/").replace(/\.js$/, ".ts"))
+      ? [target.default]
+      : []
+  );
+  expect(missing).toEqual([]);
+});
