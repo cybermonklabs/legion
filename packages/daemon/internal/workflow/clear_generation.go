@@ -46,7 +46,7 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 
 func (e *Engine) forgetSuperseded(ctx context.Context, tx pgx.Tx, tree string, owed record.KeptDecisions,
 	queued []record.QueuedChanges) error {
-	if _, err := ForgetSuperseded(ctx, tx, e.store, e.cfg.Steps, tree, owed); err != nil {
+	if _, err := ForgetSuperseded(ctx, tx, e.store, e.cfg.Steps, tree, owed.Decisions); err != nil {
 		return err
 	}
 	return e.dropSupersededChanges(ctx, tx, tree, queued)

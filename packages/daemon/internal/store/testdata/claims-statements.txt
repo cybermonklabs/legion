@@ -102,6 +102,7 @@ internal/store Store.ShownClaimsTx 1 shown
 internal/store Store.StoredClaimMayRun 1 token
 internal/store Store.StoredClaimMayRunIn 1 token
 internal/store Store.TreeLiveClaims 1 tree-live
+internal/store Store.TreeOfRetaken 1 token
 internal/store UnappliedLaunchesTx 1 launch-replay
 internal/store advancePhaseWork 1 token
 internal/store advancePhaseWork 2 token
