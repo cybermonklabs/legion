@@ -604,6 +604,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
+			if err := boardrank.LockRankWrite(ctx, tx); err != nil {
+				return issueWriteResult{}, err
+			}
 		}
 	}
 
@@ -704,6 +707,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 	if rankPlan.Renumber {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := boardrank.TryRenumber(ctx, tx); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
