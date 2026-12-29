@@ -57,17 +57,22 @@ export async function watchForRow({
     watcher.rows.find((row) => row.ready)
   );
   return async () => {
-    await until(
-      `process ${pid} to stop at the row of ${words}`,
-      () => {
-        assert(
-          watcher.child.exitCode === null || watcher.child.exitCode === 0,
-          "The watcher of the conversation's file failed"
-        );
-        return watcher.rows.find((row) => row.stopped);
-      },
-      120_000
-    );
+    try {
+      await until(
+        `process ${pid} to stop at the row of ${words}`,
+        () => {
+          assert(
+            watcher.child.exitCode === null || watcher.child.exitCode === 0,
+            "The watcher of the conversation's file failed"
+          );
+          return watcher.rows.find((row) => row.stopped);
+        },
+        120_000
+      );
+    } catch (error) {
+      await watcher.kill();
+      throw error;
+    }
   };
 }
 

@@ -679,11 +679,7 @@ export async function unreadMail(scenarios: CodexScenarios, dir: string): Promis
     handle: async (label) => {
       await scenarios.handled(host, marker(label));
     },
-    told: async () =>
-      host
-        .records()
-        .filter((row) => row.kind === "gap")
-        .map((row) => row.payload.detail),
+    rows: async (words) => host.shown(words).map(({ text }) => text),
   });
 }
 
