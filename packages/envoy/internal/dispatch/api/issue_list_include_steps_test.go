@@ -554,7 +554,8 @@ func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(
 			"actor": daemon, "generation": 1, "source": "owner", "artifact_id": uuid.NewString(), "version": version + 2, "tasks": planned,
 		})
 	}
-	const ran = maxListLimit + 20
+	const stepCap = 200
+	const ran = stepCap + 20
 	for index := range ran {
 		run := map[string]any{
 			"actor": daemon, "task": []string{"z", "x", "w", "y"}[index%4], "step": 1 + index%3, "kind": "step", "role": "implementer",
@@ -570,7 +571,7 @@ func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(
 		putStepOK(t, handler, busy, uuid.NewString(), run)
 	}
 
-	own := "/api/v2/issues/" + busy + "/steps?limit=" + strconv.Itoa(maxListLimit)
+	own := "/api/v2/issues/" + busy + "/steps?limit=" + strconv.Itoa(stepCap)
 	var runs struct {
 		Items []json.RawMessage `json:"items"`
 		Total int               `json:"total"`
@@ -578,8 +579,8 @@ func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(
 	if err := json.Unmarshal(wantStatus(t, own, dispatchRequest(t, handler, http.MethodGet, own, nil, "alice"), http.StatusOK).Body.Bytes(), &runs); err != nil {
 		t.Fatalf("decode %s: %v", own, err)
 	}
-	if len(runs.Items) != maxListLimit || runs.Total != ran {
-		t.Fatalf("%s answered %d runs of %d, want %d of %d", own, len(runs.Items), runs.Total, maxListLimit, ran)
+	if len(runs.Items) != stepCap || runs.Total != ran {
+		t.Fatalf("%s answered %d runs of %d, want %d of %d", own, len(runs.Items), runs.Total, stepCap, ran)
 	}
 	for _, list := range []string{"/api/v2/projects/LEG/issues?include=steps", "/api/v2/issues?project=LEG&include=steps"} {
 		row, listed := listedRows(t, handler, list)[busy]
@@ -588,6 +589,8 @@ func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(
 			t.Errorf("%s gives %s no steps or step_count member (listed: %v)", list, busy, listed)
 		case *row.StepCount != ran:
 			t.Errorf("%s gives %s the step_count %d, want %d", list, busy, *row.StepCount, ran)
+		case len(*row.Steps) != stepCap:
+			t.Errorf("%s gives %s %d steps, want %d", list, busy, len(*row.Steps), stepCap)
 		case !slices.Equal(rawTexts(*row.Steps), rawTexts(runs.Items)):
 			t.Errorf("%s gives %s the runs %v, want the runs %v that %s answers: the newest plan's tasks y and x, then z and w in the order of their first runs, each task's runs by generation, then start, a run with no start first, then id", list, busy, runIDs(t, list, *row.Steps), runIDs(t, own, runs.Items), own)
 		}

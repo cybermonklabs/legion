@@ -5,6 +5,8 @@ body: |-
   first 200 in the order `GET /api/v2/issues/{key}/steps` answers them, and the count of every run
   of the issue for `step_count`. Before, it read every run of each listed issue and dropped the
   runs past 200 in the server. The response is the same.
+  Migration `20261228222140_workflow_step_order` installs the indexes and triggers. Readiness
+  waits for the `workflow-step-order-fill` release pass to index earlier runs.
 time: 2026-12-28T19:40:51Z
 custom:
     Issue: INFRA-9398

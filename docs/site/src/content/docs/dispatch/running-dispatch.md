@@ -1563,7 +1563,15 @@ What most of the release passes leave, and how some of them fail:
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.
-  A new server waits for the fill before serving issue lists with step counts and capped step pages.
+  With the migrate step off, server boot runs the fill. Until it finishes, the starting server
+  serves only `/livez`, `/readyz`, and `/metrics`. `/readyz` names `pass workflow-step-order-fill`.
+
+  If a logical replication subscriber receives both source and projection rows, disable the
+  workflow step order triggers on the subscriber before applying rows. The triggers also fire in
+  replica sessions and would recreate the projection rows the publisher sends. For a data-only
+  restore that includes the projection, restore the source, projection and `workflow_step_fill`
+  singleton from the same snapshot with the triggers disabled. Restore their `ENABLE ALWAYS`
+  mode before letting the restored database accept writes.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not

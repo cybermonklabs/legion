@@ -3,8 +3,9 @@
 -- Install the triggers under a short lock and fill existing runs in separate committed batches.
 -- Writers and fills lock the node first, then the issue count before they read the task's first run.
 -- Acquire the count before reading the first run so READ COMMITTED includes a writer that just committed.
--- Start keys use UTC text with padded fractions because timestamptz does not accept year 0000.
--- A missing start sorts first.
+-- Writers store starts in UTC RFC3339Nano with a four-digit year. Pad fractions and compare
+-- text because timestamptz does not accept year 0000. A missing start sorts first.
+-- Writers insert the node before its tuples. An inserted node with empty attributes is skipped.
 set local lock_timeout = '500ms';
 
 create table public.workflow_step_order (

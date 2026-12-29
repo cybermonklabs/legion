@@ -341,7 +341,8 @@ const kept: Readonly<Record<string, string>> = {
   workflow_step_order: keptWorkflowStepOrder,
   workflow_step_groups: keptWorkflowStepOrder,
   workflow_step_counts: keptWorkflowStepOrder,
-  workflow_step_fill: keptFillRecord,
+  workflow_step_fill:
+    "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
   search_builtin_ranking:
     "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
   priority_members_fill: keptRetiredFill,
