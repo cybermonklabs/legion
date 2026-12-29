@@ -447,7 +447,7 @@ func main() {
 		fatal(err)
 		defer pathPool.Close()
 	}
-	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
+	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,

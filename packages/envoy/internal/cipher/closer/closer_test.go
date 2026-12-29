@@ -291,10 +291,15 @@ func startStepped(t *testing.T, h *hub, d *door, servers []string, unheld ...str
 
 func (s *stepped) look(t *testing.T, row Row, during func(), seconds ...[2]int) Report {
 	t.Helper()
+	return s.inquire(t, []Row{row}, nil, during, seconds...)
+}
+
+func (s *stepped) inquire(t *testing.T, rows []Row, inquiries []Inquiry, during func(), seconds ...[2]int) Report {
+	t.Helper()
 	before, _ := s.door.questions()
 	reports := make(chan Report, 1)
 	go func() {
-		report, err := s.Look(context.Background(), []Row{row})
+		report, err := s.Look(context.Background(), rows, inquiries...)
 		if err != nil {
 			t.Errorf("look: %v", err)
 		}

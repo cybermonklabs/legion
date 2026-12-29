@@ -3,7 +3,7 @@
 # must fail: TestAServerThatStandsStillKeepsTheEndOpenAndCutsOnceItGoesOn
 --- a/packages/envoy/internal/cipher/closer/look.go
 +++ b/packages/envoy/internal/cipher/closer/look.go
-@@ -397,7 +397,7 @@
+@@ -458,7 +458,7 @@
  	report := Report{States: make([]State, len(l.rows)), Silent: l.silentLocked(), Unnamed: slices.Sorted(slices.Values(l.unnamed))}
  	for i, row := range l.rows {
  		switch {
