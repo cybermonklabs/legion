@@ -13,6 +13,68 @@ import shutil
 import sys
 import tempfile
 
+
+import atexit as _atexit
+import collections as _collections
+import re as _re
+import time as _time
+
+PROF_DIR = Path(os.environ.get("TEST_TMPDIR") or tempfile.gettempdir()) / "prof-traces"
+PROF_DIR.mkdir(parents=True, exist_ok=True)
+_PROF_START = _time.monotonic()
+
+
+def prof_env():
+    env_file = PROF_DIR / "bash-env.sh"
+    if not env_file.exists():
+        env_file.write_text(
+            'exec {__prof_fd}>>"' + str(PROF_DIR) + '/trace-$$.log"\n'
+            "set -T\n"
+            "trap 'printf \"+ %s %s %s %s %s\\n\" \"$EPOCHREALTIME\" \"$BASHPID\" \"${BASH_SOURCE[0]##*/}\" "
+            "\"${FUNCNAME[0]:-main}\" \"${BASH_COMMAND:0:120}\" >&$__prof_fd' DEBUG\n"
+        )
+    return str(env_file)
+
+
+def _prof_summary():
+    line = _re.compile(r"^\+ (\d+\.\d+) (\d+) (\S*) (\S+) ?(.*)$")
+    by_word, count_word, by_func = _collections.Counter(), _collections.Counter(), _collections.Counter()
+    span_by_script, count_by_script = _collections.Counter(), _collections.Counter()
+    for trace in sorted(PROF_DIR.glob("trace-*.log")):
+        streams = _collections.defaultdict(list)
+        for raw in trace.read_text(errors="replace").splitlines():
+            m = line.match(raw)
+            if m:
+                streams[m.group(2)].append((float(m.group(1)), m.group(3), m.group(4), m.group(5)))
+        if not streams:
+            continue
+        first = next(iter(streams))
+        rows = streams[first]
+        script = rows[0][1] or "?"
+        span_by_script[script] += rows[-1][0] - rows[0][0]
+        count_by_script[script] += 1
+        if script != "dispatch-compose-credential.sh":
+            continue
+        for pid, rows in streams.items():
+            for (t, _, func, cmd), (t2, _, _, _) in zip(rows, rows[1:]):
+                word = _re.sub(r"=.*", "=", cmd.split(" ", 1)[0] if cmd else "?")
+                if word in ("python3", "wait", "rm", "env"):
+                    word = " ".join(cmd.split(" ", 2)[:2])
+                if pid != first:
+                    word = "(sub) " + word
+                by_word[word] += t2 - t
+                count_word[word] += 1
+                by_func[func] += t2 - t
+    print(f"PROF whole test {_time.monotonic() - _PROF_START:.3f} s", flush=True)
+    for script, secs in span_by_script.most_common():
+        print(f"PROF script {secs:8.3f} s {count_by_script[script]:5d} x {script}", flush=True)
+    for word, secs in by_word.most_common(40):
+        print(f"PROF cmd {secs:8.3f} s {count_word[word]:5d} x {word}", flush=True)
+    for func, secs in by_func.most_common(20):
+        print(f"PROF func {secs:8.3f} s {func}", flush=True)
+
+
+_atexit.register(_prof_summary)
 root = Path(sys.argv[1])
 writer = root / "scripts/e2e/lib/dispatch-compose-credential.sh"
 compose_file = root / "packages/envoy/deploy/compose/dispatch.compose.yml"
@@ -42,6 +104,16 @@ def invoke(what, arguments, *, cwd, env, input=None):
         status = 124
         check(False, f"{what}: timed out after 10 s")
     return subprocess.CompletedProcess(arguments, status, stdout, stderr)
+
+
+_prof_invoke = invoke
+
+
+def invoke(what, arguments, **kw):
+    began = _time.monotonic()
+    answer = _prof_invoke(what, arguments, **kw)
+    print(f"PROF invoke {_time.monotonic() - began:8.3f} s {what}", flush=True)
+    return answer
 
 
 def limits_of(service):
@@ -249,6 +321,7 @@ def manual_uri_cases(work, environment, binaries):
                     "DCC_STACK": str(case / "stack"),
                     "DCC_STACK_READY": str(ready),
                     "DCC_TRACE": str(trace),
+                    "BASH_ENV": prof_env(),
                 },
             )
             phases = trace.read_text().splitlines() if trace.is_file() else []
@@ -318,6 +391,7 @@ def manual_uri_cases(work, environment, binaries):
         env=environment | {
             "LEGION_TEST_PG_DSN": "postgres://synthetic:private-canary@remote.invalid/base",
             "DCC_TRACE": str(trace),
+            "BASH_ENV": prof_env(),
         },
     )
     check(
@@ -326,6 +400,16 @@ def manual_uri_cases(work, environment, binaries):
     )
     check(not trace.exists(), "manual entry: that refusal comes before any client")
     check(b"private-canary" not in result.stdout + result.stderr, "manual entry: the refusal prints no password")
+
+
+_prof_manual = manual_uri_cases
+
+
+def manual_uri_cases(*args):
+    began = _time.monotonic()
+    print(f"PROF before manual {began - _PROF_START:8.3f} s", flush=True)
+    _prof_manual(*args)
+    print(f"PROF manual {_time.monotonic() - began:8.3f} s", flush=True)
 
 
 with tempfile.TemporaryDirectory(
