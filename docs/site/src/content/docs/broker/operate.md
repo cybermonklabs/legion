@@ -2173,7 +2173,8 @@ If every broker whose settings do not fix the pilot's session ran its one reserv
 the binding ended, as when the settings changed first, that session's hold keeps no expiry after
 the end. To give it its 90-day expiry, restart a pod of such a broker after the end with
 `kubectl -n <namespace> delete pod <broker pod>`: the pod that replaces it runs the pass at its
-first token exchange or delegation.
+first token exchange or delegation, which gives the hold that expiry while no live binding holds
+the session.
 A change of the configured person or project does not change a live binding's grant. To change the grant, end the binding and register the next generation.
 Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
 
