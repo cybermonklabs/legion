@@ -7,7 +7,9 @@ import {
   conversationPlace,
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
+import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
 import { rememberBoundedEntry } from "./bounded-set"
+import { writtenRow } from "./claude-rows"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
 import { waitForTranscript } from "./legion-claim"
 
@@ -447,6 +449,7 @@ export function readClaudeTranscriptEvent(
     }
   }
   if (isPrivateAttachment(type) || type === "queued_command") return undefined
+  if (writtenRow(row)?.plugin === MOD_PLUGIN_NAME) return undefined
   if (type === "hook_success") {
     const event = attachment["hookEvent"]
     if (
