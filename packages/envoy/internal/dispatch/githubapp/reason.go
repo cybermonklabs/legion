@@ -24,6 +24,9 @@ func ErrorText(err error, keepPage bool) string {
 		return withMessage(err.Error(), ShownBody(refused.Body), message)
 	}
 	if limited, ok := AsRateLimit(err); ok {
+		if limited.Incomplete {
+			return err.Error()
+		}
 		return withMessage(err.Error(), ShownBody(limited.Body), limited.Message())
 	}
 	return err.Error()

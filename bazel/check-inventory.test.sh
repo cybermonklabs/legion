@@ -14,6 +14,18 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$root/bazel" "$TMPDIR" "$work/trusted"
 cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel/"
 
+echo "case: apostrophes in the candidate's exclusion reasons"
+reader=$work/read-exclusions.sh
+sed '/^scratch=/,$d' "$script_dir/test-inventory.sh" > "$reader"
+expected=$(awk '/^[[:alnum:]_.-]+\// {print $1}' "$reader")
+[[ -n $expected ]]
+printf '%s\n' 'printf "%s\n" "${excluded_patterns[@]}"' >> "$reader"
+patterns=$(bash "$reader")
+check "the candidate reads every exclusion in order" "$(is "$patterns" "$expected")"
+sed -E "s|^([[:alnum:]_.-]+/[^[:space:]]+) .*|\\1 the runner's release check's inputs|" "$reader" > "$reader.quoted"
+patterns=$(bash "$reader.quoted")
+check "punctuation in a reason cannot change the patterns" "$(is "$patterns" "$expected")"
+
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
