@@ -158,8 +158,9 @@ func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Durat
 }
 
 func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
-	// A write's recipients answer reads the mark and the rows only when an Idempotency-Key replays
-	// it, and a key answers for IdempotencyKeyTTL from its row, which is made before its write.
+	// An Idempotency-Key replays a write's recipients answer for IdempotencyKeyTTL from its row,
+	// which is made before its write. A checked admission's key replays it for longer
+	// (requestKeyExpired), which store.DeleteUnlistedRecipients allows for.
 	deleted, err := store.DeleteUnlistedRecipients(ctx, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour), func() bool { return sweepStopped(ctx) })
 	if err := sweepPassError(ctx, err); err != nil {
 		slog.Warn("dispatch: the deletion of the recipients' rows no answers read lists failed", "error", err)

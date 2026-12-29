@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch: the pass that deletes old recipient rows deletes an event's mark before its
+  rows. A pass that stopped between the two left a mark over fewer rows than the write
+  recorded. A checked admission's key replays its answer for as long as its issue is in
+  progress, so such a replay could name too few recipients until the next pass.
+time: 2026-12-29T06:42:00Z
+custom:
+  Issue: INFRA-7344
