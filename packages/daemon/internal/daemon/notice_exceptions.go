@@ -367,7 +367,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return queue(ctx, tx)
 	}
 	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
-		err = store.TransactKept(ctx, r.pool, "copy a catch-up with what it claims", requeue)
+		err = store.Transact(ctx, r.pool, requeue)
 	} else {
 		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, requeue)
 	}
