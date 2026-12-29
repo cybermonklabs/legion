@@ -1,5 +1,6 @@
 import { appendFileSync, closeSync, openSync } from "node:fs";
 import { join } from "node:path";
+import { DAILY_REVIEW_PROMPT, parseDailyReviewEvidence } from "./daily-review-evidence.ts";
 import { asObject, field, parseModelReply, stringField } from "./json.ts";
 import type { JudgeVerdict } from "./judge-stages.ts";
 
@@ -15,7 +16,7 @@ const HOLD_CATEGORIES = new Set([
   "waiting-legion-root",
 ]);
 
-export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Follow each tool result's artifact:// continuation with read until you have the full result. Return JSON with verdict (act, hold, or cannot_judge) and evidence (objects with link and quote). For act include action, act_text and selected option labels for a question with choices. Use approve or request_changes for approvals, and answer for questions. For hold include hold_reason, the exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}. For cannot_judge include cannot_judge_reason naming the unreadable fact.`;
+export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Use read to follow each artifact:// continuation to the end. Return JSON with verdict (act, hold, or cannot_judge) and evidence (objects with link and quote). For act include action, act_text and selected option labels for a question with choices. Use approve or request_changes for approvals, and answer for questions. For hold include hold_reason, the exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}. For cannot_judge include cannot_judge_reason naming the unreadable fact. ${DAILY_REVIEW_PROMPT}`;
 
 export function parseVerdict(value: unknown, alwaysAsk: readonly string[]): JudgeVerdict {
   const raw = asObject(value);
@@ -40,12 +41,14 @@ export function parseVerdict(value: unknown, alwaysAsk: readonly string[]): Judg
       ) {
         throw new Error("Selected options must be an array of labels");
       }
+      const review = parseDailyReviewEvidence(raw.review);
       return {
         verdict: "act",
         action,
         evidence,
         act_text: text.endsWith(ATTRIBUTION) ? text : `${text}\n\n${ATTRIBUTION}`,
         ...(selected === undefined ? {} : { selected: selected as string[] }),
+        ...(review && { review }),
       };
     }
     case "hold": {

@@ -1,0 +1,144 @@
+import type { ProxyConfig } from "./config.ts";
+import type { ReviewComment } from "./daily-review-dispatch.ts";
+import type { ProxyEntry } from "./entry.ts";
+import { asObject } from "./json.ts";
+
+export interface ReviewRepairRequest {
+  source: "dispatch" | "github";
+  path: string;
+  authority?: "owner" | "session";
+  method?: "POST" | "PUT";
+  body?: Record<string, unknown>;
+  key?: string;
+}
+
+export interface ReviewRepairDelivery {
+  session: string;
+  readComments(document: string): Promise<ReviewComment[]>;
+  request(input: ReviewRepairRequest): Promise<unknown>;
+}
+
+export interface ReviewRepairReceipt {
+  id: string;
+  link: string;
+  at: string;
+}
+
+export type ReviewRepairResult =
+  | { state: "confirmed"; repair: ReviewRepairReceipt; notice: ReviewRepairReceipt }
+  | { state: "pending" | "refused" | "unknown"; reason: string };
+
+export type Replacement =
+  | { kind: "question"; text?: string; selected: string[] }
+  | { kind: "approval"; action: "changes_requested" | "approved"; reason: string }
+  | { kind: "pull_request"; follow_up: string }
+  | { kind: "deployment"; newer_run: string };
+
+export interface RepairContext {
+  config: ProxyConfig;
+  original: ProxyEntry & { item: string };
+  correction: ProxyEntry & { link: string; answered_at: string };
+  delivery: ReviewRepairDelivery;
+}
+
+export interface NoticeTarget {
+  source: "dispatch" | "github";
+  path: string;
+  recipient: string;
+  link: string;
+  thread?: string;
+  newerRun?: string;
+}
+
+export interface RepairOperation<T> {
+  read(): Promise<T>;
+  write?(key: string): ReviewRepairRequest;
+  match(value: T, session: string, key: string): ReviewRepairReceipt | undefined;
+  current(value: T): boolean;
+  notice: NoticeTarget;
+}
+
+export function prepareRepair<T>(operation: RepairOperation<T>, snapshot: T) {
+  return {
+    operation,
+    current: operation.current(snapshot),
+    receipt: (session: string, key: string) => operation.match(snapshot, session, key),
+    async readBack(session: string, key: string) {
+      return operation.match(await operation.read(), session, key);
+    },
+  };
+}
+
+export class RepairRefused extends Error {}
+
+export function repairWords(words: string | undefined, key: string, owned: boolean): string {
+  return [
+    words,
+    owned ? "The owner's proxy wrote this." : undefined,
+    `<!-- owner-proxy-repair:${key} -->`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export function text(value: unknown): value is string {
+  return typeof value === "string" && !!value.trim();
+}
+
+export function time(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+export function sameLogin(value: unknown, expected: string): boolean {
+  return typeof value === "string" && value.toLowerCase() === expected.toLowerCase();
+}
+
+export function selectedLabels(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(text) && new Set(value).size === value.length;
+}
+
+export function replacementOf(correction: ProxyEntry): Replacement | undefined {
+  const value = asObject(asObject(correction.owner_answer)?.replacement);
+  if (!value || !text(correction.answer)) return;
+  const comment = correction.answer.replace(/\r\n?/g, "\n");
+  const excerpt = (raw: unknown) =>
+    text(raw) && comment.includes(raw.replace(/\r\n?/g, "\n").trim());
+  switch (value.kind) {
+    case "question": {
+      const selected = value.selected ?? [];
+      if (
+        !selectedLabels(selected) ||
+        selected.some((label) => !excerpt(label)) ||
+        (value.text !== undefined && !excerpt(value.text)) ||
+        (!value.text && selected.length === 0)
+      )
+        return;
+      return {
+        kind: "question",
+        selected,
+        ...(text(value.text) && { text: value.text.replace(/\r\n?/g, "\n") }),
+      };
+    }
+    case "approval":
+      if (
+        (value.action === "approved" || value.action === "changes_requested") &&
+        text(value.reason) &&
+        excerpt(value.reason)
+      ) {
+        return {
+          kind: "approval",
+          action: value.action,
+          reason: value.reason.replace(/\r\n?/g, "\n").trim(),
+        };
+      }
+      break;
+    case "pull_request":
+      if (text(value.follow_up) && excerpt(value.follow_up))
+        return { kind: "pull_request", follow_up: value.follow_up.trim() };
+      break;
+    case "deployment":
+      if (text(value.newer_run) && excerpt(value.newer_run))
+        return { kind: "deployment", newer_run: value.newer_run.trim() };
+      break;
+  }
+}
