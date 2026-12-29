@@ -1204,6 +1204,46 @@ describe("the program's end", () => {
     expect(rig.sent.map(text)).toContain("release 7");
   });
 
+  test("E5: a role that acts again after a question to it is not judged in the middle of that", async () => {
+    const rig = new Rig().holds();
+    rig.mail.want(TESTER);
+    rig.answer("claim", HELD, TESTER.role).answer("catchup", page([1]), TESTER.role);
+    await rig.wait(100);
+    rig.mail.down();
+    rig.given[0]?.answer("handled");
+    void rig.mail.release(TESTER, "release");
+    void rig.mail.close(SECOND);
+    await rig.wait(980);
+    const now = rig.clock.now.bind(rig.clock);
+    let passed = 0;
+    rig.clock.now = () => now() + passed;
+    rig.onBeat = () => {
+      rig.onBeat = () => {};
+      throw new Error("the socket is gone");
+    };
+    let sends = 0;
+    rig.onSend = () => {
+      sends += 1;
+      if (sends === 2) throw new Error("the socket is gone");
+    };
+    rig.onLog = () => {
+      rig.onLog = () => {
+        rig.onLog = () => {};
+        void rig.mail.holder(REVIEWER);
+        rig.mail.down();
+      };
+      void rig.mail.holder(TESTER);
+      passed += 11;
+    };
+    rig.mail.up();
+    expect(rig.logged).toHaveLength(2);
+    await rig.clock.runUntil(now() + 3);
+    rig.since();
+    rig.mail.up();
+    rig.answer("receipt", DONE, TESTER.role);
+    expect(rig.since()).toEqual(["beat", "receipt tester", "release tester"]);
+  });
+
   test("E5: receipt and release still go before the end on a connection that comes late", async () => {
     const rig = new Rig().holds(1);
     rig.mail.down();

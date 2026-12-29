@@ -28,8 +28,7 @@ export class RoleActor {
   readonly #options: RoleActorOptions;
   #role: Role;
   #ended = false;
-  #busy = false;
-  #isResting = true;
+  #state: "resting" | "heard" | "acting" = "resting";
   #at: number | undefined;
   #cancelTimer: (() => void) | undefined;
   #isStarting = false;
@@ -46,7 +45,7 @@ export class RoleActor {
   }
 
   get isResting(): boolean {
-    return this.#isResting;
+    return this.#state === "resting";
   }
 
   on(event: RoleEvent): void {
@@ -56,13 +55,13 @@ export class RoleActor {
 
   hear(event: RoleEvent): void {
     if (this.#ended) return;
-    this.#isResting = false;
+    if (this.#state === "resting") this.#state = "heard";
     this.#take(event);
   }
 
   act(): void {
-    if (this.#ended || this.#busy) return;
-    this.#busy = true;
+    if (this.#ended || this.#state === "acting") return;
+    this.#state = "acting";
     for (;;) {
       const act = this.#acts.shift();
       if (act !== undefined) this.#carryOut(act);
@@ -70,8 +69,7 @@ export class RoleActor {
       else if (this.#isDue()) this.#take({ kind: "time", isStarting: this.#isStarting });
       else break;
     }
-    this.#busy = false;
-    this.#isResting = true;
+    this.#state = "resting";
     if (!this.#ended) this.#setTimer();
     this.#options.moved();
   }
