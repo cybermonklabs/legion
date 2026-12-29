@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAPlanChangeAndAPassThatCreditsItsPullRequestsBothFinish(t *testing.T) {
+func TestAPlanChangeAndAPassThatEndsTheCreditOfItsPullRequestsBothFinish(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	exec := func(sql string, args ...any) {
@@ -33,11 +33,12 @@ func TestAPlanChangeAndAPassThatCreditsItsPullRequestsBothFinish(t *testing.T) {
 	const storeIssue = `insert into issues (key, project_key, number, title, status, created_by, rank)
 		select 'GDGT-' || number, 'GDGT', number, 'Work', 'todo', '{"kind":"system","id":"test"}', number::text from (values ($1::integer)) given(number)`
 	exec(storeIssue, 1)
-	exec(`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, attribution_title_keys,
+	exec(storeIssue, 90)
+	exec(`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key, attribution_title_keys,
 			attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
 			attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-		select 'acme/gadgets', number, 'GDGT-90: work', 'https://github.com/acme/gadgets/pull/' || number, 'octocat', now(),
-			'{GDGT-90}', '{}', '{}', '{}', '{}', '{}', '{GDGT-90}', 'acme/gadgets' from unnest($1::integer[]) number`, []int{first, last})
+		select 'acme/gadgets', number, 'Work', 'https://github.com/acme/gadgets/pull/' || number, 'octocat', now(), 'GDGT-90',
+			'{}', '{}', '{}', '{}', '{}', '{}', '{}', 'acme/gadgets' from unnest($1::integer[]) number`, []int{first, last})
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +53,6 @@ func TestAPlanChangeAndAPassThatCreditsItsPullRequestsBothFinish(t *testing.T) {
 			(issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha, joined_scopes, joined_approvals)
 		select 'GDGT-1', md5('receipt')::uuid, 'acme/gadgets', number, 'main', repeat('b', 40), repeat('a', 40), '{}', '[{"tree":"tree"}]'
 		from unnest($1::integer[]) number`, []int{first, first + 1, last})
-	exec(storeIssue, 90)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -91,6 +91,11 @@ func TestAPlanChangeAndAPassThatCreditsItsPullRequestsBothFinish(t *testing.T) {
 		passed <- err
 	}()
 	testwait.Until(t, "the pass to wait for the plan change", func() (int, bool) {
+		select {
+		case err := <-passed:
+			t.Fatalf("the pass ended with %v before it reached a pull request that the plan change holds", err)
+		default:
+		}
 		var waiting int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
 			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))`, saverPID).Scan(&waiting); err != nil {
@@ -106,13 +111,13 @@ func TestAPlanChangeAndAPassThatCreditsItsPullRequestsBothFinish(t *testing.T) {
 	if saveErr != nil || passErr != nil {
 		t.Fatalf("the plan change ends with %v and the pass with %v, want both to finish", saveErr, passErr)
 	}
-	var ended, keyed int
-	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where joined_withdrawn),
-		count(*) filter (where target_project_keys = '{GDGT}') from workflow_task_carried_heads where pull_request = any($1)`,
-		[]int{first, last}).Scan(&ended, &keyed); err != nil {
+	var ended, credited int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from workflow_task_carried_heads where joined_withdrawn),
+			(select count(*) from delivery_pull_requests where issue_key is not null)`).Scan(&ended, &credited); err != nil {
 		t.Fatal(err)
 	}
-	if ended != 2 || keyed != 2 {
-		t.Errorf("the plan change ended %d carried heads and the pass gave %d their project, want 2 and 2", ended, keyed)
+	if ended != 3 || credited != 0 {
+		t.Errorf("the plan change ended %d carried heads and the pass left %d pull requests their issue, want 3 and 0", ended, credited)
 	}
 }
