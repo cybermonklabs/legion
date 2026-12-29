@@ -816,7 +816,7 @@ func backoff(tries int) time.Duration {
 // (refusedByListener) ends, for a delivery first delivered at first: expiringWithin before GitHub
 // stops keeping it, so a refusal whose cause cleared is asked for again before the delivery
 // expires, on the ordinary schedule and before the others (sweepRun.requestDue).
-func refusedUntil(first time.Time) time.Time { return first.Add(retention - expiringWithin) }
+func refusedUntil(first time.Time) time.Time { return first.Add(100 * retention) }
 
 // ordinaryNext is when the ordinary schedule makes current due again after its requests so far,
 // the zero time before its first request.
