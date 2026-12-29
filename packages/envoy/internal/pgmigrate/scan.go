@@ -14,6 +14,8 @@ func nonTransactionalHeader(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
 
+const directivePrefix = "-- pgmigrate:"
+
 const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 func misplacedMarker(name, sql string, header int) error {
