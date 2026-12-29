@@ -278,7 +278,19 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 	if !runsOK {
 		return changedRecord || changedRuns, false
 	}
-	changedSuites, suitesOK := r.recordSuites(ctx, writer, head, answer.suites)
+	// MUTANT t5-listedcount (never merge): each suite's count of runs is the number of runs this
+	// read listed in it, not GitHub's latest_check_runs_count.
+	suites := slices.Clone(answer.suites)
+	for i := range suites {
+		var listed int64
+		for j := range answer.runs {
+			if answer.runs[j].GetCheckSuite().GetID() == suites[i].GetID() {
+				listed++
+			}
+		}
+		suites[i].LatestCheckRunsCount = &listed
+	}
+	changedSuites, suitesOK := r.recordSuites(ctx, writer, head, suites)
 	changedStatuses, statusesOK := r.recordStatuses(ctx, writer, head, answer.statuses)
 	return changedRecord || changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK
 }
