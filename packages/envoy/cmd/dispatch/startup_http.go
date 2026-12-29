@@ -298,7 +298,7 @@ func (state *startupState) serve() {
 	}
 	state.awaitPrivateProjects()
 	if runner.recordJob(jobChangePlanner) {
-		background.RunChangePlanner(ctx)
+		state.startAgent()
 	}
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
@@ -329,6 +329,7 @@ func (state *startupState) serve() {
 	close(serving)
 	waitBackground := func() {
 		background.Wait()
+		state.waitAgent()
 		repairWorkers.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
