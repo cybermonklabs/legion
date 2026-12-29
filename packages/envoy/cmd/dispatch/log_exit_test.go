@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package main
 
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -45,31 +46,6 @@ func TestABootThatEndsAfterTheLogStartedWritesWhatTheLogQueued(t *testing.T) {
 	if marks != 1 {
 		t.Fatalf("Dispatch wrote %d marks of its Log before the exit, want its first:\n%s", marks, out)
 	}
-}
-
-type keptLine struct {
-	raw    string
-	fields map[string]any
-}
-
-func eventLinesOf(output string) []keptLine {
-	var lines []keptLine
-	for line := range strings.Lines(output) {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "{") {
-			continue
-		}
-		var fields map[string]any
-		if json.Unmarshal([]byte(line), &fields) != nil {
-			continue
-		}
-		event, _ := fields["event"].(string)
-		if _, stamped := fields["lifetime_id"]; !stamped || !strings.HasPrefix(event, "envoy.") {
-			continue
-		}
-		lines = append(lines, keptLine{raw: line, fields: fields})
-	}
-	return lines
 }
 
 const (
