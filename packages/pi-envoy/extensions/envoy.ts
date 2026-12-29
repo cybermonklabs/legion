@@ -1423,6 +1423,7 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
     at: string;
     from: string;
     summary: string;
+    privateTo?: string;
   }[] = [];
 
   return {
@@ -4149,16 +4150,16 @@ function installDelivery(
       turns = new Map();
       feedTurns.set(owner, turns);
     }
-    const queued = (turns.get(feed.project) ?? Promise.resolve()).then(() =>
+    const queued = (turns.get(feed.role) ?? Promise.resolve()).then(() =>
       relayOpen(owner)
         ? deliverFrame(owner, relayed, rendered, feed)
         : relayed.nak(closedRelayRefusal())
     );
     const completed = queued.catch(() => undefined);
-    turns.set(feed.project, completed);
+    turns.set(feed.role, completed);
     relayed.release();
     return queued.finally(() => {
-      if (turns.get(feed.project) === completed) turns.delete(feed.project);
+      if (turns.get(feed.role) === completed) turns.delete(feed.role);
     });
   };
 
@@ -4211,11 +4212,11 @@ function installDelivery(
         try {
           raw = await assembleControllerFeed(
             feed.manifest,
-            async (id, offset) => {
+            async (id, offset, project) => {
               const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
               if (client === undefined)
                 throw new Error("the controller cannot read the Dispatch feed");
-              return client.getControllerFeedPart(id, offset);
+              return client.getControllerFeedPart(id, offset, project);
             },
             () => relayOpen(owner)
           );
@@ -4280,7 +4281,8 @@ function installDelivery(
       }
       if (step.value === undefined) return;
       const { outcome, acceptance, resumedCommand } = step.value;
-      const handoff = owner.handoff.then(async () => {
+      const priorHandoff = feed === undefined ? owner.handoff : Promise.resolve();
+      const handoff = priorHandoff.then(async () => {
         await acceptance;
         if (returnBtw?.() === true) return;
         if (outcome.withdrawnPost !== undefined && held !== undefined && claim !== undefined) {
@@ -4337,10 +4339,10 @@ function installDelivery(
           resumedCommand,
           returnBtw,
           outcome.input,
-          feed !== undefined
+          feed?.role
         );
       });
-      owner.handoff = handoff.catch(() => undefined);
+      if (feed === undefined) owner.handoff = handoff.catch(() => undefined);
       relayed.release();
       await handoff;
     } catch (error) {
@@ -4367,12 +4369,12 @@ function installDelivery(
     resumedCommand: CommandReceipt | undefined,
     returnBtw: (() => boolean) | undefined,
     input: PendingDispatchInput | undefined,
-    controllerFeed: boolean
+    controllerRole: string | undefined
   ): Promise<void> => {
     const session = owner.sessionID;
     let rendered = initial;
     const cardSession = (): string =>
-      controllerFeed || rendered.delivery !== undefined ? session : hostSessionID();
+      controllerRole !== undefined || rendered.delivery !== undefined ? session : hostSessionID();
     const envelope = rendered.envelope;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
@@ -4466,7 +4468,7 @@ function installDelivery(
         );
       }
       if (returnBtw?.() === true) return;
-      if (envelope !== undefined && accepted === undefined) {
+      if (envelope !== undefined && accepted === undefined && controllerRole === undefined) {
         noteInbox(envelope);
       }
       if (
@@ -4530,10 +4532,26 @@ function installDelivery(
             armAskAwarenessForPersonInput,
           }))
             await arming;
-          if (controllerFeed && !relayOpen(owner)) {
-            held.release();
-            relayed.nak(closedRelayRefusal());
-            return;
+          if (controllerRole !== undefined) {
+            const holder = relayOpen(owner)
+              ? await active?.client.getRole(controllerRole).catch((error: unknown) => {
+                  logger.warn(
+                    "envoy: could not check the controller role before handing off its feed",
+                    {
+                      role: controllerRole,
+                      eventID: identity?.event_id,
+                      error: messageFor(error),
+                    }
+                  );
+                  return undefined;
+                })
+              : undefined;
+            const open = relayOpen(owner);
+            if (!open || holder?.holder !== session) {
+              held.release();
+              relayed.nak(open ? "claim_release" : closedRelayRefusal());
+              return;
+            }
           }
           if (vars.shuttingDown) {
             held.release();
@@ -4549,7 +4567,11 @@ function installDelivery(
             claim,
             rendered.delivery
           );
-          if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
+          if (outcome !== "closed") {
+            if (controllerRole !== undefined && envelope !== undefined)
+              noteInbox(envelope, session);
+            markPicturesShown(shownPictures(destination), card.shown);
+          }
         } else {
           const { turn } = accepted;
           if (inputWithdrawn({ input })) return;
@@ -4759,12 +4781,16 @@ function installDelivery(
     }
   };
 
-  const noteInbox = (envelope: NonNullable<RenderInboundResult["envelope"]>): void => {
+  const noteInbox = (
+    envelope: NonNullable<RenderInboundResult["envelope"]>,
+    privateTo?: string
+  ): void => {
     inbox.unshift({
       event_id: envelope.event_id ?? "unknown",
       at: inboundTimestamp(envelope.issued_at),
       from: senderLabel(envelope),
       summary: envelope.payload_summary ?? "unknown",
+      ...(privateTo === undefined ? {} : { privateTo }),
     });
     if (inbox.length > 50) inbox.pop();
   };
@@ -9703,8 +9729,13 @@ function installEnvoyToolExecute(
             }
           );
         }
-        case EnvoyToolOperation.inbox:
-          return toolSuccess(JSON.stringify(inbox, null, 2), { count: inbox.length });
+        case EnvoyToolOperation.inbox: {
+          const current = later.hostSessionID();
+          const visible = inbox.flatMap(({ privateTo, ...entry }) =>
+            privateTo === undefined || privateTo === current ? [entry] : []
+          );
+          return toolSuccess(JSON.stringify(visible, null, 2), { count: visible.length });
+        }
         case EnvoyToolOperation.send: {
           const targetSessionID = stringFor(parameters, "session_id");
           const idempotencyKey = parameters.idempotency_key;

@@ -129,7 +129,11 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 			t.Fatalf("the full relay would fit: %d bytes against the NATS limit of %d", relayBytes, limit)
 		}
 		if first.item.Source == "envoy" {
-			requireTooLargePayload(t, first, item, agent, seq, len(stored.Data), int64(limit))
+			requireTooLargePayload(t, first, item, item.Topic, seq, len(stored.Data), int64(limit))
+			for _, reply := range answerDone(first) {
+				standIn.reply(first, reply)
+			}
+			awaitAcked(t, rig.consumers, sessionID, seq)
 			t.Fatalf("stored controller.feed %s became a generic size notice", item.EventID)
 		}
 		if got := first.item; first.seq != seq || got.EventID != item.EventID || got.Source != item.Source ||

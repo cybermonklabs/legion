@@ -26,7 +26,7 @@ const manifestShape = manifestHeader.extend({
 });
 
 type FeedManifest = { envelope: InboundEnvelope; event: z.infer<typeof manifestShape> };
-export type ControllerFeed = { project: string; manifest?: FeedManifest };
+export type ControllerFeed = { role: string; manifest?: FeedManifest };
 
 export function readControllerFeed(
   envelope: InboundEnvelope | undefined
@@ -47,24 +47,20 @@ export function readControllerFeed(
   }
   const header = manifestHeader.safeParse(data);
   if (!header.success) return undefined;
-  if (
-    envelope.topic !== `notifications.role.legion-${header.data.project.toLowerCase()}-controller`
-  ) {
-    return "invalid";
-  }
-  if (!Object.hasOwn(header.data.payload, "parts")) return { project: header.data.project };
+  const role = `legion-${header.data.project.toLowerCase()}-controller`;
+  if (envelope.topic !== `notifications.role.${role}`) return "invalid";
+  if (!Object.hasOwn(header.data.payload, "parts")) return { role };
   const manifest = manifestShape.safeParse(data);
   if (!manifest.success) return "invalid";
   const event = manifest.data;
   if (
     envelope.source_event_id !== String(event.id) ||
     envelope.event_id !== `dispatch-${event.id}` ||
-    event.project !== event.payload.project ||
-    envelope.topic !== `notifications.role.legion-${event.project.toLowerCase()}-controller`
+    event.project !== event.payload.project
   ) {
     return "invalid";
   }
-  return { project: event.project, manifest: { envelope, event } };
+  return { role, manifest: { envelope, event } };
 }
 
 const partSize = 16 << 10;
@@ -101,7 +97,7 @@ async function readPartWhileOpen(
 
 export async function assembleControllerFeed(
   manifest: FeedManifest,
-  readPart: (id: string, offset: number) => Promise<unknown>,
+  readPart: (id: string, offset: number, project: string) => Promise<unknown>,
   relayOpen: () => boolean
 ): Promise<string> {
   const { envelope, event } = manifest;
@@ -110,7 +106,7 @@ export async function assembleControllerFeed(
   let total: number | undefined;
   do {
     const answer = partShape.parse(
-      await readPartWhileOpen(() => readPart(String(event.id), offset), relayOpen)
+      await readPartWhileOpen(() => readPart(String(event.id), offset, event.project), relayOpen)
     );
     if (answer.offset !== offset || (total !== undefined && total !== answer.total_bytes)) {
       throw new Error("the controller feed parts disagree about their position or length");

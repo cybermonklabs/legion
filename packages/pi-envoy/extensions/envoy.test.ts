@@ -9985,8 +9985,11 @@ describe("envoy OMP extension", () => {
             topics: [`notifications.role.${role}`],
           });
         }
+        if (url.pathname === `/v1/roles/${role}`)
+          return response({ role, holder: host, last_seen: 1 });
         const part = new RegExp(`^/api/v2/controller-feeds/${id}/parts/(\\d+)$`).exec(url.pathname);
         if (part === null) return undefined;
+        expect(url.searchParams.get("project")).toBe("ACME");
         const offset = Number(part[1]);
         reads.push({ host, offset });
         if (host === "ses_delivery" && offset === partSize) {
@@ -10122,10 +10125,14 @@ describe("envoy OMP extension", () => {
               topics: [`notifications.role.${role}`],
             });
           }
+          if (url.pathname === `/v1/roles/${role}`) {
+            return response({ role, holder: "ses_delivery", last_seen: 1 });
+          }
           if (url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`) {
             return Response.json({ code: "FORBIDDEN", error: "Private thread." }, { status: 403 });
           }
           if (url.pathname !== `/api/v2/controller-feeds/${first}/parts/0`) return undefined;
+          expect(url.searchParams.get("project")).toBe("ACME");
           if (++requests === 1) {
             failed.resolve();
             return Response.json({ code: "INTERNAL", error: "Unavailable." }, { status: 500 });
@@ -10164,6 +10171,151 @@ describe("envoy OMP extension", () => {
       resumed.resolve();
     }
   });
+
+  test.each([false, true])(
+    "controller feed takeover timing (after leader read: %s)",
+    async (afterVerdict) => {
+      const role = "legion-acme-controller";
+      const id = 803;
+      const text = 'ACME-803 "Work" was created.';
+      const bytes = Buffer.from(
+        JSON.stringify({
+          project: "ACME",
+          write: {
+            event_type: "issue.created",
+            event_id: 48,
+            actor: { kind: "user", id: "alice" },
+          },
+          changes: [{ kind: "created", issue: "ACME-803", title: "Work" }],
+          text,
+        })
+      );
+      const inbox = "_INBOX.feed-claim-takeover-while-open";
+      let holder = "ses_delivery";
+      let host = "ses_delivery";
+      let finalRead = 0;
+      const checkedHolders: string[] = [];
+      const { agent, context, delivered, fixture, sends } = await bootDirectSession(
+        "feed-claim-takeover",
+        {
+          hostSessionID: () => host,
+          dispatch: (url) => {
+            if (url.pathname === "/v1/roles/set") {
+              return response({
+                session_id: holder,
+                machine_id: "test",
+                dir: "/tmp/envoy-omp-test",
+                topics: [`notifications.role.${role}`],
+              });
+            }
+            if (url.pathname === `/v1/roles/${role}`) {
+              const leaderAnswer = holder;
+              checkedHolders.push(leaderAnswer);
+              if (afterVerdict && host === "ses_delivery" && finalRead === 1)
+                holder = "ses_new_controller";
+              return response({ role, holder: leaderAnswer, last_seen: 1 });
+            }
+            if (url.pathname !== `/api/v2/controller-feeds/${id}/parts/0`) return undefined;
+            expect(url.searchParams.get("project")).toBe("ACME");
+            if (host === "ses_delivery") {
+              expect(holder).toBe("ses_delivery");
+              finalRead++;
+              if (!afterVerdict) holder = "ses_new_controller";
+            }
+            return response({
+              offset: 0,
+              total_bytes: bytes.length,
+              data: bytes.toString("base64"),
+            });
+          },
+        }
+      );
+      envoyPluginInterface().roleClaim.controllerProcess = true;
+      await claimEnvoyRole("ses_delivery", role, context);
+      const manifest = JSON.stringify({
+        event_id: `dispatch-${id}`,
+        source: "dispatch",
+        source_event_id: String(id),
+        topic: `notifications.role.${role}`,
+        dedupe_key: `dispatch-${id}`,
+        issued_at: 1,
+        payload_summary: "ACME controller feed",
+        payload: JSON.stringify({
+          issue_key: null,
+          id,
+          project: "ACME",
+          type: "controller.feed",
+          actor: { kind: "system", id: "controller-feed" },
+          created_at: "2026-11-30T04:00:00Z",
+          notify: true,
+          quiet: true,
+          payload: { project: "ACME", parts: { changes: 1, text_bytes: Buffer.byteLength(text) } },
+        }),
+      });
+      const reply = (topic: string, signal: string) =>
+        natsState.published.some(
+          ({ subject, data }) => subject === topic && new TextDecoder().decode(data) === signal
+        );
+      const roleReadsBeforeFeed = checkedHolders.length;
+
+      agent.push(manifest, inbox);
+      await Promise.race([
+        delivered(1),
+        until("the old relay gives back the displaced feed", () => reply(inbox, "nak")),
+      ]);
+
+      expect(finalRead).toBe(1);
+      expect(context.sessionManager.getSessionId()).toBe("ses_delivery");
+      const oldTurns = afterVerdict ? 1 : 0;
+      expect(sends).toHaveLength(oldTurns);
+      expect(checkedHolders.slice(roleReadsBeforeFeed)).toEqual([
+        afterVerdict ? "ses_delivery" : "ses_new_controller",
+      ]);
+      if (!afterVerdict) expect(reply(inbox, "nak")).toBe(true);
+      const oldAcknowledged = reply(inbox, "done");
+      expect(oldAcknowledged).toBe(false);
+      const readInbox = fixture.tools.find(({ name }) => name === "envoy_inbox");
+      if (readInbox === undefined) throw new Error("no host inbox tool");
+      const visible = async () =>
+        JSON.parse((await readInbox.execute("", {})).content[0]?.text ?? "[]");
+      const oldInbox = await visible();
+      expect(oldInbox).toHaveLength(oldTurns);
+      if (afterVerdict) expect(oldInbox[0]).toMatchObject({ event_id: `dispatch-${id}` });
+
+      host = "ses_new_controller";
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+      await claimEnvoyRole(host, role, context);
+      expect(await visible()).toEqual([]);
+      const replacement = natsState.controls.get(`notifications.agent.${host}`);
+      if (replacement === undefined) throw new Error("no successor relay");
+      const nextInbox = `${inbox}.next`;
+      replacement.push(manifest, nextInbox);
+      await delivered(oldTurns + 1);
+      const card = fixture.deliveries
+        .filter(({ content }) => content.includes(`dispatch-${id}`))
+        .at(-1);
+      if (card === undefined) throw new Error("the replacement did not show the feed");
+      const message = { ...card, role: "custom", timestamp: 11 };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      await until("the successor acknowledged the feed", () => reply(nextInbox, "done"));
+      replacement.push(manifest, `${nextInbox}.repeat`);
+      await until("the successor acknowledged the duplicate without a turn", () =>
+        reply(`${nextInbox}.repeat`, "done")
+      );
+      expect(sends).toHaveLength(oldTurns + 1);
+      expect(decode(String(sends.at(-1)?.content))).toMatchObject({
+        envoy: { id: `dispatch-${id}`, dispatch: { payload: { text } } },
+      });
+      const successorInbox = await visible();
+      expect(successorInbox).toHaveLength(1);
+      expect(successorInbox[0]).toMatchObject({ event_id: `dispatch-${id}` });
+      expect(successorInbox[0]).not.toHaveProperty("privateTo");
+      console.info(
+        `feed takeover after leader read=${afterVerdict}, old host turns=${oldTurns}, old acknowledged=${oldAcknowledged}, successor turns=1`
+      );
+    }
+  );
 
   for (const controller of [true, false]) {
     test(

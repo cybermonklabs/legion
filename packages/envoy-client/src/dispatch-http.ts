@@ -2416,8 +2416,19 @@ export class DispatchClient {
     );
   }
 
-  async getControllerFeedPart(id: string, offset: number): Promise<ControllerFeedPart> {
-    return this.#json("GET", ["api", "v2", "controller-feeds", id, "parts", String(offset)]);
+  async getControllerFeedPart(
+    id: string,
+    offset: number,
+    project: string
+  ): Promise<ControllerFeedPart> {
+    return this.#json(
+      "GET",
+      ["api", "v2", "controller-feeds", id, "parts", String(offset)],
+      undefined,
+      {
+        project,
+      }
+    );
   }
 
   async editMessage(

@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read up to 16384 bytes of the immutable payload of a controller feed that Envoy delivered by reference. The offset is zero-based and must be on a 16384-byte boundary. Read again at the offset plus the decoded byte length until total_bytes. A credential must prove the session that currently holds the feed project's Envoy controller role. A project-bound credential may read only that project's feed. A missing feed, an offset outside it, or a different caller has the same 404 answer. The route needs no project read scope and answers no ordinary event.",
+    "description": "Read up to 16384 bytes of the immutable payload of a controller feed that Envoy delivered by reference. The offset is zero-based and must be on a 16384-byte boundary. Read again at the offset plus the decoded byte length until total_bytes. Name the project from the feed manifest. A credential must prove the session that currently holds that project's Envoy controller role. A project-bound credential may read only that project's feed. A missing feed, an offset outside it, or a different caller has the same 404 answer. The route needs no project read scope and answers no ordinary event.",
     "operationId": "getApiV2ControllerFeedsByIdPartsByOffset",
     "parameters": [
       {
@@ -14,6 +14,14 @@
       {
         "name": "offset",
         "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "project",
+        "in": "query",
         "required": true,
         "schema": {
           "type": "string"

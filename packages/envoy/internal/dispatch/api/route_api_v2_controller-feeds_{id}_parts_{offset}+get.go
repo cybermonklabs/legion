@@ -20,10 +20,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 		Description: "Read up to 16384 bytes of the immutable payload of a controller feed that Envoy delivered by reference. " +
 			"The offset is zero-based and must be on a 16384-byte boundary. Read again at the offset plus the decoded byte length until total_bytes. " +
-			"A credential must prove the session that currently holds the feed project's Envoy controller role. A project-bound credential may read only that project's feed. " +
+			"Name the project from the feed manifest. A credential must prove the session that currently holds that project's Envoy controller role. A project-bound credential may read only that project's feed. " +
 			"A missing feed, an offset outside it, or a different caller has the same 404 answer. " +
 			"The route needs no project read scope and answers no ordinary event.",
 		Handler: s.getControllerFeedPart,
+		Query:   controllerFeedPartQuery{},
 		Shape:   routeShape{Status: http.StatusOK, Response: controllerFeedPart{}},
 		IDs:     &idRoute{Reason: "the numeric id of the exact controller feed event"},
 		Refusals: []apicode.Refusal{
@@ -32,6 +33,10 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 	}
 })
+
+type controllerFeedPartQuery struct {
+	Project string `query:"project" required:"true"`
+}
 
 type controllerFeedPart struct {
 	Offset     int    `json:"offset"`
@@ -57,25 +62,12 @@ func (s *server) getControllerFeedPart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.PositionInvalid, "Use a positive event id and a nonnegative offset on a 16384-byte boundary.")
 		return
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	ctx := r.Context()
-	var project string
-	if err := pool.QueryRow(ctx, `select project_key from events where id = $1 and type = $2 and project_key is not null`, id, model.ControllerFeedEventType).Scan(&project); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			missing()
-		} else {
-			s.writeHandlerError(w, r, err)
-		}
-		return
-	}
-	if caller.Project != nil && *caller.Project != project {
+	project := v2Query[controllerFeedPartQuery](r).Project
+	if !projectKeyPattern.MatchString(project) || (caller.Project != nil && *caller.Project != project) {
 		missing()
 		return
 	}
+	ctx := r.Context()
 	holder, err := s.deps.ControllerFeedHolder(ctx, project)
 	if err != nil {
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: could not read the controller role claim for a feed part", err)
@@ -84,6 +76,11 @@ func (s *server) getControllerFeedPart(w http.ResponseWriter, r *http.Request) {
 	}
 	if holder != caller.ID {
 		missing()
+		return
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var data []byte

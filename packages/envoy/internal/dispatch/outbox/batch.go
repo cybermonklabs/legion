@@ -714,8 +714,13 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
 				// only now has it reached NATS.
-				slog.Warn("dispatch outbox: a stand-in went out with the payload left out",
-					"event_id", send.event.event.ID, "topic", send.dest.subject)
+				if send.event.event.Type == model.ControllerFeedEventType {
+					slog.Info("dispatch outbox: sent a controller feed by reference",
+						"event_id", send.event.event.ID, "topic", send.dest.subject)
+				} else {
+					slog.Warn("dispatch outbox: a stand-in went out with the payload left out",
+						"event_id", send.event.event.ID, "topic", send.dest.subject)
+				}
 			}
 			send.state = reached
 		case errors.Is(err, bus.ErrRefused):

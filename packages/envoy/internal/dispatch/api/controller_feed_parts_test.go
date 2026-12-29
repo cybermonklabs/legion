@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,8 +55,10 @@ func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) 
 		}
 	}
 	var claimErr error
+	var claimReads int
 	rig := newControllerAPIRig(t, testServerOptions{controllerFeedWrites: true, issuesTestOptions: issuesTestOptions{
 		controllerFeedHolder: func(ctx context.Context, project string) (string, error) {
+			claimReads++
 			if claimErr != nil {
 				return "", claimErr
 			}
@@ -72,6 +75,9 @@ func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) 
 	rig.saySession("successor", brokerTestProject, replacement)
 	rig.saySession("other-project", otherControllerProject, outside)
 	rig.saySession("wrong-project", otherControllerProject, first)
+	unbound := liveNamedToken(rig.caller.jkt)
+	unbound.Session, unbound.Projects = outside, nil
+	rig.broker.Says("unbound", unbound)
 	ancestor := rig.issue(t, brokerTestProject, "Ancestor with a priority", map[string]any{"priority": 2})
 	parent := rig.issue(t, brokerTestProject, "Parent of the priority cascade", map[string]any{"parent": ancestor.Key})
 	title := strings.Repeat("設計 ", 36)
@@ -96,22 +102,51 @@ func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) 
 	if len(retained) <= 65536 || countRows(t, rig.database, `select count(*) from events where id > $1 and type = 'controller.feed'`, before) != 1 {
 		t.Fatalf("expected one retained cascade above 64 KiB, got a %d-byte row", len(retained))
 	}
+	absentID := lastEventID(t, rig.database) + 1
+	partPath := func(eventID int64, offset, project string) string {
+		return fmt.Sprintf("/api/v2/controller-feeds/%d/parts/%s?project=%s", eventID, offset, project)
+	}
 	readPart := func(token string, offset int) *httptest.ResponseRecorder {
-		return rig.send(t, token, http.MethodGet, fmt.Sprintf("/api/v2/controller-feeds/%d/parts/%d", id, offset), nil)
+		return rig.send(t, token, http.MethodGet, partPath(id, strconv.Itoa(offset), brokerTestProject), nil)
 	}
 	t.Run("claim outage gives no information about the row", func(t *testing.T) {
 		claimErr = errors.New("injected role read failure")
 		defer func() { claimErr = nil }()
-		absent := rig.send(t, "first", http.MethodGet, fmt.Sprintf("/api/v2/controller-feeds/%d/parts/0", id+1), nil)
-		requireRefused(t, absent, http.StatusNotFound, apicode.NotFound.V1Name())
-		requireRefused(t, readPart("first", 0), http.StatusNotFound, apicode.NotFound.V1Name())
+		reads := claimReads
+		present := readPart("first", 0)
+		presentReads := claimReads - reads
+		reads = claimReads
+		absent := rig.send(t, "first", http.MethodGet, partPath(absentID, "0", brokerTestProject), nil)
+		absentReads := claimReads - reads
+		requireRefused(t, present, http.StatusNotFound, apicode.NotFound.Name())
+		requireRefused(t, absent, http.StatusNotFound, apicode.NotFound.Name())
+		if present.Body.String() != absent.Body.String() || presentReads != 1 || absentReads != 1 {
+			t.Fatalf("leader outage returned different answers or lookup counts for present and absent feeds: %s and %s, %d and %d claim reads", present.Body, absent.Body, presentReads, absentReads)
+		}
+		t.Logf("leader outage returned identical HTTP 404s with %d present and %d absent claim reads", presentReads, absentReads)
 	})
-	path := fmt.Sprintf("/api/v2/controller-feeds/%d/parts/0", id)
+	path := partPath(id, "0", brokerTestProject)
 	unproven := rig.caller.presenting(t, http.MethodGet, path, "first", nil)
 	unproven.Header.Del("DPoP")
 	requireRefused(t, rig.serve(unproven), http.StatusUnauthorized, apicode.BrokerTokenProofInvalid.V1Name())
 	requireRefused(t, readPart("other-project", 0), http.StatusNotFound, apicode.NotFound.V1Name())
 	requireRefused(t, readPart("wrong-project", 0), http.StatusNotFound, apicode.NotFound.V1Name())
+	requireRefused(t, rig.send(t, "other-project", http.MethodGet, partPath(id, "0", otherControllerProject), nil), http.StatusNotFound, apicode.NotFound.Name())
+	requireRefused(t, rig.send(t, "first", http.MethodGet, partPath(id, "0", ""), nil), http.StatusNotFound, apicode.NotFound.Name())
+	t.Run("unbound caller cannot distinguish a present feed", func(t *testing.T) {
+		reads := claimReads
+		present := readPart("unbound", 0)
+		presentReads := claimReads - reads
+		reads = claimReads
+		absent := rig.send(t, "unbound", http.MethodGet, partPath(absentID, "0", brokerTestProject), nil)
+		absentReads := claimReads - reads
+		requireRefused(t, present, http.StatusNotFound, apicode.NotFound.Name())
+		requireRefused(t, absent, http.StatusNotFound, apicode.NotFound.Name())
+		if present.Body.String() != absent.Body.String() || presentReads != 1 || absentReads != 1 {
+			t.Fatalf("role reads for present and absent feeds = %d and %d, want the same authorization before either row lookup", presentReads, absentReads)
+		}
+		t.Logf("unbound session received identical HTTP 404s with %d present and %d absent claim reads", presentReads, absentReads)
+	})
 	firstPart := readPart("first", 0)
 	requireTaken(t, "first controller reads part zero", firstPart, http.StatusOK)
 	if part := decodeBody[controllerFeedPart](t, firstPart); part.Offset != 0 || part.TotalBytes != len(retained) {
@@ -137,6 +172,7 @@ func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) 
 	if err := json.Unmarshal(restored, &feed); err != nil || len(feed.Changes) != inherited {
 		t.Fatalf("replacement received %d changes, want %d, decode error %v", len(feed.Changes), inherited, err)
 	}
+	t.Logf("the successor reconstructed %d identical stored bytes, %d parts, %d changes, and %d text bytes", len(restored), (len(restored)+partSize-1)/partSize, len(feed.Changes), len(feed.Text))
 	want := map[string]string{parent.Key: parent.Title}
 	for n := 1000; n < 1000+inherited-1; n++ {
 		want[fmt.Sprintf("%s-%d", brokerTestProject, n)] = fmt.Sprintf("%s%d", title, n)
@@ -161,7 +197,7 @@ func TestAReplacementControllerReadsEveryPartOfTheSamePrivateFeed(t *testing.T) 
 	}
 	requireRefused(t, readPart("successor", (len(retained)+partSize-1)/partSize*partSize), http.StatusNotFound, apicode.NotFound.V1Name())
 	for _, offset := range []string{"1", "-16384", "2147483648"} {
-		target := fmt.Sprintf("/api/v2/controller-feeds/%d/parts/%s", id, offset)
+		target := partPath(id, offset, brokerTestProject)
 		requireRefused(t, rig.send(t, "successor", http.MethodGet, target, nil), http.StatusBadRequest, apicode.PositionInvalid.Name())
 	}
 }
