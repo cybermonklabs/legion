@@ -5,6 +5,10 @@ body: |-
   space, the process closes the unused document that was used longest ago first. `/debug/vars` gains
   `kept_rooms` under `dispatch_rooms`: the open documents that only such an edit keeps open.
   A rebuild closes such a document first, so it is not refused because of it.
+  An edit of an open document that misses rows of another server takes only those rows, where it
+  loaded the whole history before. An agent that disconnects during its edit no longer closes the
+  document for the pages on it, and the next edit after a failed one waits for the document to
+  reload in place of a 503.
 time: 2026-12-29T14:00:00Z
 custom:
   Issue: INFRA-7364

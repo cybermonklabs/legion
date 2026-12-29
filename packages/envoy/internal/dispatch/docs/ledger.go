@@ -673,7 +673,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
+	err := l.service.commitConsuming(ctx, l.service.hooks.loseAnswer(l.order, commit), captures, func(error) {
 		l.endRebuilds()
 	})
 	if err == nil {

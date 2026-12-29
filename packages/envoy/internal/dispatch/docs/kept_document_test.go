@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -613,4 +615,56 @@ func TestACatchUpWaitsForNoConnectionOfAWaitingWrite(t *testing.T) {
 	if stored := storedMarkdown(t, here.store, id); stored != "First.\n\nAnother server's edit.\n\nThis edit.\n" {
 		t.Errorf("the store holds %q, want both servers' edits", stored)
 	}
+}
+
+type refusedAppendStore struct {
+	VersionedStore
+	refuses atomic.Bool
+}
+
+var errAppendRefused = errors.New("the test refuses this append")
+
+func (s *refusedAppendStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error) {
+	if s.refuses.Load() {
+		return 0, errAppendRefused
+	}
+	return s.VersionedStore.AppendUpdateTx(ctx, tx, room, update, contentChanged)
+}
+
+func TestAFailedOperationWhoseTransactionCommitsLeavesNothingInAKeptDocument(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	id := createDocuments(t, database, 1)[0]
+	service, _ := newIdleClockService(t, database)
+	appends := &refusedAppendStore{VersionedStore: service.persistence}
+	service.persistence = appends
+	live := openByRead(t, service, id)
+	editWithVersion(t, service, id, "An edit.")
+
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the edit: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	appends.refuses.Store(true)
+	if _, err := service.ApplyOps(joined, id, insertAtEnd("Text that no row holds."), editingAgent, nil); !errors.Is(err, errAppendRefused) {
+		t.Fatalf("the operation that changes the document and stores nothing = %v, want the refused append", err)
+	}
+	appends.refuses.Store(false)
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the transaction of the failed operation: %v", err)
+	}
+	const want = "Room cap probe.\n\nAn edit.\n"
+	if service.srv.GetDoc(id) != live {
+		t.Error("the document was closed, so its text was not tested as it stayed open")
+	}
+	if text := liveMarkdownOf(t, service, id); text != want {
+		t.Errorf("the open document holds %q, want %q as the store does", text, want)
+	}
+	requireStoredAndRead(t, service, id, want)
+	editWithVersion(t, service, id, "The next edit.")
+	requireStoredAndRead(t, service, id, want+"\nThe next edit.\n")
 }

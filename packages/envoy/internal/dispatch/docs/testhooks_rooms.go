@@ -22,6 +22,7 @@ var (
 	ErrLiveWritePausePoint    = errors.New("unknown live write pause point")
 	ErrLiveWritePauseArmed    = errors.New("a live write pause is already armed for this document and point")
 	ErrLiveWritePauseNotArmed = errors.New("no live write pause is armed for this document and point")
+	ErrCommitAnswerLost       = errors.New("a test hook lost the answer of this commit, which landed")
 )
 
 type LiveWritePausePoint string
@@ -78,6 +79,7 @@ type testHooks struct {
 	holds         map[string]time.Time
 	flushHolds    map[string]chan struct{}
 	pauses        map[livePauseKey]*livePause
+	lostAnswers   map[string]bool
 	socketPauses  map[socketPauseKey]*livePause
 	writePauses   map[writePauseKey]*livePause
 	taskProgress  *taskProgressWorker
@@ -164,6 +166,7 @@ func newTestHooks() *testHooks {
 		holds:         make(map[string]time.Time),
 		flushHolds:    make(map[string]chan struct{}),
 		pauses:        make(map[livePauseKey]*livePause),
+		lostAnswers:   make(map[string]bool),
 		socketPauses:  make(map[socketPauseKey]*livePause),
 		writePauses:   make(map[writePauseKey]*livePause),
 		taskProgress:  newTaskProgressWorker(),
@@ -336,6 +339,39 @@ func (s *Service) ReleaseLiveWritePause(artifactID string, point LiveWritePauseP
 		return false, ErrTestHooksOff
 	}
 	return releasePause(h, h.pauses, livePauseKey{artifactID: artifactID, point: point}, ErrLiveWritePauseNotArmed)
+}
+
+// LoseNextCommitAnswer lets the next commit of a write to artifactID land, and gives the write
+// ErrCommitAnswerLost, as a connection that breaks between the two does.
+func (s *Service) LoseNextCommitAnswer(artifactID string) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lostAnswers[artifactID] = true
+	return nil
+}
+
+func (h *testHooks) loseAnswer(rooms []string, commit func(context.Context) error) func(context.Context) error {
+	if h == nil {
+		return commit
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, room := range rooms {
+		if h.lostAnswers[room] {
+			delete(h.lostAnswers, room)
+			return func(ctx context.Context) error {
+				if err := commit(ctx); err != nil {
+					return err
+				}
+				return ErrCommitAnswerLost
+			}
+		}
+	}
+	return commit
 }
 
 func (h *testHooks) countRoomFailure(artifactID string) {

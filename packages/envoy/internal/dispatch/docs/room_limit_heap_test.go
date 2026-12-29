@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"runtime"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -195,6 +197,39 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			t.Error("the document closed, want it open throughout")
 		}
 	})
+}
+
+//nolint:paralleltest // it reads the heap of the whole process.
+func TestWhatOneKeptDocumentTakes(t *testing.T) {
+	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	const paragraph = "A sentence of the prose that agents and people write in a specification here.\n\n"
+	for _, size := range []int{30 << 10, 100 << 10, 1 << 20} {
+		t.Run(fmt.Sprintf("%d KiB", size>>10), func(t *testing.T) {
+			database := storetest.Open(t)
+			service, _ := newIdleClockService(t, database)
+			id := createDocuments(t, database, 1)[0]
+			storeRows(t, database, id, markdownRows(t, strings.Repeat(paragraph, size/len(paragraph))))
+			before := heldHeap()
+			openByRead(t, service, id)
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "An agent's edit."}}
+				if _, err := service.ApplyOps(ctx, id, ops, agent, nil); err != nil {
+					return err
+				}
+				_, err := service.SnapshotVersion(ctx, id, agent)
+				return err
+			}); err != nil {
+				t.Fatalf("edit the document: %v", err)
+			}
+			settleCurrentGeneration(t, service, id)
+			held, charge := heldHeap()-before, chargeOf(service, id)
+			requireOpen(t, service, id, "after an agent's edit and its save")
+			t.Logf("KEPT|%d KiB of text|stored %d|heap %d|charged %d", size>>10, storedBytes(t, service, id), held, charge)
+			if held > charge {
+				t.Errorf("the document holds %d bytes of heap and is charged %d, want at least what it holds", held, charge)
+			}
+		})
+	}
 }
 
 func editOnServer(t *testing.T, service *Service, id string) {

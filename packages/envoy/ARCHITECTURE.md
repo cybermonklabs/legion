@@ -181,7 +181,10 @@ The three share one module, which pins their dependency versions, and one image;
 - `docs.LoadBeforeLock` takes a document's edit turn before loading and returns a release function that the caller holds through the edit's commit, so one process loads at most one uncommitted edit of that document at a time.
   The API releases the turn immediately after `CommitReading` succeeds, before its settlement scheduling, event publication, decision-block checks or response writes; errors release it on return.
   Conditional edits count toward the shared queue of 32; unconditional edits wait without a counted place and cannot be refused as busy.
-  A load error releases the turn and returns the error; a resident room needs no preload.
+  A load error releases the turn and returns the error.
+  A resident room needs no preload once it has taken the rows stored after its own, which cost the edit only their bytes; one whose history was replaced is passed over, and its close is asked for after the edit, since a close under way refuses writes.
+  Rows that land between that step and the document lock are taken in under the lock, and never from a transaction that already wrote to the document, because its rows are not committed.
+  The step waits first for a failed room to close: inside the transaction an edit cannot wait for it, because the close needs the document lock.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
   If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
   A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.

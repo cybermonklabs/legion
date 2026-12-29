@@ -107,15 +107,20 @@ func decodedDuring(act func()) int64 {
 	return decoded.Load()
 }
 
-func requireReadsWhatIsStored(t *testing.T, handler http.Handler, database *store.Store, artifactID string, holds ...string) {
+func readDocumentText(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the document: status=%d body=%s", response.Code, response.Body.String())
 	}
-	read := decodeBody[struct {
+	return decodeBody[struct {
 		Markdown string `json:"markdown"`
 	}](t, response).Markdown
+}
+
+func requireReadsWhatIsStored(t *testing.T, handler http.Handler, database *store.Store, artifactID string, holds ...string) {
+	t.Helper()
+	read := readDocumentText(t, handler, artifactID)
 	stored := storedDocumentText(t, database, artifactID)
 	if read != stored {
 		t.Errorf("a read answers %q, and the store holds %q", read, stored)
