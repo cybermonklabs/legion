@@ -6,8 +6,11 @@ import {
   type CreateAgentTokenInput,
   type CreatedAgentToken,
   DISPATCH_READ_ONLY_TOKEN,
+  DISPATCH_TOKEN_SCOPES,
+  type DispatchTokenScope,
 } from "@legion/contracts";
 
+import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
@@ -428,13 +431,28 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const WRITABLE_SCOPES = DISPATCH_TOKEN_SCOPES.filter((scope) => scope !== "read");
+
+const WRITABLE_SCOPE_LABELS: Readonly<Record<Exclude<DispatchTokenScope, "read">, string>> = {
+  approve: "Approve",
+  "issue-create": "Create issues",
+  p0: "Set P0",
+  person: "Act as you",
+  settings: "Change settings",
+};
+
+const SCOPE_CHOICES = Object.values(scopeChoices).flatMap((each) =>
+  typeof each === "object" && "allows" in each ? [each] : []
+);
+
 async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentToken> {
   const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
     body: JSON.stringify(fields),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
   });
-  expect(response.status, `the mint of ${fields.name}: ${await response.clone().text()}`).toBe(201);
+  const body = (await response.clone().text()).trimEnd();
+  expect(response.status, `the mint of ${fields.name}: ${body}`).toBe(201);
   return (await response.json()) as CreatedAgentToken;
 }
 
@@ -545,6 +563,32 @@ async function nameDrawn(within: Locator, token: AgentToken) {
   return { ...drawn, lines: await drawnLinesOf(name) };
 }
 
+function nameRoom(card: Locator): Promise<number> {
+  return card
+    .locator(":scope > div")
+    .first()
+    .evaluate((line) => {
+      const px = (value: string) => Number.parseFloat(value) || 0;
+      const sides = (element: Element) => {
+        const style = getComputedStyle(element);
+        return (
+          px(style.paddingLeft) +
+          px(style.paddingRight) +
+          px(style.borderLeftWidth) +
+          px(style.borderRightWidth)
+        );
+      };
+      const [name, ...beside] = line.children;
+      const gap = px(getComputedStyle(line).columnGap);
+      return (
+        line.getBoundingClientRect().width -
+        sides(line) -
+        (name === undefined ? 0 : sides(name)) -
+        beside.reduce((taken, each) => taken + gap + each.getBoundingClientRect().width, 0)
+      );
+    });
+}
+
 async function mintExpiryNoticeTokens(shortLivedMs: number) {
   const now = Date.now();
   const shortLived = await mintAsAlice({
@@ -565,10 +609,7 @@ async function mintExpiryNoticeTokens(shortLivedMs: number) {
     "The token the nightly release jobs on the shared build farm use to file their reports and their asks";
   expect(hundred).toHaveLength(100);
   const longName = await mintAsAlice({ name: hundred });
-  const everyScope = await mintAsAlice({
-    name: "Every scope",
-    scopes: ["person", "approve", "p0", "issue-create"],
-  });
+  const everyScope = await mintAsAlice({ name: "Every scope", scopes: [...WRITABLE_SCOPES] });
   return { everyScope, eightDays, hundred, longName, revoked, shortLived, sixDays };
 }
 
@@ -600,17 +641,17 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     minted: CreatedAgentToken;
     read: Response;
     run: CliRun;
-    warnings: number;
+    warns: boolean;
   }[] = [];
-  for (const [label, minted, warnings] of [
-    ["Six days left", tokens.sixDays, 1],
-    ["Eight days left", tokens.eightDays, 0],
+  for (const [label, minted, warns] of [
+    ["Six days left", tokens.sixDays, true],
+    ["Eight days left", tokens.eightDays, false],
   ] as const) {
     const read = await whoamiWithToken(minted.token);
     const run = await runDispatch(["api", "--path", "/api/v1/whoami"], home, {
       token: minted.token,
     });
-    reads.push({ label, minted, read, run, warnings });
+    reads.push({ label, minted, read, run, warns });
   }
   writeFileSync(
     testInfo.outputPath("headers-and-stderr.txt"),
@@ -640,14 +681,20 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     expect(minted.expires_at, `the expires_at minted for ${label}`).toEqual(expect.any(String));
     expect(expires, `Dispatch-Token-Expires of ${label}`).toBe(Date.parse(minted.expires_at));
   }
-  const warningLine =
-    /^dispatch: warning: this personal token expires at .+; ask its owner for a new token \(Dispatch, Settings, Agent tokens\) before then\.$/;
-  for (const { label, run, warnings } of reads) {
+  const warningStart = "dispatch: warning: this personal token expires at ";
+  for (const { label, read, run, warns } of reads) {
     expect(run.code, `dispatch api under ${label}: ${run.stdout}${run.stderr}`).toBe(0);
+    const header = read.headers.get("Dispatch-Token-Expires");
     expect(
-      run.stderr.split("\n").filter((line) => warningLine.test(line)),
-      `the warnings on standard error under ${label}: ${run.stderr}`
-    ).toHaveLength(warnings);
+      run.stderr.split("\n").filter((line) => line.startsWith(warningStart)),
+      `the expiry warnings on standard error under ${label}: ${JSON.stringify(run.stderr)}`
+    ).toEqual(
+      warns
+        ? [
+            `${warningStart}${header}; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.`,
+          ]
+        : []
+    );
   }
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
@@ -682,12 +729,9 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     exact: true,
     name: "Scopes of Every scope",
   });
-  await expect(labels.getByRole("listitem")).toHaveText([
-    "Act as you",
-    "Approve",
-    "Set P0",
-    "Create issues",
-  ]);
+  await expect(labels.getByRole("listitem")).toHaveText(
+    WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope])
+  );
   const cell = await labels.locator("xpath=ancestor::td[1]").boundingBox();
   for (const label of await labels.getByRole("listitem").all()) {
     const each = await label.boundingBox();
@@ -696,7 +740,15 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
       "a label inside its cell"
     ).toBe(true);
   }
-  await expect(table).not.toContainText("Reads and writes as you");
+  expect(
+    DISPATCH_TOKEN_SCOPES.filter((scope) => !SCOPE_CHOICES.some(({ id }) => id === scope)),
+    "the contract's scopes with no choice in dispatch-scope-choices.ts"
+  ).toEqual([]);
+  for (const { allows } of SCOPE_CHOICES) {
+    await expect(table, `the table draws no scope's description: ${allows}`).not.toContainText(
+      allows
+    );
+  }
 
   const warning = await colourOf(page, inlineWarningText);
   const sixExpires = tokenRow(page, "Six days left").locator("time").last();
@@ -820,7 +872,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
 });
 
 // SLOW(>=2s): six tokens minted and a 30-second one waited out before the cards are read.
-test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each token's card is at most three lines @phone @phone-only", async ({
+test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each token's card is at most three lines, four where its scopes wrap @phone @phone-only", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -831,11 +883,43 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   await expect(cards).toBeVisible();
   await assertPageFits(page);
 
+  const labels = await tokenCard(page, "Every scope").evaluate((card, name) => {
+    const style = getComputedStyle(card);
+    const box = card.getBoundingClientRect();
+    const left = box.left + Number.parseFloat(style.paddingLeft);
+    const right = box.right - Number.parseFloat(style.paddingRight);
+    const list = card.querySelector(`ul[aria-label="Scopes of ${name}"]`);
+    return [...(list?.children ?? [])].map((item) => {
+      const label = item.firstElementChild as HTMLElement;
+      const at = label.getBoundingClientRect();
+      return {
+        text: label.textContent ?? "",
+        insideCard: at.left >= left - 0.5 && at.right <= right + 0.5,
+        insideWindow: at.left >= 0 && at.right <= window.innerWidth,
+        whole: label.scrollWidth <= label.clientWidth,
+      };
+    });
+  }, "Every scope");
+  expect(
+    labels.map((label) => label.text),
+    "the every-scope card's labels"
+  ).toEqual(WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope]));
+  for (const label of labels) {
+    expect(label, `the label ${label.text}, whole, inside the card and the window`).toEqual({
+      text: label.text,
+      insideCard: true,
+      insideWindow: true,
+      whole: true,
+    });
+  }
+
   const live = ["Six days left", "Eight days left", tokens.hundred, "Every scope"];
   for (const name of live) {
     const card = tokenCard(page, name);
     await expect(card).toHaveCount(1);
-    expect(await drawnLinesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
+    const lines = await drawnLinesOf(card);
+    if (name === "Every scope") expect(lines, "the lines of the every-scope card").toBe(4);
+    else expect(lines, `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
   }
   const widths = await tokenCard(page, "Every scope").evaluate((card) => {
     const line = card.children[1] as HTMLElement;
@@ -879,6 +963,12 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   const warning = await colourOf(page, inlineWarningText);
   const sixDays = tokenCard(page, "Six days left").getByText("in 6d", { exact: true });
   expect(await sixDays.evaluate((time) => getComputedStyle(time).color)).toBe(warning);
+  const eightDays = tokenCard(page, "Eight days left").locator("time").last();
+  await expect(eightDays).toHaveAttribute("datetime", tokens.eightDays.expires_at);
+  expect(
+    await eightDays.evaluate((time) => getComputedStyle(time).color),
+    "the 8-day card's plain date, in a colour other than the warning's"
+  ).not.toBe(warning);
 
   await page.getByRole("button", { name: "Ended tokens (2)" }).click();
   for (const name of ["Short-lived token", "Revoked before the read"]) {
@@ -970,7 +1060,12 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
     expect(await drawnLinesOf(card), `the lines of ${token.name}'s card`).toBeLessThanOrEqual(3);
     const name = await nameDrawn(card, token);
     expect(name.lines, `the lines of ${token.name}'s name`).toBe(1);
-    expect(name.whole || name.ellipsis, `${token.name} cut only with an ellipsis`).toBe(true);
+    const room = await nameRoom(card);
+    const fits = name.words <= room + 0.5;
+    expect(
+      { cut: !name.whole && name.ellipsis, whole: name.whole },
+      `${token.name}, drawn ${name.words.toFixed(1)} px wide with ${room.toFixed(1)} px of room on its line, stands whole where it fits and is cut with an ellipsis only where it does not`
+    ).toEqual({ cut: !fits, whole: fits });
     const first = await card.getByRole("button", { exact: true, name: token.name }).boundingBox();
     const second = await card.locator(":scope > div").nth(1).boundingBox();
     if (first === null || second === null) throw new Error(`${token.name}'s lines are not drawn`);
@@ -1093,7 +1188,7 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   for (const name of forties) expect(name).toHaveLength(40);
   const minted: CreatedAgentToken[] = [];
   for (const name of [...forties, "ci-runner deploy bot"]) {
-    minted.push(await mintAsAlice({ name, scopes: ["person", "approve", "p0", "issue-create"] }));
+    minted.push(await mintAsAlice({ name, scopes: [...WRITABLE_SCOPES] }));
   }
   minted.push(
     await mintAsAlice({ expires_at: new Date(now + 6 * DAY_MS).toISOString(), name: "laptop" })
@@ -1214,6 +1309,192 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
   );
 }
 
+test("at 390 px with a coarse pointer each scope box of the New token dialog keeps its 16 px mark under the 44 px button floor, and its label holds the 44 px target and takes the tap @phone @phone-only", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+  expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+  const dialog = await openNewToken(page);
+  const boxes = dialog.getByRole("checkbox");
+  const count = await boxes.count();
+  expect(count, "the New token dialog's scope boxes").toBeGreaterThan(0);
+  for (let index = 0; index < count; index += 1) {
+    const box = boxes.nth(index);
+    const name = (await box.getAttribute("aria-label")) ?? `scope box ${index}`;
+    const drawn = await box.evaluate((button) => {
+      button.scrollIntoView({ block: "center" });
+      const label = button.closest("label");
+      if (label === null) throw new Error("a scope box needs its label");
+      const mark = button.getBoundingClientRect();
+      const face = label.getBoundingClientRect();
+      const before = getComputedStyle(label, "::before");
+      let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+      if (before.position === "absolute") {
+        const width = Number.parseFloat(before.width);
+        const height = Number.parseFloat(before.height);
+        const x = face.left + face.width / 2;
+        const y = face.top + face.height / 2;
+        left = Math.min(left, x - width / 2);
+        right = Math.max(right, x + width / 2);
+        top = Math.min(top, y - height / 2);
+        bottom = Math.max(bottom, y + height / 2);
+      }
+      return {
+        mark: { width: mark.width, height: mark.height },
+        target: { width: right - left, height: bottom - top },
+      };
+    });
+    expect(drawn.mark, `${name}'s mark`).toEqual({ width: 16, height: 16 });
+    expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+    expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
+    const checked = await box.getAttribute("aria-checked");
+    for (const want of [checked === "true" ? "false" : "true", checked]) {
+      const changes = await tapLabelAwayFromMark(page, box, name);
+      await expect(box, `${name} after a tap on its label away from its mark`).toHaveAttribute(
+        "aria-checked",
+        want ?? "false"
+      );
+      expect(await changes(), `${name}'s changes of aria-checked from one tap`).toBe(1);
+    }
+  }
+});
+
+async function tapLabelAwayFromMark(
+  page: Page,
+  box: Locator,
+  name: string
+): Promise<() => Promise<number>> {
+  const at = await box.evaluate((button) => {
+    button.scrollIntoView({ block: "center" });
+    const label = button.closest("label");
+    if (label === null) throw new Error("a scope box needs its label");
+    const mark = button.getBoundingClientRect();
+    const face = label.getBoundingClientRect();
+    const before = getComputedStyle(label, "::before");
+    const top =
+      before.position === "absolute"
+        ? Math.min(face.top, face.top + face.height / 2 - Number.parseFloat(before.height) / 2)
+        : face.top;
+    const x = (mark.right + face.right) / 2;
+    const y = top + 1;
+    const hit = document.elementFromPoint(x, y);
+    const seen = { changes: 0 };
+    new MutationObserver((records) => {
+      seen.changes += records.filter((record) => record.attributeName === "aria-checked").length;
+    }).observe(button, { attributes: true });
+    Object.assign(button, { seenChanges: seen });
+    return {
+      x,
+      y,
+      onMark: x >= mark.left && x <= mark.right && y >= mark.top && y <= mark.bottom,
+      onLabel: hit !== null && label.contains(hit),
+    };
+  });
+  expect(at.onMark, `${name}'s tap point off its mark`).toBe(false);
+  expect(at.onLabel, `${name}'s label takes input at the top of its target`).toBe(true);
+  await page.touchscreen.tap(at.x, at.y);
+  return () =>
+    box.evaluate(
+      (button) => (button as HTMLElement & { seenChanges: { changes: number } }).seenChanges.changes
+    );
+}
+
+test("at 390 px the scope labels a card draws without their padding keep the gap between them and stand on one line where they fit, wrap where they do not, and the card stays three lines, four where they wrap @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  const cards = {
+    "Two scopes": undefined,
+    "Tight scopes": ["person", "approve", "p0", "issue-create"],
+    "Four scopes": WRITABLE_SCOPES.slice(0, 4),
+    "Every scope": [...WRITABLE_SCOPES],
+  } as const;
+  for (const [name, scopes] of Object.entries(cards)) {
+    await mintAsAlice(scopes === undefined ? { name } : { name, scopes: [...scopes] });
+  }
+  await page.goto("/settings");
+  await expect(page.getByRole("list", { name: "Agent tokens" })).toBeVisible();
+  await assertPageFits(page);
+  const drawn: Record<string, LabelsDrawn & { lines: number }> = {};
+  for (const name of Object.keys(cards)) {
+    const card = tokenCard(page, name);
+    await expect(card).toHaveCount(1);
+    drawn[name] = { ...(await labelsDrawn(card, name)), lines: await drawnLinesOf(card) };
+  }
+  writeFileSync(testInfo.outputPath("label-gaps.json"), JSON.stringify(drawn, null, 2));
+
+  const wide = drawn["Two scopes"];
+  expect(wide.padding, "Two scopes's labels keep their side padding").not.toBe("0px");
+  expect(wide.gaps, "Two scopes's labels on one line").toHaveLength(1);
+  const gap = wide.gaps[0].px;
+  expect(gap, "the gap between labels drawn with their padding").toBeGreaterThan(0);
+  for (const [name, labelLines, lines] of [
+    ["Tight scopes", 1, 3],
+    ["Four scopes", 2, 4],
+    ["Every scope", 2, 4],
+  ] as const) {
+    const tight = drawn[name];
+    expect(tight.padding, `${name}'s labels drawn without their padding`).toBe("0px");
+    expect(tight.texts, `${name}'s labels`).toEqual(
+      cards[name].map((scope) => WRITABLE_SCOPE_LABELS[scope])
+    );
+    expect(tight.gaps.length, `${name}'s labels that share a line`).toBeGreaterThan(0);
+    for (const between of tight.gaps) {
+      expect(
+        between.px,
+        `the gap between ${between.labels} in ${name}'s card`
+      ).toBeGreaterThanOrEqual(gap - 0.5);
+    }
+    expect(tight.outside, `${name}'s labels outside its card`).toEqual([]);
+    expect(tight.labelLines, `${name}'s label lines`).toBe(labelLines);
+    expect(tight.lines, `the lines of ${name}'s card`).toBe(lines);
+  }
+  await assertPageFits(page);
+});
+
+interface LabelsDrawn {
+  readonly texts: string[];
+  readonly padding: string;
+  readonly gaps: { labels: string; px: number }[];
+  readonly labelLines: number;
+  readonly outside: string[];
+}
+
+function labelsDrawn(card: Locator, name: string): Promise<LabelsDrawn> {
+  return card.evaluate((root, subject) => {
+    const style = getComputedStyle(root);
+    const box = root.getBoundingClientRect();
+    const left = box.left + Number.parseFloat(style.paddingLeft);
+    const right = box.right - Number.parseFloat(style.paddingRight);
+    const list = root.querySelector(`ul[aria-label="Scopes of ${subject}"]`);
+    const labels = [...(list?.children ?? [])].map((item) => {
+      const label = item.firstElementChild as HTMLElement;
+      const at = label.getBoundingClientRect();
+      return {
+        text: label.textContent ?? "",
+        left: at.left,
+        right: at.right,
+        middle: at.top + at.height / 2,
+      };
+    });
+    const first = list?.firstElementChild?.firstElementChild;
+    return {
+      texts: labels.map((label) => label.text),
+      padding: first ? getComputedStyle(first).paddingLeft : "",
+      gaps: labels.slice(1).flatMap((label, index) => {
+        const before = labels[index];
+        return Math.abs(label.middle - before.middle) < 1
+          ? [{ labels: `${before.text} and ${label.text}`, px: label.left - before.right }]
+          : [];
+      }),
+      labelLines: new Set(labels.map((label) => Math.round(label.middle))).size,
+      outside: labels
+        .filter((label) => label.left < left - 0.5 || label.right > right + 0.5)
+        .map((label) => label.text),
+    };
+  }, name);
+}
+
 test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
   page,
 }, testInfo) => {
@@ -1303,7 +1584,8 @@ test("c-c-token-layout (5): at 390 px, Tab and Enter alone copy the made token's
 test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its days left in full", async ({
   page,
 }, testInfo) => {
-  await mintSevenNames();
+  const laptop = (await mintSevenNames()).find((token) => token.name === "laptop");
+  if (laptop === undefined) throw new Error("the 90-day token laptop is not made");
   await mintAsAlice({
     expires_at: new Date(Date.now() + 6 * DAY_MS).toISOString(),
     name: "Six days left",
@@ -1318,9 +1600,14 @@ test("c-c-token-layout (6): at an 896 px column a 6-day token's card writes its 
   const days = facts.getByText("in 6 days", { exact: true });
   await expect(days).toBeVisible();
   await expect(facts.getByText("in 6d", { exact: true })).toBeHidden();
-  expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(
-    await colourOf(page, inlineWarningText)
-  );
+  const warning = await colourOf(page, inlineWarningText);
+  expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(warning);
+  const plain = tokenCard(page, laptop.name).locator("time").last();
+  await expect(plain).toHaveAttribute("datetime", laptop.expires_at);
+  expect(
+    await plain.evaluate((time) => getComputedStyle(time).color),
+    "the 90-day card's plain date, in a colour other than the warning's"
+  ).not.toBe(warning);
   await card.screenshot({ path: testInfo.outputPath("c-c-token-layout-6.png") });
 });
 

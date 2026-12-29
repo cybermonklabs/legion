@@ -221,7 +221,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
@@ -349,10 +349,11 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	})
 	defer watchdog.Stop()
 	for range 2 {
+		options := answered(t, withRetentionDurable(), WithLogger(logger))
 		wg.Go(func() {
 			<-gate
 			began := time.Now()
-			client, err := ConnectOwningStream(cluster.URLs(), answered(t, withRetentionDurable(), WithLogger(logger))...)
+			client, err := ConnectOwningStream(cluster.URLs(), options...)
 			took <- time.Since(began)
 			if err != nil {
 				failures <- err

@@ -257,18 +257,10 @@ function questionMap(document: string): ReferenceQuestions {
 }
 
 test("a document's delete and restore read again its own question map and each source map naming it, and leave another document's alone", () => {
-  const own = questionsQuery({ id: "artifact-3", issue: undefined, kind: "artifact" }).queryKey;
-  const comment = questionsQuery({ id: "comment-1", issue: "CORE-1", kind: "comment" }).queryKey;
-  const otherDocument = questionsQuery({
-    id: "artifact-4",
-    issue: undefined,
-    kind: "artifact",
-  }).queryKey;
-  const otherComment = questionsQuery({
-    id: "comment-9",
-    issue: "CORE-1",
-    kind: "comment",
-  }).queryKey;
+  const own = questionsQuery({ id: "artifact-3", kind: "artifact" }).queryKey;
+  const comment = questionsQuery({ id: "comment-1", kind: "comment" }).queryKey;
+  const otherDocument = questionsQuery({ id: "artifact-4", kind: "artifact" }).queryKey;
+  const otherComment = questionsQuery({ id: "comment-9", kind: "comment" }).queryKey;
   const reads = [
     [own, questionMap("artifact-3")],
     [comment, questionMap("artifact-3")],
@@ -293,14 +285,10 @@ test("a document's restore reads again a comment's question map that answered 41
     deleted
       ? Promise.reject(new ApiError(410, { code: "ARTIFACT_DELETED", error: "deleted" }))
       : Promise.resolve(questionMap(document));
-  const comment = questionsQuery({ id: "comment-1", issue: "CORE-1", kind: "comment" }).queryKey;
-  const own = questionsQuery({ id: "artifact-3", issue: undefined, kind: "artifact" }).queryKey;
-  const otherDocument = questionsQuery({
-    id: "artifact-4",
-    issue: undefined,
-    kind: "artifact",
-  }).queryKey;
-  const noDocument = questionsQuery({ id: "comment-9", issue: "CORE-1", kind: "comment" }).queryKey;
+  const comment = questionsQuery({ id: "comment-1", kind: "comment" }).queryKey;
+  const own = questionsQuery({ id: "artifact-3", kind: "artifact" }).queryKey;
+  const otherDocument = questionsQuery({ id: "artifact-4", kind: "artifact" }).queryKey;
+  const noDocument = questionsQuery({ id: "comment-9", kind: "comment" }).queryKey;
   const answers: readonly (readonly [QueryKey, () => Promise<ReferenceQuestions>])[] = [
     [comment, whileDeleted("artifact-3")],
     [own, whileDeleted("artifact-3")],
@@ -331,7 +319,7 @@ test("a document's restore reads again a comment's question map that answered 41
   expect([...reached].sort()).toEqual([JSON.stringify(comment), JSON.stringify(own)].sort());
   const document = queryClient.getQueryData<ReferenceQuestions>(comment)?.document;
   expect(document).toBe("artifact-3");
-  const documentMap = questionsQuery({ id: document ?? "", issue: undefined, kind: "artifact" });
+  const documentMap = questionsQuery({ id: document ?? "", kind: "artifact" });
   expect(questionReferences(queryClient.getQueryData(documentMap.queryKey))).toEqual({
     "launch-date": "dispatch://CORE-1/ask/ask-1",
   });

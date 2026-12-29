@@ -77,6 +77,7 @@ func wantEntry(t *testing.T, entry map[string]string, c liveClaim, rule, deliver
 // for D2 to D5 and at Debug for D6 (wantEntry). Its controls (red-run.sh): the entry with one field
 // taken out fails each case; the D6 entry at Info fails the D6 case.
 func TestClaimTaskWritesOneEntryNamingEveryFieldForEachAnswer(t *testing.T) {
+	t.Parallel()
 	t.Run("D2", func(t *testing.T) {
 		h, clock, tester := taskHarness(t)
 		promptRanNoTurn(t, h, clock, tester, "outbox:42")
@@ -161,6 +162,7 @@ func reportedStep(t *testing.T, h *harness, key string, role claim.Role, place i
 // (red-run-jc.sh): the entry naming no head fails both cases, and the entry naming the commit of
 // the task's first step fails the owner's.
 func TestClaimTaskEntryNamesTheHeadOfTheReportBefore(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	t.Run("D4", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
@@ -205,6 +207,7 @@ func TestClaimTaskEntryNamesTheHeadOfTheReportBefore(t *testing.T) {
 // turn, each entry names its own asker's claim and session. Its control (red-run.sh): the entry
 // naming the session the claim records in place of the asking one.
 func TestClaimTaskEntryNamesTheAskingSession(t *testing.T) {
+	t.Parallel()
 	t.Run("a claim that records no session", func(t *testing.T) {
 		h := newHarness(t)
 		seedIssueAt(t, h, "LEGION-208", phase.Testing)

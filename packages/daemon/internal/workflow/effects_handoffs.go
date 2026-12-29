@@ -95,6 +95,28 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 	return row
 }
 
+func (e *Engine) endSessions(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
+	targets, err := e.claimTargets(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, target := range targets {
+		if target.role != role {
+			continue
+		}
+		found = true
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: role,
+			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
+			return err
+		}
+	}
+	if found {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
+}
+
 func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string, from phase.Phase,
 	movedBack bool, awaiting *record.Awaiting, pull taskPull,
 ) (int64, string, error) {

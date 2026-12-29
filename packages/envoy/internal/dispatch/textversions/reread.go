@@ -68,7 +68,7 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideReread(ctx, tx, f.logger, f.rules, f.reads, read, cursor, again, f.maxBytes)
+	got, n, err := decideReread(ctx, tx, f.logger, f.rules, f.reads, read, cursor, again, f.bound)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: read again: %w", err)
 	}
@@ -77,7 +77,7 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 	whole := n == len(read)
 	read = read[:n]
 	result := batchResult{
-		reread: true, events: n, bytes: got.Bytes, rows: len(got.Versions), cut: got.Cut,
+		reread: true, events: n, bytes: got.Bytes, entries: got.Entries, rows: len(got.Versions), cut: got.Cut,
 		redone: len(got.redone), cursor: cursor,
 	}
 	if n > 0 {
@@ -125,7 +125,7 @@ type rereadPost struct {
 	named, again bool
 }
 
-func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, reads *versionReads, events []event, cursor int64, again []string, maxBytes int64) (rereadDecided, int, error) {
+func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, reads *versionReads, events []event, cursor int64, again []string, bound batchBound) (rereadDecided, int, error) {
 	decide := make(map[string]bool, len(again))
 	for _, eventType := range again {
 		decide[eventType] = true
@@ -172,7 +172,8 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 		last[post.key] = e.Seq
 	}
 	events, posts = events[:read], posts[:read]
-	d := &decider{tx: tx, logger: logger, rules: rules, reads: reads, batch: map[item]*version{}, specs: map[specVersion]specText{}}
+	d := &decider{tx: tx, logger: logger, rules: rules, reads: reads, batch: map[item]*version{}, specs: map[specVersion]specText{},
+		tokens: map[uint64]struct{}{}}
 	var out rereadDecided
 	redone, err := d.redo(ctx, items, last)
 	if err != nil {
@@ -192,6 +193,7 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 	for index, e := range events {
 		post := posts[index]
 		size := e.PayloadBytes + e.RowBodyBytes
+		var entries int64
 		var v version
 		var starts bool
 		if post.again {
@@ -201,18 +203,19 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 			if size, err = d.size(e, v, starts); err != nil {
 				return rereadDecided{}, 0, eventError(e, err)
 			}
+			entries = d.entries(v, starts)
 		}
 		first := post.named && !counted[post.key]
 		if first {
 			for _, row := range redone[post.key] {
 				size += int64(len(row.Body))
+				entries += keywordEntries(d.tokens, row.Body)
 			}
 		}
-		if index > 0 && d.out.Bytes+size > maxBytes {
+		if !d.out.admit(bound, index, size, entries) {
 			out.decided = d.out
 			return out, index, nil
 		}
-		d.out.Bytes += size
 		if first {
 			counted[post.key] = true
 			out.redone = append(out.redone, redone[post.key]...)

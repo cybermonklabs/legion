@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/issues/_test/task-progress-worker/pause",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightDeployment,
 	Description: "Test hook: end the pause of this process's task progress worker, which goes back to its wait and runs no round on the resume's account, answering its state as the resume left it; 404 PAUSE_NOT_ARMED where no pause is asked or held." +
 		"\n\n" +

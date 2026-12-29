@@ -1849,7 +1849,7 @@ test("a check's words draw their links from the results read's tree", async () =
       expect(core2?.getAttribute("aria-label")).toBe("CORE-2, In progress, Drain the queue");
       expect(
         core2?.querySelector("svg[data-status-glyph]")?.getAttribute("data-status-glyph")
-      ).toBe("◐");
+      ).toBe("in_progress");
       return found as HTMLElement;
     });
     expect(view.container.textContent).not.toContain("dispatch://");
@@ -1917,7 +1917,9 @@ test("a row of the view waits on the page's read for a reference the page asks f
   const statementWords = () =>
     view.container.querySelector("[data-verification-card] [data-node-words]")?.textContent ?? "";
   try {
-    await waitFor(() => expect(statementWords()).toContain(words));
+    await waitFor(() =>
+      expect(statementWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`)
+    );
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.rerender(drawn(publishedNames(new Map([[address, name]]))));
     await waitFor(() => expect(statementWords()).toContain(`See ${name} first.`));

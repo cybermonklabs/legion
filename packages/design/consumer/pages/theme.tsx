@@ -15,9 +15,12 @@ const ROLES = [
   ["attention-text", "bg-attention-text"],
   ["attention-tint", "bg-attention-tint"],
   ["danger", "bg-danger"],
+  ["callout-danger-line", "bg-callout-danger-line"],
   ["success", "bg-success"],
+  ["callout-success-line", "bg-callout-success-line"],
   ["progress", "bg-progress"],
   ["merged", "bg-merged"],
+  ["surface-recessed", "bg-surface-recessed"],
 ] as const;
 
 export const title = "Colour roles";

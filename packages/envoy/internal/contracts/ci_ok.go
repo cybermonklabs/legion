@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"errors"
 	"strings"
 	"time"
 )
@@ -10,6 +11,9 @@ const (
 	// CIJob is the merge verdict in the one-job CI workflow.
 	CIJob = "ci"
 )
+
+// ErrCIRecordBound reports that a CI record refused an observation at its own bound and is marked overflowed.
+var ErrCIRecordBound = errors.New("CI record bound exceeded")
 
 func CIVerdictJob(hasCIOK, onlyCI bool) string {
 	switch {
@@ -32,8 +36,9 @@ func NamesCIOK(name string) bool {
 // check, and one that started before it proves what it always did: Dispatch's selection of a
 // check's runs (internal/dispatch/cichecks), which its results read, its check states settler and
 // its merge gate share, drops the first and decides among the second, whatever later ci-ok runs
-// that head holds. The CI record keeps every run of a name (cistore's State.Runs), so a later run
-// does not hide one from before the instant.
+// that head holds. The CI record keeps every run of a name (cistore's State.Runs) but those of a
+// check suite it trims to stay within its bound, and it never trims a suite that holds a ci-ok run
+// from before the instant, so a later run does not hide one from before the instant.
 //
 // The start is the check run's own, GitHub's started_at: a check run has no creation time, and
 // Dispatch reads no workflow run. ci-ok needs every other job of its run, so its check run starts

@@ -1,9 +1,3 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-go_library(
-    name = "report",
-    srcs = ["report.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/internal/report",
-    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
-    deps = ["@org_golang_x_tools//go/analysis"],
-)
+all_files()

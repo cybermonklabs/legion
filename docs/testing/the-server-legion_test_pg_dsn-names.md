@@ -6,6 +6,7 @@ The load tool's Postgres tests (`//packages/envoy/loadtest:loadtest_postgres_tes
 the same server with `track_commit_timestamp=on` (`//bazel/postgres:server_commit_ts`), which the editors' durable probe reads each marker's store commit through.
 That target sets `LOADTEST_PG_TESTS=required`, so a test of it fails rather than skips when the server is missing or keeps no commit times;
 the package's own `loadtest_test` skips those tests, saying why.
+The tests of Dispatch's store and API on a database without `pg_textsearch` name `services = ["postgres17"]`, whose variables name a PostgreSQL 17 without it ([Optional servers for a target](bazel-test-services.md)).
 For a plain `go test`, use a PostgreSQL 18 test server with pgvector and `pg_textsearch`.
 The daemon's skip message (`testdb.SkipMessage`) gives a pinned image and its startup command when `LEGION_TEST_PG_DSN` is unset.
 Under Bazel (`TEST_SRCDIR` is set) or on GitHub Actions (`GITHUB_ACTIONS=true`), `testdb.ServerDSN` fails the test if `LEGION_TEST_PG_DSN` is unset.
@@ -28,6 +29,9 @@ Only the matrix's pooled runs and the pooled-timer test start a PgBouncer in fro
 None reads its server through `LEGION_TEST_PG_DSN`.
 Each fixture owns its superuser, a private same-uid socket directory and a JSON log in that directory with `logging_collector=on`, `log_min_duration_statement=0` and `log_min_error_statement=error`.
 No test enables logging on the shared server that `LEGION_TEST_PG_DSN` names or reads a CI service's stderr as JSON log output.
+The task progress bounds rows of `internal/dispatch/docs` time the moment a bound ended a session by the line the ending backend writes to the server's log, since a reader of `pg_stat_activity` that stalls reads that end late.
+`docs_test`'s env names that log in `DISPATCH_TEST_POSTGRES_LOG`, by its `postgres_dispatch` service's port: `postgres-<port>.log` under `$TEST_UNDECLARED_OUTPUTS_DIR`, where `pg_server.sh` writes the server's stderr with the default prefix `%m [%p] ` in UTC.
+Where the variable is unset, as on a development box, the rows read each end from their sampler alone.
 
 The retained `pg16-opening-status.txt` and `pg18-opening-status.txt` files in `internal/ompsessions/testdata` record real startup `ParameterStatus("server_version")` values that agreed with `SHOW server_version` on PostgreSQL 16.16 and 18.6.
 Their `# Producer:` headers name `captureOpeningFixtures`, whose source, commands and raw captures are retained in the immutable historical proof packets, not in the current repository.

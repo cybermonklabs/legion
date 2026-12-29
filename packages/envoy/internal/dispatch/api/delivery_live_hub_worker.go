@@ -279,6 +279,11 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 }
 
 func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	reader := model.ServerViewer
+	if spec.reader != nil {
+		reader = spec.reader.Viewer
+	}
+	ctx = withHeldViewer(ctx, *reader)
 	if _, err := h.server.loadProject(ctx, h.server.deps.Store.Pool, spec.project); err != nil {
 		return nil, err
 	}

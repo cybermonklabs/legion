@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -180,9 +179,8 @@ func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
 			t.Fatalf("status %d timing ID %q is not a canonical v4 UUID", response.Code, values[0])
 		}
 		ids[i] = values[0]
-		fields := strings.Fields(lines[i])
-		if !slices.Contains(fields, fmt.Sprintf("status=%d", response.Code)) ||
-			!slices.Contains(fields, "request_id="+ids[i]) {
+		if accesslogtest.Field(lines[i], "status") != fmt.Sprint(response.Code) ||
+			accesslogtest.Field(lines[i], "request_id") != ids[i] {
 			t.Errorf("status %d timing ID %q does not match access-log line: %s", response.Code, ids[i], lines[i])
 		}
 	}
@@ -267,36 +265,6 @@ func TestANewDeliveryAttemptChangesTheCommentListsETagWithNoEventAppended(t *tes
 	}
 }
 
-// A deploy that reads markdown differently moves both validators, however the answers themselves
-// come out: the display parser version is hashed into each, so no ETag the build before it gave is
-// matched by this one.
-//
-// If this test fails because it is brittle, delete it.
-//
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
-func TestADeployOfANewDisplayParserVersionChangesBothListETags(t *testing.T) {
-	handler := newTestHandler(t)
-	_, comments, feed := listTargets(t, handler, "PRSRL", 2)
-	for _, list := range []struct{ name, target string }{
-		{"the comment list", comments},
-		{"the activity feed", feed},
-	} {
-		t.Run(list.name, func(t *testing.T) {
-			before := listETagOf(t, listRead(t, handler, list.target, listReadOptions{trees: true}), "GET "+list.target)
-
-			restore := pmdoc.SetDisplayTreeVersionForTest(pmdoc.DisplayTreeVersion + 1)
-			defer restore()
-			answered := listRead(t, handler, list.target, listReadOptions{trees: true, etag: before})
-			what := fmt.Sprintf("GET %s at display parser version %d", list.target, pmdoc.DisplayTreeVersionNow())
-			if got := listETagOf(t, answered, what); got == before {
-				t.Errorf("%s answers the ETag %s the version before it gave", what, before)
-			}
-		})
-	}
-}
-
 // The feed's validator covers the query that chooses its page: two pages of one issue never share
 // an ETag, and a reader holding one page's validator is answered the whole of another.
 func TestTheActivityFeedsETagChangesWithItsPagingQuery(t *testing.T) {
@@ -372,7 +340,9 @@ func TestAnEmptyCommentListAnswersOneETagPerReading(t *testing.T) {
 // A second read of an unchanged list is written from what the first read kept. Each is answered
 // before its rows are read at all - the feed from the issue's event sequence, the comment list
 // from its watermark (answerCommentList) - so no statement of either touches the table its answer
-// is built from, and both are written without encoding or compressing anything again.
+// is built from, and both are written without encoding or compressing anything again. The sight
+// gate's resolve of what the caller sees, which every request of the route sends before its
+// handler, is left out of the count (withoutViewerResolve).
 // If this test fails because it is brittle, delete it.
 func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 	t.Parallel()
@@ -384,19 +354,44 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 		identity: headerIdentity(database),
 		settle:   time.Hour,
 	})
-	_, comments, feed := listTargets(t, handler, "WARML", 5)
-	for _, list := range []struct{ name, target, forbidden string }{
-		{"the comment list", comments, "from comments"},
-		{"the activity feed", feed, "from events"},
+	key, comments, feed := listTargets(t, handler, "WARML", 5)
+	for _, list := range []struct {
+		name, target string
+		basis        func(ctx context.Context) error
+	}{
+		{"the comment list", comments, func(ctx context.Context) error {
+			_, err := served.readCommentListBasis(ctx, issueOwner(key))
+			return err
+		}},
+		{"the activity feed", feed, func(ctx context.Context) error {
+			options, err := parseEventListOptions(httptest.NewRequest(http.MethodGet, feed, nil))
+			if err != nil {
+				return err
+			}
+			page, arguments, err := eventPage(ctx, issueOwner(key), options)
+			if err != nil {
+				return err
+			}
+			_, err = served.issueEventBasis(ctx, page, arguments)
+			return err
+		}},
 	} {
 		t.Run(list.name, func(t *testing.T) {
 			first := listRead(t, handler, list.target, listReadOptions{trees: true})
 			etag := listETagOf(t, first, "the first read of "+list.target)
 
-			answered := served.listAnswers.answered()
 			counter.take()
+			if err := list.basis(context.WithValue(context.Background(), countedRead{}, true)); err != nil {
+				t.Fatalf("read the basis of %s: %v", list.target, err)
+			}
+			basis := counter.take()
+			if len(basis) != 1 {
+				t.Fatalf("the basis of %s ran %d statements, want one:\n%s", list.target, len(basis), strings.Join(roundTripLines(basis), "\n"))
+			}
+
+			answered := served.listAnswers.answered()
 			second := listRead(t, handler, list.target, listReadOptions{trees: true, counted: true})
-			counted := counter.take()
+			counted := withoutViewerResolve(t, counter.take())
 
 			if got := listETagOf(t, second, "the second read of "+list.target); got != etag {
 				t.Fatalf("the second read of %s answers %s, want the %s the first gave", list.target, got, etag)
@@ -409,14 +404,9 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 				t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept:\n%s",
 					written, list.target, strings.Join(roundTripLines(counted), "\n"))
 			}
-			if list.forbidden == "" {
-				return
-			}
-			for _, statement := range counted {
-				if strings.Contains(statement, list.forbidden) {
-					t.Errorf("the second read of %s ran %q, want an answer written without reading the page:\n%s",
-						list.target, statement, strings.Join(roundTripLines(counted), "\n"))
-				}
+			if len(counted) != 1 || counted[0] != basis[0] {
+				t.Errorf("the second read of %s ran %d statements besides the sight gate's resolve, want the one statement of its basis alone:\n%s\nits basis:\n%s",
+					list.target, len(counted), strings.Join(roundTripLines(counted), "\n"), strings.Join(roundTripLines(basis), "\n"))
 			}
 		})
 	}

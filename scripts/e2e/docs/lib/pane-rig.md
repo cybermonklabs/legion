@@ -43,6 +43,7 @@ Each item below names a function, then what it does.
 
   makes the run's work and evidence directories, lays out what the daemon and its panes read, starts the transcript and takes the `EXIT` trap.
   LABEL begins the run's last line, SLUG names its directories, and EVIDENCE is a fresh directory under `TMPDIR` when it is empty.
+  The sockets of the two tmux servers are in a short directory of the run's own under `/tmp` (`mktemp -d /tmp/pane-rig.XXXXXX`), not in `$work`: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` or process number puts `$work` past it.
   The layout is settled here, before anything is built or started, so a caller that writes the daemon's own keys writes them where the daemon reads them
 
 - `pane_rig_prerequisites`
@@ -60,7 +61,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_services`
 
-  takes the nats-server `LEGION_E2E_NATS_BIN` names, or else builds the one `packages/envoy` links, whatever nats-server the host has (`lib/nats-server.sh`'s `require_nats_server`, described under [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)), starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+  takes the nats-server `LEGION_E2E_NATS_BIN` names, or else builds the one `packages/envoy` links, the nats-server fork's release, whatever nats-server the host has (`lib/nats-server.sh`'s `require_nats_server`, described under [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)), starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
 
 - `pane_rig_daemon [PANE_USER]`
 
@@ -75,7 +76,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_reads PATH…` and `pane_rig_ignores_sigterm ISSUE`
 
-  what every pane's stub from then on reads and reports on, and the issue whose stub from then on ignores SIGTERM and the end of its input, so that claim's stop has to fall back to killing its pane.
+  what every pane's stub from then on reads and reports on, and the issue whose stub from then on ignores SIGTERM and the end of its input, so that its shim's kill of the process tree ends that claim's stub at a stop, or the daemon's `kill-pane` once the stop grace is over.
   Both reach the stub through one file every user may read, because under a pane user the stub reads it as that user
 
 - `pane_rig_spawn TREE ISSUE ROLE`
@@ -96,7 +97,7 @@ Each item below names a function, then what it does.
 - `pane_rig_teardown STATUS`
 
   what the `EXIT` trap runs, which never fails, since a teardown that did would hide the condition that failed:
-  the daemon by its recorded pid and start time (SIGTERM, then SIGKILL only if that same process still runs after the 20-second grace), the daemon's private tmux server and the outer one by their sockets, the port keeper, the nats-server by its process group, and the run's own database dropped.
+  the daemon by its recorded pid and start time (SIGTERM, then SIGKILL only if that same process still runs after the 20-second grace), the daemon's private tmux server and the outer one by their sockets, whose directory it then removes, the port keeper, the nats-server by its process group, and the run's own database dropped.
   Nothing else on the box is signalled, and the work directory of a run that did not pass is kept and named
 
 - `pane_rig_hostile ISSUE`, `pane_rig_hostile_act WORD` and `pane_rig_hostile_said ISSUE NAME`
@@ -107,4 +108,5 @@ Each item below names a function, then what it does.
 - `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon`, `pane_rig_launch_daemon` and `pane_rig_config_check`
 
   every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and nats-server, and that start with no wait for the daemon to answer, for a caller that reads the boot while it runs; and `legion config check` as the daemon's user on the run's `legion.yaml`.
+  The start gives tmux the words `/bin/sh -c` and the command, with each path in single quotes, since tmux runs a command given as one string through the account's login shell when the environment names no `SHELL`, and that shell can refuse `-c`.
   Each start records the daemon's start time with the pid tmux names for it, and the stop and the teardown send each signal through `freeze_if` held to that start and wait on `proc_start`, so a daemon that has ended, or a process that took its pid since, gets no signal

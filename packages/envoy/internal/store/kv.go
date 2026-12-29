@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func JSONKeys(t reflect.Type) []string {
@@ -132,6 +133,7 @@ type Registry struct {
 	legacySubjects        LegacySubjectCounter
 	timers                clock.Clock
 	reaperCounters        ReaperCounters
+	subjectGuard          bus.JetStreamAPI
 }
 
 type OpenOption func(*openOpts)
@@ -149,6 +151,8 @@ type openOpts struct {
 	roleScan       roleScanSeams
 	requestWait    time.Duration
 	staleBound     time.Duration
+	unreadable     *metrics.Counter
+	scanIdle       time.Duration
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -213,12 +217,28 @@ func WithInterestStaleBound(d time.Duration) OpenOption {
 	}
 }
 
+func WithInterestScanIdleTimeout(d time.Duration) OpenOption {
+	return func(o *openOpts) {
+		if d > 0 {
+			o.scanIdle = d
+		}
+	}
+}
+
 type LegacySubjectCounter interface {
 	Inc(labels ...[2]string)
 }
 
 func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 	return func(o *openOpts) { o.legacySubjects = counter }
+}
+
+// WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
+// (bus.RegisterUnreadableSubjects), which a role claim's write over no entry counts on through its
+// guard (SetRoleWithPrevious), under the writer role_claim. Open exports that series at 0. A
+// registry opened without it counts nothing.
+func WithUnreadableSubjects(counter *metrics.Counter) OpenOption {
+	return func(o *openOpts) { o.unreadable = counter }
 }
 
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
@@ -255,12 +275,17 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		legacySubjects:        opts.legacySubjects,
 		reaperCounters:        opts.reaperCounters,
 	}
+	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}, Unreadable: opts.unreadable}
+	r.subjectGuard.RegisterUnreadableSeries(roleClaimStream(roleKV), roleClaimWriter)
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
 	interestWatch := []kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait)}
 	if opts.staleBound > 0 {
 		interestWatch = append(interestWatch, kvwatch.WithStaleBound(opts.staleBound))
+	}
+	if opts.scanIdle > 0 {
+		interestWatch = append(interestWatch, kvwatch.WithScanIdleTimeout(opts.scanIdle))
 	}
 	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
@@ -302,6 +327,15 @@ func (r *Registry) WatchErr() error {
 		return err
 	}
 	return r.roleWatcher.Err()
+}
+
+// ReadErr is the interest watcher's report of its reads that have not completed, as
+// kvwatch.Watcher.ReadErr counts them, or nil. It answers for the interest watcher alone, unlike
+// WatchErr: the listener's tests hand the registry to the listener as its interest cache
+// (cmd/listener's kvCache), and the listener leaves the role claim watcher's reads to the role
+// claim view's and repair's reports (RoleViewErr, RoleClaimRepair).
+func (r *Registry) ReadErr() error {
+	return r.watcher.ReadErr()
 }
 
 func (r *Registry) StopWatch() {
@@ -383,6 +417,10 @@ func (c WatcherCache) Ping() error {
 }
 
 func (c WatcherCache) WatchErr() error { return c.watcher().Err() }
+
+// ReadErr is the watcher's report of its reads that have not completed, as
+// kvwatch.Watcher.ReadErr counts them, or nil.
+func (c WatcherCache) ReadErr() error { return c.watcher().ReadErr() }
 
 func (c WatcherCache) NeedsRead() bool { return c.watcher().NeedsRead() }
 

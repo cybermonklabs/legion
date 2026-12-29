@@ -49,7 +49,7 @@ if [[ "$locale_ctype" != */C.utf8/LC_CTYPE || ! -r "${TEST_SRCDIR:?}/$locale_cty
 fi
 export LOCPATH="$TEST_SRCDIR/${locale_ctype%/C.utf8/LC_CTYPE}"
 cp "$(dirname "$0")/../compose/dispatch.compose.yml" "$compose/dispatch.compose.yml"
-unset ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_SERVER_URL DATABASE_URL \
+unset ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_TOKEN_DIR DISPATCH_SERVER_URL DATABASE_URL \
   DISPATCH_AGENT_TOKEN NATS_URLS ENVOY_IMAGE_TAG AUTODEPLOY_TEST_UNSET
 password='s@cret-canary'
 url_without_password='postgres://dispatch@db.test:5432/dispatch?sslmode=require'
@@ -263,6 +263,15 @@ case "$*" in
     printf '{"ok":true,"db":true,"nats":%s}' "$nats"
     ;;
   *"/auth/start"*)
+    if [[ "${AUTODEPLOY_TEST_START_UNANSWERED:-}" == 1 ]]; then
+      exit 7
+    fi
+    if [[ "${AUTODEPLOY_TEST_START_NEVER_ANSWERS:-}" == 1 ]]; then
+      if [[ " $* " == *" --max-time "* ]]; then
+        exit 28
+      fi
+      exec /bin/sleep infinity
+    fi
     if [[ -n "${AUTODEPLOY_TEST_REDIRECT:-}" ]]; then
       printf 'https://github.com/login/oauth/authorize?redirect_uri=%s' \
         "$(python3 -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$AUTODEPLOY_TEST_REDIRECT")"
@@ -280,6 +289,7 @@ fi
 EOF
 cat >"$bin/timeout" <<'EOF'
 #!/usr/bin/env bash
+[[ "$1" != -k ]] || shift 2
 if [[ "$2 $3" == "docker run" ]]; then
   printf 'timeout %s\n' "$*" >>"$AUTODEPLOY_TEST_ARGV"
 fi
@@ -476,7 +486,7 @@ run_deployer() {
     AUTODEPLOY_TEST_TOOLS="$tools" AUTODEPLOY_TEST_PASSWORD="${test_password-$password}" REPO="$repo" COMPOSE_DIR="$compose" \
     AUTODEPLOY_TEST_REAL_DOCKER="${test_real_docker-$docker_direct}" \
     BACKUPS="${test_backups-$backups}" COMPOSE_PROJECT=dispatch-test IMAGE=example.test/dispatch \
-    "$(dirname "$0")/autodeploy.sh" "$@" 2>&"${test_stderr_fd:-1}"
+    ${test_bound:+/usr/bin/timeout "$test_bound"} "$(dirname "$0")/autodeploy.sh" "$@" 2>&"${test_stderr_fd:-1}"
 }
 deploy_once() {
   run_deployer --once
@@ -625,6 +635,39 @@ if [[ "$output" == *"Nothing changed."* ]]; then
   fail "deployer printed what jj's fetch wrote on a fetch that succeeded"
 fi
 printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument and nothing of a fetch that succeeded'
+
+fresh_env
+if output=$(AUTODEPLOY_TEST_START_UNANSWERED=1 deploy_once); then
+  fail 'deployer did not fail when nothing answered its origin check'
+fi
+no_secret 'the rollback after an unanswered origin check'
+if [[ "$output" != *"OAuth redirect_uri is ''"*"rolling back to old-image"* ]]; then
+  fail 'deployer did not report the unanswered origin check and its rollback'
+fi
+if [[ $(<"$log") != *" pull "*$'\n'*" up "*$'\n'*" stop dispatch"$'\n'*" ps "*$'\n'*" up "* ]] || [[ $(wc -l <"$log") -ne 5 ]] ||
+  [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
+  fail 'deployer did not stop the new image, confirm the stop, and roll back after an unanswered origin check'
+fi
+printf 'PASS: %s\n' 'an image that passes the health check and then refuses the connection of the origin check is stopped and rolled back'
+
+fresh_env
+status=0
+output=$(AUTODEPLOY_TEST_START_NEVER_ANSWERS=1 test_bound=60 deploy_once) || status=$?
+if ((status == 124)); then
+  fail 'deployer still waited for its origin check after 60 s: the request has no time limit'
+fi
+if ((status == 0)); then
+  fail 'deployer did not fail when its origin check was never answered'
+fi
+no_secret 'the rollback after an origin check that never answers'
+if [[ "$output" != *"OAuth redirect_uri is ''"*"rolling back to old-image"* ]]; then
+  fail 'deployer did not report the origin check that never answers and its rollback'
+fi
+if [[ $(<"$log") != *" pull "*$'\n'*" up "*$'\n'*" stop dispatch"$'\n'*" ps "*$'\n'*" up "* ]] || [[ $(wc -l <"$log") -ne 5 ]] ||
+  [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
+  fail 'deployer did not stop the new image, confirm the stop, and roll back after an origin check that never answers'
+fi
+printf 'PASS: %s\n' 'an image that passes the health check and then never answers the origin check is stopped and rolled back'
 
 fresh_env
 if output=$(AUTODEPLOY_TEST_CANDIDATE_NATS=false deploy_once); then

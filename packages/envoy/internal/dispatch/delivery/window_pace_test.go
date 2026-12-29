@@ -87,24 +87,32 @@ func windowPacedPass(t *testing.T, httpTime, slotWait time.Duration, repos []win
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		selection := windowFixtureQuery(t, w, body.Query)
+		if selection == nil {
+			return
+		}
+		repositoryFields := selection.at("repository")
 		pace.query()
 		mu.Lock()
 		defer mu.Unlock()
 		name := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
-		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
+		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}, nil)
 		switch {
 		case strings.Contains(body.Query, "mergeQueue"):
-			data["repository"] = map[string]any{"nameWithOwner": name, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}}, "mergeQueue": nil}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": name, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}}, "mergeQueue": nil}, nil)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			pages[name]++
-			data["repository"] = map[string]any{"nameWithOwner": name,
-				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[name] < lastPage[name], "endCursor": fmt.Sprint(pages[name])}, "nodes": []any{}}}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": name,
+				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[name] < lastPage[name], "endCursor": fmt.Sprint(pages[name])}, "nodes": []any{}}}, nil)
 		default:
-			repository := map[string]any{"nameWithOwner": name}
+			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": name}, nil)
 			for i, n := range windowAliasNumbers(body.Variables) {
 				pull := windowTestPull(n, "main")
 				pull["latestOpinionatedReviews"] = map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}}
-				repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil)
+				alias := fmt.Sprintf("p%d", i)
+				if field := repositoryFields.field(alias); field.name == "pullRequest" {
+					repository[alias] = field.children.projectObject(pull, nil)
+				}
 			}
 			data["repository"] = repository
 		}

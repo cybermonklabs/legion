@@ -52,9 +52,9 @@ func (s *server) queueForUnknownSession(
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true}, nil
+		return sendOutcome{duplicate: true, queued: true, destination: "session"}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session"}, nil
 }
 
 var (
@@ -142,9 +142,6 @@ type queuedMessage struct {
 }
 
 func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	recorder, ok := s.deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
 		writeError(w, r, apicode.QueuedOnBus,

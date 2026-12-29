@@ -1,9 +1,4 @@
-import {
-  githubNamedOnlyKind,
-  legacyAgentSubject,
-  topicForms,
-  topicNamesGithubKind,
-} from "@legion/contracts";
+import { topicForms } from "@legion/contracts";
 import { z } from "zod";
 import {
   type DedupeIdentity,
@@ -12,14 +7,24 @@ import {
   renderInbound,
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
+import {
+  FOLLOW_CLOCK_ALLOWANCE_MS,
+  type Follow,
+  isFollowedMail,
+  isForMainConversation,
+  isOwnSubject,
+} from "./host/follows";
 import { decodeRelayFrame, type RelayFrame, RelayHeader, type RelayMessage } from "./relay-frame";
-import { subjectsOverlap } from "./stream-topics";
+import { rfc3339Millis } from "./rfc3339";
 import {
   type DeliveryAnswer,
   type DeliveryRequest,
+  type EnvoyGapKey,
   expandSubscriptionTopics,
   type ResumePoint,
 } from "./transport";
+
+export { FOLLOW_CLOCK_ALLOWANCE_MS } from "./host/follows";
 
 export const DELIVER_SUBJECT_PREFIX = "notifications.envoy.deliver.";
 
@@ -68,8 +73,6 @@ export type RefusalSummary =
 
 export const RELAY_PROGRESS_INTERVAL_MS = 20_000;
 
-export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
-
 const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
 
 export interface ConsumerEpoch {
@@ -77,14 +80,17 @@ export interface ConsumerEpoch {
   readonly startedAt: number;
 }
 
+export type KeyedGapNotice = ConsumerGapNotice & { readonly key: EnvoyGapKey };
+
 export interface ConsumerGapNotice {
   readonly kind: "retention_gap" | "stream_recreated";
   readonly message: string;
+  readonly key?: EnvoyGapKey;
 }
 
 const GAP_MESSAGES: Record<ConsumerGapNotice["kind"], string> = {
   retention_gap:
-    "The notification stream no longer holds some messages published to this session while it was away: messages older than 72 hours may be missing.",
+    "The notification stream no longer holds some messages published to this session while it was away: messages older than 72 hours may be missing. More messages can be lost in the same way until this session takes its next one or starts again after a stop.",
   stream_recreated:
     "Envoy's notification stream was recreated, so messages published to this session before that may be lost.",
 };
@@ -100,7 +106,8 @@ export interface ConsumerFrame extends RelayFrame {
 
 export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
-  gap(notice: ConsumerGapNotice): void;
+  gap(notice: ConsumerGapNotice): void | "stored";
+  durableGap?(notice: KeyedGapNotice): Promise<void>;
   log(message: string, error?: unknown): void;
 }
 
@@ -124,6 +131,19 @@ export const ConsumerDeliverySnapshotSchema = z.object({
     .object({ stream_id: z.string().min(1), seq: z.number().int().nonnegative() })
     .optional(),
   follows: z.record(z.string(), z.number()).default({}),
+  ended: z.record(z.string(), z.number()).optional(),
+  drain: z
+    .object({
+      passed: z.number().optional(),
+      owed: z.array(
+        z.object({
+          seq: z.number().int().positive(),
+          subject: z.string().min(1),
+          stored_at: z.string().refine((value) => rfc3339Millis(value) !== undefined),
+        })
+      ),
+    })
+    .optional(),
 });
 
 export type ConsumerDeliverySnapshot = z.infer<typeof ConsumerDeliverySnapshotSchema>;
@@ -137,6 +157,10 @@ export interface ConsumerDelivery {
   answered(answer: DeliveryAnswer): void;
   followedBefore(topic: string, storedAtMs: number): boolean;
   setFollowed(topics: Iterable<string>): void;
+  adoptFollows(topics: Iterable<string>): void;
+  endFollowsAt(topics: Iterable<string>, atMs: number): void;
+  resumeFollows(topics: Iterable<string>): void;
+  endedFollowsDrained(): readonly string[];
   unfollow(topics: Iterable<string>): void;
   persist(): void;
   resumePoint(): ResumePoint | undefined;
@@ -158,15 +182,18 @@ function parseIdentity(data: string) {
   return event_id === undefined && dedupe_key === undefined ? undefined : identity.data;
 }
 
-function reaches(topic: string, forms: readonly string[], namedOnly: string | undefined): boolean {
-  if (namedOnly !== undefined && !topicNamesGithubKind(topic, namedOnly)) return false;
-  const patterns = topicForms(topic).flatMap((form) => expandSubscriptionTopics([form]));
-  return forms.some((form) => patterns.some((pattern) => subjectsOverlap(pattern, form)));
-}
+const subscribedPatterns = (topic: string): readonly string[] =>
+  topicForms(topic).flatMap((form) => expandSubscriptionTopics([form]));
 
 function every(ms: number, callback: () => void): () => void {
   const timer = setInterval(callback, ms);
   return () => clearInterval(timer);
+}
+
+interface HeldFrame {
+  readonly subject: string;
+  readonly storedAt: string;
+  readonly storedAtMs: number;
 }
 
 interface Entry {
@@ -196,25 +223,34 @@ function summaryNumber(value: number): number {
   return Math.min(Math.max(0, Math.floor(value)), SUMMARY_NUMBER_MAX);
 }
 
+function gapID(key: EnvoyGapKey): string {
+  return `${key.stream_id}:${key.sequence}`;
+}
+
 export function createConsumerDelivery(options: ConsumerDeliveryOptions): ConsumerDelivery {
   const { host, ledger, sessionID } = options;
   const render = options.render ?? renderInbound;
   const now = options.now ?? Date.now;
   const monotonic = options.monotonic ?? (() => performance.now());
   const repeat = options.every ?? every;
-  const ownSubject = legacyAgentSubject(sessionID);
-  const ownsSubject = (subject: string): boolean => topicForms(subject).includes(ownSubject);
+  const ownsSubject = (subject: string): boolean => isOwnSubject(sessionID, subject);
 
   const receiver = `receipt-v1-${crypto.randomUUID()}.`;
   let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
   let follows = new Map<string, number>();
+  const ended = new Map<string, number>();
+  let passed: number | undefined;
   let streamID: string | undefined;
-  let held = new Map<number, string>();
+  let held = new Map<number, HeldFrame>();
   let written: number | undefined;
   let registeredResume: ResumePoint | undefined;
   let gapTold = false;
   let replacedTold = false;
+  let noticesStored: boolean | undefined;
   let gapFloor: number | undefined;
+  const keyedGaps = new Set<string>();
+  const confirmedGaps: EnvoyGapKey[] = [];
+  let registeredGap: EnvoyGapKey | undefined;
   let closed = false;
   let persisted = JSON.stringify({ follows: {} } satisfies ConsumerDeliverySnapshot);
   const entries = new Map<string, Entry>();
@@ -242,9 +278,35 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     safely(body.startsWith("first:v1:") ? "first handling reply" : `reply ${body}`, () =>
       options.publish(reply, body)
     );
-  const tellGap = (kind: ConsumerGapNotice["kind"]) => {
+  const tellGap = (kind: ConsumerGapNotice["kind"], key?: EnvoyGapKey) => {
     if (kind === "stream_recreated") replacedTold = true;
-    safely("gap notice", () => host.gap({ kind, message: GAP_MESSAGES[kind] }));
+    let stored = false;
+    safely("gap notice", () => {
+      stored =
+        host.gap({ kind, message: GAP_MESSAGES[kind], ...(key === undefined ? {} : { key }) }) ===
+        "stored";
+    });
+    noticesStored = stored && noticesStored !== false;
+  };
+  const tellKeyedGap = async ({ stream_id, sequence }: EnvoyGapKey): Promise<void> => {
+    const key: EnvoyGapKey = { stream_id, sequence };
+    const id = gapID(key);
+    if (keyedGaps.has(id)) return;
+    keyedGaps.add(id);
+    if (host.durableGap === undefined) {
+      tellGap("retention_gap", key);
+      return;
+    }
+    try {
+      await host.durableGap({ kind: "retention_gap", message: GAP_MESSAGES.retention_gap, key });
+    } catch (error) {
+      keyedGaps.delete(id);
+      log(`the gap notice for sequence ${sequence} was not recorded; it stays unconfirmed`, error);
+      return;
+    }
+    if (closed) return;
+    confirmedGaps.push(key);
+    safely("gap confirmation", () => persist(true));
   };
 
   const addRefusal = (entry: Entry, refusal: RefusalClass, at = monotonic()) => {
@@ -279,6 +341,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (streamID === id) return;
     streamID = id;
     held = new Map();
+    passed = undefined;
     written = undefined;
     gapFloor = undefined;
     troubled.clear();
@@ -291,16 +354,20 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     tellGap("stream_recreated");
   };
 
-  const followedAt = (subject: string): number | undefined => {
-    if (ownsSubject(subject)) return Number.NEGATIVE_INFINITY;
-    const forms = topicForms(subject);
-    const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
-    let earliest: number | undefined;
-    for (const [topic, at] of follows) {
-      if (!reaches(topic, forms, namedOnly)) continue;
-      if (earliest === undefined || at < earliest) earliest = at;
+  function* spansOf(topics: Iterable<string>): Iterable<Follow> {
+    for (const topic of topics) {
+      const since = follows.get(topic);
+      if (since !== undefined) yield [topic, { since, until: ended.get(topic) }];
     }
-    return earliest;
+  }
+
+  const reachedThrough = (topics: Iterable<string>, frame: HeldFrame): boolean =>
+    isFollowedMail(spansOf(topics), frame, subscribedPatterns);
+
+  const drained = (topic: string, at: number): boolean => {
+    if (passed === undefined || passed <= at + FOLLOW_CLOCK_ALLOWANCE_MS) return false;
+    for (const frame of held.values()) if (reachedThrough([topic], frame)) return false;
+    return true;
   };
 
   const settle = (entry: Entry, body: "done" | "nak", refusal?: RefusalClass) => {
@@ -471,6 +538,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   }
 
   const receive = (message: RelayMessage) => {
+    noticesStored = undefined;
+    take(message);
+    if (noticesStored) safely("gap notice save", () => persist());
+  };
+
+  const take = (message: RelayMessage) => {
     if (message.headers?.get(RelayHeader.probe) === "1") {
       if (message.reply !== undefined && message.reply !== "") send(message.reply, "done");
       return;
@@ -493,7 +566,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       matchingFirstHandlingReply(frame.reply, frame.firstHandlingReply, options.sessionID);
     if (!firstHandling) send(frame.reply, "received");
 
-    if (frame.gap && !gapTold) tellGap("retention_gap");
+    if (frame.gap) {
+      if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
+      else if (!gapTold) tellGap("retention_gap");
+    }
     gapTold = false;
     if (frame.streamID !== streamID) {
       if (streamID !== undefined && (written !== undefined || held.size > 0)) {
@@ -503,6 +579,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       }
       switchStream(frame.streamID);
     }
+    passed = Math.max(passed ?? Number.NEGATIVE_INFINITY, frame.storedAtMs);
 
     const key = `${frame.streamID}:${frame.streamSeq}`;
     const first = entries.get(key);
@@ -529,27 +606,37 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
     const firstPending =
       firstHandling &&
-      held.get(frame.streamSeq) !== frame.storedAt &&
+      held.get(frame.streamSeq)?.storedAt !== frame.storedAt &&
       !troubled.has(key) &&
       (written === undefined || frame.streamSeq > written)
         ? frame.reply
         : undefined;
     if (firstHandling && firstPending === undefined) send(frame.reply, "received");
-    const since = followedAt(frame.subject);
-    const unfollowed = since === undefined || frame.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS;
+    const unfollowed = !isForMainConversation(
+      sessionID,
+      spansOf(follows.keys()),
+      frame,
+      subscribedPatterns
+    );
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");
       held.delete(frame.streamSeq);
       written = Math.max(written ?? 0, frame.streamSeq);
+      if (ended.size > 0) safely("follow drain save", () => persist());
       return;
     }
 
     const late =
       frame.delivered > 1 ||
-      held.get(frame.streamSeq) === frame.storedAt ||
+      held.get(frame.streamSeq)?.storedAt === frame.storedAt ||
       frame.storedAtMs < currentEpoch.startedAt;
-    held.set(frame.streamSeq, frame.storedAt);
+    held.set(frame.streamSeq, {
+      subject: frame.subject,
+      storedAt: frame.storedAt,
+      storedAtMs: frame.storedAtMs,
+    });
+    if (reachedThrough(ended.keys(), frame)) safely("owed frame save", () => persist());
     const entry: Entry = {
       frame,
       receivedAtMonotonicMs,
@@ -580,16 +667,28 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const snapshot = (): ConsumerDeliverySnapshot => {
     const resume = resumePoint();
+    const owed: NonNullable<ConsumerDeliverySnapshot["drain"]>["owed"] = [];
+    if (resume !== undefined && ended.size > 0) {
+      for (const [seq, frame] of held) {
+        if (reachedThrough(ended.keys(), frame)) {
+          owed.push({ seq, subject: frame.subject, stored_at: frame.storedAt });
+        }
+      }
+    }
     return {
       ...(resume === undefined ? {} : { resume }),
       follows: Object.fromEntries(follows),
+      ...(ended.size === 0 ? {} : { ended: Object.fromEntries(ended) }),
+      ...(resume === undefined || ended.size === 0
+        ? {}
+        : { drain: { ...(passed === undefined ? {} : { passed }), owed } }),
     };
   };
 
-  const persist = (): void => {
+  const persist = (force = false): void => {
     const current = snapshot();
     const serialized = JSON.stringify(current);
-    if (serialized === persisted) return;
+    if (!force && serialized === persisted) return;
     if (!options.persist(current)) return;
     persisted = serialized;
   };
@@ -606,19 +705,37 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       const resume = resumePoint();
       registeredResume = resume;
       replacedTold = false;
+      registeredGap = confirmedGaps[0];
       return {
         consumer: true,
         epoch: currentEpoch.id,
         ...(resume === undefined ? {} : { resume }),
+        ...(host.durableGap === undefined ? {} : { confirms_gap: true }),
+        ...(registeredGap === undefined ? {} : { confirmed_gap: registeredGap }),
       };
     },
     answered(answer) {
+      if (closed) return;
+      if (
+        registeredGap !== undefined &&
+        (answer.gap_key === undefined || gapID(answer.gap_key) !== gapID(registeredGap))
+      ) {
+        confirmedGaps.shift();
+        keyedGaps.delete(gapID(registeredGap));
+      }
+      registeredGap = undefined;
       const asked = registeredResume;
       if (answer.stream_id !== "" && answer.stream_id !== streamID) {
         tellReplacedResume(answer.stream_id);
         switchStream(answer.stream_id);
       }
       const floor = (answer.consumer_start ?? 0) - 1;
+      if (answer.stream_id === streamID) {
+        for (const [seq, frame] of held) {
+          if (seq > floor || entries.has(`${streamID}:${seq}`)) continue;
+          if (reachedThrough(ended.keys(), frame)) held.delete(seq);
+        }
+      }
       if (answer.stream_id === streamID && floor > (written ?? -1)) written = floor;
       if (answer.gap) {
         const sameStream = asked !== undefined && asked.stream_id === streamID;
@@ -627,7 +744,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           written = floor;
           gapFloor = floor;
         }
-        if (!replacedTold && !repeated) tellGap("retention_gap");
+        if (answer.gap_key !== undefined) void tellKeyedGap(answer.gap_key);
+        else if (!replacedTold && !repeated) tellGap("retention_gap");
         gapTold = true;
       } else {
         gapFloor = undefined;
@@ -645,28 +763,75 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         if (ownsSubject(topic)) continue;
         next.set(topic, follows.get(topic) ?? at);
       }
+      for (const [topic, until] of ended) {
+        if (next.has(topic)) continue;
+        const since = follows.get(topic);
+        if (since !== undefined && !drained(topic, until)) next.set(topic, since);
+        else ended.delete(topic);
+      }
       follows = next;
       persist();
     },
-    unfollow(topics) {
-      for (const topic of topics) follows.delete(topic);
+    adoptFollows(topics) {
+      for (const topic of topics) {
+        if (!ownsSubject(topic) && !follows.has(topic)) follows.set(topic, 0);
+      }
       persist();
     },
-    persist,
+    endFollowsAt(topics, atMs) {
+      for (const topic of topics) {
+        if (follows.has(topic) && !ended.has(topic)) ended.set(topic, atMs);
+      }
+      persist();
+    },
+    resumeFollows(topics) {
+      for (const topic of topics) ended.delete(topic);
+      persist();
+    },
+    endedFollowsDrained() {
+      return [...ended].filter(([topic, at]) => drained(topic, at)).map(([topic]) => topic);
+    },
+    unfollow(topics) {
+      for (const topic of topics) {
+        follows.delete(topic);
+        ended.delete(topic);
+      }
+      persist();
+    },
+    persist: () => persist(),
     resumePoint,
     snapshot,
     restore(restored) {
+      const owed = new Map<number, HeldFrame>();
+      for (const { seq, subject, stored_at } of restored.drain?.owed ?? []) {
+        const storedAtMs = rfc3339Millis(stored_at);
+        if (storedAtMs === undefined) {
+          throw new TypeError(`owed frame ${seq} has a bad stored time: ${stored_at}`);
+        }
+        owed.set(seq, { subject, storedAt: stored_at, storedAtMs });
+      }
       const merged = new Map(Object.entries(restored.follows));
       for (const [topic, at] of follows) if (!merged.has(topic)) merged.set(topic, at);
       follows = merged;
+      for (const [topic, at] of Object.entries(restored.ended ?? {})) {
+        if (follows.has(topic)) ended.set(topic, at);
+      }
       streamID = restored.resume?.stream_id;
       held = new Map();
+      passed = undefined;
+      if (streamID !== undefined) {
+        passed = restored.drain?.passed;
+        for (const [seq, frame] of owed) {
+          if (reachedThrough(ended.keys(), frame)) held.set(seq, frame);
+        }
+      }
       written = restored.resume?.seq;
       gapFloor = undefined;
       persisted = JSON.stringify(snapshot());
     },
     close(refusal = "switch") {
       closed = true;
+      confirmedGaps.length = 0;
       queue.length = 0;
       const unsettled = [...entries.values()];
       const at = monotonic();

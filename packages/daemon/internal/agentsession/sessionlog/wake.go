@@ -1,0 +1,216 @@
+package sessionlog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+)
+
+const (
+	listenApplication = "legion-harness listen"
+	listenBuffer      = 256
+	redialFirst       = 100 * time.Millisecond
+	redialMax         = 5 * time.Second
+	sweepFloor        = 10 * time.Millisecond
+	noSweep           = time.Duration(1<<63 - 1)
+)
+
+// Wake dials a connection of its own that LISTENs on Channel, and returns once it listens, so no
+// commit after Wake returns goes unseen. The channel closes when ctx ends.
+//
+// A lease that expires sends no notification, so after each dial, and again whenever the next live
+// lease of a session with unfinished work runs out (at most a lease's length apart), Wake sweeps
+// for every session with unfinished work and no live lease. The sweep's time is a deadline, which
+// notifications in between do not move.
+func (l *PG) Wake(ctx context.Context) (<-chan Notice, error) {
+	out := make(chan Notice, listenBuffer)
+	err := l.listenLoop(ctx, func(n Notice) bool { return send(ctx, out, n) }, l.sweeper(ctx, out), func() { close(out) })
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Follow dials a connection of its own that LISTENs on Channel and yields every commit's Notice.
+func (l *PG) Follow(ctx context.Context) (<-chan Notice, error) {
+	out := make(chan Notice, listenBuffer)
+	err := l.listenLoop(ctx, func(n Notice) bool { return send(ctx, out, n) },
+		func() (time.Duration, error) { return noSweep, nil }, func() { close(out) })
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (l *PG) listenLoop(ctx context.Context, yield func(Notice) bool, sweep func() (time.Duration, error), done func()) error {
+	config := l.pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = listenApplication
+	conn, err := l.listen(ctx, config)
+	if err != nil {
+		return err
+	}
+	go func() {
+		defer done()
+		log := l.pool.Logger()
+		wait := redialFirst
+		for {
+			if conn == nil {
+				conn, err = l.listen(ctx, config)
+				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					log.Warn("sessionlog: could not dial the LISTEN connection; dialling again", "wait", wait, "error", err)
+					if !sleep(ctx, wait) {
+						return
+					}
+					wait = min(2*wait, redialMax)
+					continue
+				}
+				wait = redialFirst
+				if !yield(Notice{}) {
+					closeConn(conn)
+					return
+				}
+			}
+			err := l.serve(ctx, conn, yield, sweep)
+			closeConn(conn)
+			conn = nil
+			if ctx.Err() != nil {
+				return
+			}
+			log.Info("sessionlog: the LISTEN connection dropped; dialling again", "error", err)
+		}
+	}()
+	return nil
+}
+
+func (l *PG) serve(ctx context.Context, conn *pg.Conn, yield func(Notice) bool, sweep func() (time.Duration, error)) error {
+	next, err := sweep()
+	if err != nil {
+		return err
+	}
+	due := time.Now().Add(next)
+	if next == noSweep {
+		due = time.Time{}
+	}
+	for {
+		waiting, cancel := ctx, context.CancelFunc(func() {})
+		if !due.IsZero() {
+			waiting, cancel = context.WithDeadline(ctx, due)
+		}
+		n, err := conn.WaitForNotification(waiting)
+		cancel()
+		switch {
+		case err == nil:
+			var note Notice
+			if err := json.Unmarshal([]byte(n.Payload), &note); err != nil {
+				l.pool.Logger().Warn("sessionlog: a notification on the harness channel is not one the log sends",
+					"payload", n.Payload, "error", err)
+				continue
+			}
+			if !yield(note) {
+				return ctx.Err()
+			}
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(waiting.Err(), context.DeadlineExceeded) && !conn.IsClosed():
+			if next, err = sweep(); err != nil {
+				return err
+			}
+			due = time.Now().Add(next)
+		default:
+			return err
+		}
+	}
+}
+
+func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Duration, error) {
+	return func() (time.Duration, error) {
+		var (
+			ids  []uuid.UUID
+			next *float64
+		)
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			ids = ids[:0]
+			rows, err := tx.Query(ctx, pg.Read(`select id from sessions
+				where unfinished and (lease_expires_at is null or lease_expires_at <= clock_timestamp())`))
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id uuid.UUID
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				ids = append(ids, id)
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, pg.Read(`select extract(epoch from min(lease_expires_at) - clock_timestamp())::float8
+				from sessions where unfinished and lease_expires_at > clock_timestamp()`)).Scan(&next)
+		})
+		if err != nil {
+			return 0, err
+		}
+		for _, id := range ids {
+			if !send(ctx, out, Notice{Session: id}) {
+				return 0, ctx.Err()
+			}
+		}
+		wait := l.lease
+		if next != nil {
+			wait = min(max(time.Duration(*next*float64(time.Second)), sweepFloor), l.lease)
+		}
+		return wait, nil
+	}
+}
+
+func (l *PG) listen(ctx context.Context, config *pgx.ConnConfig) (*pg.Conn, error) {
+	conn, err := pg.Dial(ctx, config, pg.ClassSessions, l.pool.Counts())
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.Listen(ctx, Channel); err != nil {
+		closeConn(conn)
+		return nil, err
+	}
+	return conn, nil
+}
+
+func closeConn(conn *pg.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := conn.Close(ctx); err != nil {
+		slog.Debug("sessionlog: close the LISTEN connection", "error", err)
+	}
+}
+
+func send[T any](ctx context.Context, out chan<- T, v T) bool {
+	select {
+	case out <- v:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}

@@ -29,7 +29,6 @@ import {
   useAddressParam,
   useAddressUpdate,
   useCappedAddressParam,
-  useRepeatableAddressParams,
   useTableAddress,
   withAddressFields,
 } from "./page-address";
@@ -263,26 +262,6 @@ test("fields written onto an address go through the spec, keep every other param
   });
   expect(written.toString()).toBe("other=1&other=2&size=50&label=b&label=c&needs-you=1");
   expect(given.toString()).toBe("other=1&other=2&view=board&size=50&label=a");
-});
-
-const FACET_KEYS = ["repo", "parentAgent"] as const;
-
-test("every value of a repeatable parameter is read, and an absent one reads as none", () => {
-  const hook = renderAddress(
-    () => useRepeatableAddressParams(FACET_KEYS),
-    ["/delivery?repo=acme%2Fwidgets&repo=acme%2Fapi"]
-  );
-  try {
-    expect(hook.result.current.value).toEqual({
-      parentAgent: [],
-      repo: ["acme/widgets", "acme/api"],
-    });
-    const first = hook.result.current.value;
-    hook.rerender();
-    expect(hook.result.current.value).toBe(first);
-  } finally {
-    hook.unmount();
-  }
 });
 
 test("an address is rewritten with one parameter replaced, keeping the pathname and hash", () => {

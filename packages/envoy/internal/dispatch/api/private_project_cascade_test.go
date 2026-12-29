@@ -172,12 +172,11 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 	staleSeq := rig.cascadeIssue(t, fenced).LastSeq + 100
 	rig.makePrivate(t)
 
-	direct := rig.served.decideBrokerToken(rig.served.changeIssueStatus)
 	sendDirect := func(token, key string, body map[string]any) *httptest.ResponseRecorder {
 		request := rig.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+key+"/status-change", token, body)
 		request.SetPathValue("key", key)
 		recorder := httptest.NewRecorder()
-		direct(recorder, request)
+		rig.served.changeIssueStatus(recorder, withAdmittedCaller(t, rig.served, request))
 		return recorder
 	}
 

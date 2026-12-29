@@ -90,7 +90,7 @@ func queueMentionIntents(
 				addressee:  intentAddressee(mention.Target),
 				reason:     model.IntentReasonMention,
 				delivery:   mention.Delivery,
-				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
+				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery, 1),
 			}, ids)
 		}
 		return nil
@@ -172,6 +172,25 @@ func (s *server) commitRetryIntent(
 		return committed, nil
 	}
 	return committed, s.beforeDeliveryCommit(ctx, tx, committed.write)
+}
+
+func (s *server) loadMentionRetryEvent(ctx context.Context, q queryer, comment model.Comment, target string) (*int64, int64, error) {
+	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
+	if err == nil {
+		return &created.ID, int64(created.Seq), nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, err
+	}
+	var id *int64
+	var seq int64
+	if err := q.QueryRow(ctx, `
+		select event_id, coalesce(event_seq, 0) from delivery_intents
+		where post_kind = $1 and post_id = $2 and target = $3 and attempt = 1
+	`, model.IntentPostComment, comment.ID, target).Scan(&id, &seq); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, err
+	}
+	return id, seq, nil
 }
 
 func loadMessageFirstEvent(ctx context.Context, q queryer, messageID string) (*int64, int64, error) {

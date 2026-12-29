@@ -13,7 +13,11 @@ import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  installInboxIssueAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 
 beforeAll(async () => {
@@ -21,6 +25,7 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
+installInboxIssueAskReads("CORE-1");
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;

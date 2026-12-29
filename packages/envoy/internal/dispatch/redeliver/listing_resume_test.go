@@ -57,8 +57,6 @@ func requestsOf(requests []int64, id int64) int {
 	return n
 }
 
-// A listing of successful attempts must not spend the App's budget down to its floor while a
-// retry the index found is due: the retry keeps its share.
 func TestADueRetryKeepsItsShareOfTheAppsBudget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -73,11 +71,9 @@ func TestADueRetryKeepsItsShareOfTheAppsBudget(t *testing.T) {
 	}
 }
 
-// A listing page GitHub fails leaves the listing owed, and the sweep still asks for the retry the
-// index found due.
 func TestADueRetryIsRequestedWhenALaterListingPageFails(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	retry := h.dueFromTheIndexAlone()
 	now := h.clock.Now()
 	h.deliverEvenly(300, "workflow_job", now.Add(-4*time.Minute), now.Add(-time.Second))
@@ -92,11 +88,9 @@ func TestADueRetryIsRequestedWhenALaterListingPageFails(t *testing.T) {
 	}
 }
 
-// A delivery past GitHub's 72 hours needs no request, so the sweep decides it after the deliveries
-// still worth one, even when it failed first, and still decides it once its requests are spent.
 func TestAnExpiredDeliveryIsDecidedAfterTheLiveOnes(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	old := h.deliverAt("guid-old", "pull_request", http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 	h.webhook.Refuse(old.ID, http.StatusUnprocessableEntity)
 	h.sweep(redeliver.Options{})
@@ -126,7 +120,7 @@ func ids(deliveries []githubtest.Delivery) []int64 {
 
 func TestASweepRedeliversExpiringPullRequestsAndWorkflowRunsBeforeTheBulkBacklog(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	now := h.clock.Now()
 	h.deliverAt("guid-expired", "pull_request", 0, now.Add(-72*time.Hour-time.Second))
 	workflow := h.deliverAt("guid-workflow", "workflow_run", 0, now.Add(-72*time.Hour+time.Minute))
@@ -160,7 +154,7 @@ func TestASweepRedeliversExpiringPullRequestsAndWorkflowRunsBeforeTheBulkBacklog
 
 func TestAPriorityDeliveryBeyondTheDiscoveryCapIsRedeliveredOnTheThirdSweep(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	now := h.clock.Now()
 	workflow := h.deliverAt("guid-old-workflow", "workflow_run", 0, now.Add(-72*time.Hour+5*time.Minute))
 	pullRequest := h.deliverAt("guid-old-pr", "pull_request", 0, now.Add(-72*time.Hour+7*time.Minute))
@@ -194,7 +188,7 @@ func TestAPriorityDeliveryBeyondTheDiscoveryCapIsRedeliveredOnTheThirdSweep(t *t
 
 func TestAFullListingHeadDoesNotStarveAnOlderWorkflowRun(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	now := h.clock.Now()
 	old := h.deliverAt("guid-old-workflow", "workflow_run", http.StatusServiceUnavailable, now.Add(-70*time.Hour))
 	for i := range 300 {
@@ -220,7 +214,7 @@ func TestAFullListingHeadDoesNotStarveAnOlderWorkflowRun(t *testing.T) {
 
 func TestTheOlderListingStretchKeepsItsPlaceBetweenTurns(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	start := h.clock.Now()
 	for i := range 400 {
 		h.deliverAt(fmt.Sprintf("guid-backlog-%03d", i), "check_suite", http.StatusServiceUnavailable, start.Add(-time.Hour+time.Duration(i)*time.Second))
@@ -310,8 +304,7 @@ func TestPriorityRetryBackoffLeavesTimeBeforeGitHubExpiresTheDelivery(t *testing
 		{"check_suite", 71*time.Hour + 40*time.Minute, 72*time.Hour + 34*time.Minute},
 	} {
 		t.Run(tc.event, func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t)
+			h := newHarnessWithoutRateStore(t)
 			first := h.clock.Now().Add(-time.Minute)
 			delivery := h.deliverAt("guid-retry", tc.event, http.StatusServiceUnavailable, first)
 			h.webhook.Refuse(delivery.ID, http.StatusUnprocessableEntity)
@@ -338,7 +331,7 @@ func TestPriorityRetryBackoffLeavesTimeBeforeGitHubExpiresTheDelivery(t *testing
 
 func TestAnOlderFirstSweepRequestsTheNewestAttemptOfADelivery(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	now := h.clock.Now()
 	old := h.deliverAt("guid-repeat", "workflow_run", http.StatusServiceUnavailable, now.Add(-time.Hour))
 	h.deliverEvenly(100, "check_suite", now.Add(-50*time.Minute), now.Add(-40*time.Minute))
@@ -375,7 +368,7 @@ func TestAnOlderFirstSweepRequestsTheNewestAttemptOfADelivery(t *testing.T) {
 
 func TestNewBulkFailuresAndDueRetriesUseTheBudgetBeforeQueuedBulkFailures(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	sweep := func() redeliver.Report {
 		t.Helper()
 		sweeper := h.sweeper()
@@ -500,7 +493,7 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t)
+			h := newHarnessWithoutRateStore(t)
 			h.sweep(redeliver.Options{})
 			h.clock.Advance(redeliver.Interval)
 			now := h.clock.Now()
@@ -535,7 +528,7 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 
 func TestASweepStopsAtItsDecisionCapAtTheEndOfAPage(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	now := h.clock.Now()
 	var failed []int64
 	for i := range 250 {
