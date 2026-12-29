@@ -21,7 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. after names the node right " +
 			"above the node's place among the nodes that stand right under under, or under itself for the first place; the node keeps " +
 			"that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. A create " +
-			"without after stands after every node under under made before it, and a move without after after every node under " +
+			"without after stands after every node under under made before it, and after each node an earlier op of the same write " +
+			"placed under under, so creates keep the order of their ops; a move without after stands after every node under " +
 			"under; a move to the parent the node already has, without after, changes nothing. An after that names no such node is " +
 			"400 UNDER_INPUT. fields are a " +
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +

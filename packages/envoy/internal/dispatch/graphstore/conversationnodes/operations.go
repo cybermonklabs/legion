@@ -50,8 +50,9 @@ const (
 // take node. after is the address of the node that stands right above the node's place under its
 // parent, or the parent's own address for the first place, a rejected or withdrawn node included,
 // since it stays on the page; a create without it stands after every node under the parent made
-// before it, and a move without it after every node under the parent, but a move to the parent the
-// node already has, without it, changes nothing.
+// before it, and after each node an earlier op of the same write placed under that parent, and a
+// move without it after every node under the parent, but a move to the parent the node already
+// has, without it, changes nothing.
 // Every op but create may take the node's revision, and a revision that is not the node's current
 // one refuses the write. A text or set by a writer without approve that names none, where no
 // earlier op of the write named the node's revision, is refused the same way when it would replace
@@ -107,6 +108,7 @@ type batch struct {
 	project string
 	at      time.Time
 	checked map[nodeKey]bool
+	placed  map[nodeKey]bool
 }
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
@@ -116,7 +118,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	if len(ops) == 0 || len(ops) > MaxOperations {
 		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
 	}
-	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}}
+	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{}}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
@@ -359,13 +361,14 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 		b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true),
 		b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true),
 	}
-	if op.After != "" {
+	if op.After != "" || b.placed[parent] {
 		position, err := b.place(ctx, key, parent, under, op.After)
 		if err != nil {
 			return key, err
 		}
 		tuples = append(tuples, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
 	}
+	b.placed[parent] = true
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
 		tuples = append(tuples, b.tuple(key, name, graphstore.KindValue, fields[name], true))
 	}
@@ -459,6 +462,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true))
 		}
 		changes = append(changes, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
+		b.placed[parent] = true
 	}
 	if len(changes) == 0 {
 		return nil
