@@ -5,10 +5,10 @@ readonly claude_heartbeat_ms=1000
 readonly claude_quiet_heartbeat_ms=3600000
 readonly omp_heartbeat_ms=600000
 readonly omp_pass_deadline_ms=30000
-# Every row's timing is counted in live windows, and the reap interval is a fifth of one. A window
-# must be at least 4 times the longest step that has to land inside it; on hosted runners under load
-# (INFRA-9347) that step took at most about 1.1 s.
-readonly session_live_window=5s
+# Every row's timing is counted in live windows, and the reaper sweeps six times in one. A window
+# must be at least 4 times the longest step that has to land inside it. With 50 smoke targets on one
+# hosted runner (INFRA-9347), the longest was 1.34 s, between two renewals of one holder.
+readonly session_live_window=6s
 readonly live_window_seconds="${session_live_window%s}"
 readonly role_claim_reap_interval=1s
 readonly curl_max_time=20

@@ -179,7 +179,7 @@ Local `clear`, `deliveries` and inbox handling remain available without identity
 The control can therefore reach its expected `not admitted` rows and exit 1.
 
 The listener runs with windows of its own, because every row turns on whether a claim's holder is
-still answering for it: `ENVOY_SESSION_LIVE_WINDOW=5s`, which is how long a claim stands renewed
+still answering for it: `ENVOY_SESSION_LIVE_WINDOW=6s`, which is how long a claim stands renewed
 after its holder's last registration, and `ENVOY_ROLE_CLAIM_REAP_INTERVAL=1s`, so every row is
 swept several times. The one claim the reaper frees in the run is the one a hand-back marked:
 no registration renews a marked claim, so it goes within one more reap interval of its renewal
