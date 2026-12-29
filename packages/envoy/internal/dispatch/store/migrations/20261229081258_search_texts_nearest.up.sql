@@ -19,9 +19,9 @@ create function public.search_texts_nearest(p_kind text, p_model text, p_by time
   language plpgsql stable rows 30000
   set plan_cache_mode = force_custom_plan
   set max_parallel_workers_per_gather = 2
-  set parallel_setup_cost = 0
+  set parallel_setup_cost = 10
   set parallel_tuple_cost = 0
-  set min_parallel_index_scan_size = '64kB'
+  set min_parallel_index_scan_size = 0
   set work_mem = '32MB'
 as $$
 begin
