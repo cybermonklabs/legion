@@ -149,6 +149,25 @@ Poisson from the RNG seed, so two runs of one step with one seed offer the same 
 
 To run a step name again, remove its step directory first.
 
+## Run the series
+
+```bash
+packages/envoy/loadtest/run-series.sh [step flags]
+```
+
+The series runs six steps with `run-step.sh`, in order, each from a fresh reset. It writes them
+into `$LOADTEST_ROOT/runs/series-<UTC time>/step-<f>x/`, and one `TABLES.md` across them in the
+series directory.
+
+| step | events/s | sessions | requests/s | live sockets |
+| --- | --- | --- | --- | --- |
+| step-0.25x | 1 | 100 | 15 | 1 |
+| step-0.5x | 2 | 200 | 30 | 1 |
+| step-1x | 4 | 400 | 60 | 2 |
+| step-2x | 8 | 467 | 120 | 4 |
+| step-5x | 20 | 667 | 300 | 10 |
+| step-10x | 40 | 1,000 | 600 | 20 |
+
 ## Server time by read (`route-cost`)
 
 After `run-step.sh` stops Dispatch, reduce its access log:

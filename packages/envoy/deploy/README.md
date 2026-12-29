@@ -133,6 +133,22 @@ character that NATS refuses in a consumer name is escaped as `%` and its byte in
 digits: `host.example.internal` names `listener-host%2Eexample%2Einternal`. Use the name that the
 listener's error gives.
 
+The listener refuses to bind a durable that has an idle heartbeat, or an ack policy other than
+`explicit`, because NATS cannot change either in place. The start logs
+`subscribe refused, shutting down` and exits 1. The line's `error` names the durable and each such
+setting.
+
+What a delete costs: a listener that finds no durable creates one at deliver policy `new`
+(`startListenerSubscription` in `cmd/listener/durable.go`). That durable reads only the messages
+the stream stores after the create. It never reads a message stored before the create, and that
+includes each message the old durable had not acknowledged. Each session's own consumer still
+delivers such a message to its session. But this listener's own decision on the message goes with
+the old durable. For a message on a session's agent subject, that decision is the wake report of
+a session with no record, which brings a released Legion pod back. Only another listener's
+durable can still decide the message. Another listener leaves a message to a session whose
+interest row names this listener (`session.AgentOwnedElsewhere`). With no other listener to
+decide the message, its wake is lost, and the released pod that it would wake stays released.
+
 To keep the durable's cursor, recreate it from its own config at one past its ack floor. Do it
 while no listener runs for that machine. A listener that reads the durable between the delete and
 the add, at its start or in its self-health rebuild, creates it again at deliver policy `new`
@@ -159,6 +175,18 @@ the old durable had acknowledged out of order.
 
 ## Dispatch's identity at the Envoy listener
 
+The listener takes the source `dispatch`, which every Dispatch send carries, and the role a send is
+for (its role mark) from Dispatch's own verified identity alone, and refuses them from the shared
+`ENVOY_TOKEN` and from every caller of a listener that names no `ENVOY_DISPATCH_PRINCIPAL`
+(`403` naming `source` or `role`). A session shows a message under source `dispatch` as
+Dispatch's own delivery, and a send marked with its role reaches the session that takes the role
+from the one Dispatch sent to. So Dispatch makes every send on its identity alone, a message or
+mention to a `session:` route, one to a `role:` route and a broadcast alike, and with none it
+refuses the send: the attempt fails at once, and its recorded error names these settings. A
+Dispatch with no identity, or whose listener names no principal, sends no direct message through
+the listener's send route. A message to a session that no store of the listener knows still goes,
+since Dispatch publishes it on the session's subject itself (`queueForUnknownSession`).
+
 - **On Google Cloud:** set Dispatch's `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` to the listener's
   `ENVOY_OIDC_GOOGLE_AUDIENCE`, put the address of Dispatch's VM service account in the listener's
   `ENVOY_OIDC_GOOGLE_ACCOUNTS`, and set the listener's `ENVOY_DISPATCH_PRINCIPAL` to that address.
@@ -168,6 +196,21 @@ the old durable had acknowledged out of order.
   it found at start, so a writer that replaces it by rename needs the container restarted), and set
   the listener's `ENVOY_DISPATCH_PRINCIPAL` to its subject (`system:serviceaccount:<namespace>:<name>`
   for a Kubernetes token).
+
+Every one of Dispatch's direct messages needs both, `session:` routes included. The listener's
+start log names whom its send route takes source `dispatch` from on its `listener role marks:`
+line: Dispatch's principal alone, or no caller while `ENVOY_DISPATCH_PRINCIPAL` is unset.
+
+With the compose files, the Dispatch container's start is refused (exit 78), naming both of
+Dispatch's two settings, until one is set in `compose/.env`; under `restart: unless-stopped` the
+container then restart-loops rather than stays down, while `docker compose up -d` itself exits 0.
+So `scripts/up-dispatch.sh` refuses to run, and the auto-deployer refuses a deploy before its
+backup and leaves the image that serves in place, when Compose resolves neither setting (both read
+the settings from `docker compose config`, so `NAME=""` and `NAME="${UNSET:-}"` count as unset, as
+the container would get them); started by hand,
+the refusal shows only in `docker compose ps` and `logs`. `listener.compose.yml` (or
+`single-node.compose.yml`) passes the listener's verifier, principal and shared token from the
+same file.
 
 ## Dispatch's NATS credential
 
