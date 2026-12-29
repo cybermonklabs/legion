@@ -3,8 +3,8 @@
 # must fail: TestWhoeverIsToldThePathIsToldThePlaceOfTheNewestChange/a-restore
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -196,7 +196,7 @@
- // l's program no mail, as Standing says it. The path is StoredUnknown while rules say Restoring.
+@@ -203,7 +203,7 @@
+ // statement that does not see the change made since.
  func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, error) {
  	if rules.Offer == Restoring {
 -		return Standing{Path: StoredUnknown, Problem: TryAgain}, nil

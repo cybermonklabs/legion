@@ -126,8 +126,6 @@ func (n rowAndNewestChange) place() *int64 {
 	return &n.newest.Place
 }
 
-// now() stands before the statement's snapshot. clock_timestamp() goes on after it, so a row could lapse
-// for a statement that does not see the change made since.
 func (s Store) selectRowAndNewestChange() string {
 	return `select p.session is not null, coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
 			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
@@ -199,6 +197,10 @@ func knownOf(programs []Path) []Path {
 
 // Stored answers the path of l's session as it is now, whatever l was told, and why the hub gives
 // l's program no mail, as Standing says it. The path is StoredUnknown while rules say Restoring.
+//
+// The path and its place are of one moment, so whether the path has lapsed is judged by now(), which
+// stands before the statement's snapshot. clock_timestamp() goes on after it: the path could lapse for a
+// statement that does not see the change made since.
 func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, error) {
 	if rules.Offer == Restoring {
 		return Standing{Path: StoredUnknown, Problem: TryAgain}, nil
