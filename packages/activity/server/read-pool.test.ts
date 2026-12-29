@@ -19,7 +19,7 @@ import {
 } from "./read-pool.fixture";
 import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
 import { createReader } from "./sources/store";
-import { withReplicaFixture } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
 import {
   loadSurfaceModules,
@@ -852,7 +852,7 @@ processRow(
     const store = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: withReplicaFixture(() => new Response("")),
+      fetch: withReplicaFixture(() => storeAnswer("")),
     });
     const database = join(directory, "data", "model.sqlite");
     mkdirSync(join(directory, "data"), { mode: 0o700 });
@@ -979,7 +979,7 @@ await runService({ ...(await serviceEntry()), path: import.meta.path });
     const store = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: withReplicaFixture(() => new Response("")),
+      fetch: withReplicaFixture(() => storeAnswer("")),
     });
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
     const service = await start(await serviceSettings(directory, store.url), {

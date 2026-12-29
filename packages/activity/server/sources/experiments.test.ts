@@ -105,7 +105,7 @@ test("returns the first membership before the HTTP response ends", async () => {
             );
           },
         }),
-        { headers: { "X-ClickHouse-Summary": '{"result_rows":"1"}' } }
+        { headers: { "X-ClickHouse-Summary": '{"result_rows":"2"}' } }
       );
     },
   });

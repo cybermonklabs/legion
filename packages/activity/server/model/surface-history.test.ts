@@ -126,7 +126,16 @@ test.each(["experiment", "pulls"] as const)(
           const from = Number(form.get("param_from"));
           const to = Number(form.get("param_to"));
           if (from <= earlierHour && earlierHour < to)
-            rows = [{ ...member, hour: earlierHour, class: "git", ms: 2500, calls: 1 }];
+            rows = [
+              {
+                ...member,
+                hour: earlierHour,
+                class: "git",
+                ms: 2500,
+                calls: 1,
+                slices: [[0, 2500, 1]],
+              },
+            ];
         } else if (sql === pullsQueries.credits)
           rows = [
             { ...pull, issueKey: "DEMO-1", project: "DEMO", terminal: null, terminalAt: null },

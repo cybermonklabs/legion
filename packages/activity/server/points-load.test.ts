@@ -8,6 +8,7 @@ import { start } from "./index";
 import { openModel } from "./model";
 import { processRow } from "./process-row";
 import { serviceEntry, serviceSettings } from "./service.fixture";
+import { storeAnswer } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
 
 // The service's read workers with a read model this test publishes itself, the way the writer
@@ -65,7 +66,7 @@ type Answer = {
  * whose points the answering worker holds, or null when it holds none for that generation.
  */
 async function startWithModel() {
-  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
   const directory = await temp();
   const settings = await serviceSettings(directory, store.url);
   mkdirSync(dirname(settings.ACTIVITY_DB_PATH), { recursive: true });

@@ -7,7 +7,7 @@ import { start } from "./index";
 import { processRow } from "./process-row";
 import * as readPool from "./read-pool";
 import { childProcesses, serviceEntry, serviceSettings } from "./service.fixture";
-import { withReplicaFixture } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import * as warm from "./warm";
 
 const temp = temporaryDirectories("activity-warm");
@@ -57,7 +57,7 @@ async function startWithStore(extra: Record<string, string> = {}) {
   const store = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: withReplicaFixture(() => new Response("")),
+    fetch: withReplicaFixture(() => storeAnswer("")),
   });
   const settings = { ...(await serviceSettings(await temp(), store.url)), ...extra };
   const service = await start(settings, await serviceEntry());

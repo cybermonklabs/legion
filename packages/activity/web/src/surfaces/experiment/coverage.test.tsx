@@ -9,6 +9,7 @@ import {
 import { replicaStatusUnavailable, type Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import type { SurfaceProps } from "../../surface";
+import { sha } from "./page.fixture";
 
 const { fireEvent, render, within } = await registerDom("http://activity.test/experiment");
 // React DOM must load after the test DOM and its timers are registered.
@@ -36,18 +37,35 @@ const emptyPage: Experiment = {
     reason: null,
   },
   delivered: {
-    rule: "Merge titles",
+    rule: "A merge adds a proof when it reduces the number of proof placeholders.",
     repositories: [],
-    counts: { proof: 0, link: 0, other: 0 },
+    merges: 0,
+    proofs: 0,
+    proofChanges: 0,
+    unknown: 0,
+    reason: null,
     days: [],
     pulls: [],
+    commits: [],
   },
   roles: [],
-  total: { sessions: 0, parts: null },
-  workPerFunctionMs: null,
-  tools: null,
+  total: { sessions: 0, parts: null, unmeasured: 0 },
+  perProof: {
+    workMs: null,
+    workMsReason: "no delivered proof in the window",
+    usd: null,
+    usdReason: "no delivered proof in the window",
+    proofs: 0,
+  },
+  tools: { state: "notRead", hosts: [], reason: "The calls were not read." },
   cost: null,
   others: null,
+  sources: {
+    sessions: { observedAt: window.to, reason: null },
+    calls: { observedAt: null, reason: null },
+    merges: { observedAt: window.to, reason: null },
+    grades: { observedAt: null, reason: null },
+  },
   notes: [],
 };
 
@@ -86,16 +104,20 @@ test("Experiment shows merge counts with the replica status limit", () => {
     },
     delivered: {
       ...emptyPage.delivered,
-      repositories: ["demo/repo"],
-      counts: { proof: 1, link: 0, other: 0 },
-      days: [{ day: window.from, proof: 1, link: 0, other: 0 }],
+      repositories: [{ repo: "demo/repo", repositoryId: 17, runKey: "trial-a" }],
+      merges: 1,
+      proofs: 1,
+      days: [{ day: window.from, merges: 1, proofs: 1, proofChanges: 0 }],
       pulls: [
         {
           repo: "demo/repo",
+          repositoryId: 17,
+          runKey: "trial-a",
           number: 17,
-          title: "Prove Demo",
+          sha: sha("a"),
           mergedAt: "2025-01-01T00:15:00.000Z",
           kind: "proof",
+          changedPaths: [{ path: "Demo/Proof.lean", reason: null }],
         },
       ],
     },
@@ -124,6 +146,7 @@ test.each(["events.graded_runs", "transcripts.usage", "events.github_deliveries"
           : emptyPage.receipt.coverage,
       },
       graded: {
+        scoped: true,
         repositories: [
           {
             repo: "demo/repo",
@@ -135,6 +158,7 @@ test.each(["events.graded_runs", "transcripts.usage", "events.github_deliveries"
               proofs: 5,
               links: 5,
               points: 0,
+              reason: null,
             },
             grades: [
               {
@@ -145,6 +169,7 @@ test.each(["events.graded_runs", "transcripts.usage", "events.github_deliveries"
                 proofs: 8,
                 links: 8,
                 points: 0,
+                reason: null,
               },
             ],
             added: {
@@ -161,17 +186,14 @@ test.each(["events.graded_runs", "transcripts.usage", "events.github_deliveries"
         coversWindow: true,
         reason: null,
       },
-      delivered: { ...emptyPage.delivered, repositories: ["demo/repo"] },
-      workPerFunctionMs: 3_600_000,
-      cost: { usd: 6, perFunctionUsd: 2, unpriced: 0, uncosted: 0 },
+      perProof: { workMs: 3_600_000, workMsReason: null, usd: 2, usdReason: null, proofs: 3 },
     });
     const summary = markup.match(/<section[^>]+aria-label="Summary".*?<\/section>/s)?.[0] ?? "";
     const grades =
       markup.match(/<section[^>]+aria-labelledby="experiment-graded".*?<\/section>/s)?.[0] ?? "";
-    expect(summary).toMatch(/Graded functions added<\/dt><dd[^>]*>3<\/dd>/);
-    expect(summary).toMatch(/Work per graded function<\/dt><dd[^>]*>1 h<\/dd>/);
-    expect(summary).toContain("$2 per graded function");
-    expect(grades).toContain("+3 functions");
+    expect(summary).toMatch(/Work per delivered proof<\/dt><dd[^>]*>1 h<\/dd>/);
+    expect(summary).toContain("Cost per delivered proof");
+    expect(grades).toMatch(/<td[^>]*>8<\/td>/);
     if (source) expect(summary).toContain(`${source}. ${notice}`);
     else expect(summary).not.toContain(notice);
     if (source === "events.graded_runs") expect(grades).toContain(`${source}. ${notice}`);
@@ -192,12 +214,13 @@ test("Experiment distinguishes an unchecked empty grade window from confirmed ab
     ...emptyPage,
     graded: {
       ...emptyPage.graded,
+      scoped: true,
       repositories: [{ repo, before: null, grades: [], added: null }],
     },
   };
-  const repositoryDetail = (markup: string) => markup.split(`${repo}: `)[1]?.split("</p>")[0];
+  const noRuns = "No graded runs were pushed in this window.";
   const checked = page(response);
-  expect(repositoryDetail(checked)).toEqual(expect.any(String));
+  expect(checked).toContain(noRuns);
   expect(checked).not.toContain(replicaStatusUnavailable);
   const unchecked = page({
     ...response,
@@ -215,8 +238,7 @@ test("Experiment distinguishes an unchecked empty grade window from confirmed ab
       ],
     },
   });
-  expect(repositoryDetail(unchecked)).toEqual(expect.any(String));
-  expect(repositoryDetail(unchecked)).not.toBe(repositoryDetail(checked));
+  expect(unchecked).not.toContain(noRuns);
   expect(unchecked).toContain(`${source}. ${replicaStatusUnavailable}`);
 });
 
@@ -233,9 +255,10 @@ test("Experiment shows an independent grade reason beside unavailable replica st
       ],
     },
   });
+  const grades = markup.split('aria-labelledby="experiment-graded"')[1]?.split("</section>")[0];
+  expect(grades).toContain(reason);
   for (const label of ['aria-label="Summary"', 'aria-labelledby="experiment-graded"']) {
     const section = markup.split(label)[1]?.split("</section>")[0] ?? "";
-    expect(section).toContain(reason);
     expect(section).toContain(replicaStatusUnavailable);
   }
 });
@@ -244,6 +267,7 @@ test("Experiment shows the supplied hold reason beside tool time and model cost"
   const detail = "A load remains open on the selected fixture host.";
   const markup = page({
     ...emptyPage,
+    tools: { state: "notRead", hosts: ["fixture-host"], reason: detail },
     receipt: {
       ...emptyPage.receipt,
       coverage: [
@@ -279,7 +303,7 @@ test("Experiment shows the store cutoff limit beside tool totals, session tools,
         },
       ],
     },
-    cost: { usd: 4, unpriced: 0, uncosted: 0, perFunctionUsd: 2 },
+    cost: { usd: 4, unpriced: 0, uncosted: 0 },
     roles: [
       {
         role: "worker",
@@ -287,6 +311,7 @@ test("Experiment shows the store cutoff limit beside tool totals, session tools,
         parts: null,
         states: {},
         usd: 4,
+        unmeasured: 0,
         top: [
           {
             host: "fixture-host",
@@ -303,6 +328,7 @@ test("Experiment shows the store cutoff limit beside tool totals, session tools,
       },
     ],
     tools: {
+      state: "costed",
       from: window.from,
       through: window.to,
       classes: [{ class: "git", ms: 3_600_000, calls: 2, byRole: { worker: 3_600_000 } }],
@@ -319,10 +345,10 @@ test("Experiment shows the store cutoff limit beside tool totals, session tools,
   expect(panel).toContain("Tool time may include writes after the cut.");
   expect(panel).toContain("git");
   const summary = markup.match(/<section[^>]+aria-label="Summary".*?<\/section>/s)?.[0];
-  expect(summary).toContain("$2 per graded function");
+  expect(summary).toContain("Cost coverage uses tool records.");
   expect(summary).toContain("Tool time may include writes after the cut.");
   const session = markup.match(
-    /<li[^>]*>[^<>]*(?:(?!<\/li>).)*Fixture worker(?:(?!<\/li>).)*<\/li>/s
+    /<tr[^>]*>[^<>]*(?:(?!<\/tr>).)*Fixture worker(?:(?!<\/tr>).)*<\/tr>/s
   )?.[0];
   expect(session).toContain("nested agent run");
   expect(session).toContain("Tool time may include writes after the cut.");
@@ -356,12 +382,20 @@ test.each([
   };
   const markup = page({
     ...emptyPage,
-    total: { sessions: 2, parts: null },
+    total: { sessions: 2, parts: null, unmeasured: 0 },
     roles: [
-      { role: "worker", sessions: 2, parts: null, states: {}, top: [session, exact], usd: null },
+      {
+        role: "worker",
+        sessions: 2,
+        parts: null,
+        states: {},
+        top: [session, exact],
+        usd: null,
+        unmeasured: 0,
+      },
     ],
   });
-  const rows = [...markup.matchAll(/<li\b[^>]*>(.*?)<\/li>/gs)].map(([, row]) => row ?? "");
+  const rows = [...markup.matchAll(/<tr\b[^>]*>(.*?)<\/tr>/gs)].map(([, row]) => row ?? "");
   expect(rows.find((row) => row.includes("Session with a coverage note"))).toContain(
     `${state}. ${detail}`
   );
@@ -394,8 +428,12 @@ test("the Experiment summary names the unknown host and does not report zero ses
 
 const chooserSelection: Selection = { scope: { kind: "all" }, window };
 const emptyList: ExperimentList = {
-  receipt: { ...emptyPage.receipt, scope: chooserSelection.scope, label: "All projects" },
-  experiments: [],
+  items: [],
+  total: 0,
+  total_unknown: null,
+  limit: 50,
+  offset: 0,
+  window,
 };
 const emptyMessage = "No experiment has sessions in this window.";
 
@@ -421,7 +459,12 @@ async function chooser(
     const request = fetchSpy.mock.calls[0]?.[0];
     const url = new URL(String(request), "http://activity.test");
     expect(url.pathname).toBe("/api/experiment/list");
-    expect(Object.fromEntries(url.searchParams)).toEqual({ ...window, scope: "all" });
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      ...window,
+      scope: "all",
+      limit: "50",
+      offset: "0",
+    });
     return within(region);
   } finally {
     fetchSpy.mockRestore();
@@ -433,46 +476,26 @@ test("the Experiment chooser reports unknown membership when no choices can be c
     "On experiment-host, the store has only later session rows for 1 session named by a committed batch, so its span at the cut is unknown: session-a.";
   const view = await chooser({
     ...emptyList,
-    receipt: {
-      ...emptyList.receipt,
-      coverage: [
-        ...emptyList.receipt.coverage,
-        {
-          source: "sessions unknown at the cut",
-          host: null,
-          through: null,
-          state: "unknown",
-          detail,
-        },
-      ],
-    },
+    total: null,
+    total_unknown: { reason: "unverified_candidate", detail },
   });
   expect(view.queryByText(emptyMessage)?.textContent).toBeUndefined();
   expect(view.getByText(/experiment membership is unknown/i)).toBeDefined();
-  expect(view.getByText(detail)).toBeDefined();
+  expect(view.getByText(/On experiment-host/).textContent).toContain(detail);
 });
 
 test("the Experiment chooser shows an unverified candidate beside confirmed choices", async () => {
   const detail = "The store could not verify membership for fixture-candidate.";
   const view = await chooser({
     ...emptyList,
-    experiments: [{ id: "trial-a", sessions: 1, repository: false }],
-    receipt: {
-      ...emptyList.receipt,
-      coverage: [
-        ...emptyList.receipt.coverage,
-        {
-          source: "sessions unknown at the cut",
-          host: "fixture-host",
-          through: null,
-          state: "unknown",
-          detail,
-        },
-      ],
-    },
+    total: null,
+    total_unknown: { reason: "unverified_candidate", detail },
+    items: [
+      { label: "experiment:trial-a", experiment: "trial-a", sessions: 1, sessions_unknown: null },
+    ],
   });
   expect(view.getByRole("button", { name: "trial-a" })).toBeDefined();
-  expect(view.getByText(detail)).toBeDefined();
+  expect(view.getByText(/fixture-candidate/).textContent).toContain(detail);
 });
 
 test("the Experiment chooser reports no sessions for a complete empty list", async () => {
@@ -484,67 +507,29 @@ test("the Experiment chooser labels an empty result with an unavailable session 
   const source = "transcripts.sessions";
   const view = await chooser({
     ...emptyList,
-    receipt: {
-      ...emptyList.receipt,
-      coverage: [
-        ...emptyList.receipt.coverage,
-        {
-          source,
-          host: null,
-          through: null,
-          state: "unknown",
-          detail: replicaStatusUnavailable,
-        },
-      ],
+    total: null,
+    total_unknown: {
+      reason: "membership_refused",
+      detail: `${source}. ${replicaStatusUnavailable}`,
     },
   });
   expect(view.queryByText(emptyMessage)?.textContent).toBeUndefined();
   expect(view.queryByRole("button")).toBeNull();
-  expect(view.getByText(`${source}. ${replicaStatusUnavailable}`)).toBeDefined();
-});
-
-test("the Experiment chooser keeps unrelated replica problems out of membership", async () => {
-  const view = await chooser({
-    ...emptyList,
-    receipt: {
-      ...emptyList.receipt,
-      coverage: ["events.graded_runs", "transcripts.usage"].map((source) => ({
-        source,
-        host: null,
-        through: null,
-        state: "unknown",
-        detail: replicaStatusUnavailable,
-      })),
-    },
-  });
-  expect(view.getByText(emptyMessage)).toBeDefined();
-  expect(view.queryByText(new RegExp(replicaStatusUnavailable))).toBeNull();
-});
-
-test("the Experiment chooser can report an empty list when legacy trials are not configured", async () => {
-  const view = await chooser({
-    ...emptyList,
-    receipt: {
-      ...emptyList.receipt,
-      coverage: [
-        ...emptyList.receipt.coverage,
-        {
-          source: "legacy trial membership",
-          host: null,
-          through: null,
-          state: "unknown",
-          detail: "Legacy trials are not configured for this service.",
-        },
-      ],
-    },
-  });
-  expect(view.getByText(emptyMessage)).toBeDefined();
+  expect(view.getByText(/transcripts\.sessions/).textContent).toContain(
+    `${source}. ${replicaStatusUnavailable}`
+  );
 });
 
 test("the Experiment chooser selects trial-a without changing the window", async () => {
   const selections: Selection[] = [];
   const view = await chooser(
-    { ...emptyList, experiments: [{ id: "trial-a", sessions: 1, repository: false }] },
+    {
+      ...emptyList,
+      total: 1,
+      items: [
+        { label: "experiment:trial-a", experiment: "trial-a", sessions: 1, sessions_unknown: null },
+      ],
+    },
     (chosen) => selections.push(chosen)
   );
   fireEvent.click(view.getByRole("button", { name: "trial-a" }));

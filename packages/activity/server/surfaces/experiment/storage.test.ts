@@ -1,8 +1,21 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
-import type { PartialWrite, SurfacePreparation, WriteGeneration } from "../../model";
+import { describe, expect, spyOn, test } from "bun:test";
+import assert from "node:assert/strict";
+import {
+  openModel,
+  type PartialWrite,
+  type SurfacePreparation,
+  surfacePreparation,
+  surfaceStepBudgetMs,
+  type WriteGeneration,
+} from "../../model";
 import { experimentMembershipMigrationSql } from "../../model/experiments";
-import { type HistoryPart, surfaceGenerationRead } from "../../model/surface-steps";
+import {
+  type HistoryPart,
+  prepareSurfaces,
+  surfaceGenerationRead,
+  writeSurfaces,
+} from "../../model/surface-steps";
 import { cutHostsSql } from "../../sources/cut-guard";
 import {
   type BoundParameters,
@@ -14,10 +27,20 @@ import {
   createReader,
   HostCoverageError,
   type Params,
+  StoreIncompleteError,
   type StoreReader,
 } from "../../sources/store";
 import { storeAnswer } from "../../sources/store.fixture";
-import { changesSql, migrations, planRead, refresh } from "./storage";
+import { experimentModel, read } from "./read.fixture";
+import {
+  changesSql,
+  experimentSurface,
+  hostLoadsSql,
+  hourMs,
+  migrations,
+  planRead,
+  refresh,
+} from "./storage";
 
 const at = (iso: string) => Date.parse(iso);
 const to = at("2026-12-27T12:15:00Z");
@@ -116,24 +139,25 @@ const windowStart = at("2026-12-25T12:00:00Z");
 type Read = { label: string; params: Params };
 type Answers = Partial<Record<string, (params: Params) => unknown[]>>;
 
+const committedHost = (host: string) => ({
+  host,
+  state: "committed",
+  loads: 1,
+  batch: 1,
+  at: 1,
+  block: 1,
+  hash: "1",
+});
+
 function fakeStore(answers: Answers, reads: Read[]): StoreReader {
   return async function* <T>(sql: string, params: Params, decode: (raw: unknown) => T) {
     if (sql === cutHostsSql) {
       const hosts = params.hosts as string[];
-      const rows =
-        answers["cut:hosts"]?.(params) ??
-        hosts.map((host) => ({
-          host,
-          state: "committed",
-          loads: 1,
-          batch: 1,
-          at: 1,
-          block: 1,
-          hash: "1",
-        }));
+      const rows = answers["cut:hosts"]?.(params) ?? hosts.map(committedHost);
       for (const row of rows) yield decode(row);
       return;
     }
+    if (sql === hostLoadsSql) return;
     const label = sql.match(/^\s*\/\* (experiment:\w+) \*\//)?.[1] ?? sql;
     reads.push({ label, params });
     for (const row of answers[label]?.(params) ?? []) yield decode(row);
@@ -274,6 +298,9 @@ function model() {
     windowStart,
     at("2026-12-27T12:00:00Z"),
   ]);
+  db.run("INSERT INTO experiment_call_snapshot VALUES (?, ?)", ["g1", at("2026-12-27T12:00:00Z")]);
+  const slice = db.query("INSERT INTO experiment_tool_slices VALUES ('h1', ?, ?, 'git', ?)");
+  const point = db.query("INSERT INTO experiment_cost_points VALUES ('h1', ?, ?, ?)");
   const tool = db.query(
     "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES ('h1', ?, ?, 'git', ?, 1)"
   );
@@ -282,6 +309,8 @@ function model() {
   );
   tool.run("A", hour("2026-12-25T11:00:00Z"), 5);
   cost.run("A", hour("2026-12-25T11:00:00Z"), 0.5);
+  slice.run("A", hour("2026-12-25T11:00:00Z"), "[[0,5,1]]");
+  point.run("A", hour("2026-12-25T11:00:00Z"), "[[0,0.5]]");
   for (const [session, iso, ms, usd] of [
     ["A", "2026-12-26T10:00:00Z", 100, 1],
     ["A", "2026-12-27T10:00:00Z", 200, 2],
@@ -289,6 +318,8 @@ function model() {
   ] as const) {
     tool.run(session, hour(iso), ms);
     cost.run(session, hour(iso), usd);
+    slice.run(session, hour(iso), JSON.stringify([[0, ms, 1]]));
+    point.run(session, hour(iso), JSON.stringify([[0, usd]]));
   }
   return db;
 }
@@ -346,6 +377,10 @@ describe("an Experiment refresh after a kept read", () => {
             hour: hour("2026-12-27T10:00:00Z"),
             ms: 250,
             calls: 2,
+            slices: [
+              [0, 100, 1],
+              [200, 350, 1],
+            ],
           },
           {
             host: "h1",
@@ -354,12 +389,37 @@ describe("an Experiment refresh after a kept read", () => {
             hour: hour("2026-12-27T12:00:00Z"),
             ms: 60,
             calls: 1,
+            slices: [[0, 60, 1]],
           },
         ],
         "experiment:cost": () => [
-          { host: "h1", sessionId: "A", hour: hour("2026-12-26T10:00:00Z"), usd: 1, unpriced: 0 },
-          { host: "h1", sessionId: "A", hour: hour("2026-12-27T10:00:00Z"), usd: 2.5, unpriced: 0 },
-          { host: "h1", sessionId: "A", hour: hour("2026-12-27T12:00:00Z"), usd: 0.5, unpriced: 1 },
+          {
+            host: "h1",
+            sessionId: "A",
+            hour: hour("2026-12-26T10:00:00Z"),
+            usd: 1,
+            unpriced: 0,
+            points: [[0, 1]],
+          },
+          {
+            host: "h1",
+            sessionId: "A",
+            hour: hour("2026-12-27T10:00:00Z"),
+            usd: 2.5,
+            unpriced: 0,
+            points: [[0, 2.5]],
+          },
+          {
+            host: "h1",
+            sessionId: "A",
+            hour: hour("2026-12-27T12:00:00Z"),
+            usd: 0.5,
+            unpriced: 1,
+            points: [
+              [0, 0.5],
+              [1, null],
+            ],
+          },
         ],
       },
       reads
@@ -434,7 +494,14 @@ describe("an Experiment refresh after a kept read", () => {
       {
         "experiment:changes": () => [{ host: "h1", sessionId: "B", days: [], whole: 0 }],
         "experiment:cost": () => [
-          { host: "h1", sessionId: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 },
+          {
+            host: "h1",
+            sessionId: "B",
+            hour: hour("2026-12-27T11:00:00Z"),
+            usd: 4,
+            unpriced: 0,
+            points: [[0, 4]],
+          },
         ],
       },
       reads
@@ -477,7 +544,16 @@ describe("an Experiment refresh after a kept read", () => {
       "experiment:tools": () => [],
       "experiment:cost": ({ keySessions }) =>
         (keySessions as string[]).includes("F")
-          ? [{ host: "h1", sessionId: "F", hour: costHour, usd: 5.25, unpriced: 0 }]
+          ? [
+              {
+                host: "h1",
+                sessionId: "F",
+                hour: costHour,
+                usd: 5.25,
+                unpriced: 0,
+                points: [[0, 5.25]],
+              },
+            ]
           : [],
     };
     await withChangesFixture(answers, reads, async (store, changes) => {
@@ -551,6 +627,7 @@ describe("an Experiment refresh after a kept read", () => {
             hour: hour("2026-12-26T10:00:00Z"),
             ms: 80,
             calls: 1,
+            slices: [[0, 80, 1]],
           },
         ],
         "experiment:cost": () => [],
@@ -638,7 +715,14 @@ describe("an Experiment refresh after a kept read", () => {
           "cut:hosts": answer,
           "experiment:changes": () => [{ host: "h1", sessionId: "B", days: [], whole: 0 }],
           "experiment:cost": () => [
-            { host: "h1", sessionId: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 },
+            {
+              host: "h1",
+              sessionId: "B",
+              hour: hour("2026-12-27T11:00:00Z"),
+              usd: 4,
+              unpriced: 0,
+              points: [[0, 4]],
+            },
           ],
         },
         reads
@@ -659,7 +743,14 @@ describe("an Experiment refresh after a kept read", () => {
         {
           "experiment:changes": () => [{ host: "h1", sessionId: "B", days: [], whole: 0 }],
           "experiment:cost": () => [
-            { host: "h1", sessionId: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 },
+            {
+              host: "h1",
+              sessionId: "B",
+              hour: hour("2026-12-27T11:00:00Z"),
+              usd: 4,
+              unpriced: 0,
+              points: [[0, 4]],
+            },
           ],
         },
         []
@@ -684,7 +775,14 @@ describe("an Experiment refresh after a kept read", () => {
         ],
         "experiment:changes": () => [{ host: "h1", sessionId: "B", days: [], whole: 0 }],
         "experiment:cost": () => [
-          { host: "h1", sessionId: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 },
+          {
+            host: "h1",
+            sessionId: "B",
+            hour: hour("2026-12-27T11:00:00Z"),
+            usd: 4,
+            unpriced: 0,
+            points: [[0, 4]],
+          },
         ],
       },
       []
@@ -736,6 +834,7 @@ describe("an Experiment refresh whose last read ended its window before it obser
       hour: hour("2026-12-27T12:00:00Z"),
       usd: 3,
       unpriced: 0,
+      points: [[0, 3]],
     };
     const store = fakeStore(
       {
@@ -761,7 +860,7 @@ describe("an Experiment refresh whose last read ended its window before it obser
     };
     await run(first, null);
     expect(rows(db).costs.filter(({ hour: h }) => h === row.hour)).toEqual([]);
-    await run(second, kept(first.observedAt));
+    await run(second, kept(first.observedAt, "g"));
     expect(rows(db).costs.filter(({ hour: h }) => h === row.hour)).toEqual([
       { session: "A", hour: row.hour, usd: 3, unpriced: 0 },
     ]);
@@ -785,6 +884,7 @@ test("an Experiment refresh whose window starts before the kept read's window re
     hour: hour("2026-12-25T18:00:00Z"),
     ms: 60_000,
     calls: 1,
+    slices: [[0, 60_000, 1]],
   };
   const loadedAt = at("2026-12-25T19:00:00Z");
   const reads: Read[] = [];
@@ -818,7 +918,7 @@ test("an Experiment refresh whose window starts before the kept read's window re
       const part = await step.prepareHistory?.(
         readCut,
         AbortSignal.timeout(5_000),
-        context({ ...kept(readCut.observedAt), completeFrom: from })
+        context({ ...kept(readCut.observedAt, "g"), completeFrom: from })
       );
       if (part == null) throw new Error("The history fill stopped before the window's start.");
       from = apply(part);
@@ -833,7 +933,7 @@ test("an Experiment refresh whose window starts before the kept read's window re
   const widened = await step.prepare(
     second,
     AbortSignal.timeout(5_000),
-    context(kept(first.observedAt))
+    context(kept(first.observedAt, "g"))
   );
   expect(typeof widened).toBe("object");
   expect((widened as PartialWrite).completeFrom).toBeGreaterThan(call.hour);
@@ -846,40 +946,380 @@ test("an Experiment refresh whose window starts before the kept read's window re
   let previous = second.observedAt;
   for (const next of [later("2026-12-27T12:30:00Z"), later("2026-12-27T12:45:00Z")]) {
     reads.length = 0;
-    apply(await step.prepare(next, AbortSignal.timeout(5_000), context(kept(previous))));
+    apply(await step.prepare(next, AbortSignal.timeout(5_000), context(kept(previous, "g"))));
     expect(reads.map(({ label }) => label)).toEqual(["experiment:changes"]);
     expect(rows(db).tools).toEqual(read);
     previous = next.observedAt;
   }
 });
 
-test("a first Experiment read takes the newest two days of every session and replaces every kept hour", async () => {
-  const db = model();
-  const reads: Read[] = [];
-  const store = fakeStore(
-    {
-      "experiment:tools": () => [
-        {
-          host: "h1",
-          sessionId: "C",
-          class: "git",
-          hour: hour("2026-12-26T09:00:00Z"),
-          ms: 7,
-          calls: 1,
-        },
-      ],
-      "experiment:cost": () => [],
-    },
-    reads
-  );
-  const result = (await prepare(db, store, null)) as PartialWrite;
+test.each(["first read", "saved hours without call times"] as const)(
+  "an Experiment refresh with %s reads the newest two days and replaces saved calls",
+  async (kind) => {
+    const db = model();
+    const last = kind === "first read" ? null : kept(at("2026-12-27T12:00:00Z"));
+    if (last !== null) db.run("DELETE FROM experiment_call_snapshot");
+    const reads: Read[] = [];
+    const store = fakeStore(
+      {
+        "experiment:tools": () => [
+          {
+            host: "h1",
+            sessionId: "C",
+            class: "git",
+            hour: hour("2026-12-26T09:00:00Z"),
+            ms: 7,
+            calls: 1,
+            slices: [[0, 7, 1]],
+          },
+        ],
+        "experiment:cost": () => [],
+      },
+      reads
+    );
+    const result = (await prepare(db, store, last)) as PartialWrite;
 
-  expect(result).toMatchObject({ completeFrom: day26, invalidates: true });
-  expect(reads.map(({ label }) => label).sort()).toEqual(["experiment:cost", "experiment:tools"]);
-  for (const { params } of reads) {
-    expect(params).toMatchObject({ hosts: ["h1"], from: day26, to, observed: cut.observedAt });
-    expect(params).not.toHaveProperty("keySessions");
+    expect(result).toMatchObject({ completeFrom: day26, invalidates: true });
+    expect(reads.map(({ label }) => label).sort()).toEqual(["experiment:cost", "experiment:tools"]);
+    for (const { params } of reads) {
+      expect(params).toMatchObject({ hosts: ["h1"], from: day26, to, observed: cut.observedAt });
+      expect(params).not.toHaveProperty("keySessions");
+    }
+    expect(rows(db).tools.map(({ session }) => session)).toEqual(["C"]);
+    expect(rows(db).costs).toEqual([]);
+    expect(db.query("SELECT session_id, slices FROM experiment_tool_slices").all()).toEqual([
+      { session_id: "C", slices: "[[0,7,1]]" },
+    ]);
+    expect(db.query("SELECT generation, through FROM experiment_call_snapshot").all()).toEqual([
+      { generation: "g2", through: to },
+    ]);
+    db.close();
   }
-  expect(rows(db).tools.map(({ session }) => session)).toEqual(["C"]);
-  expect(rows(db).costs).toEqual([]);
+);
+
+test.each([
+  { cause: "missing", summary: null, expected: null, received: 0 },
+  { cause: "short", summary: '{"result_rows":"3"}', expected: 3, received: 2 },
+  { cause: "surplus", summary: '{"result_rows":"1"}', expected: 1, received: 2 },
+])(
+  "the calls refresh keeps the last good write after a $cause row count",
+  async ({ summary, expected, received, cause }) => {
+    const hour = at("2026-12-27T11:00:00Z");
+    const cost = {
+      host: "box-1",
+      sessionId: "s0",
+      hour,
+      usd: 1.5,
+      unpriced: 0,
+      points: [[300, 1.5]],
+    };
+    const tool = {
+      host: "box-1",
+      sessionId: "s0",
+      hour,
+      class: "shell",
+      ms: 2400,
+      calls: 2,
+      slices: [
+        [100, 1300, 1],
+        [2000, 3200, 1],
+      ],
+    };
+    let refuseCost = false;
+    const store = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const query = String((await request.formData()).get("query")).replaceAll("\r\n", "\n");
+        if (query === cutHostsSql) return storeAnswer(JSON.stringify(committedHost("box-1")));
+        if (query === hostLoadsSql) return storeAnswer("");
+        if (query === changesSql)
+          return storeAnswer(
+            JSON.stringify({ host: "box-1", sessionId: "s0", days: [day27], whole: 0 })
+          );
+        if (query.startsWith("/* experiment:tools */"))
+          return storeAnswer(JSON.stringify(refuseCost ? { ...tool, ms: 4800 } : tool));
+        if (!query.startsWith("/* experiment:cost */")) return new Response(null, { status: 400 });
+        if (!refuseCost) return storeAnswer(JSON.stringify(cost));
+        const changes = [
+          { ...cost, usd: 9 },
+          { ...cost, sessionId: "s1", usd: 6 },
+        ];
+        const headers = summary === null ? undefined : { "X-ClickHouse-Summary": summary };
+        return new Response(`${changes.map((row) => JSON.stringify(row)).join("\n")}\n`, {
+          headers,
+        });
+      },
+    });
+    const model = openModel(":memory:", migrations);
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { db } = model;
+      db.run(
+        `INSERT INTO experiment_memberships (experiment_id, host, session_id, started_at, evidence)
+         VALUES ('exp-one', 'box-1', 's0', ?, '["experiment_path"]')`,
+        [hour]
+      );
+      const steps = refresh(createReader({ TRANSCRIPT_STORE_URL: store.url.href }));
+      const publish = async (generation: string, end: number, previous: number | null) => {
+        const prepared = await prepareSurfaces(
+          db,
+          surfaceGenerationRead(db, "experiment_memberships"),
+          steps,
+          { from: week.from, to: end, previous },
+          new AbortController().signal,
+          surfaceStepBudgetMs
+        );
+        db.transaction(() => writeSurfaces(db, prepared, generation, end, surfaceStepBudgetMs))();
+        return prepared[0];
+      };
+      const costs = db.query(
+        "SELECT session_id, usd, unpriced FROM experiment_cost_hours ORDER BY session_id"
+      );
+      const tools = db.query(
+        "SELECT session_id, class, ms, calls FROM experiment_tool_hours ORDER BY session_id"
+      );
+      const savedTimes = () => [
+        db.query("SELECT points FROM experiment_cost_points").all(),
+        db.query("SELECT slices FROM experiment_tool_slices").all(),
+        db.query("SELECT generation, through FROM experiment_call_snapshot").all(),
+      ];
+
+      await publish("g1", to, null);
+      const keptCosts = costs.all();
+      const keptTools = tools.all();
+      expect(keptCosts).toEqual([{ session_id: "s0", usd: 1.5, unpriced: 0 }]);
+      expect(keptTools).toEqual([{ session_id: "s0", class: "shell", ms: 2400, calls: 2 }]);
+      const keptTimes = savedTimes();
+      expect(keptTimes).toEqual([
+        [{ points: "[[300,1.5]]" }],
+        [{ slices: "[[100,1300,1],[2000,3200,1]]" }],
+        [{ generation: "g1", through: to }],
+      ]);
+      const goodPreparation = surfacePreparation(db, experimentSurface);
+      assert(goodPreparation);
+      expect(goodPreparation).toEqual({
+        generation: "g1",
+        observedAt: to,
+        completeFrom: at("2026-12-26T00:00:00Z"),
+        failedAt: null,
+        reason: null,
+      });
+
+      refuseCost = true;
+      const failedAt = to + hourMs;
+      const failure = await publish("g2", failedAt, to);
+      expect(costs.all()).toEqual(keptCosts);
+      expect(tools.all()).toEqual(keptTools);
+      expect(savedTimes()).toEqual(keptTimes);
+      expect(errors.mock.calls).toHaveLength(1);
+      const error = errors.mock.calls[0]?.[1];
+      expect(error).toBeInstanceOf(StoreIncompleteError);
+      expect(error).toMatchObject({ rowCountFailure: cause, expected, received });
+      const preparation = surfacePreparation(db, experimentSurface);
+      assert(preparation?.reason);
+      expect(failure).toHaveProperty("reason", preparation.reason);
+      expect(preparation).toEqual({
+        ...goodPreparation,
+        failedAt,
+        reason: preparation.reason,
+      });
+    } finally {
+      errors.mockRestore();
+      model.close();
+      await store.stop(true);
+    }
+  }
+);
+
+test.each(["open", "started"] as const)(
+  "a load that is %s withholds calls for its host and pauses history",
+  async (kind) => {
+    using model = experimentModel(week);
+    model.db.run(
+      "DELETE FROM experiment_memberships WHERE session_id NOT IN ('measured', 'elsewhere')"
+    );
+    const hour = at("2026-12-27T11:00:00Z");
+    const window = { from: hour, to: hour + hourMs };
+    let blocked = false;
+    let observations = 0;
+    const callReads: string[][] = [];
+    const store: StoreReader = async function* (sql, params, decode) {
+      const hosts = params.hosts as string[];
+      if (sql === cutHostsSql) {
+        for (const host of hosts) {
+          yield decode(committedHost(host));
+          if (blocked && kind === "open" && host === "box-1")
+            yield decode({ host, state: "open", loads: 1, batch: 2, at: 2, block: 0, hash: "" });
+        }
+        return;
+      }
+      if (sql === hostLoadsSql) {
+        observations++;
+        for (const host of hosts) {
+          const held = blocked && host === "box-1";
+          yield decode({
+            host,
+            open: 0,
+            starts: held && kind === "started" && observations === 2 ? "8" : "7",
+            latest: "9",
+          });
+        }
+        return;
+      }
+      if (sql === changesSql) {
+        for (const [host, sessionId] of [
+          ["box-1", "measured"],
+          ["box-3", "elsewhere"],
+        ])
+          yield decode({ host, sessionId, days: [day27], whole: 0 });
+        return;
+      }
+      callReads.push(hosts);
+      const rowHour =
+        Math.max(hour, Number(params.from)) < Number(params.to) ? hour : Number(params.from);
+      for (const [host, sessionId, usd, ms] of [
+        ["box-1", "measured", 11, 2000],
+        ["box-3", "elsewhere", 23, 3000],
+      ] as const) {
+        if (!hosts.includes(host)) continue;
+        if (sql.startsWith("/* experiment:cost */")) {
+          yield decode({ host, sessionId, hour: rowHour, usd, unpriced: 0, points: [[100, usd]] });
+        } else if (sql.startsWith("/* experiment:tools */")) {
+          yield decode({
+            host,
+            sessionId,
+            hour: rowHour,
+            class: "shell",
+            ms,
+            calls: 1,
+            slices: [[100, 100 + ms, 1]],
+          });
+        } else {
+          throw new Error("Unexpected query in the call fixture.");
+        }
+      }
+    };
+    const steps = refresh(store, { openLoadWait: null });
+    const generation = surfaceGenerationRead(model.db, "experiment_memberships");
+    const publish = async () => {
+      observations = 0;
+      callReads.length = 0;
+      const prepared = await prepareSurfaces(
+        model.db,
+        generation,
+        steps,
+        { ...week, previous: null },
+        AbortSignal.timeout(5000),
+        surfaceStepBudgetMs
+      );
+      model.db.transaction(() =>
+        writeSurfaces(model.db, prepared, "g", week.to, surfaceStepBudgetMs)
+      )();
+    };
+    await publish();
+    const step = steps[0];
+    const first = surfacePreparation(model.db, experimentSurface);
+    assert(step?.prepareHistory && first);
+    const history = () =>
+      step.prepareHistory?.({ ...week, previous: null }, AbortSignal.timeout(5000), {
+        db: model.db,
+        generation,
+        last: first,
+        budgetEndsAt: Date.now() + 5000,
+      });
+    expect(await history()).not.toBeNull();
+    expect(read(model, window).cost?.usd).toBe(11);
+
+    blocked = true;
+    observations = 0;
+    callReads.length = 0;
+    await expect(history()).rejects.toBeInstanceOf(HostCoverageError);
+    expect(callReads).toHaveLength(kind === "open" ? 0 : 2);
+    await publish();
+    expect(surfacePreparation(model.db, experimentSurface)).toMatchObject({
+      generation: first.generation,
+      observedAt: first.observedAt,
+      completeFrom: first.completeFrom,
+      reason: expect.stringContaining("a load has not committed"),
+    });
+    const held = read(model, window);
+    const unaffected = read(model, window, ["linux-exp-b"]);
+    expect(held.cost).toBeNull();
+    expect(held.tools).toMatchObject({
+      state: "notRead",
+      hosts: ["box-1"],
+    });
+    if (held.tools.state !== "notRead") throw new Error("Expected unread calls for the held host.");
+    expect(held.tools.reason.trim()).toBeTruthy();
+    expect(unaffected.cost?.usd).toBe(23);
+    expect(unaffected.tools).toMatchObject({
+      state: "costed",
+      classes: [{ class: "shell", ms: 3000, calls: 1 }],
+    });
+    expect(callReads).toEqual(
+      kind === "open"
+        ? []
+        : [
+            ["box-1", "box-3"],
+            ["box-1", "box-3"],
+          ]
+    );
+    model.db.run("DELETE FROM experiment_read_refusals");
+    model.db.run("UPDATE surface_preparations SET reason = NULL WHERE surface = ?", [
+      experimentSurface,
+    ]);
+    model.db.run("DELETE FROM experiment_read_hosts WHERE host = 'box-1'");
+    const unread = read(model, window);
+    if (unread.tools.state !== "notRead")
+      throw new Error("Expected unread calls for the missing host.");
+    expect(held.tools.reason).not.toBe(unread.tools.reason);
+
+    blocked = false;
+    await publish();
+    expect(read(model, window).cost?.usd).toBe(11);
+  }
+);
+
+test("a negative model call withholds cost only in windows containing it", async () => {
+  using model = experimentModel(week);
+  model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  const hour = at("2026-12-27T11:00:00Z");
+  const store: StoreReader = async function* (sql, params, decode) {
+    if (sql === cutHostsSql) {
+      for (const host of params.hosts as string[]) yield decode(committedHost(host));
+      return;
+    }
+    if (!sql.startsWith("/* experiment:cost */")) return;
+    yield decode({
+      host: "box-1",
+      sessionId: "measured",
+      hour,
+      usd: 4.9999995,
+      unpriced: 0,
+      points: [
+        [100, -0.0000005],
+        [1000, 5],
+      ],
+    });
+  };
+  const prepared = await prepareSurfaces(
+    model.db,
+    surfaceGenerationRead(model.db, "experiment_memberships"),
+    refresh(store),
+    { ...week, previous: null },
+    AbortSignal.timeout(5000),
+    surfaceStepBudgetMs
+  );
+  model.db.transaction(() =>
+    writeSurfaces(model.db, prepared, "g", week.to, surfaceStepBudgetMs)
+  )();
+  const whole = read(model, { from: hour, to: hour + hourMs });
+  const both = read(model, { from: hour + 100, to: hour + 1001 });
+  const positive = read(model, { from: hour + 101, to: hour + 1001 });
+  expect(whole.tools.state).toBe("costed");
+  expect(whole.cost?.usd).toBeNull();
+  expect(whole.cost?.usdReason?.trim()).toBeTruthy();
+  expect(both.cost).toEqual(whole.cost);
+  expect(positive.cost).toMatchObject({ usd: 5, usdReason: null });
 });

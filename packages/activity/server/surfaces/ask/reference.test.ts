@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 import { callerHeader, createHandler, defineRoute, warmingHandler } from "../../http";
 import { createReader } from "../../sources/store";
+import { storeAnswer } from "../../sources/store.fixture";
 
 const headers = { [callerHeader]: "operator@example.com" };
 const origin = "http://localhost";
@@ -116,7 +117,7 @@ test("tags only the selected store query and keeps its execution bound", async (
     async fetch(request) {
       await request.formData();
       observed.push(new URL(request.url));
-      return new Response('{"ok":1}\n');
+      return storeAnswer('{"ok":1}\n');
     },
   });
   try {

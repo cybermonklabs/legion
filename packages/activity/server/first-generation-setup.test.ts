@@ -5,7 +5,7 @@ import { z } from "zod";
 import { errorSchema } from "../shared/contract";
 import { start } from "./index";
 import { serviceEntry, serviceSettings } from "./service.fixture";
-import { withReplicaFixture } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 
 // The real service starts on an empty read model. Its invalid surface setting fails after the
 // replica check and before the refresh reads source data.
@@ -13,7 +13,7 @@ const caller = { "Tailscale-User-Login": "operator@example.com" };
 const store = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
-  fetch: withReplicaFixture(() => new Response("")),
+  fetch: withReplicaFixture(() => storeAnswer("")),
 });
 let service: { url: URL; stop(): Promise<void> } | undefined;
 

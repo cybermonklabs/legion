@@ -55,7 +55,11 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.
   A refusal on one session, a partial response, or another error fails the refresh and keeps the last good generation.
   The reader asks the store to send an answer only after its query ends (`wait_end_of_query`), so a query that fails after many rows answers with an error status before any row, and the login throws on every overflow, so the store never returns part of an answer as a success.
-  A response that ends with fewer rows than the server counted for it (`result_rows` in `X-ClickHouse-Summary`) fails as `StoreIncompleteError`; so does exception text at the end of a body, which is not a row, and a connection that closes before its last chunk.
+  An answer counts as whole only when its rows match the server's count in `X-ClickHouse-Summary` (`result_rows`).
+  ClickHouse 26.8 sends the count even for an empty answer, and `wait_end_of_query` makes the count final before the first row.
+  A missing, invalid or mismatched count fails as `StoreIncompleteError`.
+  Exception text that appears in the body fails as invalid JSON, and a connection closed before the last chunk fails too.
+  A missing or mismatched count does not trigger a retry, and a recovery read defers the affected sessions.
 - Markers use Dispatch receipts, recorded stage visits, pull request milestones and native compactions.
   If Dispatch repeats an event identity, the marker uses the latest receipt within the observation cut.
   Only transcript compactions carry a host and session; issue-level markers make no session attribution.

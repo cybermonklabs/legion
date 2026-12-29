@@ -9,7 +9,7 @@ import { processRow } from "./process-row";
 import { startReadPool } from "./read-pool";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
-import { withReplicaFixture } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
@@ -26,7 +26,7 @@ const {
 // every query with no rows.
 function restartingStore() {
   let requests = 0;
-  const healthy = withReplicaFixture(() => new Response(""));
+  const healthy = withReplicaFixture(() => storeAnswer(""));
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,

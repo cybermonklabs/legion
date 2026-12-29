@@ -12,6 +12,7 @@ import { surfacePreparation } from "../../model/surface-steps";
 import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "../../sources/cut-guard";
 import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
 import {
+  HostCoverageError,
   type HostCoverageRange,
   type Params,
   partsWithinFieldLimit,
@@ -21,26 +22,10 @@ import {
 import type { ReadCut } from "../../sources/types";
 
 /**
- * The Experiment surface keeps, for each session of a host with experiment members, its tool time
- * by the pipeline's class of tool call and its model cost, per UTC hour. A first read takes the
- * newest two days, and the writer's wait fills the rest of the window one older day at a time; so
- * does a refresh whose window starts before the first hour of the window that the last kept read
- * covered (`experiment_read_window`), because no read took the hours before that start.
- * After that, a refresh reads only what the store loaded since the earlier of the surface's last
- * kept read and that read's window end, less the store's visibility margin
- * (`transcripts.loads`): the sessions those batches wrote (`events.session_batches`), and the UTC
- * days their tool calls span. It reads again each such session's tool time on each such day and on
- * each later day it kept hours on, because the pipeline's view keeps a call's time per day and a
- * call's new version can end earlier than its old one. It reads cost over the window for those
- * sessions and for any session with a committed usage write or usage reset in the same interval.
- * Every other hour stays as it was read. A list of keys longer than the store's form field is read
- * in parts, and nothing is kept until every part is read. The keyed tool read constrains both host
- * and session so the view's sort key can skip other sessions on those days.
- * Each read's statements, the change read's too, run between two checks of their hosts by the cut
- * guard at the cut's observation: a host whose loads before the cut it does not prove (none, one
- * still loading when the cut is 30 minutes old, or a change between the checks) fails the step, so
- * the kept rows and the last kept read stay. A full file reset refreshes that session's tool time
- * on every day of the window.
+ * The Experiment surface keeps UTC-hour totals and timed facts for partial hours. It reads the
+ * newest two days first, then fills earlier history. An incremental refresh rereads the UTC days
+ * affected by tool changes and the costs of sessions with usage writes or resets, after checking
+ * the selected hosts before and after the read.
  */
 export const experimentSurface = "experiment";
 
@@ -72,6 +57,28 @@ export const migrations: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    id: "experiment.012",
+    sql: `
+      CREATE TABLE experiment_tool_slices (
+        host TEXT NOT NULL, session_id TEXT NOT NULL, hour INTEGER NOT NULL, class TEXT NOT NULL,
+        slices TEXT NOT NULL, PRIMARY KEY (host, session_id, hour, class)
+      ) WITHOUT ROWID, STRICT;
+      CREATE INDEX experiment_tool_slices_hour ON experiment_tool_slices (hour);
+      CREATE TABLE experiment_cost_points (
+        host TEXT NOT NULL, session_id TEXT NOT NULL, hour INTEGER NOT NULL,
+        points TEXT NOT NULL, PRIMARY KEY (host, session_id, hour)
+      ) WITHOUT ROWID, STRICT;
+      CREATE INDEX experiment_cost_points_hour ON experiment_cost_points (hour);
+      CREATE TABLE experiment_call_snapshot (
+        generation TEXT PRIMARY KEY, through INTEGER NOT NULL
+      ) WITHOUT ROWID, STRICT;
+    `,
+  },
+  {
+    id: "experiment.014",
+    sql: "CREATE TABLE experiment_held_call_hosts (host TEXT PRIMARY KEY) WITHOUT ROWID, STRICT;",
+  },
 ];
 
 export const hourMs = 3_600_000;
@@ -90,16 +97,19 @@ const integer = z
   ])
   .pipe(z.int());
 const session = { host: z.string().min(1), sessionId: z.string().min(1), hour: integer };
+const hourOffset = integer.pipe(z.int().min(0).max(hourMs));
 const toolRow = z.object({
   ...session,
   class: z.string().min(1),
   ms: integer.pipe(z.int().nonnegative()),
   calls: integer.pipe(z.int().nonnegative()),
+  slices: z.array(z.tuple([hourOffset, hourOffset, z.union([z.literal(0), z.literal(1)])])),
 });
 const costRow = z.object({
   ...session,
-  usd: z.number().nonnegative(),
+  usd: z.number(),
   unpriced: integer.pipe(z.int().nonnegative()),
+  points: z.array(z.tuple([hourOffset, z.number().nullable()])),
 });
 const changeRow = z.object({
   host: z.string().min(1),
@@ -130,39 +140,46 @@ const dayKeys =
   "SELECT arrayJoin(arrayZip({keyHosts:Array(String)}, {keySessions:Array(String)}, {keyDays:Array(Date)}))";
 
 /**
- * Each session's tool time from `{from}` to `{to}`, split by UTC hour and by the pipeline's class,
- * for every session or only the listed sessions on the listed days. A view row holds a call's time
- * inside one UTC day (`seconds`); a call that crosses midnight continues on the next day's row from
- * its start. So a row runs from the later of its start and its day's start, for its `seconds`. A
- * call counts once, in the hour it started.
+ * Tool time for all sessions or the listed session days, split by class and UTC hour. Each
+ * tuple stores the clipped start and end offsets and whether the call started in that hour.
  */
-const toolHoursSql = (keyed: boolean) => `/* experiment:tools */
+const toolHours = (keyed: boolean) => `/* experiment:tools */
   WITH calls AS (
     SELECT host, session_id, class, started,
-      greatest(toUnixTimestamp64Milli(started_at), toInt64(toUnixTimestamp(toDateTime(day, 'UTC'))) * 1000) AS s,
-      least(s + toInt64(round(seconds * 1000)), {to:Int64}) AS e
+      toUnixTimestamp64Milli(started_at) AS started_ms,
+      greatest(started_ms, toInt64(toUnixTimestamp(toDateTime(day, 'UTC'))) * 1000) AS day_start,
+      greatest(day_start, {from:Int64}) AS s,
+      least(day_start + toInt64(round(seconds * 1000)), {to:Int64}) AS e
     FROM events.tool_call_days_scoped(since = {since:String}, until = {until:String},
       hosts = {hosts:Array(String)}, days = ${keyed ? "{days:Array(Date)}" : "[]"}, starts_only = false)${
         keyed
           ? `\n    WHERE (host, session_id) IN (${sessionKeys}) AND (host, session_id, day) IN (${dayKeys})`
           : ""
       }
+  ), clipped AS (
+    SELECT host, session_id, class, h AS hour,
+      greatest(s, h) - h AS slice_start,
+      least(e, h + ${hourMs}) - h AS slice_end,
+      toUInt8(started = 1 AND started_ms >= {from:Int64} AND started_ms >= h) AS starts_here
+    FROM calls
+    ARRAY JOIN range(intDiv(s, ${hourMs}) * ${hourMs}, greatest(s, e), ${hourMs}) AS h
+    WHERE e > s
   )
-  SELECT host, session_id AS sessionId, class, h AS hour,
-    toInt64(sum(least(e, h + ${hourMs}) - greatest(s, h))) AS ms,
-    toUInt32(countIf(started = 1 AND s >= h)) AS calls
-  FROM calls
-  ARRAY JOIN range(intDiv(greatest(s, {from:Int64}), ${hourMs}) * ${hourMs}, e, ${hourMs}) AS h
-  WHERE e > s
-  GROUP BY host, session_id, class, h`;
+  SELECT host, session_id AS sessionId, class, hour,
+    toInt64(sum(slice_end - slice_start)) AS ms,
+    toUInt32(sum(starts_here)) AS calls,
+    groupArray(tuple(toUInt32(slice_start), toUInt32(slice_end), starts_here)) AS slices
+  FROM clipped
+  GROUP BY host, session_id, class, hour`;
 
-/**
- * Each session's model cost from `{from}` to `{to}` by UTC hour, and its calls with no price, of
- * the batches loaded before `{observed}`; for every session or only the listed sessions.
- */
+export const toolHoursSql = toolHours(false);
+
+/** Hourly model cost and the offset and nullable price of each call in a committed batch. */
 const costHoursSql = (keyed: boolean) => `/* experiment:cost */
-  SELECT host, session_id AS sessionId, intDiv(toUnixTimestamp64Milli(ts), ${hourMs}) * ${hourMs} AS hour,
-    sum(ifNull(cost_usd, 0)) AS usd, toUInt32(countIf(cost_usd IS NULL)) AS unpriced
+  WITH toUnixTimestamp64Milli(ts) AS at, intDiv(at, ${hourMs}) * ${hourMs} AS bucket
+  SELECT host, session_id AS sessionId, bucket AS hour,
+    sum(ifNull(cost_usd, 0)) AS usd, toUInt32(countIf(cost_usd IS NULL)) AS unpriced,
+    groupArray(tuple(toUInt32(at - bucket), cost_usd)) AS points
   FROM usage
   WHERE host IN {hosts:Array(String)}${keyed ? `\n    AND (host, session_id) IN (${sessionKeys})` : ""}
     AND ts >= fromUnixTimestamp64Milli({from:Int64}) AND ts < fromUnixTimestamp64Milli({to:Int64})
@@ -229,6 +246,45 @@ async function collect<T>(rows: AsyncIterable<T>) {
   return all;
 }
 
+export const hostLoadsSql = `/* experiment:host-loads */
+  SELECT toString(s.host) AS host, toString(count()) AS starts,
+    toString(max(s.batch)) AS latest, toUInt8(countIf((s.host, s.batch) NOT IN (
+      SELECT host, batch FROM transcripts.loads WHERE host IN {hosts:Array(String)}
+    )) > 0) AS open
+  FROM transcripts.load_starts AS s
+  WHERE s.host IN {hosts:Array(String)}
+  GROUP BY s.host`;
+const hostLoad = z.object({
+  host: z.string().min(1),
+  starts: z.string().regex(/^[1-9]\d*$/),
+  latest: z.string().regex(/^\d+$/),
+  open: z.union([z.literal(0), z.literal(1)]),
+});
+type HostLoad = z.output<typeof hostLoad>;
+
+async function hostLoads(store: StoreReader, hosts: readonly string[], signal: AbortSignal) {
+  const loads = new Map<string, HostLoad>();
+  if (hosts.length === 0) return loads;
+  for await (const row of store(
+    hostLoadsSql,
+    { hosts },
+    decoder("host load", hostLoad),
+    signal,
+    executionSeconds
+  ))
+    loads.set(row.host, row);
+  return loads;
+}
+
+function loadOverlaps(before: HostLoad | undefined, after: HostLoad | undefined) {
+  return (
+    before?.open === 1 ||
+    after?.open === 1 ||
+    before?.starts !== after?.starts ||
+    before?.latest !== after?.latest
+  );
+}
+
 async function readPart(
   store: StoreReader,
   hosts: readonly string[],
@@ -248,9 +304,7 @@ async function readPart(
     until: viewTime(to - 1),
   };
   const [tools, costs] = await Promise.all([
-    collect(
-      store(toolHoursSql(false), params, decoder("tool hour", toolRow), signal, executionSeconds)
-    ),
+    collect(store(toolHoursSql, params, decoder("tool hour", toolRow), signal, executionSeconds)),
     collect(
       store(costHoursSql(false), params, decoder("cost hour", costRow), signal, executionSeconds)
     ),
@@ -281,7 +335,7 @@ async function readChanges(
       const first = days[0] ?? from;
       const last = days.at(-1) ?? from;
       for await (const row of store(
-        toolHoursSql(true),
+        toolHours(true),
         {
           hosts,
           from,
@@ -329,19 +383,50 @@ function insertRows(db: Database, tools: readonly ToolRow[], costs: readonly Cos
   const tool = db.query(
     "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES (?, ?, ?, ?, ?, ?)"
   );
-  for (const row of tools)
+  const slices = db.query("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, ?, ?)");
+  for (const row of tools) {
     tool.run(row.host, row.sessionId, row.hour, row.class, row.ms, row.calls);
+    slices.run(row.host, row.sessionId, row.hour, row.class, JSON.stringify(row.slices));
+  }
   const cost = db.query(
     "INSERT INTO experiment_cost_hours (host, session_id, hour, usd, unpriced) VALUES (?, ?, ?, ?, ?)"
   );
-  for (const row of costs) cost.run(row.host, row.sessionId, row.hour, row.usd, row.unpriced);
+  const points = db.query("INSERT INTO experiment_cost_points VALUES (?, ?, ?, ?)");
+  for (const row of costs) {
+    const usd = row.points.some(([, price]) => price !== null && price < 0) ? -1 : row.usd;
+    cost.run(row.host, row.sessionId, row.hour, usd, row.unpriced);
+    points.run(row.host, row.sessionId, row.hour, JSON.stringify(row.points));
+  }
 }
 
 /** Replaces the hours from the part's start to its end with the part's rows. */
 function writePart(db: Database, part: Part) {
-  for (const table of ["experiment_tool_hours", "experiment_cost_hours"])
+  for (const table of callTables)
     db.run(`DELETE FROM ${table} WHERE hour >= ? AND hour < ?`, [part.from, part.to]);
   insertRows(db, part.tools, part.costs);
+}
+
+const callTables = [
+  "experiment_tool_hours",
+  "experiment_cost_hours",
+  "experiment_tool_slices",
+  "experiment_cost_points",
+] as const;
+
+/** The last instant covered by the saved call times, if this preparation stored them. */
+export function timedCallsThrough(db: Database, generation: string | null | undefined) {
+  return (
+    db
+      .query<{ through: number }, [string | null]>(
+        "SELECT through FROM experiment_call_snapshot WHERE generation = ?"
+      )
+      .get(generation ?? null)?.through ?? null
+  );
+}
+
+function keepCallSnapshot(db: Database, generation: string, through: number) {
+  db.run("DELETE FROM experiment_call_snapshot");
+  db.run("INSERT INTO experiment_call_snapshot VALUES (?, ?)", [generation, through]);
 }
 
 function readKeptHosts(db: Database) {
@@ -376,8 +461,23 @@ async function atCut<T>(
     ...(wait === null ? {} : { wait }),
   });
   refuseCut(await guard.hosts(hosts, signal), range);
+  const before = await hostLoads(store, hosts, signal);
+  const open = hosts.filter((host) => before.get(host)?.open === 1);
+  if (open.length > 0)
+    refuseCut(
+      { proven: false, hosts: open.map((host) => ({ host, status: "open_load" })), sessions: [] },
+      range
+    );
   const result = await read();
   refuseCut(await guard.after(signal, { waitForOpenLoads: false }), range);
+  const after = await hostLoads(store, hosts, signal);
+  const overlapping = hosts.filter((host) => loadOverlaps(before.get(host), after.get(host)));
+  if (overlapping.length > 0)
+    throw new HostCoverageError(
+      overlapping.map((host) => ({ host, status: "open_load" })),
+      0,
+      range
+    );
   return result;
 }
 const floorDay = (ms: number) => Math.floor(ms / dayMs) * dayMs;
@@ -478,23 +578,30 @@ export function refresh(
         const plan =
           hosts.length === 0
             ? { fresh: true as const, from: cut.from }
-            : planRead(cut, last, hosts.join("\n") === kept.join("\n"), keptWindow);
+            : planRead(
+                cut,
+                last,
+                timedCallsThrough(db, last?.generation) !== null &&
+                  hosts.join("\n") === kept.join("\n"),
+                keptWindow
+              );
         const dropOld = (writer: Database) => {
-          writer.run("DELETE FROM experiment_tool_hours WHERE hour < ?", [windowStart]);
-          writer.run("DELETE FROM experiment_cost_hours WHERE hour < ?", [windowStart]);
+          for (const table of callTables)
+            writer.run(`DELETE FROM ${table} WHERE hour < ?`, [windowStart]);
         };
         if (plan.fresh) {
           const part = await atCut(store, loadWait, hosts, range(plan.from), signal, () =>
             readPart(store, hosts, plan.from, cut.to, observed, signal)
           );
           const write: WriteGeneration = (writer, generation) => {
-            writer.run("DELETE FROM experiment_tool_hours");
-            writer.run("DELETE FROM experiment_cost_hours");
+            for (const table of callTables) writer.run(`DELETE FROM ${table}`);
+            writer.run("DELETE FROM experiment_held_call_hosts");
             writer.run("DELETE FROM experiment_read_hosts");
             const host = writer.query("INSERT INTO experiment_read_hosts (host) VALUES (?)");
             for (const name of hosts) host.run(name);
             writePart(writer, part);
             keepWindow(writer, windowStart, cut.to);
+            keepCallSnapshot(writer, generation, cut.to);
             prove(writer, generation, plan.from);
             return undefined;
           };
@@ -543,25 +650,30 @@ export function refresh(
         );
         return (writer, generation) => {
           dropOld(writer);
-          const tools = writer.query(
-            "DELETE FROM experiment_tool_hours WHERE host = ? AND session_id = ? AND hour >= ? AND hour < ?"
+          const tools = (["experiment_tool_hours", "experiment_tool_slices"] as const).map(
+            (table) =>
+              writer.query(
+                `DELETE FROM ${table} WHERE host = ? AND session_id = ? AND hour >= ? AND hour < ?`
+              )
           );
-          const costs = writer.query(
-            "DELETE FROM experiment_cost_hours WHERE host = ? AND session_id = ?"
+          const costs = (["experiment_cost_hours", "experiment_cost_points"] as const).map(
+            (table) => writer.query(`DELETE FROM ${table} WHERE host = ? AND session_id = ?`)
           );
           for (const { host, sessionId, days } of changes) {
-            costs.run(host, sessionId);
-            for (const day of days) tools.run(host, sessionId, day, day + dayMs);
+            for (const cost of costs) cost.run(host, sessionId);
+            for (const day of days)
+              for (const tool of tools) tool.run(host, sessionId, day, day + dayMs);
           }
           insertRows(writer, read.tools, read.costs);
           keepWindow(writer, windowStart, cut.to);
+          keepCallSnapshot(writer, generation, cut.to);
           prove(writer, generation, Math.max(windowStart, last?.completeFrom ?? windowStart));
           return undefined;
         };
       },
       async prepareHistory(cut, signal, { db, generation, last }) {
         const to = last?.completeFrom ?? null;
-        if (to === null) return null;
+        if (to === null || timedCallsThrough(db, last?.generation) === null) return null;
         const from = Math.max(floorHour(cut.from), floorDay(to - 1));
         if (from >= to) return null;
         const hosts = checkExperimentHosts(generation, readKeptHosts(db));

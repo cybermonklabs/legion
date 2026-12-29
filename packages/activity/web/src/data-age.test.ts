@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Receipt } from "../../shared/contract";
-import { dataAge } from "./data-age";
+import { ageAgainstLimit, dataAge } from "./data-age";
 
 const now = Date.parse("2025-01-02T12:00:00.000Z");
 
@@ -16,6 +16,25 @@ function receipt(publishedAt: number, ageLimitSeconds?: number): Receipt {
     ...(ageLimitSeconds === undefined ? {} : { ageLimitSeconds }),
   };
 }
+
+test("an age and its limit are whole minutes rounded up, and old only past the limit as shown", () => {
+  const before = (ms: number) => new Date(now - ms).toISOString();
+  expect(ageAgainstLimit(before(420_000), 400, now)).toEqual({
+    ageMinutes: 7,
+    limitMinutes: 7,
+    old: false,
+  });
+  expect(ageAgainstLimit(before(421_000), 400, now)).toEqual({
+    ageMinutes: 8,
+    limitMinutes: 7,
+    old: true,
+  });
+  expect(ageAgainstLimit(before(-60_000), 30, now)).toEqual({
+    ageMinutes: 0,
+    limitMinutes: 1,
+    old: false,
+  });
+});
 
 test("fresh data states how old it may get in normal running", () => {
   expect(dataAge(receipt(now - 2 * 60_000, 400), now)).toEqual({
