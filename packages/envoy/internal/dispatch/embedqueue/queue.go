@@ -72,6 +72,7 @@ type Deps struct {
 	Store    *store.Store
 	Embedder embed.Embedder
 	Wake     <-chan struct{}
+	Build    string
 	// Clock is the time the queue's own timers, waits and stamps run on: the scan loop's one
 	// timer and its gap (duty.WokenLoop.Clock), the floor a scan pass holds its due time to
 	// (scanPass), the pauses between batches and after a throttle (scan), the pace's limiter and its

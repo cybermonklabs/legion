@@ -1247,9 +1247,9 @@ const EmbeddedTextVersion = 2
 // writes (BlockIndexing.Queue, docs.windowDocument), windowing the stored latest version's
 // markdown - the text the version write indexed - a tick behind that write.
 //
-// The title the windows embed is read first, and the one statement that writes them is the only
-// one after it, so the transaction takes its transaction id at that statement and holds it only
-// to the commit.
+// The title the windows embed and the cut of their blocks' texts (embeddedDocumentWindows) are
+// read first, and both are reads, so the one statement that writes the windows is where the
+// transaction takes its transaction id, and it holds it only to the commit.
 func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []model.ArtifactBlock) error {
 	title, err := documentTitle(ctx, tx, artifactID)
 	if err != nil {

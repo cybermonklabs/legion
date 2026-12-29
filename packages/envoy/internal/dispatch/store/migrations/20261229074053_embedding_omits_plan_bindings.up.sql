@@ -8,17 +8,24 @@
 -- finds each issue whose stored hash is not the hash of its new text, writes that text and queues
 -- it; that write refreshes the issue's row of `search_coverage_issues`.
 --
--- A document's windows are built by the server, so each document with a window that holds a plan
--- task is marked owed its windows. A window whose text does not change keeps its vector.
+-- A document's windows are built by the server, and this migration marks none of them. Once every
+-- live server process serves a build holding it, the coverage loop marks owed its windows, one time
+-- for a deployment, each document that has a window showing a plan task
+-- (`internal/dispatch/embedqueue`, `markPlanBindingWindows`), and the window arm writes them again
+-- from the cut Markdown. A marking scan here would run beside servers of the release before: a
+-- window one of them wrote with the old function body and committed after this transaction's
+-- snapshot, or wrote later in the roll, would keep the values with nothing to find it. A window
+-- whose text does not change keeps its vector.
 --
 -- A server of the release before runs its window arm until the roll ends, and builds windows from
 -- the raw Markdown. `embeddings_enqueue_window` therefore cuts the values from a document window
--- too. It sees one window at a time: a task's opening line longer than a window leaves its tail in
--- a window that has no opening line, and that server's write keeps the tail.
+-- too. It sees one window at a time: where a task's opening line is longer than a window, the
+-- windows hold that line in parts, and that server's write keeps the values until the marking
+-- above.
 --
--- No table is rewritten, and each statement takes ROW EXCLUSIVE at most.
+-- No table is rewritten and no row is read: each statement takes ROW EXCLUSIVE at most, on
+-- `embedding_issue_sources` alone.
 -- The way back is an image rollback; the `.down.sql` returns the function to its earlier text.
-
 create or replace function public.issue_embedding_text(title text, spec text) returns text
 language sql immutable parallel safe as $$
   select case
@@ -59,13 +66,3 @@ end;
 $$;
 
 delete from public.embedding_issue_sources;
-
-update public.document_block_versions v
-   set windows_owed_at = pg_catalog.now()
-  from (
-    select distinct pg_catalog.split_part(e.id, '#', 1) as artifact_id
-      from public.embeddings e
-     where e.kind = 'document_block'
-       and pg_catalog.strpos(e.text_snapshot, ':::plan_task{') > 0
-  ) held
- where v.artifact_id::text = held.artifact_id and v.windows_owed_at is null;

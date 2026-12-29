@@ -99,19 +99,12 @@ func TestADocumentsWindowsEmbedNoPlanBindingValue(t *testing.T) {
 	requireNoPlanBinding(t, "window", windows, strings.Split(planBindingKeys, ","))
 	requireCutByTheSearchFunction(t, tx, "window", windows)
 
-	var footnoteCut string
-	if err := tx.QueryRow(context.Background(), `select public.search_without_plan_bindings($1)`,
-		planBindingFootnoteTask("note", "noted", `needs="`+planBindingNoted+`"`, "Note the parts.")).Scan(&footnoteCut); err != nil {
-		t.Fatalf("cut the footnote task: %v", err)
-	}
-	embedded, searched := false, strings.Contains(footnoteCut, "OTHER-3")
 	held := false
 	for _, stored := range windows {
-		embedded = embedded || strings.Contains(stored, "OTHER-3")
+		if strings.Contains(stored, "OTHER-3") {
+			t.Errorf("a window embeds OTHER-3, the value of a task written under a footnote label, which the cut takes out:\n%v", windows)
+		}
 		held = held || strings.Contains(stored, "Assemble the parts.") && strings.Contains(stored, ":::plan_task{#assemble")
-	}
-	if embedded != searched {
-		t.Errorf("the windows hold the footnote task's value %t and the search text holds it %t: both texts take the one cut", embedded, searched)
 	}
 	if !held {
 		t.Errorf("no window holds the task's own words under its opening line: the cut took more than the binding values:\n%v", windows)

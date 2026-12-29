@@ -112,6 +112,10 @@ func planSearch(ctx context.Context, sizes sizes) (searchPlan, error) {
 	return counts, nil
 }
 
+// documentWindowCount is how many windows the seeded document's text leaves. It windows the
+// Markdown as it stands, where the server cuts a plan task's binding values out of each block
+// first (refs.WriteDocumentWindows); the drawn text holds no plan task, so the two cut the same
+// text and the count the seed writes is the count the server writes.
 func documentWindowCount(document drawnDocument) int {
 	latest := document.latest()
 	return countEmbeddingWindows(refs.DocumentWindows(document.title, latest.markdown, latest.blocks))

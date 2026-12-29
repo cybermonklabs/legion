@@ -338,7 +338,7 @@ func (state *startupState) startEmbeddingQueue() {
 		slog.Info("dispatch: starting embedding queue")
 	}
 	state.runner.startJob(jobEmbeddingQueue, func() {
-		embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+		embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings, Build: buildCommit}.Paced())
 	})
 }
 

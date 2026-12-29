@@ -114,7 +114,12 @@ func TestTheMigrationLeavesAnIssueWithNoPlanTaskAsItStands(t *testing.T) {
 	}
 }
 
-func TestTheMigrationMarksTheDocumentsWhoseWindowsHoldAPlanBinding(t *testing.T) {
+// The migration marks no document and reads no window: a scan of its own would run in its one
+// transaction, and a window an older server wrote with the old function body and committed after
+// that transaction's snapshot would be left behind it with nothing to find it. The server's
+// coverage pass marks the documents instead, at each boot and every ten minutes after it
+// (internal/dispatch/embedqueue, markPlanBindingDocuments, and the tests of that package).
+func TestTheMigrationLeavesTheWindowMarkersToTheCoveragePass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeEmbeddingOmitsPlanBindings)
@@ -137,12 +142,19 @@ func TestTheMigrationMarksTheDocumentsWhoseWindowsHoldAPlanBinding(t *testing.T)
 			insert into embeddings (kind, id, text_snapshot, content_hash)
 			values ('document_block', $1 || '#b1', $2, md5($1))`, document.id, document.text)
 	}
+	var held string
+	if err := store.Pool.QueryRow(ctx,
+		`select text_snapshot from embeddings where kind = 'document_block' and id = $1 || '#b1'`, bound).Scan(&held); err != nil {
+		t.Fatalf("read the window the release before wrote: %v", err)
+	}
+	if !strings.Contains(held, "OTHER-1") {
+		t.Fatal("the seeded window holds no binding value: this test would prove nothing")
+	}
 
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("apply the migration: %v", err)
 	}
 
-	owed := map[string]bool{}
 	for _, document := range []string{bound, plain} {
 		var marked bool
 		if err := store.Pool.QueryRow(ctx,
@@ -150,13 +162,17 @@ func TestTheMigrationMarksTheDocumentsWhoseWindowsHoldAPlanBinding(t *testing.T)
 		).Scan(&marked); err != nil {
 			t.Fatalf("read the window marker of %s: %v", document, err)
 		}
-		owed[document] = marked
+		if marked {
+			t.Errorf("the migration marked %s owed its windows: a scan of its own cannot see every write of the release before it", document)
+		}
 	}
-	if !owed[bound] {
-		t.Error("the document whose window holds a plan binding is not owed its windows, so the arm would never write them again")
+	var text string
+	if err := store.Pool.QueryRow(ctx,
+		`select text_snapshot from embeddings where kind = 'document_block' and id = $1 || '#b1'`, bound).Scan(&text); err != nil {
+		t.Fatalf("read the window after the migration: %v", err)
 	}
-	if owed[plain] {
-		t.Error("a document whose window holds no plan binding is owed its windows, so it would be windowed for nothing")
+	if text != held {
+		t.Errorf("the migration rewrote a stored window:\n before %q\n after  %q", held, text)
 	}
 }
 
