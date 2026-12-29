@@ -237,7 +237,7 @@ static int seen_before(uint64_t hash) {
 // an audit event: the event marks the thread, and the next call of its kind from the interpreter there is left out. A look
 // from the interpreter is left out always. Where Python has no audit hooks, so is each call from it. In a started Python,
 // a listing that its import makes is left out: one of a whole path that os.listdir announces while the event import is
-// the last one.
+// the last one. So is a listing of a whole path by os.listdir at once after an import that failed: no event comes between.
 
 enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, IMPORTS = 128 };
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
@@ -423,7 +423,7 @@ static const char MORE_RIGHTS[] = "it has more rights than its user";
 
 static int known_verdict(struct place *p, uint64_t key) {
     for (unsigned i = 0; i < 16; i++) {
-        uint64_t one = atomic_load_explicit(&p->notes->known[(key + i) % KNOWN], memory_order_relaxed);
+        uint64_t one = atomic_load_explicit(&p->notes->known[((key >> 3) + i) % KNOWN], memory_order_relaxed);
         if (!one) return 0;
         if ((one & ~7ull) == (key & ~7ull)) return (int)(one & 7);
     }
@@ -434,7 +434,7 @@ static void keep_verdict(_Atomic uint64_t *known, uint64_t key, int verdict) {
     uint64_t one = (key & ~7ull) | (uint64_t)verdict;
     for (unsigned i = 0; i < 16; i++) {
         uint64_t there = 0;
-        if (atomic_compare_exchange_strong(&known[(key + i) % KNOWN], &there, one) || (there & ~7ull) == (key & ~7ull)) return;
+        if (atomic_compare_exchange_strong(&known[((key >> 3) + i) % KNOWN], &there, one) || (there & ~7ull) == (key & ~7ull)) return;
     }
 }
 
