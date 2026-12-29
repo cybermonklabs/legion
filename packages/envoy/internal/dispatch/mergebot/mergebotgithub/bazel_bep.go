@@ -339,7 +339,7 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 		if !bazelCommandMatchesRoute(&stream, staging) {
 			return "the Bazel command does not match the workflow trigger"
 		}
-		if staging && a.verifiedBase != "" && stream.Command != "" && (stream.HeadSHA == "" || stream.BaseSHA == "") {
+		if staging && a.verifiedBase != "" && stream.Command != "" && stream.HeadSHA == "" {
 			return "a Bazel command does not identify its tested commit and staging base"
 		}
 		sha := stream.BaseSHA
@@ -491,7 +491,7 @@ func bazelCommandMatchesRoute(stream *mergebot.BazelFailureStream, staging bool)
 }
 
 func (a *bazelArchive) commandMatchesCheckout(stream *mergebot.BazelFailureStream, head string, staging bool) bool {
-	return stream.Command != "" && stream.HeadSHA == head && commitid.Valid(a.verifiedBase) && stream.BaseSHA == a.verifiedBase &&
+	return stream.Command != "" && stream.HeadSHA == head && commitid.Valid(a.verifiedBase) && (stream.BaseSHA == "" || stream.BaseSHA == a.verifiedBase) &&
 		bazelCommandMatchesRoute(stream, staging)
 }
 
