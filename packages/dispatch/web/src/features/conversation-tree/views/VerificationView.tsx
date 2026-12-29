@@ -5,19 +5,25 @@ import { verificationEntries } from "./tree-views";
 import { Empty, Item, PAIR, PAIR_SECOND, useView, WaitLine, WaitMark, Words } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
 
+/** Most checks run before the merge, so a check says when it runs only when it runs at another time. */
+const USUAL_WHEN = "before_merge";
+
 function Check({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
   if (row === undefined) return null;
   const fields = checkFields(row.node.attributes);
   const fails = fields.find((field) => field.name === "negative_control");
-  const when = fields.find((field) => field.name === "when");
+  const when =
+    row.node.attributes.when?.trim() === USUAL_WHEN
+      ? undefined
+      : fields.find((field) => field.name === "when");
   return (
     <Item data-view-check={id} row={row}>
       <Words row={row} tone="text-page-ink" />
       {fails === undefined ? null : (
         <div className="mt-1 text-xs text-page-muted" data-view-fails="">
-          <span className="font-semibold text-page-quiet">{fails.label}</span>{" "}
+          <span className="font-semibold text-page-quiet">{VIEW_WORDS.failsWhen}</span>{" "}
           <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{fails.value}</span>
         </div>
       )}

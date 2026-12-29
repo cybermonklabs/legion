@@ -83,7 +83,7 @@ test("a rejected requirement and a rejected check are in no part of Verification
   }
 });
 
-test("each check shows how it could fail and when it runs", async () => {
+test("each check says what it fails when, and when it runs only when that is not before the merge", async () => {
   const view = drawView("verification");
   try {
     const check = view.part("data-view-check", VIEW_ROWS.c1);
@@ -92,13 +92,13 @@ test("each check shows how it could fail and when it runs", async () => {
         "A row test reads the outline and finds each requirement under its source answer."
       )
     );
-    expect(words(check.querySelector("[data-view-fails]") ?? check)).toContain(
-      "Draw every requirement at the root of the tree: the row test fails."
+    const fails = check.querySelector("[data-view-fails]");
+    if (fails === null) throw new Error("the check does not say how it could fail");
+    expect(words(fails)).toBe(
+      `${VIEW_WORDS.failsWhen} every requirement is drawn at the root of the tree.`
     );
-    expect(check.querySelector("[data-view-fails]")).not.toBeNull();
-    expect(check.querySelector("[data-view-runs]")?.textContent).toBe(
-      VIEW_WORDS.runs("before the merge")
-    );
+    expect(check.querySelector("[data-view-runs]")).toBeNull();
+    expect(words(check)).not.toContain("before the merge");
     expect(
       view.part("data-view-check", VIEW_ROWS.c2).querySelector("[data-view-runs]")?.textContent
     ).toBe(VIEW_WORDS.runs("after the merge"));

@@ -146,7 +146,11 @@ export function Item({
   );
 }
 
-const WORD_SIZE = { body: "text-sm leading-prose", small: "text-xs" } as const;
+/** Body words, or a source's: small under what it caused, body size where it stands beside it. */
+const WORD_SIZE = {
+  body: "text-sm leading-prose",
+  source: "text-xs @min-[960px]/view:text-sm @min-[960px]/view:leading-prose",
+} as const;
 
 /** A node's words whole, drawn as the outline draws them. */
 export function Words({
@@ -225,7 +229,9 @@ export function SaidWords({
   readonly size?: keyof typeof WORD_SIZE;
 }): ReactNode {
   const line =
-    size === "body" ? "border-l-2 border-page-person pl-3" : "border-l-2 border-page-person pl-2";
+    size === "body"
+      ? "border-l-2 border-page-person pl-3"
+      : "border-l-2 border-page-person pl-2 @min-[960px]/view:pl-3";
   return (
     <div className={row.person ? line : ""}>
       {row.chosen.length === 0 ? null : (

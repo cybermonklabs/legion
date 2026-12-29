@@ -87,18 +87,28 @@ test("two requirements caused by one answer share its words, drawn once", () => 
   }
 });
 
-test("a further answer that informed a requirement stands beside it, whole, with a link that opens its place", async () => {
+test("a group reads requirement first: its requirements, then the one source that caused them after the last", () => {
+  const view = drawView("spec");
+  try {
+    const group = view.part("data-view-group", VIEW_ROWS.answer1);
+    const parts = [...group.querySelectorAll("[data-view-requirement], [data-view-source]")].map(
+      (each) =>
+        each.getAttribute("data-view-requirement") ??
+        `source ${each.getAttribute("data-view-source")}`
+    );
+    expect(parts).toEqual([VIEW_ROWS.r1, VIEW_ROWS.r2, `source ${VIEW_ROWS.answer1}`]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a further answer that informed a requirement is one line under it: the chosen words, as a link that opens its place", async () => {
   const view = drawView("spec");
   try {
     const requirement = view.part("data-view-requirement", VIEW_ROWS.r2);
     expect(view.ids("data-view-informed", requirement)).toEqual([VIEW_ROWS.answer2]);
     const informed = view.part("data-view-informed", VIEW_ROWS.answer2);
-    expect(informed.querySelector("[data-view-chosen]")?.textContent).toBe("Side by side");
-    await waitFor(() =>
-      expect(words(informed)).toContain(
-        "Side by side on a desktop, one under the other on the folding phone."
-      )
-    );
+    expect(words(informed).trim()).toBe("Side by side");
     const link = informed.querySelector<HTMLAnchorElement>(
       `a[data-view-open="${VIEW_ROWS.answer2}"]`
     );
@@ -108,6 +118,29 @@ test("a further answer that informed a requirement stands beside it, whole, with
     expect(
       view.ids("data-view-informed", view.part("data-view-requirement", VIEW_ROWS.r1))
     ).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a further source with no choice is one line of its first words, and its whole words stand only where it is the parent", async () => {
+  const view = drawView("spec");
+  try {
+    const informed = view.part("data-view-informed", VIEW_ROWS.constraint);
+    expect(words(informed)).toContain("Nothing on the page moves when a row is accepted.");
+    expect(words(informed)).not.toContain("under their eyes");
+    const link = informed.querySelector<HTMLAnchorElement>(
+      `a[data-view-open="${VIEW_ROWS.constraint}"]`
+    );
+    if (link === null) throw new Error("the further source has no link to its place");
+    await userEvent.setup().click(link);
+    expect(view.opened).toEqual([VIEW_ROWS.constraint]);
+    await waitFor(() =>
+      expect(words(view.part("data-view-source", VIEW_ROWS.answer2))).toContain(
+        "Side by side on a desktop, one under the other on the folding phone."
+      )
+    );
+    expect(words(view.container).split("Side by side on a desktop").length).toBe(2);
   } finally {
     view.unmount();
   }

@@ -5,8 +5,9 @@ import { furtherSources, specGroups } from "./tree-views";
 import {
   Byline,
   Empty,
+  INLINE_LINK,
   Item,
-  PAIR_SECOND,
+  OpenLink,
   PAIR_WIDE_FIRST,
   SaidWords,
   useView,
@@ -21,12 +22,7 @@ function askedOf(row: TreeRow, rows: ReadonlyMap<string, TreeRow>): TreeRow | un
   return rows.get(row.parent);
 }
 
-function AskedLine({ asked }: { readonly asked: TreeRow | undefined }): ReactNode {
-  if (asked === undefined) return null;
-  return <div className="mb-1 text-xs text-page-quiet">{firstLine(asked.text, 200)}</div>;
-}
-
-/** The words that caused requirements, quiet beside them: what they answer, the choice, the words whole, and who and when as the link to their place. */
+/** The words that caused requirements, quiet: what they answer, the choice, the words whole, and who and when as the link to their place. Small under the requirements in one column, body size beside them. */
 function Source({ row }: { readonly row: TreeRow }): ReactNode {
   const { tree } = useView();
   const asked = askedOf(row, tree.rows);
@@ -35,23 +31,26 @@ function Source({ row }: { readonly row: TreeRow }): ReactNode {
       data-view-source={row.id}
       row={row.kind === "answer" && asked !== undefined ? asked : row}
     >
-      <AskedLine asked={asked} />
-      <SaidWords quiet row={row} />
+      {asked === undefined ? null : (
+        <div className="mb-1 text-xs text-page-quiet">{firstLine(asked.text, 200)}</div>
+      )}
+      <SaidWords quiet row={row} size="source" />
       <Byline row={row} />
     </Item>
   );
 }
 
-/** A further answer that informed a requirement, small under it: what it answers, the choice, the words whole and the link to its place. */
+/** A further source of a requirement, one line under it: the chosen words, or the first words, as the link to its place. Its words whole stand where it is a parent, and in Decisions. */
 function Informed({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
   if (row === undefined) return null;
+  const words = row.chosen.length > 0 ? row.chosen.join(", ") : firstLine(row.text, 120);
   return (
-    <div className="min-w-0" data-view-informed={id}>
-      <AskedLine asked={askedOf(row, tree.rows)} />
-      <SaidWords quiet row={row} size="small" />
-      <Byline row={row} />
+    <div className="truncate text-xs text-page-quiet" data-view-informed={id}>
+      <OpenLink className={INLINE_LINK} id={id} label={VIEW_WORDS.open(words)}>
+        {words}
+      </OpenLink>
     </div>
   );
 }
@@ -66,7 +65,7 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
       <Words row={row} tone="text-page-ink" />
       <WaitLine row={row} />
       {further.length === 0 ? null : (
-        <div className="mt-2 flex flex-col gap-2">
+        <div className="mt-1 flex flex-col gap-1">
           {further.map((source) => (
             <Informed id={source} key={source} />
           ))}
@@ -76,6 +75,7 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
   );
 }
 
+/** Requirements first, in full type; the words that caused them after the last of them: beside them at a wide view, one step in under them else. */
 export function SpecView(): ReactNode {
   const { tree } = useView();
   const groups = specGroups(tree);
@@ -88,16 +88,16 @@ export function SpecView(): ReactNode {
         data-view-group={group.source ?? ""}
         key={group.requirements[0]}
       >
-        <div className="min-w-0 @min-[960px]/view:col-start-2 @min-[960px]/view:row-start-1">
-          {source === undefined ? null : <Source row={source} />}
-        </div>
-        <div
-          className={`${PAIR_SECOND} @min-[960px]/view:col-start-1 @min-[960px]/view:row-start-1`}
-        >
+        <div className="flex min-w-0 flex-col gap-3">
           {group.requirements.map((id) => (
             <Requirement id={id} key={id} />
           ))}
         </div>
+        {source === undefined ? null : (
+          <div className="min-w-0 pl-6 @min-[960px]/view:pl-0">
+            <Source row={source} />
+          </div>
+        )}
       </div>
     );
   });

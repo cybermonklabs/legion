@@ -76,7 +76,7 @@ export function viewNodes(): ConversationNode[] {
   const c1 = treeNode(
     {
       attributes: {
-        negative_control: "Draw every requirement at the root of the tree: the row test fails.",
+        negative_control: "every requirement is drawn at the root of the tree.",
         when: "before_merge",
       },
       id: VIEW_IDS.c1,
@@ -134,11 +134,12 @@ export function viewNodes(): ConversationNode[] {
   const r3 = treeNode(
     {
       id: VIEW_IDS.r3,
+      informed_by: [`dispatch://constraint/${VIEW_IDS.constraint}`],
       kind: "requirement",
       made_at: "2026-12-20T12:30:00Z",
       state: "settled",
       text: "At 800 px wide, a requirement and its source stand one under the other.",
-    },
+    } as Partial<ConversationNode> & Pick<ConversationNode, "id" | "kind" | "text">,
     q2
   );
   const q3 = treeNode({
@@ -167,7 +168,7 @@ export function viewNodes(): ConversationNode[] {
   const c2 = treeNode(
     {
       attributes: {
-        negative_control: "Remove the negative control from one check: the lint fails on it.",
+        negative_control: "a check without a negative control is put before the lint.",
         when: "after_merge",
       },
       id: VIEW_IDS.c2,
@@ -195,7 +196,7 @@ export function viewNodes(): ConversationNode[] {
     id: VIEW_IDS.constraint,
     kind: "constraint",
     made_at: "2026-12-22T08:00:00Z",
-    text: "Nothing on the page moves when a row is accepted.",
+    text: "Nothing on the page moves when a row is accepted. A reader who has found their place keeps it: the row they read stays where it was, and no list above it grows or shrinks under their eyes.",
   });
   return [q1, r1, c1, r2, rGone, reply, q2, r3, q3, post, r4, c2, cGone, constraint];
 }

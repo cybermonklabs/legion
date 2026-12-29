@@ -59,7 +59,7 @@ export function storyNodes(): ConversationNode[] {
     {
       attributes: {
         negative_control:
-          "Remove the send-on-reconnect step: the test finds no notes on the server and fails.",
+          "the send-on-reconnect step is taken out: the test then finds no notes on the server.",
         when: "before_merge",
       },
       id: "8e2f4a61-9c3b-4d07-b5e8-1f7a2c9d6b30",
@@ -83,7 +83,7 @@ export function storyNodes(): ConversationNode[] {
     {
       attributes: {
         negative_control:
-          "Leave the mark on after the server answers: the row test reads the mark on a sent note and fails.",
+          "the mark stays after the server answers: the row test then reads it on a sent note.",
         when: "before_merge",
       },
       id: "f04b7c29-3e61-4a8d-9d52-7b1e0c6f3a84",
@@ -142,7 +142,7 @@ export function storyNodes(): ConversationNode[] {
     {
       attributes: {
         negative_control:
-          "Let the later change win silently: the test finds one version on the server and fails.",
+          "the later change wins silently: the test then finds one version on the server.",
         when: "before_merge",
       },
       id: "3d8c1f62-a947-4b05-9e3d-5f2a8c7e1b94",
@@ -187,7 +187,7 @@ export function storyNodes(): ConversationNode[] {
     {
       attributes: {
         negative_control:
-          "Warn at every start of the app instead of once: the test counts two warnings and fails.",
+          "the app warns at every start instead of once: the test then counts two warnings.",
         when: "after_merge",
       },
       id: "4a6d9e21-8f37-4c50-a2b9-1d5e7c3f8a62",
@@ -225,7 +225,7 @@ export function storyNodes(): ConversationNode[] {
     {
       attributes: {
         negative_control:
-          "Send the photo first: the test reads the photo's arrival before the text's and fails.",
+          "the photo is sent before the text: the test then reads the photo's arrival first.",
         when: "before_merge",
       },
       id: "6f3a9c14-d258-4b7e-8e61-3a0c9f5b2d47",
@@ -304,7 +304,7 @@ export function storyNodes(): ConversationNode[] {
     {
       attributes: {
         negative_control:
-          "Write waiting photos to the shared pictures folder: the storage test finds a file outside the app's own folder and fails.",
+          "a waiting photo is written to the shared pictures folder: the storage test then finds a file outside the app's own folder.",
         when: "default_branch",
       },
       id: "7c2e9a46-1f83-4d5b-a0c7-6b4d8e2f1a59",
@@ -368,7 +368,7 @@ export function storyNodes(): ConversationNode[] {
     {
       attributes: {
         negative_control:
-          "Hide the control while sending goes on in the background: the row test finds no control and fails.",
+          "the control is hidden while sending goes on in the background: the row test then finds no control.",
         when: "before_merge",
       },
       id: "2e9c6a13-7f48-4b25-8d1a-4c6e9b3f7d50",
@@ -408,7 +408,7 @@ export function storyNodes(): ConversationNode[] {
     {
       attributes: {
         negative_control:
-          "Try again every second instead of waiting longer each time: the measured drain passes 2% and the check fails.",
+          "the app tries again every second instead of waiting longer each time: the measured drain then passes 2%.",
         when: "after_merge",
       },
       id: "9d3a7f25-6e14-4b80-a3c6-1e8f5b2d9a47",

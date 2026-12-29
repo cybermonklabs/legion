@@ -6,6 +6,8 @@ export const VIEW_WORDS = {
     spec: "Spec",
     verification: "Verification",
   },
+  /** Before how a check could fail, as in the outline the person chose. */
+  failsWhen: "Fails when",
   noCheck: "No check yet",
   noDecisions: "No answered questions yet.",
   noRequirements: "No requirements yet.",
