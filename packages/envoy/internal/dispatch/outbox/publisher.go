@@ -954,7 +954,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		return result
 	case event.awaitingArchitect != architectAvailable:
 		result.state = blocked
-		if event.awaitingArchitect == architectScopePending {
+		if event.awaitingArchitect == architectScopePending || event.awaitingArchitect == architectControllerPending {
 			result.delay = new(retry.BaseDelay)
 		}
 		return result
@@ -1742,7 +1742,12 @@ func eventDestinations(item *batchEvent, look lookup) (_ *destinations, routeErr
 	if item.architectOnly {
 		return d, addIssueArchitect(item, look, d)
 	}
-	if event.Notify && !targeted {
+	var carriedApproval bool
+	var followerErr error
+	if newAskAnswer(event) && payloadString(event.Payload, "kind") == "approval" && payloadString(event.Payload, "id") != "" {
+		carriedApproval, followerErr = look.carriedApprovalAnswer(event.ID)
+	}
+	if event.Notify && !targeted && followerErr == nil {
 		if err := addRoute(d, routing.route); err != nil {
 			return d, err
 		}
@@ -1767,7 +1772,9 @@ func eventDestinations(item *batchEvent, look lookup) (_ *destinations, routeErr
 	if err := addControllerReply(event, look, d); err != nil {
 		return d, err
 	}
-	followerErr := addFollowerRoutes(event, look, d)
+	if followerErr == nil {
+		followerErr = addFollowerRoutes(event, look, d, carriedApproval)
+	}
 	addAnswerParties(event, d)
 	if event.Type == "ask.answered" && len(d.holders) != 0 {
 		d.dedupeControllerAnswer(item)
@@ -1888,7 +1895,7 @@ func payloadPreviousClaimSession(payload any) string {
 // (decidePostIntentCopy); a follower whose mention failed gets this copy instead. Only the reply's
 // creation is left to the mention; its edit, delete, resolution and reopening reach every follower.
 // A topic the route already reaches is not added twice.
-func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
+func addFollowerRoutes(event model.Event, look lookup, d *destinations, carriedApproval bool) error {
 	var askID string
 	switch event.Type {
 	case "ask.edited", "ask.resolved":
@@ -1918,16 +1925,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 		if err != nil {
 			return err
 		}
-	case newAskAnswer(event):
-		if payloadString(event.Payload, "kind") == "approval" {
-			carried, err := look.carriedApprovalAnswer(event.ID)
-			if err != nil {
-				return err
-			}
-			if carried {
-				break
-			}
-		}
+	case newAskAnswer(event) && !carriedApproval:
 		author = look.askAuthor(askID)
 	}
 	for _, follower := range followers {

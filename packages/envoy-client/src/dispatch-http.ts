@@ -162,6 +162,7 @@ import {
 } from "@legion/contracts";
 import {
   type ArtifactV2,
+  type ControllerFeedPart,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -2412,6 +2413,21 @@ export class DispatchClient {
       ["api", "v1", "messages", id],
       session === undefined ? undefined : { session },
       read
+    );
+  }
+
+  async getControllerFeedPart(
+    id: string,
+    offset: number,
+    project: string
+  ): Promise<ControllerFeedPart> {
+    return this.#json(
+      "GET",
+      ["api", "v2", "controller-feeds", id, "parts", String(offset)],
+      undefined,
+      {
+        project,
+      }
     );
   }
 

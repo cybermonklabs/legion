@@ -98,6 +98,22 @@ func requireFeedChanges(t *testing.T, database *store.Store, after int64, eventT
 		if seen[feed.Project] || feed.Write.EventType != eventType || feed.Write.EventID != feeds[0].Write.EventID || !reflect.DeepEqual(feed.Changes, want[feed.Project]) {
 			t.Fatalf("unexpected copy for %s: %+v; want %s changes %+v", feed.Project, feed, eventType, want[feed.Project])
 		}
+		lines := strings.Split(feed.Text, "\n")
+		if len(lines) != len(feed.Changes) {
+			t.Fatalf("%s feed has %d text lines for %d changes", feed.Project, len(lines), len(feed.Changes))
+		}
+		for i, change := range want[feed.Project] {
+			line := lines[i]
+			if change.Issue != "" && !strings.Contains(line, fmt.Sprintf("%s %q", change.Issue, change.Title)) {
+				t.Errorf("%s feed line %d omits the issue key or title: %q", feed.Project, i+1, line)
+			}
+			if change.Priority != "" && !strings.Contains(line, fmt.Sprintf("%q", change.Priority)) {
+				t.Errorf("%s feed line %d omits the priority id: %q", feed.Project, i+1, line)
+			}
+			if change.Kind == "priority" && !strings.Contains(line, fmt.Sprintf("%q", change.Title)) {
+				t.Errorf("%s feed line %d omits the priority title: %q", feed.Project, i+1, line)
+			}
+		}
 		seen[feed.Project] = true
 	}
 	return feeds

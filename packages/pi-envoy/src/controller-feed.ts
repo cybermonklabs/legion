@@ -1,0 +1,141 @@
+import { setTimeout as pause } from "node:timers/promises";
+import { ControllerFeedEventPayloadSchema } from "@legion/contracts";
+import type { InboundEnvelope } from "@legion/envoy-client/delivery";
+import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
+import { z } from "zod";
+
+const manifestHeader = z
+  .object({
+    type: z.literal("controller.feed"),
+    payload: z.object({ parts: z.unknown() }).passthrough(),
+    project: z.string().min(1),
+  })
+  .passthrough();
+
+const manifestShape = manifestHeader.extend({
+  id: z.number().int().positive(),
+  project: z.string().min(1),
+  actor: z.object({ kind: z.literal("system"), id: z.literal("controller-feed") }),
+  payload: z.object({
+    project: z.string(),
+    parts: z.object({
+      changes: z.number().int().positive(),
+      text_bytes: z.number().int().positive(),
+    }),
+  }),
+});
+
+type FeedManifest = { envelope: InboundEnvelope; event: z.infer<typeof manifestShape> };
+export type ControllerFeed = { role: string; manifest?: FeedManifest };
+
+export function readControllerFeed(
+  envelope: InboundEnvelope | undefined
+): ControllerFeed | "invalid" | undefined {
+  if (
+    envelope?.source !== "dispatch" ||
+    envelope.payload === undefined ||
+    !envelope.topic?.startsWith("notifications.role.legion-") ||
+    !envelope.topic.endsWith("-controller")
+  ) {
+    return undefined;
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(envelope.payload);
+  } catch {
+    return undefined;
+  }
+  const header = manifestHeader.safeParse(data);
+  if (!header.success) return undefined;
+  const role = `legion-${header.data.project.toLowerCase()}-controller`;
+  if (envelope.topic !== `notifications.role.${role}`) return "invalid";
+  if (!Object.hasOwn(header.data.payload, "parts")) return { role };
+  const manifest = manifestShape.safeParse(data);
+  if (!manifest.success) return "invalid";
+  const event = manifest.data;
+  if (
+    envelope.source_event_id !== String(event.id) ||
+    envelope.event_id !== `dispatch-${event.id}` ||
+    event.project !== event.payload.project
+  ) {
+    return "invalid";
+  }
+  return { role, manifest: { envelope, event } };
+}
+
+const partSize = 16 << 10;
+const partShape = z.object({
+  offset: z.number().int().nonnegative(),
+  total_bytes: z.number().int().positive(),
+  data: z.string().max(Math.ceil(partSize / 3) * 4),
+});
+
+async function readPartWhileOpen(
+  read: () => Promise<unknown>,
+  relayOpen: () => boolean
+): Promise<unknown> {
+  let delay = 100;
+  while (relayOpen()) {
+    try {
+      return await read();
+    } catch (error) {
+      if (
+        error instanceof DispatchServiceError &&
+        error.status < 500 &&
+        error.status !== 408 &&
+        error.status !== 429
+      ) {
+        throw error;
+      }
+      if (!relayOpen()) break;
+      await pause(delay, undefined, { ref: false });
+      delay = Math.min(2000, delay * 2);
+    }
+  }
+  throw new Error("the controller relay was replaced");
+}
+
+export async function assembleControllerFeed(
+  manifest: FeedManifest,
+  readPart: (id: string, offset: number, project: string) => Promise<unknown>,
+  relayOpen: () => boolean
+): Promise<string> {
+  const { envelope, event } = manifest;
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  let total: number | undefined;
+  do {
+    const answer = partShape.parse(
+      await readPartWhileOpen(() => readPart(String(event.id), offset, event.project), relayOpen)
+    );
+    if (answer.offset !== offset || (total !== undefined && total !== answer.total_bytes)) {
+      throw new Error("the controller feed parts disagree about their position or length");
+    }
+    total = answer.total_bytes;
+    const chunk = Buffer.from(answer.data, "base64");
+    if (
+      chunk.length === 0 ||
+      chunk.length !== Math.min(partSize, total - offset) ||
+      chunk.toString("base64") !== answer.data
+    ) {
+      throw new Error("the controller feed part is incomplete or has invalid bytes");
+    }
+    chunks.push(chunk);
+    offset += chunk.length;
+  } while (offset < total);
+  if (!relayOpen()) throw new Error("the controller relay was replaced");
+  const body = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total));
+  const parsed = ControllerFeedEventPayloadSchema.parse(JSON.parse(body));
+  const { changes, text_bytes: textBytes } = event.payload.parts;
+  if (
+    parsed.project !== event.project ||
+    parsed.changes.length !== changes ||
+    Buffer.byteLength(parsed.text) !== textBytes
+  ) {
+    throw new Error("the assembled controller feed does not match its manifest");
+  }
+  return JSON.stringify({
+    ...envelope,
+    payload: JSON.stringify({ ...event, quiet: false, payload: parsed }),
+  });
+}

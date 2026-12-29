@@ -37,6 +37,7 @@ const (
 	architectAvailable architectWait = iota
 	architectVacant
 	architectScopePending
+	architectControllerPending
 )
 
 type childArchitectScope struct {
@@ -170,6 +171,11 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	default:
 		return nil
 	}
+	replyTo := payloadString(event.Payload, "reply_to")
+	topLevelComment := comment && replyTo == ""
+	if topLevelComment && d.want != nil {
+		d.want.copyPolicy = true
+	}
 	var routeSession string
 	if childProject != "" && !item.architectOnly && item.routing.route != nil {
 		if session, named := strings.CutPrefix(*item.routing.route, "session:"); named {
@@ -184,8 +190,7 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	if err != nil {
 		return err
 	}
-	if !item.architectOnly && comment && !route.primary && commentedDocument(event) == "" {
-		replyTo := payloadString(event.Payload, "reply_to")
+	if replyTo != "" && !item.architectOnly && comment && !route.primary && commentedDocument(event) == "" {
 		if _, err := uuid.Parse(replyTo); err != nil {
 			return nil
 		}
@@ -208,6 +213,10 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 		d.awaitingArchitect = architectScopePending
 		subject := contracts.LegacyAgentSubject(route.session)
 		d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.subject == subject })
+	case topLevelComment && !d.allowsRoutineSession(route.session):
+		if d.copyErr == nil {
+			d.awaitingArchitect = architectControllerPending
+		}
 	default:
 		d.addDirectSession(route.session, "publish issue architect notice to", route.session)
 	}
