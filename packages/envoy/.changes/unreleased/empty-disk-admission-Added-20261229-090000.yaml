@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Add an empty-disk init command for the NATS hub image. It admits a fresh JetStream
+  metadata disk only with a short-lived named permission or two whole, healthy,
+  current peers, using a shared store-comparison package for recovery commands.
+time: 2026-12-29T09:00:00Z
+custom:
+  Issue: INFRA-7052
