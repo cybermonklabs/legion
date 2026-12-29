@@ -198,6 +198,12 @@ For a performance index on which no constraint depends, rolling back its release
 A unique build can fail with SQLSTATE `23505` and leave an INVALID index; remove the duplicate keys before retrying, or each build can fail again.
 Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
 
+**A trigger function that keeps something for everybody runs as its owner.**
+With the rights of the writer it misses each row that a row policy hides from the writer, and no error says so.
+Such a function is `security definer`, has its `search_path` set to `pg_catalog, public, pg_temp`, and `PUBLIC` may not execute it.
+Add its name to `ownerRunFunctions` in `owner_run_functions_test.go`.
+Where a migration replaces such a function, write `security definer` and the `search_path` again, because `create or replace function` takes both back.
+
 ## Rolling releases
 
 **A migration must leave the release before it able to read and write the schema.**
