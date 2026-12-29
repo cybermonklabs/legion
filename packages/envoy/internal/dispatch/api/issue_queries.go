@@ -962,6 +962,10 @@ func cloneActor(src *model.Actor) *model.Actor {
 			run := *src.Credential.CI
 			credential.CI = &run
 		}
+		if src.Credential.MarkOwner != nil {
+			owner := *src.Credential.MarkOwner
+			credential.MarkOwner = &owner
+		}
 		buf.actor.Credential = &credential
 	}
 	if src.Viewer != nil {
