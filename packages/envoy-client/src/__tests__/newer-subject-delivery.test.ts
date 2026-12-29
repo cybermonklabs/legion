@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { type Envelope, EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
-import { jetstreamManager } from "@nats-io/jetstream";
+import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
 import {
   type EnvoyStack,
@@ -192,7 +192,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
           const sequence = replies.get(reply);
           if (sequence !== undefined) finished.add(sequence);
         }
-        nats.publish(reply, codec.encode(body));
+        nats.publish(reply, body);
       },
       persist: () => true,
     });
@@ -236,10 +236,10 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
       expect(answer.topics).toContain(legacy);
       expect(answer.topics).toContain(canonical);
 
-      const js = nats.jetstream();
+      const js = jetstream(nats);
       const sent: Array<{ sequence: number; subject: string }> = [];
       const publish = async (envelope: Envelope) => {
-        const ack = await js.publish(envelope.topic, codec.encode(JSON.stringify(envelope)), {
+        const ack = await js.publish(envelope.topic, JSON.stringify(envelope), {
           msgID: `${envelope.dedupe_key}:${envelope.topic}`,
         });
         expect(ack.duplicate).toBe(false);
