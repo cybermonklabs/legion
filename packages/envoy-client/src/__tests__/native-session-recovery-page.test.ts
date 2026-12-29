@@ -1,0 +1,144 @@
+import { expect, test } from "bun:test";
+import {
+  copy,
+  gap,
+  known,
+  list,
+  messages,
+  page,
+  STORED,
+  saves,
+} from "../../test/native/session-bench";
+import { SessionRecord } from "../../test/native/session-record";
+import { heartbeatFence } from "../native/session";
+
+for (const at of ["marker-save", "host-callback", "list-save", "after-sign-in"] as const) {
+  test(`FO29 ${at}: an ordinary page asked before no_list cannot end the recovery`, () => {
+    const host = new SessionRecord({
+      changes: [],
+      isNew: false,
+      savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+    });
+    const rig = host
+      .start()
+      .answer("list", { ...STORED, list: { ...list, list_seq: 10n, topics: ["T"] } });
+    host.saveAll(rig);
+    const old = rig.last("mail");
+    if (at === "host-callback") {
+      rig
+        .event({
+          kind: "heartbeat",
+          fence: heartbeatFence(rig.state),
+          mail: { ...known(), log_id: "l2", list_seq: null },
+        })
+        .run();
+    } else {
+      host.change(rig, [{ id: "u", topic: "U", kind: "follow" }]);
+    }
+    rig.answer("list", { status: "no_list" });
+    const loss = page([copy(1)], 1n, { gaps: [gap()] });
+    const answerOld = () =>
+      rig
+        .event({ kind: "answer", call: old.call, answer: { request_id: "old", result: loss } })
+        .run();
+    const before = rig.calls("receipt").length;
+    if (at === "marker-save" || at === "host-callback") answerOld();
+    if (at !== "host-callback") host.saveAll(rig);
+    if (at === "host-callback") host.whole(rig, [{ id: "t", topic: "T", kind: "follow" }]);
+    rig.answer("list", {
+      status: "changed",
+      context_id: "c",
+      list: { ...list, log_id: "l2", list_seq: 3n },
+    });
+    if (at !== "host-callback") host.whole(rig, [{ id: "t", topic: "T", kind: "follow" }]);
+    if (at === "list-save") answerOld();
+    expect(rig.given()).toEqual([]);
+    expect(rig.state.follows.listWasAsked).toBe(true);
+    expect(rig.calls("receipt")).toHaveLength(before);
+    host.saveAll(rig);
+    rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 4n } });
+    if (at === "after-sign-in") answerOld();
+    expect(rig.given()).toEqual([]);
+    expect(rig.state.follows.listWasAsked).toBe(true);
+    expect(rig.calls("receipt")).toHaveLength(before);
+    rig.answer("mail", loss);
+    expect(rig.given()[0]?.item).toMatchObject({ kind: "gap", followsSlept: true });
+    host.saveGap(rig);
+    expect(messages(rig)).toEqual(["m1"]);
+    expect(saves(rig).filter(({ news }) => news.listAskIsOver)).toEqual([]);
+  });
+}
+
+test("FO30.5: a first normal page may finish a mark while a deferred-list save waits", () => {
+  const host = new SessionRecord({
+    changes: [],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+  });
+  const rig = host.start().answer("list", { status: "no_list" });
+  host.saveAll(rig);
+  rig.answer("list", {
+    ...STORED,
+    list: { ...list, list_seq: 11n, list_id: "defer" },
+    later: { topics: ["T"], retry_after_ms: 30000 },
+  });
+  const id = rig.state.saving?.id;
+  if (id === undefined) throw new Error("no list save");
+  rig.event({ kind: "save-failed", id }).run();
+  expect(rig.calls("mail")).toHaveLength(1);
+  rig.answer("mail", page([copy(1)]));
+  expect(messages(rig)).toEqual(["m1"]);
+  expect(rig.state.follows.news.map(({ news }) => news.listAskIsOver)).toContain(true);
+  expect(rig.state.saving?.id).toBe(id);
+  host.saveAll(rig);
+  expect(host.options.listWasAsked).toBe(false);
+  expect(host.options.changes).toEqual([{ id: "defer/T", topic: "T", kind: "follow" }]);
+});
+
+for (const request of ["change", "saved"] as const) {
+  test(`FO30 ${request}: a stale mark does not make an ordinary different-log answer restore topics`, () => {
+    const host = new SessionRecord({
+      changes: [],
+      isNew: false,
+      listWasAsked: true,
+      savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+    });
+    const rig = host
+      .start()
+      .answer("list", { ...STORED, list: { ...list, list_seq: 10n, topics: ["T"] } });
+    host.saveAll(rig);
+    rig.answer("mail", page([copy(1)], 1n, { gaps: [gap()] }));
+    if (request === "change") host.change(rig, [{ id: "v", topic: "V", kind: "follow" }]);
+    else {
+      rig
+        .event({
+          kind: "heartbeat",
+          fence: heartbeatFence(rig.state),
+          mail: { ...known(1n), list_seq: 10n, taken_off: new Map([["closed", ["X"]]]) },
+        })
+        .run();
+      host.saveAll(rig);
+    }
+    expect(rig.last("list").request).toMatchObject({ request: { start: false, whole: false } });
+    rig.answer("list", {
+      status: "changed",
+      context_id: "c",
+      list: { ...list, log_id: "l2", list_seq: 3n },
+    });
+    expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(0);
+    expect(rig.state.follows.whole).toBe("none");
+    expect(rig.state.follows.news.flatMap(({ news }) => news.takenOn)).toEqual([]);
+    expect(rig.state.follows.news.flatMap(({ news }) => news.takenOff)).toEqual([
+      { topic: "T", reason: "changed_elsewhere" },
+    ]);
+    host.saveAll(rig);
+    expect(rig.last("list").request).toMatchObject({
+      request: {
+        start: false,
+        whole: false,
+        add: request === "change" ? ["V"] : [],
+        saved: request === "saved" ? ["X"] : [],
+      },
+    });
+  });
+}
