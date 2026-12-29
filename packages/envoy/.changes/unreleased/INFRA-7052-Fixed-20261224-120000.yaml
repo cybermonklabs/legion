@@ -12,7 +12,11 @@ body: |-
   stream's leader (`bus.ReadSubject`), and answer the store unavailable where the leader cannot
   read the key. A registration whose known-session record the leader lists but cannot read is so
   refused `503` before its consumer, its interests or its session entry is written, where it was
-  admitted as one no record names another person for. The listener and Dispatch count each such answer on
+  admitted as one no record names another person for. A send whose target's session entry or
+  known-session record the leader lists but cannot read is answered `503` with `Retry-After: 1`,
+  where it was the `404` of a session no store knows, and a stopped target whose record the
+  listener's own copy does not hold yet is found through that bucket's leader. The listener and
+  Dispatch count each such answer on
   `envoy_unreadable_subject_total` under the writer's own label, beside the listener's
   `listener_session` and `listener_role` stored-message reads and, under `dispatch`, Dispatch's
   own stored-message reads of the notification stream, and export the series of every

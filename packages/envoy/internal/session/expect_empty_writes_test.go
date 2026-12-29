@@ -192,15 +192,20 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 			t.Fatalf("before any read the series of the session registry's read reads %d, want 0", count)
 		}
 
-		entry, err := reg.RefreshFromLeader(testwait.Context(t), sessionID)
-		if errors.Is(err, natsgo.ErrKeyNotFound) || !errors.Is(err, bus.ErrUnreadableSubject) {
-			t.Fatalf("the registry's read of a subject the leader lists and cannot read answered %+v, %v; want ErrUnreadableSubject, never a missing session", entry, err)
-		}
-		if count := guardSeries(t, registry, sessionStream, "session_read"); count != 1 {
-			t.Fatalf("the series of the session registry's read reads %d, want 1", count)
-		}
-		if _, err := reg.RefreshFromLeader(testwait.Context(t), never); !errors.Is(err, natsgo.ErrKeyNotFound) {
-			t.Fatalf("the registry's read of a subject the leader does not list answered %v, want a missing session (nats.ErrKeyNotFound)", err)
+		for i, read := range []struct {
+			name string
+			call func(context.Context, string) (SessionEntry, error)
+		}{{"RefreshFromLeader", reg.RefreshFromLeader}, {"RefreshConfirmed", reg.RefreshConfirmed}} {
+			entry, err := read.call(testwait.Context(t), sessionID)
+			if errors.Is(err, natsgo.ErrKeyNotFound) || !errors.Is(err, bus.ErrUnreadableSubject) {
+				t.Fatalf("%s of a subject the leader lists and cannot read answered %+v, %v; want ErrUnreadableSubject, never a missing session", read.name, entry, err)
+			}
+			if count := guardSeries(t, registry, sessionStream, "session_read"); count != int64(i+1) {
+				t.Fatalf("after %s the series of the session registry's read reads %d, want %d", read.name, count, i+1)
+			}
+			if _, err := read.call(testwait.Context(t), never); !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatalf("%s of a subject the leader does not list answered %v, want a missing session (nats.ErrKeyNotFound)", read.name, err)
+			}
 		}
 	})
 	t.Run("A6", func(t *testing.T) {
