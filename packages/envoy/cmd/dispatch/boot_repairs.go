@@ -30,11 +30,13 @@ type bootRepairDeps struct {
 	retry                time.Duration
 	leaseInterval        time.Duration
 	repairParentStatuses bool
+	vectorsPacing        api.MeaningVectorsPacing
 }
 
 type bootRepairJob struct {
 	name     string
 	periodic bool
+	whole    bool
 	skip     func(*bootRepairDeps) bool
 	run      func(context.Context, *bootRepairDeps) bool
 }
@@ -62,6 +64,10 @@ var bootRepairJobs = [...]bootRepairJob{
 		result, err := docs.FillReviewContentHashes(ctx, deps.Store.Pool)
 		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
+	}},
+	{name: "fill-search-vectors", whole: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
+		written, err := api.FillSearchVectors(ctx, clock.Real(), deps.Store, deps.vectorsPacing)
+		return logBootRepair(ctx, "dispatch: fill the search vectors", "dispatch: filled the search vectors", err, "written", written)
 	}},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
@@ -128,6 +134,9 @@ func tryBootRepair(ctx context.Context, leases duty.Leases, job bootRepairJob, d
 }
 
 func runBootRepairPass(ctx context.Context, clk bootClock, job bootRepairJob, deps *bootRepairDeps) bool {
+	if job.whole {
+		return job.run(ctx, deps)
+	}
 	passCtx, cancel := clk.WithTimeout(ctx, bootRepairPassTimeout)
 	defer cancel()
 	return job.run(passCtx, deps)

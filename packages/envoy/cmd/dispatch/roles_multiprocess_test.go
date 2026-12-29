@@ -1176,6 +1176,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "restore-decided-wordings", otherTest: bootRepairTakeoverTest},
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
+	{name: "fill-search-vectors", otherTest: bootRepairTakeoverTest},
 }
 
 func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {

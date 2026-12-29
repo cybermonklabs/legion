@@ -223,6 +223,25 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
 	},
 	{
+		name: "fill-search-vectors", first: 200,
+		seed: func(t *testing.T, db *store.Store) {
+			migrateSQL(t, db, `
+				insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+				select 'issue', 'REL-' || n, 'text', 'hash', 'hash', 'model', array_fill(0.1::real, array[1536])::vector, now()
+				from generate_series(1000, 1200) n;
+				insert into search_vectors (kind, id, model, embedded_at, embedding)
+				select kind, id, 'stale', embedded_at, embedding from embeddings where id = 'REL-1200';`)
+		},
+		triggers: `create trigger repair_count after insert or update on search_vectors for each row execute function record_boot_repair_update('id');`,
+		lock:     `select pg_backend_pid() from search_vectors where id = 'REL-1200' for no key update`,
+		done:     `select count(*) from search_vectors v join embeddings e using (kind, id) where v.model = e.model`,
+		after: func(t *testing.T, db *store.Store, _ *dispatchProcess) {
+			testwait.Eventually(t, "the search vectors to be ready", func() bool {
+				return migrateRead[bool](t, db, `select search_vectors_ready()`)
+			})
+		},
+	},
+	{
 		name: "issue-ask-repair", first: 1,
 		seed: func(t *testing.T, db *store.Store) {
 			migrateSQL(t, db, bootRepairTwoIssues+`

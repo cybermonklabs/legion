@@ -3111,6 +3111,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 	agentEdit(t, w.handler, w.spec, 3, map[string]string{"op": "insert", "after": "end", "markdown": "A second count is planned for the spring.\n"})
 	processAllPending(t, w.database, w.embedder)
 	w.fill(t, cut)
+	fillSearchVectors(t, w.database)
 
 	ctx := asof.WithCut(context.Background(), cut)
 	versions := store.TextVersions{Cut: cut.Time()}

@@ -546,6 +546,7 @@ var Order = []string{
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
+	SearchVectorsOwner.Name,
 	PriorityMembers.Name,
 	ClickHouseMigration.Name,
 	DeferredIndexBuild.Name,

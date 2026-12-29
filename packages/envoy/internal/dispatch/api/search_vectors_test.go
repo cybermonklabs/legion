@@ -1,0 +1,139 @@
+package api
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+func fillSearchVectors(t testing.TB, database *store.Store) {
+	t.Helper()
+	if _, err := FillSearchVectors(t.Context(), clock.Real(), database, MeaningVectorsPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}); err != nil {
+		t.Fatalf("fill the search vectors: %v", err)
+	}
+	var ready bool
+	if err := database.Pool.QueryRow(t.Context(), `select search_vectors_ready()`).Scan(&ready); err != nil || !ready {
+		t.Fatalf("the search vectors are ready %t after their fill (%v)", ready, err)
+	}
+}
+
+const searchVectorsTie = "past_it.distance = kept_last.distance"
+
+// TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings compares each answer of the copy with
+// the one that embeddings gives at the same time. Where more windows are equally near than a list
+// keeps, the copy's own choice among them is another one, since its rows lie in another order, so
+// the search has to leave the choice to embeddings: the control without that rule answers otherwise.
+func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	ctx, identity := t.Context(), (&fakeEmbedder{}).Identity()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := built.database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	statement := func(project string, edit func(string) string) explaintest.Statement {
+		t.Helper()
+		sql := searchAsOfMeaningQuery(store.TextVersions{Cut: built.cut.Time()}, true, 0)
+		if project != "" {
+			sql = searchAsOfMeaningScopedQuery(store.TextVersions{Cut: built.cut.Time()}, true, 0)
+		}
+		bound, err := asof.Bind(edit(sql), built.cut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return explaintest.Statement{SQL: bound, Args: searchMeaningArgumentsAtACut(t, built.database, built.cut, searchParameters{text: searchAtCutQuery,
+			project: project, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, true, identity)}
+	}
+	asWritten := func(sql string) string { return sql }
+	answer := func(of explaintest.Statement, before ...string) (rows string) {
+		t.Helper()
+		tx, err := built.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		for _, sql := range append(before, searchMeaningScan...) {
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+		if err := tx.QueryRow(ctx, `select coalesce(json_agg(a), '[]')::text from (`+of.SQL+`) a`, append([]any{pgx.QueryExecModeExec}, of.Args...)...).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	compared := func(of explaintest.Statement) (lists int) {
+		t.Helper()
+		for _, node := range explaintest.Nodes(t, explainSearch(t, built.database, of, searchMeaningScan, "analyze", "search at the cut", 1)) {
+			if node.Relation == "embeddings" && node.Loops > 0 {
+				lists++
+			}
+		}
+		return lists
+	}
+	const fromEmbeddings = `update search_vectors_fill set ready = false`
+	check := func(t *testing.T, project string, lists int) {
+		t.Helper()
+		of := statement(project, asWritten)
+		want := answer(of, fromEmbeddings)
+		if strings.Count(want, `"id"`) < searchDefaultLimit {
+			t.Fatalf("the search answers too few rows to compare: %.400s", want)
+		}
+		if got := answer(of); got != want {
+			t.Errorf("the search vectors answer\n%.1500s\nand embeddings\n%.1500s", got, want)
+		}
+		if got := compared(of); got != lists {
+			t.Errorf("the search compared embeddings for %d lists, want %d", got, lists)
+		}
+		alone := statement(project, func(sql string) string {
+			if count := strings.Count(sql, searchVectorsTie); count != 3 {
+				t.Fatalf("the statement tests %d lists for equals at their end, want 3", count)
+			}
+			return strings.ReplaceAll(sql, searchVectorsTie, "false")
+		})
+		if same := answer(alone) == want; same != (lists == 0) {
+			t.Errorf("without its test for equals at the end of a list the search answers the same: %t, want %t", same, lists == 0)
+		}
+	}
+	projects := []string{"", built.project}
+
+	for _, project := range projects {
+		t.Run(fmt.Sprintf("no equals, project %q", project), func(t *testing.T) { check(t, project, 0) })
+	}
+
+	tie := embed.Literal(angledVector(0.99, 2))
+	kinds := slices.Sorted(slices.Values([]string{"issue", "ask_part", "message_block"}))
+	for _, kind := range kinds {
+		exec(`create table kept_vectors as select kind, id, embedding from embeddings where kind = $1`, kind)
+		exec(`update embeddings set embedding = $2::vector where kind = $1`, kind, tie)
+		exec(`create table moved as select * from search_vectors where kind = '` + kind + `'`)
+		exec(`delete from search_vectors where kind = $1`, kind)
+		exec(`insert into search_vectors select * from moved order by md5(id)`)
+		for _, project := range projects {
+			t.Run(fmt.Sprintf("more equals than places, %s, project %q", kind, project), func(t *testing.T) { check(t, project, 1) })
+		}
+		exec(`update embeddings e set embedding = k.embedding from kept_vectors k where e.kind = k.kind and e.id = k.id`)
+		exec(`drop table kept_vectors, moved`)
+	}
+
+	exec(`create table nearest as select id, dense_rank() over (order by split_part(id, '#', 1)) as message, count(*) over (partition by split_part(id, '#', 1)) as windows
+		from embeddings where kind = 'message_block'`)
+	exec(`create table tied as select id, message, sum(1) over (order by message, id) as place from nearest where windows = 2`)
+	exec(`update embeddings set embedding = $1::vector where kind = 'message_block' and id in (select id from tied where place <= $2)`, tie, searchWindowCandidates+20)
+	t.Run("a full list with an equal past it", func(t *testing.T) { check(t, "", 1) })
+	exec(`update messages set deleted_at = now(), deleted_by = author where 'message/' || id::text in (select split_part(id, '#', 1) from tied where place > $1 and place <= $1 + 20)`, searchWindowCandidates)
+	t.Run("a full list whose equals past it are deleted", func(t *testing.T) { check(t, "", 0) })
+}
