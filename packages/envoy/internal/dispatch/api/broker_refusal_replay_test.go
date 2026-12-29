@@ -12,8 +12,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
+func TestAKeptBrokerDeleteReplaysNoContent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		path string
+		call string
+	}{
+		{"/api/v2/credential-grants/grant1", "POST /v1/grants/grant1/revoke-by-approver"},
+		{"/api/v2/machine-logins/cred1", "POST /v1/launcher-credentials/cred1/revoke-by-approver"},
+	} {
+		t.Run(row.path, func(t *testing.T) {
+			broker := newRefusingBroker(t)
+			broker.refuse(http.StatusNoContent, "", "")
+			handler, database, _ := newTestServer(t, testServerOptions{agentSecretsURL: broker.server.URL})
+			const key = "kept-no-content"
+			first := keyedRequest(t, handler, http.MethodDelete, row.path, nil, "alice", key)
+			if first.Code != http.StatusNoContent || first.Body.Len() != 0 || replayed(first) {
+				t.Fatalf("first answer = %d %q, replayed %v, want a fresh empty 204", first.Code, first.Body.String(), replayed(first))
+			}
+			var kept bool
+			var stored []byte
+			if err := database.Pool.QueryRow(t.Context(),
+				`select response is not null, response from request_keys where login = $1 and idempotency_key = $2`,
+				"alice", key).Scan(&kept, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if !kept || len(stored) != 0 {
+				t.Fatalf("stored answer = %q, kept %v, want a kept empty body", stored, kept)
+			}
+			repeat := keyedRequest(t, handler, http.MethodDelete, row.path, nil, "alice", key)
+			if repeat.Code != first.Code || repeat.Body.Len() != 0 || repeat.Body.String() != first.Body.String() ||
+				repeat.Header().Get("Content-Type") != first.Header().Get("Content-Type") || !replayed(repeat) {
+				t.Fatalf("replay = %d %q under %q, replayed %v, want the first empty 204 under %q",
+					repeat.Code, repeat.Body.String(), repeat.Header().Get("Content-Type"), replayed(repeat), first.Header().Get("Content-Type"))
+			}
+			if calls := broker.calls(); len(calls) != 1 || calls[0] != row.call {
+				t.Fatalf("first answer and replay called the broker %v, want only %q", calls, row.call)
+			}
+		})
+	}
+}
+
 func TestAKeptBrokerRefusalReplaysItsProblemAndRewritesAnOlderBrokersWords(t *testing.T) {
 	t.Parallel()
+	canary := plantedCanary()
+	brokerCanaryText := "upstream-only diagnostic: " + canary
 	broker := newRefusingBroker(t)
 	broker.refuse(http.StatusConflict, `{"code":"GRANT_MOVING","error":"`+brokerCanaryText+`","answer_id":"answer-replay"}`, "")
 	handler, database, _ := newTestServer(t, testServerOptions{agentSecretsURL: broker.server.URL})
@@ -55,7 +98,7 @@ func TestAKeptBrokerRefusalReplaysItsProblemAndRewritesAnOlderBrokersWords(t *te
 
 func TestAKeptBrokerCodeIsNotOwnedByAnUnrelatedRoute(t *testing.T) {
 	t.Parallel()
-	const canary = "ghs_ReplayCanaryNotForClients000000001"
+	canary := plantedCanary()
 	testKeptBrokerRefusal(t, "/api/v1/credential-grants/grant1/revoke", http.StatusBadRequest,
 		`{"code":"INVALID_KIND","error":"upstream `+canary+`"}`,
 		"INVALID_KIND", "the secrets broker answered 400 INVALID_KIND", "", "", canary)
@@ -63,7 +106,7 @@ func TestAKeptBrokerCodeIsNotOwnedByAnUnrelatedRoute(t *testing.T) {
 
 func TestAKeptBrokerAnswerIDPrecedesDispatchsMatchingWords(t *testing.T) {
 	t.Parallel()
-	const canary = "ghs_ReplayCanaryNotForClients000000002"
+	canary := plantedCanary()
 	testKeptBrokerRefusal(t, "/api/v1/credential-requests/rec1/approve", http.StatusRequestEntityTooLarge,
 		`{"code":"REQUEST_TOO_LARGE","error":"request body exceeds 1024 bytes","answer_id":"answer-413","approve_url":"https://secrets.example.com/approve/answer-413","diagnostic":"`+canary+`"}`,
 		"REQUEST_TOO_LARGE", "the request body is larger than the secrets broker accepts",
@@ -72,10 +115,9 @@ func TestAKeptBrokerAnswerIDPrecedesDispatchsMatchingWords(t *testing.T) {
 
 func TestBrokerAnswerIDAlsoPrecedesMatchingWordsOnV2(t *testing.T) {
 	t.Parallel()
-	const canary = "ghs_V2ReplayCanaryNotForClients000001"
+	canary := plantedCanary()
 	stored := []byte(`{"code":"REQUEST_TOO_LARGE","error":"request body exceeds 1024 bytes","answer_id":"answer-v2-413","diagnostic":"` + canary + `"}`)
-	route := keyedRoute{brokerRelay: true, ownRefusalCodes: []apicode.Code{apicode.RequestTooLarge}}
-	replayed := replayedBody(apirefusal.V2Problem, route, http.StatusRequestEntityTooLarge, stored)
+	replayed := replayedBrokerBody(apirefusal.V2Problem, []apicode.Code{apicode.RequestTooLarge}, http.StatusRequestEntityTooLarge, stored)
 	var body struct {
 		dispatchwire.Problem
 		AnswerID string `json:"answer_id"`
@@ -89,8 +131,8 @@ func TestBrokerAnswerIDAlsoPrecedesMatchingWordsOnV2(t *testing.T) {
 
 func TestBrokerReplayUsesOnlyItsRoutesDeclaredAndLayerCodes(t *testing.T) {
 	t.Parallel()
-	const canary = "ghs_CollisionCanaryNotForClients00001"
-	route := keyedRoute{brokerRelay: true, ownRefusalCodes: []apicode.Code{apicode.InvalidJSON, apicode.InternalError}}
+	canary := plantedCanary()
+	codes := []apicode.Code{apicode.InvalidJSON, apicode.InternalError}
 	for _, row := range []struct {
 		code   string
 		status int
@@ -100,7 +142,7 @@ func TestBrokerReplayUsesOnlyItsRoutesDeclaredAndLayerCodes(t *testing.T) {
 		{"SHUTTING_DOWN", http.StatusServiceUnavailable},
 	} {
 		stored := []byte(`{"code":"` + row.code + `","error":"` + canary + `"}`)
-		replayed := replayedBody(apirefusal.V1, route, row.status, stored)
+		replayed := replayedBrokerBody(apirefusal.V1, codes, row.status, stored)
 		var body brokerRefusalV2
 		if err := json.Unmarshal(replayed, &body); err != nil || body.Code != row.code ||
 			body.Error != fmt.Sprintf("the secrets broker answered %d %s", row.status, row.code) || strings.Contains(string(replayed), canary) {
@@ -108,7 +150,7 @@ func TestBrokerReplayUsesOnlyItsRoutesDeclaredAndLayerCodes(t *testing.T) {
 		}
 	}
 	own := []byte(`{"code":"INVALID_JSON","error":"the route's decoder refused this input"}`)
-	if got := replayedBody(apirefusal.V1, route, http.StatusBadRequest, own); string(got) != string(own) {
+	if got := replayedBrokerBody(apirefusal.V1, codes, http.StatusBadRequest, own); string(got) != string(own) {
 		t.Errorf("own layer refusal = %s, want stored bytes %s", got, own)
 	}
 }

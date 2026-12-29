@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -146,7 +145,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	verified, err := s.deps.BrokerTokens.VerifyHeld(r.Context(), r)
 	if err != nil {
-		return model.Actor{}, false, s.verifyRefusal(err)
+		return model.Actor{}, false, s.verifyRefusal(r, err)
 	}
 	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
 		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
@@ -164,7 +163,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 
 	caller, keptUntil, err := s.deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
-		return model.Actor{}, false, s.verifyRefusal(err)
+		return model.Actor{}, false, s.verifyRefusal(r, err)
 	}
 
 	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
@@ -238,7 +237,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	return actor, false, nil
 }
 
-func brokerTokenRefusal(err error) (*apiError, bool) {
+func (s *server) brokerTokenRefusal(r *http.Request, err error) (*apiError, bool) {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true
@@ -250,7 +249,8 @@ func brokerTokenRefusal(err error) (*apiError, bool) {
 		return errorf(apicode.BrokerTokenNotASession,
 			"this access token is not a session's credential: the secrets broker names no session for it"), true
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", apirefusal.LogFields(err)...)
+		s.log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
+			refusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
 		refusal := errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
@@ -261,8 +261,8 @@ func brokerTokenRefusal(err error) (*apiError, bool) {
 	return nil, false
 }
 
-func (s *server) verifyRefusal(err error) error {
-	if refusal, refused := brokerTokenRefusal(err); refused {
+func (s *server) verifyRefusal(r *http.Request, err error) error {
+	if refusal, refused := s.brokerTokenRefusal(r, err); refused {
 		return refusal
 	}
 	if errors.Is(err, ciphertoken.ErrRateLimited) {

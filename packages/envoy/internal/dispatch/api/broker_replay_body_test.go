@@ -15,7 +15,7 @@ func TestBrokerReplayRewritesOnlyBrokerRoutesAndKeepsOwnWords(t *testing.T) {
 	const stored = `{"code":"GRANT_MOVING","error":"upstream-only diagnostic","answer_id":"answer-1"}`
 	const fixed = "the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again"
 	for _, form := range []apirefusal.Form{apirefusal.V1, apirefusal.V2, apirefusal.V2Problem} {
-		replayed := replayedBody(form, keyedRoute{brokerRelay: true}, http.StatusConflict, []byte(stored))
+		replayed := replayedBrokerBody(form, nil, http.StatusConflict, []byte(stored))
 		var refusal struct {
 			dispatchwire.Problem
 			AnswerID string `json:"answer_id"`
@@ -41,14 +41,17 @@ func TestBrokerReplayRewritesOnlyBrokerRoutesAndKeepsOwnWords(t *testing.T) {
 		{"Dispatch's own internal error", apirefusal.V1, http.StatusInternalServerError, true, `{"code":"INTERNAL","error":"internal server error"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			replayed := replayedBody(row.form, keyedRoute{brokerRelay: row.broker}, row.status, []byte(row.body))
+			replayed := replayedBody(row.form, row.status, []byte(row.body))
+			if row.broker {
+				replayed = replayedBrokerBody(row.form, nil, row.status, []byte(row.body))
+			}
 			if string(replayed) != row.body {
 				t.Errorf("replay = %s, want the stored bytes %s", replayed, row.body)
 			}
 		})
 	}
 	const oldUndeclared = `{"code":"AGENT_SECRETS_REFUSAL_UNDECLARED","error":"the secrets broker answered 409 GRANT_SHIFTING: upstream-only diagnostic","answer_id":"answer-2"}`
-	replayed := replayedBody(apirefusal.V2Problem, keyedRoute{brokerRelay: true}, http.StatusBadGateway, []byte(oldUndeclared))
+	replayed := replayedBrokerBody(apirefusal.V2Problem, nil, http.StatusBadGateway, []byte(oldUndeclared))
 	if strings.Contains(string(replayed), "upstream-only diagnostic") || !strings.Contains(string(replayed), `"error":"the secrets broker answered 409 GRANT_SHIFTING"`) || !strings.Contains(string(replayed), `"answer_id":"answer-2"`) {
 		t.Errorf("undeclared broker replay = %s, want only the broker's status and code, with answer_id", replayed)
 	}

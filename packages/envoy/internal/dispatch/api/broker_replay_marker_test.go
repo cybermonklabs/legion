@@ -24,7 +24,11 @@ func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 			_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 			pattern := "/api/v2/marker-" + row.name
 			route := v1Route(served, keyedRigRoute(pattern))
-			route.Version, route.RefusalForm, route.BrokerRelay = apiV2, row.form, row.broker
+			route.Version, route.RefusalForm = apiV2, row.form
+			if row.broker {
+				route.Refusals = []apicode.Refusal{brokerUnconfiguredRefusal}
+				route.Replay = served.brokerReplay([]apicode.Code{apicode.InvalidBody}, nil)
+			}
 			mux := http.NewServeMux()
 			mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(withMount(&mount{version: apiV2, route: &route},
 				served.gateCallerScopes(route, served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {

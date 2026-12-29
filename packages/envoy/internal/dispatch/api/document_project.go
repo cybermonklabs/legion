@@ -122,7 +122,7 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	if ended == nil {
 		return false
 	}
-	s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+	s.writeAuthenticationError(w, r, s.socketCheckRefusal(r, ended))
 	return true
 }
 

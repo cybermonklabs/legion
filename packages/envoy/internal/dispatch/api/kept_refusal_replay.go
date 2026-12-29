@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,7 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
 
-func replayedBody(form apirefusal.Form, route keyedRoute, status int, stored []byte) []byte {
+func replayedBody(form apirefusal.Form, status int, stored []byte) []byte {
+	if form != apirefusal.V2Problem || status/100 == 2 {
+		return stored
+	}
+	return keptProblem(status, stored)
+}
+
+func replayedBrokerBody(form apirefusal.Form, codes []apicode.Code, status int, stored []byte) []byte {
 	if status/100 == 2 {
 		return stored
 	}
@@ -22,8 +31,8 @@ func replayedBody(form apirefusal.Form, route keyedRoute, status int, stored []b
 		AnswerID string `json:"answer_id"`
 	}
 	named := json.Unmarshal(stored, &kept) == nil && kept.Code != ""
-	if route.brokerRelay && (kept.AnswerID != "" || !named || !unmarkedOwnMessage(form, kept.ErrorBody)) {
-		if body, fromBroker := replayedBrokerRefusal(form, route, status, stored); fromBroker {
+	if kept.AnswerID != "" || !named || !unmarkedOwnMessage(form, kept.ErrorBody) {
+		if body, fromBroker := replayedBrokerRefusal(form, codes, status, stored); fromBroker {
 			return body
 		}
 		if named {
@@ -32,10 +41,7 @@ func replayedBody(form apirefusal.Form, route keyedRoute, status int, stored []b
 			}
 		}
 	}
-	if form != apirefusal.V2Problem {
-		return stored
-	}
-	return keptProblem(status, stored)
+	return replayedBody(form, status, stored)
 }
 
 func keptProblem(status int, stored []byte) []byte {
@@ -149,7 +155,7 @@ func replayedUndeclaredMessage(text string) string {
 	return "the secrets broker answered a refusal that no call of Dispatch declares"
 }
 
-func replayedBrokerRefusal(form apirefusal.Form, route keyedRoute, status int, stored []byte) (body []byte, fromBroker bool) {
+func replayedBrokerRefusal(form apirefusal.Form, codes []apicode.Code, status int, stored []byte) (body []byte, fromBroker bool) {
 	var parsed struct {
 		apirefusal.ErrorBody
 		AnswerID string `json:"answer_id"`
@@ -167,7 +173,7 @@ func replayedBrokerRefusal(form apirefusal.Form, route keyedRoute, status int, s
 		})
 		return answer.body.Bytes(), true
 	}
-	if _, brokers := brokerMessageOnWire(status, parsed.Code); parsed.AnswerID == "" && !brokers && answersItself(form, route.ownRefusalCodes, status, parsed.Code) {
+	if _, brokers := brokerMessageOnWire(status, parsed.Code); parsed.AnswerID == "" && !brokers && answersItself(form, codes, status, parsed.Code) {
 		return nil, false
 	}
 	code, refusal := brokerRefusalOnV1(&cipher.Error{Status: status, Code: parsed.Code, Body: stored})
@@ -192,4 +198,67 @@ func replayedDeclaredBrokerRefusal(status int, name, text string) (apicode.Code,
 		}
 	}
 	return code, message, declared
+}
+
+func (route apiRoute) relaysBroker() bool {
+	if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
+		return true
+	}
+	return route.Version == apiV1 && slices.Contains(brokerRouteSuccessors, route.Successor.Method+" "+route.Successor.Pattern)
+}
+
+var brokerRouteSuccessors = []string{
+	"GET /credential-grants", "DELETE /credential-grants/{id}",
+	"GET /credential-requests", "PUT /credential-requests/{id}/state",
+	"POST /machine-login-lookups", "GET /machine-logins", "DELETE /machine-logins/{id}",
+	"GET /me/signins", "DELETE /me/signins/{id}",
+}
+
+func (route apiRoute) keepsOwnRefusals() bool {
+	return route.refusalForm() == apirefusal.V2Problem || route.relaysBroker()
+}
+
+func (s *server) mountBrokerReplays(routes []apiRoute) {
+	declared := map[string][]apicode.Code{}
+	for _, route := range routes {
+		if route.Version == apiV2 && route.relaysBroker() {
+			declared[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] =
+				routeOwnRefusalCodes(mountedPolicy(route), routeFactsOf(route, false))
+		}
+	}
+	for index := range routes {
+		route := &routes[index]
+		if !route.relaysBroker() {
+			continue
+		}
+		codes := operationCodes(mountedPolicy(*route), routeFactsOf(*route, false))
+		if route.Version == apiV1 {
+			codes = append(codes, declared[route.Successor.Method+" "+route.Successor.Pattern]...)
+		}
+		route.Replay = s.brokerReplay(codes, route.Replay)
+	}
+}
+
+func (s *server) brokerReplay(codes []apicode.Code, recover keyedReplay) keyedReplay {
+	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
+		if held.recovery != nil && recover != nil {
+			recover(w, r, held, stored)
+			return
+		}
+		if !held.ownRefusal {
+			form := requestRefusalForm(r)
+			if held.problem != nil {
+				form = form.Names()
+			}
+			body := replayedBrokerBody(form, codes, *held.status, held.response)
+			if !bytes.Equal(body, held.response) {
+				held.headers = held.headers.Clone()
+				held.headers.Del("Content-Length")
+				held.headers.Set("Content-Type", form.ContentType())
+				held.response = body
+			}
+			held.ownRefusal = true
+		}
+		s.replayStoredAnswer(w, r, keyedRoute{}, held, false)
+	}
 }

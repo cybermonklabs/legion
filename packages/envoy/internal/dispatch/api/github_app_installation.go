@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -27,7 +26,7 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, githubapp.ErrInstallationSuspended):
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
 	case err != nil:
-		slog.WarnContext(r.Context(), "dispatch: GitHub could not be read for the App's installation on a repository",
+		s.log().WarnContext(r.Context(), "dispatch: GitHub could not be read for the App's installation on a repository",
 			append([]any{"repository", owner + "/" + name}, refusalConversionFields(r, err, apicode.GitHubUnreadable.Name(), apicode.GitHubUnreadable.Status())...)...)
 		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("GitHub could not be read for the GitHub App installation on %s/%s", owner, name))
 	default:

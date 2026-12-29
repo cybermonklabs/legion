@@ -295,16 +295,14 @@ type apiRoute struct {
 	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
 	ApproveOnly bool
 	// past refuseLimitedToken on such a route and is held to these states once the decoder has
-	ApproveStates         []string
-	ApproveApprovalAsks   bool
-	Delegation            delegationWrite
-	DelegationState       string
-	storesNothing         bool
-	BrokerRelay           bool
-	brokerOwnRefusalCodes []apicode.Code
-	columns               bool
-	ref                   RouteRef
-	handlerKey            HandlerKey
+	ApproveStates       []string
+	ApproveApprovalAsks bool
+	Delegation          delegationWrite
+	DelegationState     string
+	storesNothing       bool
+	columns             bool
+	ref                 RouteRef
+	handlerKey          HandlerKey
 }
 
 func (route apiRoute) shape() routeShape {

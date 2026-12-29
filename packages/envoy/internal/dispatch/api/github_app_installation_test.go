@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -127,15 +129,23 @@ func TestAppInstallationGitHubFailureWithARateLimitAnswersAFixedMessage(t *testi
 	}
 }
 
-//nolint:paralleltest // It captures the default logger used by the GitHub failure conversion.
 func TestAppInstallationFailuresKeepUpstreamCanariesOutOfBothVersionsAndLogs(t *testing.T) {
-	const canary = "ghs_GitHubCanaryNotForClients00000001"
+	t.Parallel()
+	canary := plantedCanary()
 	logs := new(logtest.Recorder)
-	logtest.SetDefault(t, logs)
-	handler := appInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		fmt.Fprint(w, `{"message":"upstream `+canary+`"}`)
+	}})
+	handler, _, deps := newTestServer(t, testServerOptions{
+		app: &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream,
+		logger: slog.New(logs),
 	})
+	_, failure := deps.GitHub.Installed(t.Context(), "acme", "widgets")
+	var statusError *githubapp.StatusError
+	if !errors.As(failure, &statusError) || !strings.Contains(string(statusError.Body), canary) {
+		t.Fatalf("GitHub client failure = %#v, want its body to carry the canary", failure)
+	}
 	for _, row := range []struct{ path, operation string }{
 		{"/api/v1/github/app-installation/acme/widgets", "GET /api/v1/github/app-installation/{owner}/{repo}"},
 		{"/api/v2/repositories/acme/widgets/app-installation", "GET /api/v2/repositories/{owner}/{repo}/app-installation"},
@@ -150,21 +160,16 @@ func TestAppInstallationFailuresKeepUpstreamCanariesOutOfBothVersionsAndLogs(t *
 		}
 		found := 0
 		for _, record := range logs.Records()[before:] {
-			fields := map[string]slog.Value{}
-			record.Attrs(func(attr slog.Attr) bool {
-				fields[attr.Key] = attr.Value
-				return true
-			})
+			fields := refusalRecordFields(record)
 			if strings.Contains(record.Message+fmt.Sprint(fields), canary) {
 				t.Errorf("GET %s logged the upstream canary: %v", path, fields)
 			}
-			if fields["code"].String() != "GITHUB_UNREADABLE" {
+			if record.Message != "dispatch: GitHub could not be read for the App's installation on a repository" {
 				continue
 			}
 			found++
-			if fields["operation"].String() != row.operation || fields["repository"].String() != "acme/widgets" ||
-				fields["status"].String() != "502" || fields["error_types"].String() == "" ||
-				fields["site"].String() == "" {
+			if fields["code"] != "GITHUB_UNREADABLE" || fields["operation"] != row.operation || fields["repository"] != "acme/widgets" ||
+				fields["status"] != "502" || fields["error_types"] == "" || fields["site"] == "" {
 				t.Errorf("GET %s conversion fields = %v, want operation, repository, status and safe error fields", path, fields)
 			}
 		}

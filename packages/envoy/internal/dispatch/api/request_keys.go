@@ -64,8 +64,6 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 type keyedRoute struct {
 	replay                 keyedReplay
 	resumes                bool
-	brokerRelay            bool
-	ownRefusalCodes        []apicode.Code
 	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	reread                 keyedReread
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
@@ -228,10 +226,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := mounted.keyed()
-	base.brokerRelay = mounted.BrokerRelay
-	if base.brokerRelay {
-		base.ownRefusalCodes = append(operationCodes(mountedPolicy(mounted), routeFactsOf(mounted, false)), mounted.brokerOwnRefusalCodes...)
-	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		prepared := preparedKeyedRequestOf(r)
 		key, present, err := "", prepared != nil, error(nil)
@@ -1243,6 +1237,10 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 		s.refuseKeyed(w, r, route, err, nil)
 		return
 	}
+	if route.replay != nil && held.recovery == nil && held.kept && !held.succeeded() && !ended {
+		route.replay(w, r, held, nil)
+		return
+	}
 	s.replayStoredAnswer(w, r, route, held, ended)
 }
 
@@ -1263,7 +1261,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		replayed := body
 		if held.problem != nil {
 			if !held.ownRefusal {
-				replayed = replayedBody(form.Names(), route, *held.status, replayed)
+				replayed = replayedBody(form.Names(), *held.status, replayed)
 			}
 			replayed, err = held.problem.Restore(*held.status, replayed)
 			if err != nil {
@@ -1272,7 +1270,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			}
 			form = apirefusal.V2Problem
 		} else if !held.ownRefusal {
-			replayed = replayedBody(form, route, *held.status, replayed)
+			replayed = replayedBody(form, *held.status, replayed)
 		}
 		rewritten := !bytes.Equal(replayed, body)
 		if projected || rewritten {
@@ -1283,7 +1281,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			}
 		}
 		body = replayed
-		if *held.status/100 != 2 {
+		if held.problem != nil || *held.status/100 != 2 {
 			apirefusal.NoteBodyCode(w, body)
 		}
 		recipients := held.recipients
@@ -1475,8 +1473,7 @@ func (s *server) settleRequestKey(
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
 		}
-		if route, mounted := mountedRoute(r.Context()); status/100 != 2 && mounted &&
-			(route.refusalForm() == apirefusal.V2Problem || route.BrokerRelay) {
+		if route, mounted := mountedRoute(r.Context()); status/100 != 2 && mounted && route.keepsOwnRefusals() {
 			headers[storedOwnRefusal] = []string{}
 		}
 	}
@@ -1603,6 +1600,10 @@ func replayRecovered[T recoveryPoint](
 	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
 ) keyedReplay {
 	return func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte) {
+		if held.recovery == nil {
+			s.replayStoredAnswer(w, r, keyedRoute{}, held, false)
+			return
+		}
 		var point T
 		if err := json.Unmarshal(held.recovery, &point); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))

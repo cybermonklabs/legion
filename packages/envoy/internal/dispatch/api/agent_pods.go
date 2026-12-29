@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
 
@@ -96,7 +95,8 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
 	readings, err := s.deps.PodView.Read(r.Context(), sessions)
 	if err != nil {
-		s.log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series", apirefusal.LogFields(err)...)
+		s.log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series",
+			refusalConversionFields(r, err, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
 		writeError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
 		return
 	}

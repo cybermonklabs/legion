@@ -413,7 +413,6 @@ func (s *server) routes() []apiRoute {
 			routes[index].Description += controllerRuleText
 		}
 	}
-	markBrokerRelays(routes)
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
@@ -423,6 +422,7 @@ func (s *server) routes() []apiRoute {
 	if faults := applyRefusalForms(routes, s.registries()); len(faults) > 0 {
 		panic("api: the route table's refusal forms are invalid: " + strings.Join(faults, "; "))
 	}
+	s.mountBrokerReplays(routes)
 	return routes
 }
 
@@ -439,24 +439,6 @@ func applyRefusalForms(routes []apiRoute, registries routeRegistries) []string {
 		}
 	}
 	return faults
-}
-
-func markBrokerRelays(routes []apiRoute) {
-	relaying := map[string]*apiRoute{}
-	for index := range routes {
-		route := &routes[index]
-		if route.Version == apiV2 && slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
-			route.BrokerRelay = true
-			relaying[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] = route
-		}
-	}
-	for index := range routes {
-		route := &routes[index]
-		if successor := relaying[route.Successor.Method+" "+route.Successor.Pattern]; route.Version == apiV1 && successor != nil {
-			route.BrokerRelay = true
-			route.brokerOwnRefusalCodes = routeOwnRefusalCodes(mountedPolicy(*successor), routeFactsOf(*successor, false))
-		}
-	}
 }
 
 type registeredDecl struct {

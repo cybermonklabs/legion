@@ -12,20 +12,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-const canary = "ghs_PLANTED00canary0123456789abcdef"
-
-const brokerCanaryText = "upstream-only diagnostic: " + canary
-
 // TestEveryDeclaredBrokerCodeHasAFixedMessage holds each declared broker refusal to one fixed
 // message on both API versions and one live-conversion log containing only safe upstream fields.
-//
-//nolint:paralleltest // It captures the default logger used by the live broker conversion.
 func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
+	t.Parallel()
 	declared := make(map[apicode.Code]bool)
 	for _, call := range brokerCalls {
 		type answered struct {
@@ -57,36 +51,54 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 			t.Errorf("brokerFixedMessages holds %s, which no brokerCall declares", code)
 		}
 	}
-	t.Run("the calls of every /api/v2 credential route are listed", func(t *testing.T) {
-		for _, calls := range v2BrokerCalls {
-			for _, call := range calls {
-				if !slices.ContainsFunc(brokerCalls, func(listed brokerCall) bool { return slices.Equal(listed.Routes, call.Routes) }) {
-					t.Errorf("brokerCalls does not hold the call of %q", call.Routes)
-				}
+	for _, calls := range v2BrokerCalls {
+		for _, call := range calls {
+			if !slices.ContainsFunc(brokerCalls, func(listed brokerCall) bool { return slices.Equal(listed.Routes, call.Routes) }) {
+				t.Errorf("brokerCalls does not hold the call of %q", call.Routes)
 			}
 		}
-	})
+	}
+}
+
+func brokerClientRefusal(t *testing.T, status int, body []byte) *cipher.Error {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}))
+	defer upstream.Close()
+	_, err := cipher.New(upstream.URL, accountTokenFile(t, credentialTestAccountToken)).Pending(t.Context(), "alice")
+	var refusal *cipher.Error
+	if !errors.As(err, &refusal) || refusal.Status != status || string(refusal.Body) != string(body) {
+		t.Fatalf("broker client error = %#v, want status %d and the upstream body", err, status)
+	}
+	return refusal
 }
 
 func relayedBrokerMessage(t *testing.T, call brokerCall, version apiVersion, brokerStatus int, brokerName string, status int, name string) string {
 	t.Helper()
 	logs := new(logtest.Recorder)
-	logtest.SetDefault(t, logs)
+	served := &server{deps: Deps{Logger: slog.New(logs)}}
+	canary := plantedCanary()
 	var messages []string
-	for _, words := range []string{brokerCanaryText, "other words of the broker's own"} {
+	for _, words := range []string{"upstream-only diagnostic: " + canary, "other words of the broker's own"} {
 		body, err := json.Marshal(map[string]string{"code": brokerName, "error": words})
 		if err != nil {
 			t.Fatal(err)
 		}
-		refused := &cipher.Error{Status: brokerStatus, Code: brokerName, Body: body}
+		refused := brokerClientRefusal(t, brokerStatus, body)
+		if !strings.Contains(string(refused.Body), words) {
+			t.Fatal("the broker client's error does not carry the planted words")
+		}
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
 		before := len(logs.Records())
 		withMount(&mount{version: version, name: "GET /api/broker-probe"}, func(w http.ResponseWriter, r *http.Request) {
 			if version == apiV2 {
-				relayBrokerRefusalV2(w, r, refused, call)
+				served.relayBrokerRefusalV2(w, r, refused, call)
 			} else {
-				relayBrokerResponse(w, r, nil, refused)
+				served.relayBrokerResponse(w, r, nil, refused)
 			}
 		})(response, request)
 		code, message := refusalOf(t, response)
@@ -105,117 +117,153 @@ func relayedBrokerMessage(t *testing.T, call brokerCall, version apiVersion, bro
 	return messages[0]
 }
 
-func requireBrokerConversionLog(t *testing.T, records []slog.Record, status int, code string, upstreamStatus int, upstreamCode, canary string) {
-	t.Helper()
-	if len(records) != 1 {
-		t.Fatalf("live conversion logged %d lines, want one: %v", len(records), records)
-	}
-	fields := map[string]slog.Value{}
-	records[0].Attrs(func(attr slog.Attr) bool {
-		fields[attr.Key] = attr.Value
+func refusalRecordFields(record slog.Record) map[string]string {
+	fields := map[string]string{}
+	record.Attrs(func(attr slog.Attr) bool {
+		fields[attr.Key] = attr.Value.String()
 		return true
 	})
-	if fields["code"].String() != code || fields["status"].String() != fmt.Sprint(status) ||
-		fields["operation"].String() != "GET /api/broker-probe" ||
-		fields["upstream_status"].String() != fmt.Sprint(upstreamStatus) || fields["upstream_code"].String() != upstreamCode ||
-		!strings.Contains(fields["error_types"].String(), "*cipher.Error") || fields["site"].String() == "" {
-		t.Errorf("conversion fields = %v, want code %s, status %d, operation and broker status/code %d %s", fields, code, status, upstreamStatus, upstreamCode)
+	return fields
+}
+
+func requireBrokerConversionLog(t *testing.T, records []slog.Record, status int, code string, upstreamStatus int, upstreamCode, canary string) {
+	t.Helper()
+	found := 0
+	for _, record := range records {
+		fields := refusalRecordFields(record)
+		if strings.Contains(record.Message+fmt.Sprint(fields), canary) {
+			t.Errorf("conversion log holds the upstream canary: %v", fields)
+		}
+		if record.Message != "dispatch: converted the secrets broker's refusal" {
+			continue
+		}
+		found++
+		if fields["code"] != code || fields["status"] != fmt.Sprint(status) ||
+			fields["operation"] != "GET /api/broker-probe" || fields["upstream_status"] != fmt.Sprint(upstreamStatus) ||
+			!strings.Contains(fields["error_types"], "*cipher.Error") || fields["site"] == "" {
+			t.Errorf("conversion fields = %v, want code %s, status %d, operation and safe broker fields", fields, code, status)
+		}
+		if apicode.IsValidCodeShape(upstreamCode) {
+			if fields["upstream_code"] != upstreamCode {
+				t.Errorf("upstream_code = %q, want %q", fields["upstream_code"], upstreamCode)
+			}
+		} else if _, present := fields["upstream_code"]; present {
+			t.Errorf("an invalid broker code reached the log: %v", fields)
+		}
 	}
-	if strings.Contains(records[0].Message+fmt.Sprint(fields), canary) {
-		t.Errorf("conversion log holds the upstream canary: %v", fields)
+	if found != 1 {
+		t.Fatalf("live conversion logged %d warnings, want one: %v", found, records)
 	}
 }
 
-//nolint:paralleltest // It captures the default logger used by the live broker conversion.
 func TestAMalformedBrokerCodeKeepsItsRichMembersAndLogsItsConversion(t *testing.T) {
-	logs := new(logtest.Recorder)
-	logtest.SetDefault(t, logs)
-	const canary = "ghs_MalformedCanaryNotForClients00001"
-	refusal := &cipher.Error{
-		Status: http.StatusConflict, Code: "invalid-code",
-		Body: json.RawMessage(`{"code":"invalid-code","error":"` + canary + `","answer_id":"answer-malformed","approve_url":"https://secrets.example.com/approve/answer-malformed"}`),
+	t.Parallel()
+	canary := plantedCanary()
+	upstreamBody := []byte(`{"code":"` + canary + `","error":"refused","answer_id":"answer-malformed","approve_url":"https://secrets.example.com/approve/answer-malformed"}`)
+	refusal := brokerClientRefusal(t, http.StatusConflict, upstreamBody)
+	if refusal.Code != canary {
+		t.Fatal("the broker client did not retain the canary in code")
 	}
-	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
-	withMount(&mount{version: apiV1, name: "GET /api/broker-probe"}, func(w http.ResponseWriter, r *http.Request) {
-		relayBrokerResponse(w, r, nil, refusal)
-	})(response, request)
-	body := decodeBody[brokerRefusalV2](t, response)
-	if response.Code != http.StatusConflict || body.Code != "AGENT_SECRETS_UNAVAILABLE" ||
-		body.Error != "the secrets broker returned an unreadable error" || body.AnswerID != "answer-malformed" ||
-		body.ApproveURL != "https://secrets.example.com/approve/answer-malformed" || strings.Contains(response.Body.String(), canary) {
-		t.Fatalf("malformed broker refusal = %d %s, want its status and rich members with Dispatch's code and words", response.Code, response.Body)
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		logs := new(logtest.Recorder)
+		served := &server{deps: Deps{Logger: slog.New(logs)}}
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
+		withMount(&mount{version: version, name: "GET /api/broker-probe"}, func(w http.ResponseWriter, r *http.Request) {
+			if version == apiV1 {
+				served.relayBrokerResponse(w, r, nil, refusal)
+			} else {
+				served.relayBrokerRefusalV2(w, r, refusal, brokerRevokeGrantCall)
+			}
+		})(response, request)
+		wantCode, wantStatus, wantMessage := "AGENT_SECRETS_UNAVAILABLE", http.StatusConflict, "the secrets broker returned an unreadable error"
+		if version == apiV2 {
+			wantCode, wantStatus, wantMessage = "AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway, "the secrets broker answered 409 naming no code"
+		}
+		body := decodeBody[brokerRefusalV2](t, response)
+		if response.Code != wantStatus || body.Code != wantCode || body.Error != wantMessage || body.AnswerID != "answer-malformed" ||
+			body.ApproveURL != "https://secrets.example.com/approve/answer-malformed" || strings.Contains(response.Body.String(), canary) {
+			t.Fatalf("v%d malformed broker refusal = %d %s, want its rich members and safe status/code", version, response.Code, response.Body)
+		}
+		requireBrokerConversionLog(t, logs.Records(), wantStatus, wantCode, http.StatusConflict, canary, canary)
 	}
-	requireBrokerConversionLog(t, logs.Records(), http.StatusConflict, "AGENT_SECRETS_UNAVAILABLE", http.StatusConflict, "invalid-code", canary)
 }
 
-//nolint:paralleltest // It captures the default logger to distinguish replay from a live conversion.
 func TestBrokerReplayWritesNoLiveConversionLog(t *testing.T) {
+	t.Parallel()
 	logs := new(logtest.Recorder)
-	logtest.SetDefault(t, logs)
-	replayedBody(apirefusal.V1, keyedRoute{brokerRelay: true}, http.StatusConflict,
-		[]byte(`{"code":"GRANT_MOVING","error":"old broker words","answer_id":"answer-log"}`))
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: slog.New(logs)})
+	status := http.StatusConflict
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/broker-probe", nil)
+	served.brokerReplay(nil, nil)(response, request, heldRequestKey{status: &status, kept: true, headers: http.Header{},
+		response: []byte(`{"code":"GRANT_MOVING","error":"old broker words","answer_id":"answer-log"}`)}, nil)
 	if records := logs.Records(); len(records) != 0 {
 		t.Fatalf("replay logged %d live conversions, want none: %v", len(records), records)
 	}
 }
 
-//nolint:paralleltest // It captures the default logger used by the live broker conversion.
 func TestAnUnansweredBrokerLogsItsSafeCauseAndOperation(t *testing.T) {
-	const canary = "ghs_UnansweredCanaryNotForClients0001"
-	logs := new(logtest.Recorder)
-	logtest.SetDefault(t, logs)
+	t.Parallel()
+	canary := plantedCanary()
+	failure := errors.New(canary)
+	if !strings.Contains(failure.Error(), canary) {
+		t.Fatal("the transport failure holds no canary")
+	}
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		before := len(logs.Records())
+		logs := new(logtest.Recorder)
+		served := &server{deps: Deps{Logger: slog.New(logs)}}
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
-		withMount(&mount{version: version, name: "GET /api/broker-probe"}, func(w http.ResponseWriter, r *http.Request) {
-			writeBrokerUnanswered(w, r, errors.New(canary))
-		})(response, request)
+		withMount(&mount{version: version, name: "GET /api/broker-probe"}, func(w http.ResponseWriter, r *http.Request) { served.writeBrokerUnanswered(w, r, failure) })(response, request)
 		if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), canary) {
 			t.Fatalf("unanswered broker = %d %s, want a safe 503", response.Code, response.Body)
 		}
-		records := logs.Records()[before:]
-		if len(records) != 1 {
-			t.Fatalf("unanswered broker logged %d lines, want one", len(records))
-		}
-		fields := map[string]slog.Value{}
-		records[0].Attrs(func(attr slog.Attr) bool {
-			fields[attr.Key] = attr.Value
-			return true
-		})
 		code, _ := refusalOf(t, response)
-		if fields["code"].String() != code || fields["operation"].String() != "GET /api/broker-probe" ||
-			fields["status"].String() != "503" || fields["error_types"].String() == "" || fields["site"].String() == "" ||
-			strings.Contains(records[0].Message+fmt.Sprint(fields), canary) {
-			t.Errorf("unanswered broker fields = %v, want its code, operation and safe cause without the canary", fields)
-		}
+		requireOwnConversionLog(t, logs.Records(), canary, "dispatch: the secrets broker did not answer", code, "GET /api/broker-probe")
 	}
 }
 
-//nolint:paralleltest // It captures the default logger used by the live broker conversion.
 func TestAnUnreadableBrokerAccountTokenLogsItsSafeCauseAndOperation(t *testing.T) {
-	const canary = "ghs_AccountFileCanaryNotForClients001"
-	logs := new(logtest.Recorder)
-	logtest.SetDefault(t, logs)
-	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
-	withMount(&mount{version: apiV1, name: "GET /api/broker-probe"}, func(w http.ResponseWriter, r *http.Request) {
-		writeBrokerUnanswered(w, r, &cipher.AccountTokenError{Setting: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Path: canary, Err: errors.New(canary)})
-	})(response, request)
-	records := logs.Records()
-	if len(records) != 1 {
-		t.Fatalf("account-token failure logged %d lines, want one", len(records))
+	t.Parallel()
+	canary := plantedCanary()
+	failure := &cipher.AccountTokenError{Setting: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Path: canary, Err: errors.New(canary)}
+	if !strings.Contains(failure.Error(), canary) {
+		t.Fatal("the account-token error holds no canary")
 	}
-	fields := map[string]slog.Value{}
-	records[0].Attrs(func(attr slog.Attr) bool {
-		fields[attr.Key] = attr.Value
-		return true
-	})
-	if response.Code != http.StatusInternalServerError || fields["code"].String() != "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE" ||
-		fields["operation"].String() != "GET /api/broker-probe" || fields["setting"].String() != "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE" ||
-		fields["error_types"].String() == "" || fields["site"].String() == "" ||
-		strings.Contains(response.Body.String()+records[0].Message+fmt.Sprint(fields), canary) {
-		t.Errorf("account-token refusal = %d %s, fields = %v; want its setting and safe cause without the canary", response.Code, response.Body, fields)
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		logs := new(logtest.Recorder)
+		served := &server{deps: Deps{Logger: slog.New(logs)}}
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
+		withMount(&mount{version: version, name: "GET /api/broker-probe"}, func(w http.ResponseWriter, r *http.Request) { served.writeBrokerUnanswered(w, r, failure) })(response, request)
+		if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), canary) {
+			t.Fatalf("account-token failure = %d %s, want a safe 500", response.Code, response.Body)
+		}
+		requireOwnConversionLog(t, logs.Records(), canary, "dispatch: cannot read its ServiceAccount token for the secrets broker", "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", "GET /api/broker-probe")
+	}
+}
+
+func requireOwnConversionLog(t *testing.T, records []slog.Record, canary, message, code, operation string) {
+	t.Helper()
+	found := 0
+	for _, record := range records {
+		fields := refusalRecordFields(record)
+		if strings.Contains(record.Message+fmt.Sprint(fields), canary) {
+			t.Errorf("the API log holds the canary: %v", fields)
+		}
+		if record.Message != message {
+			continue
+		}
+		found++
+		if _, present := fields["operation"]; !present {
+			t.Error("the conversion log omits its operation field")
+		}
+		if fields["code"] != code || fields["operation"] != operation || fields["error_types"] == "" || fields["site"] == "" {
+			t.Errorf("conversion fields = %v, want %s, %s and safe error fields", fields, code, operation)
+		}
+	}
+	if found != 1 {
+		t.Errorf("found %d conversion warnings %q, want one", found, message)
 	}
 }
