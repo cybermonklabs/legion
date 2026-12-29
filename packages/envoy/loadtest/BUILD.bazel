@@ -56,6 +56,25 @@ _DURABLE_PROBE_CASES = [
     "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
 ]
 
+_FAILOVER_CASES = [
+    "TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad",
+    "TestAGateChangeThatNoWriteExplainsIsCounted",
+    "TestAWriteNearTheFailoverIsJudgedByWhatOutlivedTheOldServer",
+    "TestAnAcknowledgedPersonalWriteIsNotJudgedWithoutItsPerson",
+    "TestEachWriteTheMixCanSendHasAFailoverRule",
+    "TestTheFailoverIsNotJudgedAfterASecondStart",
+    "TestTheFailoverJournalHoldsEachWriteAndCountsACutLine",
+    "TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy",
+    "TestTheFailoverRecordReadsTheLoadsOfferedRate",
+    "TestTheFailoverTakesGooglesEndOfItsOwnOperationAlone",
+    "TestTheFailoverTimesAServerFromItsLastFailedProbe",
+    "TestTheFailoverVerdictAndItsExitStatus",
+    "TestTheFailoverWaitsForTheLoadsWarmup",
+    "TestTheGateMatchTellsALostWriteFromOneThatItCannotTell",
+    "TestTheMatchKeepsARepeatedRequestApartFromADoubledWrite",
+    "TestTheMatchTellsTheServersOwnVersionFromASecondEdit",
+]
+
 _COPY_MARKED_SEED_CASES = [
     "TestACopyOfAMarkedSeedHoldsNoSessionsTitleDirectoryOrHost",
 ]
@@ -69,6 +88,7 @@ _PART_CASES = (
     _SEED_WRITE_CASES +
     _SEED_DOCUMENT_CASES +
     _DURABLE_PROBE_CASES +
+    _FAILOVER_CASES +
     _COPY_MARKED_SEED_CASES
 )
 
@@ -169,6 +189,14 @@ go_library(
         "editors.go",
         "effects.go",
         "events.go",
+        "failover.go",
+        "failover_gates.go",
+        "failover_journal.go",
+        "failover_judge.go",
+        "failover_match.go",
+        "failover_probe.go",
+        "failover_report.go",
+        "failover_rules.go",
         "families.go",
         "fleet_peers.go",
         "free_database.go",
@@ -643,6 +671,7 @@ go_test(
     ]) + [
         "cluster/cilane.sh",  # keep
         "cluster/cluster.sh",  # keep
+        "cluster/failover.sh",  # keep
         "cluster/prewindow.sh",  # keep
         "cluster/recall.sh",  # keep
         "cluster/scratch.sh",  # keep
@@ -1252,6 +1281,10 @@ go_test(
 # gazelle:exclude seed_test.go
 # gazelle:exclude server_routes_test.go
 # gazelle:exclude copy_marked_seed_test.go
+# gazelle:exclude failover_gates_test.go
+# gazelle:exclude failover_rules_test.go
+# gazelle:exclude failover_run_test.go
+# gazelle:exclude failover_test.go
 # keep
 go_test(
     name = "loadtest_mix_test",
@@ -1264,6 +1297,9 @@ go_test(
         "copy_source_test.go",
         "copy_test_target_test.go",
         "delivery_settings_test.go",
+        "failover_gates_test.go",
+        "failover_rules_test.go",
+        "failover_test.go",
         "families_test.go",
         "go_source_test.go",
         "isolated_database_test.go",
@@ -1403,6 +1439,17 @@ go_test_part(
         ]),
     },
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_failover_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_FAILOVER_CASES),
+    ],
+    deadline = 60,
 )
 
 # keep
@@ -1613,6 +1660,7 @@ go_test(
         "broker-calls-2026-11-30.json",
         "cluster/cilane.sh",
         "cluster/cluster.sh",
+        "cluster/failover.sh",
         "cluster/prewindow.sh",
         "cluster/readiness-graphs.sql",
         "cluster/readiness-residency.sql",
@@ -2600,6 +2648,7 @@ exports_files(
     [
         "cluster/cilane.sh",
         "cluster/cluster.sh",
+        "cluster/failover.sh",
         "cluster/prewindow.sh",
         "cluster/recall.sh",
         "cluster/scratch.sh",

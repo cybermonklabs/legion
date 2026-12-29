@@ -488,6 +488,125 @@ packages/envoy/loadtest/cluster/cluster.sh run-job \
 `base_start` is the first background run's *background-start.json*; `phase_pending` is its `embedding_at_raise.pending` less its *background-held.json*'s `embedding.pending`.
 Submit and judge that run before printing the second; the judge holds the pair to the `background.*` lines of [The limits the judge holds](#the-limits-the-judge-holds).
 
+## Failover run
+
+This run fails a scratch Cloud SQL instance over under the replay of a saved mix.
+It tells whether Dispatch lost a write that it acknowledged, and how long each web server took to serve again after the failover's end.
+It passes when every acknowledged write is there once and the slowest web server served a read and acknowledged a write within 60 s of that end.
+
+You give these inputs:
+
+| Input | Flag |
+| --- | --- |
+| A scratch instance that holds a finished copy, such as one that a [shape](cloudsql-shapes.md) run left with `--keep-instance`, and the *copy.json* of that copy | `--instance`, `--reuse-copy` |
+| The prefix of scratch instances' names, and production's database address, which is refused | `--instance-prefix`, `--prod-address` |
+| The deployment's scratch-instance tool | `--tool-configmap`, `--tool-key`, `--scratch-sql-image` |
+| The name part of the clone made before the load, and when the sweeper deletes it | `--earlier-part`, `--delete-after` |
+| The Auth Proxy's image, ServiceAccount and Admin API address, and the runner's compute class | `--sql-proxy-*`, `--runner-compute-class` |
+| The build under test and the layout of its servers: production's is three web servers and two workers | `--dispatch-commit`, `--layout split --api-replicas 3 --worker-replicas 2` |
+| The saved mix, its hour, and the multiples that bring it to the rate to prove | `--mix`, `--mix-hour`, `--rate-multiple`, `--session-multiple` |
+| The rest of `up`'s and `replay-mix`'s flags, as in [step 2 of the ten-times run](#ten-times-run) | `up_flags`, `replay_flags` |
+| This harness's commit | `--harness-commit` |
+| The requirement that no GitHub event of the delivery intake is lost in a failover, as the result is to name it, and the merge that gives it to the build, or `none` | `--intake-requirement`, `--intake-merge` |
+
+The run takes no `--probe`: the writes of the access probe are not in its journal.
+So the copy must hold no private project, as for every replay without `--probe`; `cluster.sh probe-visibility` makes its probe projects public.
+
+1. Let every other run in the namespace end.
+2. Start the run.
+   Give `--make-regional` if the instance is zonal: Cloud SQL then copies the disk to a second zone, for which the run waits at most an hour.
+   Give `--drop-neighbours` if a shared shape run left its neighbour databases there: the run refuses an instance that holds a database other than `dispatch` and the system's.
+
+   ```bash
+   packages/envoy/loadtest/cluster/cluster.sh failover --namespace "$test_namespace" \
+     --instance "$instance" --instance-prefix "$scratch_prefix" --prod-address "$production_address" --reuse-copy "$copy_json" \
+     --tool-configmap "$tool_configmap" --tool-key "$tool_key" --earlier-part "$part" --delete-after "$delete_after" --keep-earlier \
+     --sql-proxy-image "$proxy_image" --sql-proxy-service-account "$proxy_account" --sql-proxy-admin-address "$admin_address" \
+     --dispatch-commit "$dispatch_commit" --layout split --api-replicas 3 --worker-replicas 2 \
+     --mix "$mix_file" --mix-hour peak --rate-multiple "$rate" --session-multiple "$sessions" --duration 25m \
+     --harness-commit "$harness_commit" --intake-merge "$intake_merge" --intake-requirement "$intake_requirement" "${up_flags[@]}" "${replay_flags[@]}"
+   ```
+
+   Under `LOADTEST_CLUSTER_ROOT` the run keeps its files in *steps/failover/failover*.
+   Before it takes anything down, it also writes these files to the Job's log: *failover.md*, *failover.json*, *failover.log* (what the failover's command printed), *operation.txt* (the tool's line of Google's operation), *acknowledged.jsonl.gz*, *unacknowledged.jsonl.gz* and *failover-run.log.gz*.
+   A run whose load or match fails writes those of them that it has.
+   `loadgen job-files-fetch` gets them back from there.
+   They hold no credential.
+
+   A signal ends `cluster.sh` before it writes any of them: a Job at its deadline, or a deleted pod, takes the run down, and its journals go with the runner.
+   So in a Job (`cluster.sh run-job`), set `--active-deadline-seconds` above the sum of these limits, and leave room for the shorter steps between them:
+
+   - 6,360 s for `--make-regional`, or 9,960 s to start an instance that is regional
+   - 9,960 s for each try of the clone, at most 3 tries, 300 s apart, and 9,960 s after each of the first two that fails, for deleting the instance that it left
+   - the time that `up` takes
+   - 4,800 s for the migrate Job, 2,400 s for finishing the seed on the copy, and 2,760 s for each rollout of a Deployment
+   - 1,900 s for counting the copy's vectors before the load, and 1,900 s after it
+   - 3,600 s for preparing the replay's credentials, and 3,600 s for giving the file store's stand-in its files
+   - twice the sum of the warm-up, `--duration` and 9,980 s, which covers the load's start and end and the matches: the wait for the load begins again once the failover has ended; three times that sum with `--webhook-rates`
+   - 9,960 s for the failover itself
+   - 7,200 s for reading the background work before and after the load, and 7,200 s for the replay's judge
+   - 3,600 s for writing the files
+   - the time that `down` takes, and 9,960 s for the clone's delete without `--keep-earlier`
+   - with `--github-fake`, 7,200 s for listing the copy's pull request heads
+   - with `--drop-neighbours`, 3,600 s for its pod and the list of the databases, and 1,200 s for each neighbour database
+   - with `--background-multiple`, 28,800 s for its counts and its list of documents, 4,500 s for starting and stopping its open documents, 180 s for stopping the web servers, and `--phase-duration` and 2,720 s, twice with `--webhook-rates`; they replace 3,600 s of the background work's reading
+
+   Set `--delete-after` later than that too: the sweeper deletes the clone at that time, and the match needs it.
+3. Read the exit status: 0 passed, 3 failed, 4 not judged, and 1 no verdict, or a pass of which a file did not reach the Job's log.
+   Post *failover.md*.
+   Compare its offered requests/s with the rate that the run had to prove; the verdict does not hold it to one.
+4. To judge a run again, give `loadgen failover-match` the directory of its files, packed or not, where both instances and an Auth Proxy can be reached; `./stack.sh loadgen failover-match -h` describes its flags.
+   Both instances must still be there: `--keep-earlier` keeps the clone until `--delete-after`.
+   Judge it before the failed-over instance restarts again: a match on a database that has started once more is not judged, though a write that it finds missing still fails the run.
+5. Delete the clone and the instance with `cluster.sh instance`.
+
+The end of the failover is the earlier of two moments: the `endTime` that Google gives the failover's operation, which the tool prints, and the first new connection that the database accepted at its own address.
+The connection came after the last attempt that found no new server, so the result gives the most and the least time that a server can have taken.
+A limit that lies between the two makes the run not judged, as does an operation of another instance or type, or one with no `endTime` between the failover's start and the reading of its end.
+The database is also asked through the Auth Proxy; that time is in the result, and the proxy's own delay stays in the servers' time.
+The run is judged for one start of the database alone.
+It is not judged where the two paths and the match saw more than one new start, where the proxy reached no new server, or where the old server answered a probe that was sent after the new one had answered.
+A web server serves again with the first read and the first write that it answers after its last failed probe, so one that answers and fails again is not back yet.
+
+The run looks for each acknowledged write by what only that write left: the event that its answer names, with the request's marker or the server's own time in it, and its row.
+The server commits that event with the row.
+A value that is not in its row counts as replaced only under a later event of the same value; otherwise the write is missing.
+Two writes that name one event are one write there and one missing.
+Four routes name no event:
+
+- A deploy is looked for by its row, repository, program and commit.
+- An issue's design-gate writes are judged together: the run compares the gate changes since the earlier copy, and the last gates, with every order in which the writes can have run. It cannot say which are lost or how many, so it counts one and names the issue.
+- A read of a document and a read of a thread each leave one mark that the next one overwrites. A second write of the same mark leaves nothing to count.
+
+PostgreSQL's log ends at one point when the old server dies.
+So a write that was answered before another one was sent outlived that server if the other one did.
+Where the rows are the same with a write lost and with none lost, and no later write shows that it outlived the old server, the write is not judged.
+The run also pairs each version and each review that is new since the earlier copy, on a document that an edit or a plan review names, with an event of its own.
+One with no event is a second row of the acknowledged write whose text and author it repeats, or whose reviewed version and reviewer; a write with no answer does not explain it.
+One that repeats no such write makes the run not judged.
+Two edits, plan reviews, claims, state changes or dismissals of one actor can look alike.
+So an event of that kind that no answer names is a second copy of an acknowledged write beside it.
+Where a write whose answer names no event could have left it, those acknowledged writes are not judged: one of them could be there twice.
+An answer that names two such events of its own is a write that is there twice.
+The server writes versions of its own under the last editor's name, such as the one that puts an answered question's wording back.
+Such a version names no author, in its event and in its row, and is no copy of an edit.
+Any other version of that editor that no answer names and that does not list the editor as an author makes the run not judged.
+So does a change of an issue's design gates that its writes, all with no answer, do not explain.
+A write of a route that *failover_rules.go* has no rule for, or an answer without the ids that its rule needs, is not judged either.
+One write that is not judged makes the run not judged, and one that is missing or doubled makes it fail.
+
+Two controls run each time.
+The same match on the clone made before the load must miss a write of each route that stores one.
+On the database with one comment added twice, it must count one doubled write.
+
+`TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost` runs the whole program on a local Postgres 18 and two Dispatch processes, with an immediate stop and a restart in place of the failover:
+
+```bash
+cd packages/envoy
+CGO_ENABLED=0 go build -trimpath -o "$loadgen" ./loadtest
+FAILOVER_LOADGEN="$loadgen" DISPATCH_TEST_DATABASE_URL="$test_server" go test -tags failover ./loadtest -run TestAFailoverRunPasses -v -timeout 15m
+```
+
 ## The GitHub fake and the results check
 
 `loadgen github-fake` answers Dispatch's REST calls and GraphQL queries at sampled GitHub delays or immediately.

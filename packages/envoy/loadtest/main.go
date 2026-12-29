@@ -38,6 +38,8 @@ var loadgenCommands = []struct {
 	{"refs-shape", "Check the shape of seeded issues' references responses", runRefsShape},
 	{"refs-fetch", "Write a TSV of seeded issues' references responses", runRefsFetch},
 	{"run", "Run and measure one synthetic, replay or saved-mix load step", runLoad},
+	{"failover", "Fail a scratch Cloud SQL instance over under a saved mix's load and look for each write it acknowledged", runFailover},
+	{"failover-match", "Judge a failover run again from its journal", runFailoverMatch},
 	{"phase-probe", "Read phase send events for a coordinator clock bracket", phaseProbeRun},
 	{"loop-seed-plan", "Plan the Verified Linux spec loop's seed without a stack", runLoopSeedPlan},
 	{"loop-seed-write", "Write a spec loop seed through the Dispatch API", runLoopSeedWrite},

@@ -1,0 +1,454 @@
+package main
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	failoverRecordFile = "failover.json"
+	failoverReportFile = "failover.md"
+
+	failoverLimit = 60 * time.Second
+
+	failoverPassed    = "PASSED"
+	failoverFailed    = "FAILED"
+	failoverNotJudged = "NOT JUDGED"
+
+	failoverExitFailed    = 3
+	failoverExitNotJudged = 4
+
+	failoverNoIntakeMerge = "none"
+	failoverIntakeWarning = "The server of this run does not hold %s. GitHub events that Dispatch's delivery intake took during the failover could be lost, and this run does not measure that."
+)
+
+type failoverLoad struct {
+	Multiple    string    `json:"rate_multiple"`
+	OfferedPerS float64   `json:"offered_per_s"`
+	SentPerS    float64   `json:"sent_per_s"`
+	Began       time.Time `json:"began"`
+	Ended       time.Time `json:"ended,omitzero"`
+	Error       string    `json:"error,omitempty"`
+
+	SummaryError string `json:"summary_error,omitempty"`
+}
+
+type failoverMoments struct {
+	Before      int `json:"before"`
+	LastSeconds int `json:"last_seconds_before"`
+	During      int `json:"during"`
+	After       int `json:"after"`
+}
+
+type earlierControl struct {
+	Instance string     `json:"instance"`
+	Total    matchCount `json:"total"`
+	Blind    []string   `json:"blind_routes,omitempty"`
+}
+
+type failoverRecord struct {
+	Verdict       string          `json:"verdict"`
+	Failures      []string        `json:"failures,omitempty"`
+	Unjudged      []string        `json:"unjudged,omitempty"`
+	Instance      map[string]any  `json:"instance"`
+	Databases     []string        `json:"databases"`
+	ServerCommit  string          `json:"server_commit"`
+	HarnessCommit string          `json:"harness_commit"`
+	IntakeMerge   string          `json:"intake_merge"`
+	IntakeRule    string          `json:"intake_requirement"`
+	Workers       int             `json:"workers"`
+	ProxyImage    string          `json:"proxy_image"`
+	Load          failoverLoad    `json:"load"`
+	Times         failoverTimes   `json:"times"`
+	Waited        time.Duration   `json:"waited_ns"`
+	Interrupted   string          `json:"interrupted,omitempty"`
+	JournalCut    int             `json:"journal_cut_lines"`
+	JournalError  string          `json:"journal_error,omitempty"`
+	Moments       failoverMoments `json:"moments"`
+	MatchedServer *time.Time      `json:"matched_server_started"`
+	Match         *matchResult    `json:"match"`
+	MatchError    string          `json:"match_error,omitempty"`
+	Earlier       *earlierControl `json:"earlier_control"`
+	EarlierError  string          `json:"earlier_control_error,omitempty"`
+	Double        *doubledControl `json:"double_control"`
+	DoubleError   string          `json:"double_control_error,omitempty"`
+}
+
+func (r *failoverRecord) moments(writes []journalWrite) {
+	r.Moments = failoverMoments{}
+	end, known := r.Times.end()
+	for _, w := range writes {
+		switch {
+		case !w.acknowledged():
+		case !w.Answered.After(r.Times.lost()):
+			r.Moments.Before++
+			if w.Answered.After(r.Times.lost().Add(-failoverLastSeconds)) {
+				r.Moments.LastSeconds++
+			}
+		case known && w.Answered.Before(end.earliest):
+			r.Moments.During++
+		default:
+			r.Moments.After++
+		}
+	}
+}
+
+func (r *failoverRecord) restarted() string {
+	starts := r.Times.starts()
+	if at := r.MatchedServer; at != nil && len(starts) > 0 && !slices.ContainsFunc(starts, at.Equal) {
+		starts = append(starts, *at)
+	}
+	direct, proxied := r.Times.Direct, r.Times.Proxied
+	old := later(direct.LastOld, proxied.LastOld)
+	switch {
+	case len(starts) > 1:
+		return fmt.Sprintf("the database started %d times between the failover and the match, so its rows do not tell what the failover itself lost", len(starts))
+	case direct.FirstNew == nil:
+	case proxied.FirstNew == nil:
+		return "no connection through the Auth Proxy reached the new server"
+	case old != nil && (old.After(*direct.FirstNew) || old.After(*proxied.FirstNew)):
+		return "the old server answered a probe that was sent after the new server had answered one"
+	}
+	return ""
+}
+
+func (r *failoverRecord) proof() *failoverLog {
+	proof := &failoverLog{}
+	if starts := r.Times.starts(); len(starts) > 0 {
+		proof.serverAfter = &starts[0]
+	}
+	if back := r.Times.Direct.Accepted; back != nil && r.restarted() == "" {
+		proof.acceptedFrom = &back.Answered
+	}
+	return proof
+}
+
+func (r *failoverRecord) judge() {
+	r.Failures, r.Unjudged = nil, nil
+	fail := func(format string, args ...any) { r.Failures = append(r.Failures, fmt.Sprintf(format, args...)) }
+	unjudged := func(format string, args ...any) { r.Unjudged = append(r.Unjudged, fmt.Sprintf(format, args...)) }
+
+	slowest, served := r.Times.slowest()
+	_, ended := r.Times.end()
+	switch {
+	case r.Times.Started.IsZero():
+		unjudged("the run has no record of a failover")
+	case r.Times.Direct.Accepted == nil:
+		unjudged("no new connection reached a server that started after the failover did, so the run saw no failover")
+	case !ended:
+		unjudged("the end of the failover is not known")
+	case !served && r.Interrupted != "":
+		unjudged("web server %s had not served a read and acknowledged a write after its last failed probe when the run was cut short", slowest.server.Name)
+	case !served:
+		fail("web server %s served no read or acknowledged no write after its last failed probe, in the %s that the run waited and the load after it", slowest.server.Name, r.Waited.Round(time.Millisecond))
+	case slowest.least > failoverLimit:
+		fail("web server %s served again %s or more after the failover's end, and the limit is %s", slowest.server.Name, tenths(slowest.least), failoverLimit)
+	case slowest.atMost > failoverLimit:
+		unjudged("web server %s served again %s to %s after the failover's end, which is not known closely enough for the limit of %s",
+			slowest.server.Name, tenths(slowest.least), tenths(slowest.atMost), failoverLimit)
+	}
+	if why := r.restarted(); why != "" {
+		unjudged("%s", why)
+	}
+	switch {
+	case r.Times.OperationError != "":
+		unjudged("the end of the failover's operation is not known: %s", r.Times.OperationError)
+	case !r.Times.Started.IsZero() && r.Times.Operation == nil:
+		unjudged("the failover's operation had not ended when the run stopped waiting")
+	}
+	switch {
+	case r.Load.SummaryError != "":
+		unjudged("the load's summary is not readable: %s", r.Load.SummaryError)
+	case r.Load.OfferedPerS <= 0 || r.Load.SentPerS <= 0:
+		unjudged("the load's summary counts %.1f requests/s offered and %.1f sent", r.Load.OfferedPerS, r.Load.SentPerS)
+	}
+	if r.Interrupted != "" {
+		unjudged("%s", r.Interrupted)
+	}
+	if r.JournalError != "" {
+		unjudged("the journal is not whole: %s", r.JournalError)
+	}
+	if r.JournalCut > 0 {
+		unjudged("the journal ends in %d cut lines, whose writes are not known", r.JournalCut)
+	}
+	if r.Moments.LastSeconds == 0 {
+		unjudged("no write was acknowledged in the last %s before the database went away", failoverLastSeconds)
+	}
+	if r.Moments.After == 0 {
+		unjudged("no write was acknowledged after the failover")
+	}
+	if r.Match == nil {
+		unjudged("the journal was not matched with the database: %s", cmp.Or(r.MatchError, "the run ended before the match"))
+	} else {
+		if n := r.Match.Total.Missing; n > 0 {
+			if gates := len(r.Match.LostGates); gates > 0 {
+				fail("at least %d acknowledged writes are missing: %d issues each lost one gate write or more, and their rows do not tell which or how many", n, gates)
+			} else {
+				fail("%d acknowledged writes have no row", n)
+			}
+		}
+		if n := r.Match.Total.Doubled; n > 0 {
+			fail("%d acknowledged writes have more than one row", n)
+		}
+		if n := r.Match.Total.Unexplained; n > 0 {
+			unjudged("%d rows or events are there that no write explains", n)
+		}
+		for _, route := range r.Match.Routes {
+			if route.NotJudged > 0 {
+				unjudged("%d writes of `%s` are not judged: %s", route.NotJudged, route.Name, whyText(route.Why))
+			}
+		}
+	}
+	switch {
+	case r.Earlier == nil:
+		unjudged("the control on the earlier copy did not run: %s", cmp.Or(r.EarlierError, "no earlier copy was read"))
+	case r.Earlier.Total.Missing == 0:
+		unjudged("the control on the earlier copy shows no missing write, so the match is not shown to find one")
+	case len(r.Earlier.Blind) > 0:
+		unjudged("the control on the earlier copy does not show each write of %s missing", strings.Join(r.Earlier.Blind, ", "))
+	}
+	switch {
+	case r.Double == nil:
+		unjudged("the control with a write added twice did not run: %s", cmp.Or(r.DoubleError, "nothing was matched"))
+	case !r.Double.shown():
+		unjudged("the control with a write added twice counts %d doubled writes and not one more than %d", r.Double.After.Doubled, r.Double.Before.Doubled)
+	}
+	switch {
+	case len(r.Failures) > 0:
+		r.Verdict = failoverFailed
+	case len(r.Unjudged) > 0:
+		r.Verdict = failoverNotJudged
+	default:
+		r.Verdict = failoverPassed
+	}
+}
+
+func (r *failoverRecord) exit() error {
+	switch r.Verdict {
+	case failoverPassed:
+		return nil
+	case failoverFailed:
+		return exitStatusError{status: failoverExitFailed, err: fmt.Errorf("the failover run failed: %s", strings.Join(r.Failures, "; "))}
+	}
+	return exitStatusError{status: failoverExitNotJudged, err: fmt.Errorf("the failover run is not judged: %s", strings.Join(r.Unjudged, "; "))}
+}
+
+func (r *failoverRecord) save(dir string) error {
+	text, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, failoverRecordFile), append(text, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, failoverReportFile), []byte(r.markdown()), 0o600)
+}
+
+func readFailoverRecord(dir string) (*failoverRecord, error) {
+	text, err := os.ReadFile(filepath.Join(dir, failoverRecordFile))
+	if err != nil {
+		return nil, err
+	}
+	var r failoverRecord
+	if err := json.Unmarshal(text, &r); err != nil {
+		return nil, fmt.Errorf("read %s: %w", failoverRecordFile, err)
+	}
+	return &r, nil
+}
+
+func (r *failoverRecord) markdown() string {
+	var b strings.Builder
+	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	line("**Failover of the scratch Cloud SQL instance under load: %s**\n", cmp.Or(r.Verdict, failoverNotJudged))
+	for _, why := range r.Failures {
+		line("- Failed: %s.", why)
+	}
+	for _, why := range r.Unjudged {
+		line("- Not judged: %s.", why)
+	}
+	if len(r.Failures)+len(r.Unjudged) > 0 {
+		line("")
+	}
+	if slowest, ok := r.Times.slowest(); ok {
+		end, _ := r.Times.end()
+		line("The slowest web server, %s, served again at most %s and at least %s after the failover's end (limit %s). At the earliest, the end is %s.\n",
+			slowest.server.Name, tenths(slowest.atMost), tenths(slowest.least), failoverLimit, end.by)
+	}
+	r.timesTable(line)
+	r.countsTable(line)
+	r.controls(line)
+	line("| Run | |")
+	line("| --- | --- |")
+	line("| Server | commit `%s`, %d web servers, %d workers, Auth Proxy `%s` |", r.ServerCommit, len(r.Times.Servers), r.Workers, r.ProxyImage)
+	line("| Harness | commit `%s` |", r.HarnessCommit)
+	line("| Load | rate multiple %s, %.1f requests/s offered, %.1f sent |", r.Load.Multiple, r.Load.OfferedPerS, r.Load.SentPerS)
+	line("| Instance | %s |", instanceText(r.Instance))
+	line("| Databases | %s |", strings.Join(r.Databases, ", "))
+	if r.Load.Error != "" {
+		line("\nThe load's own judgement of its step, which this verdict does not use: %s", strings.ReplaceAll(r.Load.Error, "\n", " "))
+	}
+	if r.IntakeMerge == failoverNoIntakeMerge {
+		line("\n"+failoverIntakeWarning, r.IntakeRule)
+	} else {
+		line("\nThe server of this run holds %s, merged as `%s`.", r.IntakeRule, r.IntakeMerge)
+	}
+	return b.String()
+}
+
+func answeredAt(probe *failoverProbe) *time.Time {
+	if probe == nil {
+		return nil
+	}
+	return &probe.Answered
+}
+
+func (r *failoverRecord) timesTable(line func(string, ...any)) {
+	t := r.Times
+	at := func(name string, when *time.Time, resolution string) {
+		if when == nil {
+			line("| %s | not seen | | %s |", name, resolution)
+			return
+		}
+		line("| %s | %s | %s | %s |", name, clockText(*when), tenths(when.Sub(t.Started)), resolution)
+	}
+	if t.Started.IsZero() {
+		return
+	}
+	probe := fmt.Sprintf("a new attempt each %s", t.ProbeEvery)
+	line("| Moment, by the driver's clock | UTC | After the start | Resolution |")
+	line("| --- | --- | --- | --- |")
+	at("Failover's command started", &t.Started, "exact")
+	var ended *time.Time
+	if end, ok := t.Operation.end(); ok {
+		ended = &end
+	}
+	at("Failover's operation ended, as Google gives it", ended, "exact, by Google's clock")
+	at("Failover's command read that it had ended", t.OperationRead, "exact")
+	for _, database := range []struct {
+		name  string
+		times databaseTimes
+	}{{"Database at its own address", t.Direct}, {"Database through the Auth Proxy", t.Proxied}} {
+		at(database.name+": refused new connections from", database.times.Refused, probe)
+		at(database.name+": last attempt that found no new server", database.times.LastWithout, probe)
+		at(database.name+": first accepted a new connection again", answeredAt(database.times.Accepted), probe)
+	}
+	for _, s := range t.Servers {
+		at(s.Name+": last probe that failed", s.LastFailed, "")
+		at(s.Name+": first read served after it", answeredAt(s.Served), probe)
+		at(s.Name+": first write acknowledged after it", answeredAt(s.Acknowledged), fmt.Sprintf("a new attempt each %s", t.WriteProbeEvery))
+	}
+	line("")
+}
+
+func (r *failoverRecord) countsTable(line func(string, ...any)) {
+	if r.Match == nil {
+		return
+	}
+	c := r.Match.Total
+	line("| Writes | Count |")
+	line("| --- | --- |")
+	line("| Acknowledged | %d: %d before the database went away (%d in the last %s of that), %d until the failover's end, %d after it |",
+		c.Acknowledged, r.Moments.Before, r.Moments.LastSeconds, failoverLastSeconds, r.Moments.During, r.Moments.After)
+	line("| Matched: the row is there once | %d |", c.Matched)
+	line("| Matched: the row is there, and a later write replaced the value | %d |", c.Replaced)
+	line("| Acknowledged and stores no row by design | %d |", c.StoredNothing)
+	line("| **Missing** | **%d** |", c.Missing)
+	line("| **Doubled** | **%d** |", c.Doubled)
+	line("| **Not judged** | **%d** |", c.NotJudged)
+	line("| Rows or events that no write explains | %d |", c.Unexplained)
+	line("| Not acknowledged | %d: %d with no answer, %d refused or failed |", c.Unacknowledged, c.NoAnswer, c.Unacknowledged-c.NoAnswer)
+	line("| Not acknowledged, with a row | %d |", c.WithRow)
+	line("| Not acknowledged, without a row | %d |", c.WithoutRow)
+	line("| Not acknowledged, and the database cannot tell | %d |", c.RowUnknown)
+	line("")
+	line("| Route | Table, key | Acknowledged | Matched | Replaced | No row by design | Missing | Doubled | Not judged | Not acknowledged: row / no row / cannot tell |")
+	line("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	for _, route := range r.Match.Routes {
+		table := "no rule"
+		if route.Table != "" {
+			table = route.Table + ", " + route.Key
+		} else if route.NotJudged == 0 && route.StoredNothing > 0 {
+			table = "none"
+		}
+		line("| `%s` | %s | %d | %d | %d | %d | %d | %d | %d | %d / %d / %d |", route.Name, table, route.Acknowledged, route.Matched, route.Replaced,
+			route.StoredNothing, route.Missing, route.Doubled, route.NotJudged, route.WithRow, route.WithoutRow, route.RowUnknown)
+	}
+	line("")
+	for _, route := range r.Match.Routes {
+		if len(route.Why) > 0 {
+			line("- `%s`: %s.", route.Name, whyText(route.Why))
+		}
+	}
+	for _, kind := range []struct {
+		name   string
+		writes []journalWrite
+		count  int
+	}{{"Missing", r.Match.Missing, c.Missing}, {"Doubled", r.Match.Doubled, c.Doubled}} {
+		for _, w := range kind.writes {
+			line("- %s: `%s %s`, answered %d at %s, %s.", kind.name, w.Method, w.Path, w.Status, clockText(w.Answered), namedText(w))
+		}
+		if more := kind.count - len(kind.writes); more > 0 {
+			line("- %s: %d more in the journal.", kind.name, more)
+		}
+	}
+	line("")
+}
+
+func (r *failoverRecord) controls(line func(string, ...any)) {
+	if e := r.Earlier; e != nil {
+		shown := "and at least one of each route that stores a row"
+		switch {
+		case len(e.Blind) > 0:
+			shown = "but not each write of `" + strings.Join(e.Blind, "`, `") + "`"
+		case e.Total.Missing == 0:
+			shown = "so it is not shown to find one"
+		}
+		line("Control on the copy `%s`, made before the later writes: the same match finds %d of %d acknowledged writes missing, %s.\n", e.Instance, e.Total.Missing, e.Total.Acknowledged, shown)
+	}
+	if d := r.Double; d != nil {
+		line("Control with one acknowledged comment added a second time, then rolled back: the same match counts %d doubled (%d without it). The same id a second time is impossible: `%s` refuses it.\n",
+			d.After.Doubled, d.Before.Doubled, d.Constraint)
+	}
+}
+
+func instanceText(instance map[string]any) string {
+	var parts []string
+	for _, key := range failoverInstanceFields {
+		if value, ok := instance[key]; ok && value != nil && value != "" {
+			text, isText := value.(string)
+			if !isText {
+				encoded, _ := json.Marshal(value)
+				text = string(encoded)
+			}
+			parts = append(parts, key+" `"+text+"`")
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func namedText(w journalWrite) string {
+	var parts []string
+	for _, name := range slices.Sorted(maps.Keys(w.Named)) {
+		parts = append(parts, name+" `"+w.Named[name]+"`")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func whyText(why map[string]int) string {
+	var parts []string
+	for _, text := range slices.Sorted(maps.Keys(why)) {
+		parts = append(parts, fmt.Sprintf("%s (%d)", text, why[text]))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func clockText(t time.Time) string { return t.UTC().Format("15:04:05.000") }
+
+func tenths(d time.Duration) string { return fmt.Sprintf("%.1f s", d.Seconds()) }

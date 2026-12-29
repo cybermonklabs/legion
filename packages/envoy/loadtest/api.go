@@ -24,6 +24,7 @@ type api struct {
 	token       string
 	client      *http.Client
 	conditional conditionalReads
+	journal     *writeJournal
 }
 
 const (
@@ -344,6 +345,9 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 			dialErr = *p
 		}
 		res.connFailure = connFailureOf(err, dialErr, gotConn.Load() != 0)
+	}
+	if a.journal != nil && isWrite(method) {
+		a.journal.record(method, path, w.person, key, payload, res)
 	}
 	return res
 }

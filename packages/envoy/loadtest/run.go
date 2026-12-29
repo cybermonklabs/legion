@@ -96,6 +96,7 @@ type runConfig struct {
 	attributionStage                 int
 	attributionRepos                 []string
 	args                             []string
+	journal                          *writeJournal
 
 	schedule       schedule
 	recoveryRefP99 *float64
@@ -134,7 +135,11 @@ func (c runConfig) writeMix() eventMix {
 	return c.mix
 }
 
-func runLoad(args []string) error {
+const loadWarmupDefault = 30 * time.Second
+
+func runLoad(args []string) error { return runLoadJournaled(args, nil) }
+
+func runLoadJournaled(args []string, journal *writeJournal) error {
 	fs := newCommandFlagSet("run", "-out <dir> -events <rate> -requests <rate> [flags]", fmt.Sprintf(`Measures one load step against a test stack. There are no positional arguments.
 
 Workloads:
@@ -282,7 +287,7 @@ Other environment:
 	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required; 0 starts no event generator)")
 	sessions := fs.Int("sessions", -1, "sessions (required)")
 	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required; 0 starts no request generator)")
-	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window; with -warmup-end-file, the longest warm-up")
+	warmup := fs.Duration("warmup", loadWarmupDefault, "warm-up before the measured window; with -warmup-end-file, the longest warm-up")
 	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the start; 0 to -warmup")
 	warmupEndFile := fs.String("warmup-end-file", "", fmt.Sprintf("a file whose appearance ends the warm-up: looked for every %s from -warmup-min on, the window opening at the first look that finds it, or at -warmup", endFilePoll))
 	warmupFrom := fs.String("warmup-from", "", "an RFC 3339 time, such as the one in neighbour-drive -full-minute's \"driving\" line, that the warm-up counts from in place of this command's own start, so that two loads open their windows at one moment; "+fullMinuteUsage)
@@ -702,7 +707,8 @@ Other environment:
 		return err
 	}
 	return execute(runConfig{
-		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
+		journal: journal,
+		ep:      ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
 		phaseProbe:   *phaseProbe,
 		loopSeedPath: *loopSeedPath, loop: loop,
 		pollsSeedPath: *pollsSeedPath, polls: polls,
@@ -1035,6 +1041,7 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, driverIdleConns)
+	a.journal = cfg.journal
 	defer a.client.CloseIdleConnections()
 	if cfg.mixReplay != nil {
 		if err := st.prepareMix(ctx); err != nil {

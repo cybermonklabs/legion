@@ -1494,6 +1494,33 @@
 #       calibrate.json records sql_proxy as shape.json does; the seed and the SQL pod stay direct.
 #       In a run-job Job, prepare, derive, shape and calibrate each run up's own checks of their
 #       flags before the tool's first create or clone, so flags up refuses make no instance.
+#   cluster.sh failover --namespace NS --instance NAME --earlier-part PART --delete-after TIME
+#                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
+#                  --prod-address IP --reuse-copy copy.json --harness-commit SHA --intake-merge SHA|none --intake-requirement TEXT
+#                  --layout split --api-replicas 3 --worker-replicas 2
+#                  --sql-proxy-image REF:<version>@sha256:DIGEST --sql-proxy-service-account SA --sql-proxy-admin-address IP
+#                  [--make-regional] [--drop-neighbours] [--keep-earlier]
+#                  [--failover-lead 3m] [--failover-wait 15m] [--failover-tail 2m]
+#                  <up's flags but the database's> <replay-mix's flags>
+#       A failover of the scratch Cloud SQL instance NAME, which holds the finished copy of copy.json,
+#       under the replay of a saved mix; the README's "Failover run" gives the steps. It starts NAME, which
+#       must be regional, or makes it so with --make-regional, for at most 3600 s; clones it as PART,
+#       the control that holds none of the run's writes; runs up on NAME; and starts the replay with
+#       loadgen failover, which writes down each write it sends, asks for the tool's failover
+#       --failover-lead after the replay's warm-up, waits at most --failover-wait for the
+#       operation's end and each web server's return, drives on for --failover-tail, ends the replay's
+#       window and looks for the row of each write. --duration holds the three together or more. The
+#       servers and the replay connect through the Cloud SQL Auth Proxy, as in shape. NAME must hold
+#       the database dispatch and the system's alone; --drop-neighbours drops the neighbour databases of a
+#       shape first. The layout is --layout split --api-replicas 3 --worker-replicas 2.
+#       steps/failover/failover holds the result (failover.md), its record (failover.json), what
+#       the failover's command printed (failover.log), the tool's line of the operation
+#       (operation.txt), both journals and the run's log; those that the run left also go to the
+#       Job's log, the last three gzipped. Then down, and the tool's delete of the clone unless
+#       --keep-earlier, which loadgen failover-match needs to judge the journal again. NAME stays. Exit
+#       status: 0 passed, 3 failed, 4 not judged, 1 no verdict or a pass of which a file did not
+#       reach the Job's log. A signal, as at a Job's deadline, takes the run down with none of them
+#       written there: the README says how long the deadline must be.
 #   cluster.sh catalog --namespace NS --image REF@sha256:DIGEST --out FILE [--restore-service-account SA]
 #       Cloud SQL's SKU list from the Cloud Billing Catalog API into FILE, read by a Job of its own
 #       (manifests/catalog.yaml): one pod, backoffLimit 0, a deadline of 900 s, the copy's labels
@@ -2321,6 +2348,7 @@ ROUND_TRIP_STEP="" SHAPE_READ_FILES=()
 AFTER_HOUR_STEP="" AFTER_HOUR_BOUND_S="" AFTER_HOUR_SEEN=" " AFTER_HOUR_STREAM_PIDS=() AFTER_HOUR_PODS='[]' AFTER_HOUR_LOST="" AFTER_HOUR_RC=""
 SHAPE_PAUSE_START_S=""
 REPLAY_STOPPING_AT="" REPLAY_STOPPED_AT="" REPLAY_KILLED_POD="" REPLAY_KILLED_AT=""
+REPLAY_LOADGEN=(/work/loadgen run) REPLAY_LOGIN=-C REPLAY_EXTRA_SECONDS=0 FAILOVER_INSTANCE=""
 SWAP_STEP=swap-index
 SWAP_FILE=swap-index.json
 SWAP_BOUND_SECONDS=7200
@@ -9204,7 +9232,8 @@ replay_mix_run() {
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
   fi
-  run_seconds=$((warmup_s + full_minute_s + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS))
+  [ -z "$FAILOVER_INSTANCE" ] || failover_loadgen "$name"
+  run_seconds=$((warmup_s + full_minute_s + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS + REPLAY_EXTRA_SECONDS))
   replay_pods_listing "$name" "$dir" start
   : >"$dir/pods-watch.events"
   replay_deleted_watch_start "$name" "$dir"
@@ -9215,8 +9244,8 @@ replay_mix_run() {
   REPLAY_WINDOW_START_S=$((REPLAY_START_S + warmup_s))
   [ -z "$REPLAY_WARMUP_FROM" ] || REPLAY_WINDOW_START_S=$((($(date -d "$REPLAY_WARMUP_FROM" +%s) + warmup_s) / 60 * 60 + 60))
   REPLAY_WINDOW_END_S=$((REPLAY_WINDOW_START_S + $(duration_seconds "$duration")))
-  runner_start -C "$JOB_SECRETS" "replay-mix-$name" \
-    /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
+  runner_start "$REPLAY_LOGIN" "$JOB_SECRETS" "replay-mix-$name" \
+    "${REPLAY_LOADGEN[@]}" -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
     "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     ${REPLAY_SESSION_FLAGS[@]+"${REPLAY_SESSION_FLAGS[@]}"} \
@@ -9227,6 +9256,7 @@ replay_mix_run() {
     replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((warmup_s + full_minute_s + $(duration_seconds "$duration")))s" -rate-multiple "$rate"
 
   replay_mix_arms_fire "$name"
+  [ -z "$FAILOVER_INSTANCE" ] || failover_answer "$name" "$run_seconds"
 
   local rc
   rc=$(runner_wait "replay-mix-$name" "$run_seconds" "$dir")
@@ -10031,6 +10061,9 @@ source "$here/recall.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/shapes.sh disable=SC1091
 source "$here/shapes.sh"
 
+# shellcheck source=packages/envoy/loadtest/cluster/failover.sh disable=SC1091
+source "$here/failover.sh"
+
 scratch_delete_exit() {
   local rc=$?
   trap - EXIT
@@ -10096,6 +10129,7 @@ main() {
     shape) cmd_shape "$@" ;;
     derive) cmd_derive "$@" ;;
     calibrate) cmd_calibrate "$@" ;;
+    failover) cmd_failover "$@" ;;
     _heartbeat) cmd__heartbeat "$@" ;;
     _sampler) cmd__sampler "$@" ;;
     *) usage ;;

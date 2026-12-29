@@ -97,7 +97,7 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,shapes.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
+  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,shapes.sh,failover.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
   cp -- "$here"/readiness-*.sql "$cluster/"
   chart=("$cluster"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
@@ -419,6 +419,7 @@ flags_name_dir() {
   for a in "$@"; do
     case $prev in
       -token-file | -listener-token-file | -pg-file | -dsn-file | -key-file | -client-secret-file | -secret-file)
+        [[ $prev != -dsn-file || $a != /work/secrets/failover.* ]] || { prev=$a; continue; }
         ((++n))
         [ "${a%/*}" = "$dir" ] || { echo "fake kubectl exec: the start claims $dir, and its job's $prev names $a" >&2; return 1; }
         ;;
@@ -848,8 +849,12 @@ case $verb in
             fi
           done <"$FAKE_DIR/kubectl.log"
         fi
-        jq --arg d "$deployment" --arg n "$replicas" '
+        api=""
+        [[ $sel != *dispatch-loadtest/api=true* ]] || api=true
+        [[ $sel != *dispatch-loadtest/api=false* ]] || api=false
+        jq --arg d "$deployment" --arg n "$replicas" --arg api "$api" '
           .metadata.resourceVersion = "" |
+          (if $api == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/api"] == $api)) end) |
           if $d == "" then . else
             .items |= map(select(.metadata.labels["dispatch-loadtest/deployment"] == $d and $n != "0"))
           end' "$file"
@@ -1704,6 +1709,20 @@ case $verb in
             printf '%s\n' "$window_end" >"$FAKE_DIR/window-end-files/${cmd[4]}"
           fi
         fi
+        if [ "${cmd[5]:-} ${cmd[6]:-}" = "/work/loadgen failover" ]; then
+          mkdir -p "$FAKE_DIR/stepdir/failover"
+          if [ -z "${FAKE_FAILOVER_UNASKED:-}" ]; then
+            : >"$FAKE_DIR/runner/work/steps/failover/failover.asked"
+            if [ "${FAKE_FAILOVER_VERDICT:-}" != none ]; then
+              jq -n --arg v "${FAKE_FAILOVER_VERDICT:-PASSED}" '{verdict: $v}' >"$FAKE_DIR/stepdir/failover/failover.json"
+              printf '**Failover: %s**\n' "${FAKE_FAILOVER_VERDICT:-PASSED}" >"$FAKE_DIR/stepdir/failover/failover.md"
+              printf 'operation {}\n' >"$FAKE_DIR/stepdir/failover/failover.log"
+            fi
+            seq -f '{"seq":%.0f}' 5000 >"$FAKE_DIR/stepdir/failover/acknowledged.jsonl"
+            printf '{"seq":5001}\n' >"$FAKE_DIR/stepdir/failover/unacknowledged.jsonl"
+            echo 'the load ran' >"$FAKE_DIR/failover-run.log"
+          fi
+        fi
         # A graph wait started as a runner job (the step past 60 minutes): graph_walkable_fake answers
         # it at once, its exit status the job's (graph-jobs/<job>.rc), but for the step
         # FAKE_GRAPH_HOLD names, whose wait runs on (graph-jobs/<job>.held) until a stop ends it.
@@ -1775,6 +1794,17 @@ case $verb in
       # A step's directory and copy-meta file, removed from the runner once copied back.
       "rm -rf /work/steps/"*) ;;
       "rm -rf -- /work/secrets/mix-"*) ;;
+      "rm -rf -- /work/secrets/failover."*) rm -rf -- "$FAKE_DIR/runner${cmd[3]}" ;;
+      *"/direct\" && dsn "*)
+        sh -c "${cmd[2]}" sh "$FAKE_DIR/runner${cmd[4]}" "${cmd[5]}" || exit 1
+        for a in direct earlier; do printf '%s %s\n' "$a" "$(cat "$FAKE_DIR/runner${cmd[4]}/$a")" >>"$FAKE_DIR/failover-logins"; done
+        ;;
+      *"/failover.answer")
+        sh -c "${cmd[2]}" sh "${cmd[4]}" "${cmd[5]}" "$FAKE_DIR/runner${cmd[6]}" || exit 1
+        ;;
+      'sh -c mkdir -p -- "$1" && cd "$1" || exit 1'*"/work/steps/failover/failover "*)
+        sh -c "${cmd[2]}" sh "$FAKE_DIR/stepdir/failover" "$FAKE_DIR/failover-run.log" "$FAKE_DIR/runner${cmd[6]}" "${cmd[@]:7}" || exit 1
+        ;;
       'sh -c rm -f "/work/meta/'*)
         if [ -n "${FAKE_HEAP_KEEP_REMOVE_FAIL:-}" ]; then
           echo 'error: unable to upgrade connection: container not found ("runner")' >&2
@@ -2116,10 +2146,12 @@ case $verb in
           echo '{"multiple": 10, "written": 3, "heads": [{"repo": "acme/widgets", "number": 7, "sha": "1111111111111111111111111111111111111111", "state": "open", "check_runs": 3, "seeded": false}, {"repo": "acme/gears", "number": 9, "sha": "2222222222222222222222222222222222222222", "state": "merged", "check_runs": 2, "seeded": true}, {"repo": "cybermonklabs/legion", "number": 11, "sha": "3333333333333333333333333333333333333333", "state": "open", "check_runs": 1, "seeded": true}]}'
         fi
         ;;
+      "tar -C /work/steps/failover/failover "*) tar -C "$FAKE_DIR/stepdir/failover" -czf - . ;;
       "tar -C /work/steps/"*)
         # Each step's meta.json starts now, so the steps' start order is the order they ran.
         jq --arg start "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" '.start = $start' "$FAKE_DIR/stepdir/meta.json" >"$FAKE_DIR/meta.tmp"
         mv "$FAKE_DIR/meta.tmp" "$FAKE_DIR/stepdir/meta.json"
+        [ -z "${FAKE_STEP_TAR_FAIL:-}" ] || exit 1
         # The copy-back streams everything but heap.txt, compressed; heap.txt comes separately.
         tar -C "$FAKE_DIR/stepdir" --exclude=./heap.txt -czf - .
         ;;
@@ -2155,6 +2187,7 @@ case $verb in
       # line that holds no credential, so a part can prove no Secret value reaches the Job's log.
       'sh -c cd "/work/steps/'*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/job-files-runs"
+        [[ -z ${FAKE_FAILOVER_SHIP_FAIL:-} || ${cmd[4]} != failover/failover ]] || { echo 'error: unable to upgrade connection' >&2; exit 1; }
         printf 'loadtest-file %s judge-input.json begin 0 %s 0\nloadtest-file %s judge-input.json end\n' \
           "${cmd[5]:-run}" "$(printf '' | sha256sum | cut -d' ' -f1)" "${cmd[5]:-run}"
         ;;
@@ -2213,10 +2246,11 @@ case $verb in
           clone) inst=loadtest-clone-${sq[2]}-$FAKE_SCRATCH_SUFFIX ;;
           *)
             printf 'scratch tool: %s %s: done\n' "${sq[0]}" "${sq[1]}"
+            [[ ${sq[0]} != failover ]] || printf 'operation {"clock": "sqladmin.googleapis.com", "endTime": "2026-12-29T08:17:23.123456789Z", "instance": "%s", "operation": "op-0", "operationType": "FAILOVER"}\n' "${sq[1]}"
             exit 0
             ;;
         esac
-        tier=db-custom-32-212992 edition=ENTERPRISE zone=us-west1-b disk=PD_SSD prev="" cache=${FAKE_SCRATCH_DATA_CACHE:+true} tio=on wal=""
+        tier=db-custom-32-212992 edition=ENTERPRISE zone=us-west1-b disk=PD_SSD prev="" cache=${FAKE_SCRATCH_DATA_CACHE:+true} tio=on wal="" available=${FAKE_SCRATCH_AVAILABILITY:-ZONAL}
         case ${FAKE_SCRATCH_TRACK_IO:-}:${sq[0]} in
           off:set | :*) ;;
           *) tio=off ;;
@@ -2227,6 +2261,7 @@ case $verb in
           [ "$prev" != --zone ] || zone=$a
           [ "$prev" != --storage-type ] || disk=$a
           [ "$a" != --data-cache ] || cache=true
+          [ "$a" != --regional ] || available=REGIONAL
           [[ $a != max_wal_size=* ]] || wal=${a#*=}
           prev=$a
         done
@@ -2235,10 +2270,10 @@ case $verb in
         [[ ${sq[0]} != clone || ${sq[2]} != *-m1 ]] || addr=10.9.8.11
         printf 'scratch tool: %s %s: done\n' "${sq[0]}" "$inst"
         printf 'instance %s\n' "$(jq -cn --arg n "$inst" --arg a "$addr" --arg t "$tier" --arg e "$edition" --arg z "$zone" --arg d "$disk" \
-          --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --arg wal "$wal" '{name: $n,
+          --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --arg wal "$wal" --arg av "$available" '{name: $n,
           secret: ($n + "-login"), address: $a, privateNetwork: "projects/example-project/global/networks/example-network",
           databaseVersion: "POSTGRES_18", zone: $z, tier: $t, edition: $e,
-          availabilityType: "ZONAL", dataDiskType: $d, dataDiskSizeGb: $g, dataDiskProvisionedIops: null,
+          availabilityType: $av, dataDiskType: $d, dataDiskSizeGb: $g, dataDiskProvisionedIops: null,
           dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, databaseFlags: ({track_io_timing: $tio} + if $wal == "" then {} else {max_wal_size: $wal} end)}')"
         ;;
       *" job/migrate-probe "*)
@@ -3622,7 +3657,7 @@ reset_fake() {
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
-    "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/psql-runs" "$fake/pod-calls" \
+    "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" \
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
     "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/fill-resumed" "$fake/fill-paused-after-multiply" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
@@ -12924,6 +12959,8 @@ source "$here/test-recall.sh"
 source "$here/test-sql-proxy.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-shape-readings.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-shape-readings.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-failover.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-failover.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-requests.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-requests.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-fleet.sh disable=SC1091 # followed under shellcheck -x
