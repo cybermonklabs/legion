@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +46,7 @@ type operatorCase struct {
 	report, give, refusal string
 	silent, reportSilent  bool
 	code                  int
+	first, mailbox        string
 	want, absent          []string
 	calls                 int
 }
@@ -51,12 +54,12 @@ type operatorCase struct {
 func operatorCases() []operatorCase {
 	var cases []operatorCase
 	for _, reason := range []string{"host_busy", "future_reason"} {
-		cases = append(cases, operatorCase{name: "reason_" + reason, args: reportArgs, report: reportWith(reason), want: []string{reason, "waiting: at least 2", "oldest:", "2026-12-29T", "at_host:", mailID, "session-before", "refused_above_place:", "withheld_newest: 48211", "passed_unseen: 48209", "fanout:", "Older refusals", "log_may_hold_more: true", "Mail may remain in the log without a mailbox copy yet.", "given_again: 2", "next: 48002", "next: 32011", "to: 33000", "slice: 3 sessions: session-a", "slice: 4 sessions: session-before", "log_behind: 9", "reason: future_gap_reason", "late: 5", "mailboxes_left_out: 3", "at_host_left_out: 4", "noted: false"}, calls: 1})
+		cases = append(cases, operatorCase{name: "reason_" + reason, args: reportArgs, report: reportWith(reason), first: "unread:", want: []string{reason, "by: session-b", "session: session-before", "change: 8", "seq: 48212", "log_seq: 19205", "lag_ms: 70100", "why: loss_look", "direct_mail: true", "log_id: log-1", "waiting: at least 2", "oldest:", "2026-12-29T", "at_host:", mailID, "session-before", "refused_above_place:", "withheld_newest: 48211", "passed_unseen: 48209", "fanout:", "Older refusals", "log_may_hold_more: true", "Mail may remain in the log without a mailbox copy yet.", "given_again: 2", "next: 48002", "next: 32011", "to: 33000", "slice: 3 sessions: session-a", "slice: 4 sessions: session-before", "log_behind: 9", "reason: future_gap_reason", "late: 5", "mailboxes_left_out: 3", "at_host_left_out: 4", "noted: false"}, calls: 1})
 	}
 	cases = append(cases,
 		operatorCase{name: "nothing_waits", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[],"mailboxes":[{"session":"session-a","waiting":0,"waiting_is_least":false,"log_may_hold_more":false,"oldest":null,"withheld_newest":null,"passed_unseen":null}],"mailboxes_left_out":0,"at_host":[],"at_host_left_out":0,"refused_above_place":[],"gaps":[],"given_again":[],"late":0,"fanout":[]}`, want: []string{"waiting: 0", "oldest: none", "withheld_newest: none", "nothing holds it back", "given_again: none", "fanout: 0"}, calls: 1},
 		operatorCase{name: "exact_waiting", args: reportArgs, report: strings.Replace(reportWith("host_busy"), `"waiting_is_least":true`, `"waiting_is_least":false`, 1), want: []string{"waiting: 2"}, absent: []string{"at least 2"}, calls: 1},
-		operatorCase{name: "unread", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["record","mailboxes","old_copy"],"reasons":[]}`, want: []string{"unread: record, mailboxes, old_copy", "mailboxes: unknown", "reasons: none known", "given_again: unknown"}, absent: []string{"waiting: 0", "nothing holds it back"}, calls: 1},
+		operatorCase{name: "unread", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["record","mailboxes","old_copy"],"reasons":[]}`, first: "unread:", want: []string{"unread: record, mailboxes, old_copy", "mailboxes: unknown", "reasons: none known", "given_again: unknown"}, absent: []string{"waiting: 0", "nothing holds it back"}, calls: 1},
 		operatorCase{name: "absent_is_unknown", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["record"],"reasons":[],"mailboxes":[{"session":"session-a"}]}`, want: []string{"waiting: unknown", "oldest: unknown", "withheld_newest: unknown"}, absent: []string{"waiting: 0", "oldest: none", "withheld_newest: none"}, calls: 1},
 		operatorCase{name: "other_mailbox_identity", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"mailbox_id":"mailbox-new","unread":[],"reasons":[],"mailboxes":[{"session":"session-a","newest":17}]}`, want: []string{"waiting: unknown", "oldest: unknown"}, absent: []string{"waiting: 0", "oldest: none"}, calls: 1},
 		operatorCase{name: "place_wrong_without_unread", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"place_wrong","session":"session-a"}],"mailboxes":[{"session":"session-a","newest":17}]}`, want: []string{"waiting: unknown", "oldest: unknown", "place_wrong"}, absent: []string{"waiting: 0", "oldest: none"}, calls: 1},
@@ -82,20 +85,20 @@ func operatorCases() []operatorCase {
 		operatorCase{name: "give_cut_answer", args: giveArgs, give: "cut", code: 4, want: []string{"cut off", "request_id:", "Repeat the same request:", "--request-id", "Leaving --request-id out is a new wish"}, calls: 1},
 		operatorCase{name: "give_invalid_answer", args: giveArgs, give: `{"status":"marked"}`, code: 4, want: []string{"invalid", "request_id:", "Repeat the same request:", "--request-id"}, calls: 1},
 		operatorCase{name: "give_bad_request", args: giveArgs, refusal: `{"code":"bad_request"}`, code: 1, want: []string{"bad_request"}, absent: []string{"may have taken effect"}, calls: 1},
-		operatorCase{name: "give_nothing", args: giveArgs, give: `{"status":"nothing"}`, want: []string{"nothing", "No handled copies"}, calls: 1},
+		operatorCase{name: "give_nothing", args: giveArgs, give: `{"status":"nothing"}`, want: []string{"nothing", "No handled copies", "This try marked nothing"}, calls: 1},
 		operatorCase{name: "give_long_stretch", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: reportWith("away"), want: []string{"from: 48001", "to: 49000", "given_at:", "ends_open: false", "away", "next: 48002", "next start", "72 hours", "present rights"}, absent: []string{"1000 messages", "1000 copies", "1000 marked", "count: 1000"}, calls: 2},
 		operatorCase{name: "ends_open", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":true}`, report: reportWith("host_busy"), want: []string{"ends_open: true", "unfinished earlier request was replaced"}, calls: 2},
-		operatorCase{name: "give_replaced", args: giveArgs, give: `{"status":"replaced","by":"session-b"}`, code: 1, want: []string{"session-b", "Nothing was marked"}, calls: 1},
-		operatorCase{name: "give_not_known", args: giveArgs, give: `{"status":"not_known_here"}`, code: 1, want: []string{"not_known_here", "living session on the old path"}, calls: 1},
-		operatorCase{name: "give_old_path", args: giveArgs, give: `{"status":"old_path"}`, code: 1, want: []string{"old_path", "Nothing was marked"}, calls: 1},
-		operatorCase{name: "not_replaced", args: giveArgs, give: `{"status":"not_replaced"}`, code: 1, want: []string{"not_replaced", "Nothing was marked"}, calls: 1},
+		operatorCase{name: "give_replaced", args: giveArgs, give: `{"status":"replaced","by":"session-b"}`, code: 1, want: []string{"session-b", "This try marked nothing"}, calls: 1},
+		operatorCase{name: "give_not_known", args: giveArgs, give: `{"status":"not_known_here"}`, code: 1, want: []string{"not_known_here", "living session on the old path", "This try marked nothing"}, calls: 1},
+		operatorCase{name: "give_old_path", args: giveArgs, give: `{"status":"old_path"}`, code: 1, want: []string{"old_path", "This try marked nothing"}, calls: 1},
+		operatorCase{name: "not_replaced", args: giveArgs, give: `{"status":"not_replaced"}`, code: 1, want: []string{"not_replaced", "This try marked nothing"}, calls: 1},
 		operatorCase{name: "marked_report_cut", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: "cut", code: 4, want: []string{"from: 48001", "to: 49000", "present state is unknown", "the report after the mark", "cut off"}, absent: []string{"may have taken effect"}, calls: 2},
 		operatorCase{name: "marked_report_silent", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, reportSilent: true, code: 3, want: []string{"from: 48001", "present state is unknown", "does not answer"}, calls: 2},
 		operatorCase{name: "marked_report_unavailable", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: "unavailable", code: 1, want: []string{"from: 48001", "present state is unknown", "unavailable"}, calls: 2},
 		operatorCase{name: "marked_presence_unread", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["presence"],"reasons":[]}`, want: []string{"from: 48001", "present state is unknown", "given_again: unknown"}, calls: 2},
 		operatorCase{name: "marked_mark_unread", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["mark"],"reasons":[]}`, want: []string{"from: 48001", "present state is unknown"}, calls: 2},
 		operatorCase{name: "marked_suspended", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: reportWith("suspended"), want: []string{"suspended", "next start", "72 hours"}, calls: 2},
-		operatorCase{name: "mailbox", args: append(append([]string{}, giveArgs...), "--mailbox", "session-before"), give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: reportWith("host_busy"), want: []string{"from: 48001"}, calls: 2},
+		operatorCase{name: "mailbox", args: append(append([]string{}, giveArgs...), "--mailbox", "session-before"), mailbox: "session-before", give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: reportWith("host_busy"), want: []string{"from: 48001"}, calls: 2},
 		operatorCase{name: "replacement_during_replay", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"replaced","session":"session-before","by":"session-a"}],"given_again":[{"session":"session-before","since":1798416000000,"given_at":1798525800000,"next":32011,"to":33000}]}`, want: []string{"reason: replaced by: session-a session: session-before", "given_again: 1", "session: session-before", "next: 32011"}, calls: 1},
 		operatorCase{name: "old_session_wakes", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[],"given_again":[]}`, want: []string{"given_again: none"}, absent: []string{"next:"}, calls: 1},
 		operatorCase{name: "bad_stretch", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":49000,"to":48001,"ends_open":false}`, code: 4, want: []string{"invalid"}, calls: 1},
@@ -189,10 +192,8 @@ func runCase(t *testing.T, tc operatorCase, open openHub) (string, string, int) 
 	args := append(append([]string{}, tc.args...), "--servers", "nats://127.0.0.1:4222", "--token-file", "/operator/token")
 	code := run(context.Background(), args, open, &out, &errout)
 	checkOutput(t, tc, code, out.String()+errout.String())
-	if strings.HasPrefix(tc.name, "reason_") || tc.name == "unread" {
-		if !strings.HasPrefix(out.String(), "unread:") {
-			t.Error("unread must come first")
-		}
+	if !strings.HasPrefix(out.String(), tc.first) {
+		t.Errorf("%q must come first: %s", tc.first, out.String())
 	}
 	return out.String(), errout.String(), code
 }
@@ -225,13 +226,6 @@ func TestCommandCasesAndNoContentEscapes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &readStandin{test: tc, messages: []string{privateMessage}}
 			out, errout, _ := runCase(t, tc, overStandin(s.answer))
-			if strings.HasPrefix(tc.name, "reason_") {
-				for _, want := range []string{"by: session-b", "session: session-before", "change: 8", "seq: 48212", "log_seq: 19205", "lag_ms: 70100", "why: loss_look", "direct_mail: true", "log_id: log-1"} {
-					if !strings.Contains(out, want) {
-						t.Errorf("missing reason or inherited identity field %q: %s", want, out)
-					}
-				}
-			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if len(s.requests) != tc.calls {
@@ -255,8 +249,8 @@ func TestCommandCasesAndNoContentEscapes(t *testing.T) {
 					}
 				}
 			}
-			if tc.name == "mailbox" && s.requests[0]["mailbox"] != "session-before" {
-				t.Error("mailbox not sent")
+			if mailbox, _ := s.requests[0]["mailbox"].(string); mailbox != tc.mailbox {
+				t.Errorf("mailbox %q was sent, want %q", mailbox, tc.mailbox)
 			}
 			for _, content := range []string{privateMessage, privateTopic, privateSender} {
 				if strings.Contains(out+errout+logs.String(), content) {
@@ -423,6 +417,92 @@ func TestGiveAgainPrintsItsRequestIDBeforeItSends(t *testing.T) {
 	}
 }
 
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+func TestGiveAgainSendsNothingWhereItsRequestIDCannotBePrinted(t *testing.T) {
+	t.Parallel()
+	s := &readStandin{test: operatorCase{give: `{"status":"nothing"}`}, messages: []string{privateMessage}}
+	var out bytes.Buffer
+	code := run(context.Background(), append(append([]string{}, giveArgs...), "--servers", "nats://127.0.0.1:4222", "--token-file", "/operator/token"), overStandin(s.answer), &out, fullDisk{})
+	if code != 1 || len(s.requests) != 0 || !strings.Contains(out.String(), "was not sent") {
+		t.Fatalf("exit %d after %d requests: %s", code, len(s.requests), out.String())
+	}
+}
+
+func TestAFailedRepeatKeepsItsRequestID(t *testing.T) {
+	t.Parallel()
+	const id = "0123456789abcdef0123456789abcdef"
+	failing := func(err error) openHub {
+		return overStandin(func(context.Context, string, []byte) ([]byte, error) { return nil, err })
+	}
+	for name, open := range map[string]openHub{
+		"no connection": func(sessionmail.Hub) (*sessionmail.Client, error) { return nil, errors.New("connect: refused") },
+		"not sent":      failing(&sessionmail.Failure{Kind: sessionmail.NotSent}),
+		"denied":        failing(&sessionmail.Failure{Kind: sessionmail.Denied}),
+	} {
+		runCase(t, operatorCase{args: giveArgs, code: 1, absent: []string{"may have taken effect", "Repeat the same request:"}}, open)
+		_, repeated, _ := runCase(t, operatorCase{args: append(append([]string{}, giveArgs...), "--request-id", id), code: 1, want: []string{"an earlier try with its id", "may have taken effect"}}, open)
+		if !slices.Contains(repeatedArgs(t, repeatLine(t, repeated)), id) {
+			t.Errorf("%s: the repeat lost its id: %s", name, repeated)
+		}
+	}
+}
+
+func operatorToken(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "operator-token")
+	if err := os.WriteFile(path, []byte("operator-token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestOpenDialsOnlyTheNamedServers(t *testing.T) {
+	t.Parallel()
+	tokenFile := operatorToken(t)
+	for _, servers := range [][]string{nil, {""}, {"nats://"}, {"nats://127.0.0.1:1", "tls://:4222"}} {
+		if _, err := sessionmail.Open(sessionmail.Hub{Servers: servers, TokenFile: tokenFile}); err == nil || !strings.Contains(err.Error(), "names no host") {
+			t.Errorf("servers %q: %v", servers, err)
+		}
+	}
+	listen := func() net.Listener {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		return listener
+	}
+	named, other := listen(), listen()
+	go func() {
+		conn, err := named.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		fmt.Fprintf(conn, "INFO {\"server_id\":\"named\",\"version\":\"2.12.0\",\"max_payload\":1048576,\"connect_urls\":[%q]}\r\n-ERR 'Authorization Violation'\r\n", other.Addr())
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	if _, err := sessionmail.Open(sessionmail.Hub{Servers: []string{"nats://" + named.Addr().String()}, TokenFile: tokenFile}); err == nil {
+		t.Fatal("a refused sign-in opened a client")
+	}
+	own, err := net.Dial("tcp", other.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	first, err := other.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if first.RemoteAddr().String() != own.LocalAddr().String() {
+		t.Fatal("the client dialed a server that only the hub named")
+	}
+}
+
 func TestAgainstARealHub(t *testing.T) {
 	t.Parallel()
 	const calls, replies, nothing = `["envoy.catchup.v1.report.operator", "envoy.catchup.v1.give_again.operator"]`, `["_INBOX_envoy._operator.catchup.>"]`, `["nothing"]`
@@ -432,6 +512,9 @@ func TestAgainstARealHub(t *testing.T) {
 		cancel context.CancelFunc
 	}
 	cancel := func(_ *testing.T, r rig) { r.cancel() }
+	config := func(publish, subscribe string) string {
+		return fmt.Sprintf(`authorization { users: [{user: "service", password: "operator-token", permissions: {publish: %s, subscribe: %s}}, {user: "responder", password: "responder-token"}] }`, cmp.Or(publish, calls), cmp.Or(subscribe, replies))
+	}
 	for _, tc := range []struct {
 		name, publish, subscribe string
 		othersRefuse             bool
@@ -447,11 +530,15 @@ func TestAgainstARealHub(t *testing.T) {
 		{name: "stopped before the send", opened: cancel, test: operatorCase{args: giveArgs, code: 1, want: []string{"was not sent"}, absent: []string{"may have taken effect"}}},
 		{name: "stopped while it waits", received: cancel, test: operatorCase{args: giveArgs, silent: true, code: 3, want: []string{"does not answer", "may have taken effect"}, calls: 1}},
 		{name: "connection lost after the send", received: func(t *testing.T, r rig) { r.hub.Stop(t) }, test: operatorCase{args: giveArgs, silent: true, code: 3, want: []string{"does not answer", "may have taken effect"}, calls: 1}},
+		{name: "reply right ended after the send", received: func(t *testing.T, r rig) {
+			if err := r.hub.Reload(t, config(calls, nothing)); err != nil {
+				t.Error(err)
+			}
+		}, test: operatorCase{args: giveArgs, silent: true, code: 3, want: []string{"does not answer", "may have taken effect", "Repeat the same request:"}, absent: []string{"the hub refused"}, calls: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			config := fmt.Sprintf(`authorization { users: [{user: "service", password: "operator-token", permissions: {publish: %s, subscribe: %s}}, {user: "responder", password: "responder-token"}] }`, cmp.Or(tc.publish, calls), cmp.Or(tc.subscribe, replies))
-			hub, url := testnats.StartConfig(t, config, nil, false)
+			hub, url := testnats.StartConfig(t, config(tc.publish, tc.subscribe), nil, false)
 			responder, err := natsconn.Connect(url, nats.UserInfo("responder", "responder-token"))
 			if err != nil {
 				t.Fatal(err)
@@ -485,10 +572,6 @@ func TestAgainstARealHub(t *testing.T) {
 				_, refusing := testnats.StartConfig(t, `authorization { users: [{user: "service", password: "another-token"}] }`, nil, false)
 				servers = strings.Repeat(refusing+",", 20) + url
 			}
-			tokenFile := filepath.Join(t.TempDir(), "operator-token")
-			if err := os.WriteFile(tokenFile, []byte("operator-token\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			open := func(h sessionmail.Hub) (*sessionmail.Client, error) {
@@ -501,7 +584,7 @@ func TestAgainstARealHub(t *testing.T) {
 			var out, errout bytes.Buffer
 			ended := make(chan int, 1)
 			go func() {
-				ended <- run(ctx, append(append([]string{}, tc.test.args...), "--servers", servers, "--token-file", tokenFile), open, &out, &errout)
+				ended <- run(ctx, append(append([]string{}, tc.test.args...), "--servers", servers, "--token-file", operatorToken(t)), open, &out, &errout)
 			}()
 			if tc.received != nil {
 				testwait.Receive(t, "the request at the read service", received)

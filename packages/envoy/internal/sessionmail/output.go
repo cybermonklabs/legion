@@ -131,13 +131,13 @@ func OutcomeText(outcome Outcome) string {
 	switch mark.Status {
 	case "marked":
 	case "nothing":
-		return "nothing: No handled copies were available; nothing was marked.\n"
+		return "nothing: No handled copies were available. This try marked nothing.\n"
 	case "not_known_here":
-		return notKnown + "Nothing was marked.\n"
+		return notKnown + "This try marked nothing.\n"
 	case "replaced":
-		return fmt.Sprintf("replaced: by: %s. Nothing was marked.\n", mark.By)
+		return fmt.Sprintf("replaced: by: %s. This try marked nothing.\n", mark.By)
 	default:
-		return fmt.Sprintf("%s: Nothing was marked.\n", mark.Status)
+		return fmt.Sprintf("%s: This try marked nothing.\n", mark.Status)
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "marked: given_at: %s from: %s to: %s ends_open: %s\n", date(mark.GivenAt), num(mark.From), num(mark.To), boolean(mark.EndsOpen))

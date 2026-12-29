@@ -7,21 +7,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
-const replyPrefix = natsgrant.OperatorInbox + "." + native.CatchupReplyToken + "."
 const requestWait = 15 * time.Second
 
-// Client is the operator's only access to session mail.
+// Client is the operator's only access to session mail. It takes one call at a time: the hub's refusal
+// of a request names its subject alone, so of two calls on one subject either could be the refused one.
 type Client struct {
 	request func(context.Context, string, []byte) ([]byte, error)
 	close   func()
@@ -39,16 +43,29 @@ type Hub struct {
 	TokenFile string
 }
 
+// NamesHub reports whether servers names at least one server, each by a nats, tls, ws or wss URL with
+// a host. For a server without a host nats.go dials this machine, with the operator's token.
+func NamesHub(servers []string) bool {
+	return len(servers) != 0 && !slices.ContainsFunc(natsurl.Named(servers), func(server string) bool {
+		parsed, err := url.Parse(server)
+		return err != nil || parsed.Hostname() == "" || !slices.Contains([]string{"nats", "tls", "ws", "wss"}, parsed.Scheme)
+	})
+}
+
 // Open connects to the hub as the operator and confines replies to the operator's catch-up inboxes.
 // A request goes out only once the hub has accepted its reply subscription: one whose answer cannot
-// come back could still take effect.
+// come back could still take effect. From its publish on only the hub's refusal of that publish shows
+// that it reached nobody, since nats.go can fail in the middle of a write.
 func Open(hub Hub) (*Client, error) {
+	if !NamesHub(hub.Servers) {
+		return nil, errors.New("the server list names no host of the hub")
+	}
 	token, err := natscred.ServiceFile(hub.TokenFile, "--token-file").Read()
 	if err != nil {
 		return nil, errors.New("--token-file names an operator token that could not be read")
 	}
 	denied, deny := context.WithCancel(context.Background())
-	nc, err := natsconn.Connect(strings.Join(hub.Servers, ","), nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-admin"), nats.Timeout(requestWait), nats.NoReconnect(), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+	nc, err := natsconn.Connect(strings.Join(hub.Servers, ","), nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-admin"), nats.CustomInboxPrefix(natsgrant.OperatorInbox+"."+native.CatchupReplyToken), nats.IgnoreDiscoveredServers(), nats.Timeout(requestWait), nats.NoReconnect(), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			deny()
 		}
@@ -71,29 +88,32 @@ func requestOn(ctx context.Context, nc *nats.Conn, denied context.Context, subje
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(denied, cancel)()
-	failure := func(kind FailureKind) error {
-		if errors.Is(nc.LastError(), nats.ErrPermissionViolation) {
-			kind = Denied
-		}
-		return &Failure{Kind: kind}
-	}
 	before := nc.LastError()
-	sub, err := nc.SubscribeSync(replyPrefix + nats.NewInbox()[len("_INBOX."):])
+	sub, err := nc.SubscribeSync(nc.NewInbox())
 	if err != nil {
-		return nil, failure(NotSent)
+		return nil, &Failure{Kind: NotSent}
 	}
 	defer sub.Unsubscribe()
-	if nc.FlushWithContext(ctx) != nil || nc.LastError() != before || ctx.Err() != nil {
-		return nil, failure(NotSent)
+	flushed := nc.FlushWithContext(ctx)
+	refusal := nc.LastError()
+	if refusal != before && errors.Is(refusal, nats.ErrPermissionViolation) {
+		return nil, &Failure{Kind: Denied}
 	}
-	if nc.PublishRequest(subject, sub.Subject, raw) != nil {
-		return nil, failure(NotSent)
+	if flushed != nil || refusal != before || ctx.Err() != nil {
+		return nil, &Failure{Kind: NotSent}
 	}
-	reply, err := sub.NextMsgWithContext(ctx)
-	if err != nil || reply.Header.Get("Status") == "503" {
-		return nil, failure(NoAnswer)
+	var reply *nats.Msg
+	if err = nc.PublishRequest(subject, sub.Subject, raw); err == nil {
+		reply, err = sub.NextMsgWithContext(ctx)
 	}
-	return reply.Data, nil
+	switch {
+	case err == nil && reply.Header.Get("Status") != "503":
+		return reply.Data, nil
+	case kvpublish.GrantRefusal(nc, before, subject) != nil:
+		return nil, &Failure{Kind: Denied}
+	default:
+		return nil, &Failure{Kind: NoAnswer}
+	}
 }
 
 // Report reads what waits for a session and why.

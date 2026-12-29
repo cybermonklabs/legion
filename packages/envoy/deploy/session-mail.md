@@ -14,7 +14,7 @@ envoy-admin session report session-example --servers tls://hub.example.test:4222
 `--token-file` names the operator's platform identity token for the hub's sign-in service.
 Keep the token in its file, and use the operator identity configured by the deployment.
 `--servers` takes `nats`, `tls`, `ws` and `wss` URLs with a host and with no credential or query.
-Use `tls` or `wss` unless the link to the hub is encrypted already: with `nats` or `ws` the token is encrypted only where the hub demands it.
+Use `tls` or `wss` unless the link to the hub is encrypted already: with `nats` the token is encrypted only where the hub demands it, and with `ws` never.
 The command waits 15 seconds for each answer.
 No answer is an error, not an empty mailbox.
 
@@ -96,7 +96,7 @@ The answer's `given_at` identifies this request.
 That stretch runs from behind the earlier session's own handled place to the place this successor reached for it.
 `nothing` means no copy was handled.
 On `replaced`, report on the named successor; `not_replaced` means the selected mailbox does not lead here.
-`old_path` and `not_known_here` mark nothing.
+A try that gets one of these three answers, or `old_path` or `not_known_here`, has marked nothing.
 The stretch belongs to its mailbox: if the session is replaced, the next one in the chain gets the rest.
 If `--mailbox` names a replaced session that wakes, the stretch ends because that session reads from its own place.
 
@@ -115,7 +115,10 @@ If a give-again request has no answer, it may have taken effect.
 The command prints its `request_id` before it sends the request, so the id stays on the screen when the command is killed.
 In that case, repeat the same arguments with `--request-id` and that id.
 Where the answer was lost, cut off, invalid, from a later version or `unavailable`, the command also prints the full command that repeats the same request.
-A request that the command calls refused, for another reason than `unavailable`, or not sent has marked nothing.
+It prints that for each repeat that fails, too.
+A try that the command calls refused, for another reason than `unavailable`, or not sent has marked nothing.
+That is true of this try alone: an earlier try with the same id may have marked the stretch.
+So keep the id until the service answers a try.
 While the id remains the mailbox's last id, it returns the same marking answer and begins nothing, even after the stretch finishes.
 Leaving `--request-id` out is a new wish: it gets a new id and can start the stretch anew.
 Only the mailbox's last id is remembered; an older id counts as a new wish.
