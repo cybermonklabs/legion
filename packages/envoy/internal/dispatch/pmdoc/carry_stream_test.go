@@ -243,7 +243,7 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 // untouched block would allocate more for the larger document.
 func TestCarryStreamAllocatesNothingForUntouchedBlocks(t *testing.T) {
 	// Not parallel: testing.AllocsPerRun counts the allocations of every running goroutine.
-	const typed = "::::callout{#c1 kind=\"note\"}\n" + carryDecision + "::::\n\n" + carryAsk + "\n:::check{#k1 subject=\"code\" program=\"worker\"}\nThe check passes.\n:::\n"
+	const typed = ":::::callout{#c1 kind=\"note\"}\n" + carryDecision + ":::::\n\n" + carryAsk + "\n:::check{#k1 subject=\"code\" program=\"worker\"}\nThe check passes.\n:::\n"
 	opts := CarryOptions{
 		Mask:             CarryAnswer | CarryReading | CarryAttributes | CarryCheckMarks,
 		ApproverAnswered: map[string]bool{"q1": true}, Answered: map[string]bool{"q1": true},

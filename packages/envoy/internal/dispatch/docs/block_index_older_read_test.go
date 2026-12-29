@@ -108,109 +108,9 @@ func deferredVersionText() string {
 	return "This paragraph cites " + olderReadMention + " " + newerReadWords + ".\n\n" + largeListSuffix(deferredItems)
 }
 
-func documentBlockRows(t *testing.T, database *store.Store, document string) map[string]string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(),
-		`select block_id, excerpt from document_blocks where artifact_id = $1`, document)
-	if err != nil {
-		t.Fatalf("read the block rows: %v", err)
-	}
-	defer rows.Close()
-	held := map[string]string{}
-	for rows.Next() {
-		var id, excerpt string
-		if err := rows.Scan(&id, &excerpt); err != nil {
-			t.Fatalf("scan a block row: %v", err)
-		}
-		held[id] = excerpt
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the block rows: %v", err)
-	}
-	return held
-}
-
-func artifactBlockIDs(blocks []model.ArtifactBlock) []string {
-	ids := make([]string, 0, len(blocks))
-	for _, block := range blocks {
-		ids = append(ids, block.ID)
-	}
-	slices.Sort(ids)
-	return ids
-}
-
-type indexHeld struct {
-	blocks   map[string]string
-	texts    []string
-	pairs    []blockPair
-	mentions map[refs.Target]storedRefRow
-	at       *int
-}
-
-func indexHeldOf(t *testing.T, database *store.Store, document string) indexHeld {
-	t.Helper()
-	return indexHeld{
-		blocks:   documentBlockRows(t, database, document),
-		texts:    blockTextsOf(t, database, document),
-		pairs:    blockPairsOf(t, database, document),
-		mentions: readStoredRefs(t, database, document),
-		at:       blockIndexAt(t, database, document),
-	}
-}
-
-func blockTextsOf(t *testing.T, database *store.Store, document string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select format('%s at version %s: %s', block_id, version, coalesce(quote_literal(text), 'null'))
-		from document_block_texts where artifact_id = $1 order by block_id, version
-	`, document)
-	if err != nil {
-		t.Fatalf("read the block texts: %v", err)
-	}
-	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the block texts: %v", err)
-	}
-	return texts
-}
-
-func shownMentions(rows map[refs.Target]storedRefRow) map[refs.Target]string {
-	shown := make(map[refs.Target]string, len(rows))
-	for target, row := range rows {
-		shown[target] = fmt.Sprintf("block %v text %v version %v source_seq %v",
-			derefOrNil(row.ExcerptBlockID), derefOrNil(row.ExcerptText), derefOrNil(row.ExcerptVersion), derefOrNil(row.SourceSeq))
-	}
-	return shown
-}
-
-func assertSameIndex(t *testing.T, before, after indexHeld, pass, whose string) {
-	t.Helper()
-	if !maps.Equal(after.blocks, before.blocks) {
-		t.Errorf("%s changed %s block rows from %d rows %v to %d rows %v", pass, whose, len(before.blocks), before.blocks, len(after.blocks), after.blocks)
-	}
-	if !slices.Equal(after.texts, before.texts) {
-		t.Errorf("%s changed %s block texts from %q to %q", pass, whose, before.texts, after.texts)
-	}
-	if !reflect.DeepEqual(after.pairs, before.pairs) {
-		t.Errorf("%s changed %s block references from %+v to %+v", pass, whose, before.pairs, after.pairs)
-	}
-	if !reflect.DeepEqual(after.mentions, before.mentions) {
-		t.Errorf("%s changed %s mention rows from %v to %v", pass, whose, shownMentions(before.mentions), shownMentions(after.mentions))
-	}
-}
-
 func (c olderRead) assertHeldAsBefore(t *testing.T, before indexHeld, pass string) {
 	t.Helper()
 	assertIndexHeldAsBefore(t, c.database, c.document, before, pass, "the")
-}
-
-func assertIndexHeldAsBefore(t *testing.T, database *store.Store, document string, before indexHeld, pass, whose string) {
-	t.Helper()
-	after := indexHeldOf(t, database, document)
-	assertSameIndex(t, before, after, pass, whose)
-	if !reflect.DeepEqual(after.at, before.at) {
-		t.Errorf("%s moved %s block index from version %v to %v", pass, whose, derefOrNil(before.at), derefOrNil(after.at))
-	}
 }
 
 func (c olderRead) assertStillOwed(t *testing.T, pass string) {
@@ -409,13 +309,6 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 			t.Errorf("window %s holds version 1's text %q", id, text)
 		}
 	}
-}
-
-func derefOrNil[T any](v *T) any {
-	if v == nil {
-		return nil
-	}
-	return *v
 }
 
 // If this test fails because it is brittle, delete it.
