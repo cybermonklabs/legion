@@ -110,14 +110,15 @@ func ruleHeaders(header http.Header) LimitKind {
 
 // ruleKind is the rate limit the rule reads in an answer of status, from its headers and the body
 // read, NoLimit for an answer that is no rate refusal. GitHub's documented non-rate exclusion comes
-// first: a 403 or a 422 whose top-level message is one of its non-rate messages (topNonRate) is no
-// rate refusal, whatever limit its errors array or its headers name. A non-rate message that an
-// error alone carries changes nothing (rule (A)). Else a 429 or a 403 is a refusal; a 422 is one only
-// on rate evidence; a query's 200 is one when its errors name a limit, whatever other error is
+// first: a 403 whose top-level message is one of its non-rate messages (topNonRate) is no rate
+// refusal, whatever limit its errors array or its headers name. Rule (A) counts those messages on a
+// 403 alone and from its top-level message alone: an error's non-rate message changes nothing, and
+// a 422 of one is read as any 422. Else a 429 or a 403 is a refusal; a 422 is one only on rate
+// evidence; a query's 200 is one when its errors name a limit, whatever other error is
 // beside it; and any other answer is none. A refusal's kind is primary for X-RateLimit-Remaining 0,
 // else secondary for any Retry-After, else the limit its messages name, else unclassified.
 func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
-	if body.read && body.topNonRate != "" && (status == http.StatusForbidden || status == http.StatusUnprocessableEntity) {
+	if body.read && body.topNonRate != "" && status == http.StatusForbidden {
 		return NoLimit
 	}
 	switch status {
