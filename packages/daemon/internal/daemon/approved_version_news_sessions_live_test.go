@@ -172,9 +172,9 @@ func newSessionsLive(t *testing.T) *sessionsLive {
 	s.profile = "legion-approved-version-news"
 	installProofPlugins(t, root, work, s.home, s.profile, s.omp)
 	bin := filepath.Join(work, "pi-envoy", "bin")
-	for _, file := range []string{filepath.Join(bin, "dispatch"), filepath.Join(work, "pi-envoy", "dist", "dispatch.js")} {
+	for _, file := range []string{filepath.Join(bin, "dispatch"), filepath.Join(work, "pi-dispatch", "bin", "dispatch")} {
 		if _, err := os.Stat(file); err != nil {
-			t.Fatalf("the packed pi-envoy holds no %s, so a pane would run another build's dispatch: %v", file, err)
+			t.Fatalf("the packed plugins hold no %s, so a pane would run another build's dispatch: %v", file, err)
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

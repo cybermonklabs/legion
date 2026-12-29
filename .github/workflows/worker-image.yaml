@@ -317,6 +317,7 @@ jobs:
           (env.LEGION_STATE == 'reserved' || env.LEGION_STATE == 'skipped') &&
           (env.PI_ENVOY_STATE == 'skipped' || (env.PI_ENVOY_STATE == 'reserved' && steps.pi_envoy.outcome == 'success')) &&
           (env.PI_LEGION_STATE == 'skipped' || (env.PI_LEGION_STATE == 'reserved' && steps.pi_legion.outcome == 'success')) &&
+          (env.PI_DISPATCH_STATE == 'skipped' || (env.PI_DISPATCH_STATE == 'reserved' && steps.pi_dispatch.outcome == 'success')) &&
           (env.CLAUDE_STATE == 'skipped' || (env.CLAUDE_STATE == 'reserved' && steps.claude_names.outcome == 'success'))
         run: echo 'ready=true' >> "$GITHUB_OUTPUT"
 

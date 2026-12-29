@@ -56,6 +56,7 @@ const (
 	noAgentsMarker           = "LEGION_OMP_AGENTS=missing"
 	pluginPackage            = runtime.PiLegionPackage
 	envoyPackage             = runtime.PiEnvoyPackage
+	dispatchPackage          = runtime.PiDispatchPackage
 	legacyPackage            = runtime.PluginScope + "/pi-legion-envoy"
 	maxProbeStderr           = 2048
 	sessionStorageVariable   = "OMP_SESSION_STORAGE"

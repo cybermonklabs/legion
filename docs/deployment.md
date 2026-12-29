@@ -2157,9 +2157,9 @@ To set it up:
 
 2. `usermod -aG legion-pane legion`, which puts the daemon's user in it.
 
-3. Install Legion's two Oh My Pi plugins, the `pi-envoy` and `pi-legion` directories of the
+3. Install Legion's three Oh My Pi plugins, the `pi-envoy`, `pi-legion` and `pi-dispatch` directories of the
    daemon's release, into the pane user's own Oh My Pi profile, as that user:
-   `sudo -u legion-pane -H <omp> plugin install <dir>/pi-envoy`, then the same for `pi-legion`,
+   `sudo -u legion-pane -H <omp> plugin install <dir>/pi-envoy`, then the same for `pi-legion` and `pi-dispatch`,
    where `<omp>` is the Oh My Pi the daemon runs, with `env OMP_PROFILE=<profile>` before `<omp>`
    where the daemon's environment or `pane_env` sets a profile.
    Install from directories the pane user can read and that stay where they are: the install

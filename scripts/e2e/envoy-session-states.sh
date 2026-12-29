@@ -534,7 +534,7 @@ if [ -n "$needs_omp" ] || [ -n "$needs_claude" ]; then
 fi
 if [ -n "$needs_omp" ]; then
   for packed in pi-envoy pi-dispatch; do
-    tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$packed" "$work/pack" 2>"$evidence/logs/pack-$packed.log") || fail "$packed did not pack; see $evidence/logs/pack-$packed.log"
+    tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$packed" "$work/pack/$packed" 2>"$evidence/logs/pack-$packed.log") || fail "$packed did not pack; see $evidence/logs/pack-$packed.log"
     mkdir -p "$work/$packed" && tar xzf "$tarball" -C "$work/$packed" --strip-components=1
     note "$packed $(jq -r .version "$work/$packed/package.json") from this checkout"
   done

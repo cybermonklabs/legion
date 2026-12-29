@@ -701,6 +701,7 @@ proof_rig() {
 
   envoy_manifest=$(bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}")
   manifest=$(bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
+  dispatch_manifest=$(bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-dispatch --profile "$profile" --home "$omp_home" --dest "$work/pi-dispatch" "${plugin_omp[@]}")
   omp_exe=$(omp_program "$pin") || fail "the Oh My Pi the daemon would run for $pin is not one the kernel runs: $omp_exe"
   write_instructions
   # shellcheck disable=SC2119 # a proof on this rig gives its daemon no setting of its own

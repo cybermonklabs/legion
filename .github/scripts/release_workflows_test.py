@@ -1806,7 +1806,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertTrue(dist[3].startswith("worker-notice-sources="))
         self.assertIn(f"LEGION_REVISION={run.sha}", dist)
         self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
+        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(dist))
         self.assertEqual(run.ledger("dist-archive"), [("dist-archive", run.sha, run.sha, "11.2.3")])
         rows = run.ledger()
         dist_tag = f"{DIST_IMAGE}:11.2.3"
@@ -2143,6 +2143,14 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             run = WorkflowRun(kind, world, "aws-provider.yaml", action="build", on_before_job={"publish": tamper})
             run.assert_published()
             self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
+
+    def test_a_failed_pi_dispatch_build_blocks_the_worker_image(self):
+        world = self.world("dispatch-build-failed")
+        run = WorkflowRun("dispatch-build-failed", world, failures=["pi_dispatch_build"])
+        run.assert_published(*[g for g in PLUGIN_GROUPS if g != "pi_dispatch"],
+                             *ENVOY_GROUPS, "infra", "nats", "postgres")
+        self.assertEqual(run.results["pi_dispatch_build"]["result"], "failure")
+        self.assertEqual(run.job_results["publish/publish_worker"]["result"], "skipped")
 
     def test_pi_dispatch_first_version_publishes_nothing_until_npm_has_the_package(self):
         [step] = [step for step in load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"]

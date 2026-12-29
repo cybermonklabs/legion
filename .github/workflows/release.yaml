@@ -501,6 +501,7 @@ jobs:
       version: ${{ steps.image.outputs.label }}
       pi_legion: ${{ steps.image.outputs.pi_legion }}
       pi_envoy: ${{ steps.image.outputs.pi_envoy }}
+      pi_dispatch: ${{ steps.image.outputs.pi_dispatch }}
     steps: *worker_image_steps
 
   dist_build:
@@ -574,6 +575,7 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || needs.worker_image_test.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || needs.worker_image_test.outputs.pi_envoy }}
+            PI_DISPATCH_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch_embed || needs.worker_image_test.outputs.pi_dispatch }}
       - name: Build and check the distribution image
         if: *has_dist_recipe
         id: archive

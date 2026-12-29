@@ -309,7 +309,7 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	}
 	testbin.OMPHome(t, omp, home)
 	plugins := proofPluginsDir()
-	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
+	for _, pkg := range []string{"pi-envoy", "pi-legion", "pi-dispatch"} {
 		tarball := filepath.Join(plugins, pkg+".tgz")
 		if plugins == "" {
 			packed := filepath.Join(work, "pack-"+pkg)
@@ -361,8 +361,8 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 			installed = append(installed, plugin.Name+"@"+plugin.Version)
 		}
 	}
-	if len(installed) != 2 {
-		t.Fatalf("the profile %s has %v enabled, want this checkout's pi-envoy and pi-legion", profile, installed)
+	if len(installed) != 3 {
+		t.Fatalf("the profile %s has %v enabled, want this checkout's pi-envoy, pi-legion and pi-dispatch", profile, installed)
 	}
 	fmt.Printf("   plugins %s in Oh My Pi profile %s under %s\n", strings.Join(installed, " and "), profile, home)
 }
