@@ -114,11 +114,19 @@ func TestWorkflowPullVisibilityCutsWriteAnswersWithoutChangingInput(t *testing.T
 	for _, answer := range []any{receipt, report.Retirement{Receipt: &receipt}, report.Confirmation{Placement: placement, ReviewBase: "concealed-base", PrecedingReview: &receipt},
 		model.PlanRecord{Tasks: []model.PlanTask{{Repository: pull.Repository, PullRequest: pull.Number}}}} {
 		before, _ := json.Marshal(answer)
-		got := cutWorkflowWriteAnswer(cut, answer, false)
-		encoded, _ := json.Marshal(got)
-		for _, secret := range []string{pull.Repository, "931847", "concealed-head", "concealed-base"} {
-			if strings.Contains(string(encoded), secret) {
-				t.Errorf("%T retained %q: %s", answer, secret, encoded)
+		for _, daemon := range []bool{false, true} {
+			got := cutWorkflowWriteAnswer(cut, answer, daemon)
+			if _, confirms := answer.(report.Confirmation); confirms && daemon {
+				if !reflect.DeepEqual(got, answer) {
+					t.Errorf("the daemon's own confirmation = %+v, want it whole: %+v", got, answer)
+				}
+				continue
+			}
+			encoded, _ := json.Marshal(got)
+			for _, secret := range []string{pull.Repository, "931847", "concealed-head", "concealed-base"} {
+				if strings.Contains(string(encoded), secret) {
+					t.Errorf("%T for daemon=%t retained %q: %s", answer, daemon, secret, encoded)
+				}
 			}
 		}
 		after, _ := json.Marshal(answer)
@@ -201,6 +209,44 @@ func TestWorkflowPullVisibilityForeignDaemonLosesStoppedCustody(t *testing.T) {
 		'{"kind":"user","id":"alice"}'::jsonb, '{}'::jsonb, false from events where issue_key = $1`, taker.issue.Key)
 	if body := read(taker.daemon); strings.Contains(body, repository) || strings.Contains(body, head) {
 		t.Fatalf("stopped team's daemon kept the hidden address: %s", body)
+	}
+}
+
+func TestWorkflowPullVisibilityOnlyTheLaunchConfirmationKeepsTheDaemonsPull(t *testing.T) {
+	f := newTaskSettlementFixture(t)
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	f.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+		return workflowPullSight{Hidden: []workflowstore.PullReference{{Repository: settlementRepo, Number: settlementPull}}}, nil
+	}
+	t.Cleanup(func() { f.served.workflowPullVisibility = nil })
+	path := "/plans/" + uuid.NewString()
+	body := map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{
+		{"id": "work", "role": "implementer", "merges": true, "repository": settlementRepo, "pull_request": settlementPull}}}
+	for _, step := range []string{"save the plan", "save the same plan again"} {
+		saved := decodeBody[model.PlanRecord](t, wantStatus(t, step, f.call(t, http.MethodPut, path, f.daemon, body), http.StatusOK))
+		if len(saved.Tasks) != 1 || saved.Tasks[0].PullRequest != 0 {
+			t.Fatalf("%s answered the daemon with the hidden pull: %+v", step, saved.Tasks)
+		}
+	}
+	read := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "the daemon's next read", f.serve(f.requestFor(t, http.MethodGet, "/workflow", f.daemon, nil)), http.StatusOK))
+	if read.Plan == nil || len(read.Plan.Tasks) != 1 || read.Plan.Tasks[0].PullRequest != settlementPull {
+		t.Fatalf("the daemon's next read lacks the pull that its plan binds: %+v", read.Plan)
+	}
+
+	attempt := f.take(t, "work", f.team)
+	worker := f.worker(t, "session-hidden-confirmation")
+	binding := map[string]any{"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
+		"repository": settlementRepo, "pull_request": settlementPull, "revision": taskWorkflowHead, "readiness_revision": f.launchRevision(t, attempt)}
+	launch := "/runs/" + attempt + "/launches/1"
+	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the launch", f.call(t, http.MethodPut, launch+durableReportBind, f.daemon, binding), http.StatusOK))
+	if place := confirmed.Placement; place == nil || place.Repository != settlementRepo || place.PullRequest != settlementPull || place.Revision != taskWorkflowHead {
+		t.Fatalf("the daemon cannot start its worker from %+v", confirmed)
+	}
+	f.reportFor(t, attempt, binding["binding_id"].(string), worker, report.Facts{Summary: "Own words", Commit: taskWorkflowHead})
+	retired := decodeBody[report.Retirement](t, wantStatus(t, "retire the reported launch", f.call(t, http.MethodDelete, launch+"?cancel=true", f.daemon, nil), http.StatusOK))
+	if retired.Receipt == nil || retired.Receipt.Summary != "Own words" || retired.Receipt.PullRequest != nil || retired.Receipt.Commit != "" {
+		t.Fatalf("the retirement answered the daemon with %+v, want the report without the hidden pull", retired.Receipt)
 	}
 }
 

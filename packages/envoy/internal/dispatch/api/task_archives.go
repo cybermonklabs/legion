@@ -65,7 +65,7 @@ func (s *server) verifyTaskArchives(ctx context.Context, submitted []workflowsto
 	return verified, nil
 }
 
-func (s *server) guardRemovedTasks(r *http.Request, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan,
+func (s *server) guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan,
 	reasons map[string]string, verified map[string]workflowstore.TaskArchive,
 ) error {
 	if !previous.TaskForm() {
@@ -92,11 +92,10 @@ func (s *server) guardRemovedTasks(r *http.Request, tx pgx.Tx, issue string, pre
 	if len(removed) == 0 {
 		return nil
 	}
-	return s.guardTaskArchives(r, tx, issue, removed, reasons, verified)
+	return s.guardTaskArchives(ctx, tx, issue, removed, reasons, verified)
 }
 
-func (s *server) guardTaskArchives(r *http.Request, tx pgx.Tx, issue string, removed, reasons map[string]string, verified map[string]workflowstore.TaskArchive) error {
-	ctx := r.Context()
+func (s *server) guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, reasons map[string]string, verified map[string]workflowstore.TaskArchive) error {
 	workflow, err := readTaskWorkflowForWrite(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -117,7 +116,7 @@ func (s *server) guardTaskArchives(r *http.Request, tx pgx.Tx, issue string, rem
 		archive, ok := verified[slot.Key]
 		if reported != nil && !reported.Delivered {
 			if reasons[id] == "" {
-				return s.unmergedTaskWorkRefusal(r, tx, issue, id, reported, " and needs an explicit disposition: transfer it or cancel it with its verified remote archive")
+				return s.unmergedTaskWorkRefusal(ctx, tx, issue, id, reported, " and needs an explicit disposition: transfer it or cancel it with its verified remote archive")
 			}
 			var repository string
 			for _, launch := range reported.Launches {
@@ -127,7 +126,7 @@ func (s *server) guardTaskArchives(r *http.Request, tx pgx.Tx, issue string, rem
 				}
 			}
 			if !ok || !strings.EqualFold(archive.Repository, repository) || archive.Commit != reported.Report.Commit {
-				return s.unmergedTaskWorkRefusal(r, tx, issue, id, reported, " and needs its verified remote archive")
+				return s.unmergedTaskWorkRefusal(ctx, tx, issue, id, reported, " and needs its verified remote archive")
 			}
 		}
 		if !ok {
@@ -159,9 +158,8 @@ func (s *server) guardTaskArchives(r *http.Request, tx pgx.Tx, issue string, rem
 	return nil
 }
 
-func (s *server) unmergedTaskWorkRefusal(r *http.Request, tx pgx.Tx, issue, task string, attempt *workflowstore.TaskAttempt, suffix string) error {
-	answer, err := s.cutTaskWriteAnswerUsing(r.Context(), tx, func() (issueWriter, error) { return s.requestWriter(r, nil) },
-		issue, attempt.ID, *attempt.Report)
+func (s *server) unmergedTaskWorkRefusal(ctx context.Context, tx pgx.Tx, issue, task string, attempt *workflowstore.TaskAttempt, suffix string) error {
+	answer, err := s.cutTaskWriteAnswer(ctx, tx, issueWriter{}, issue, attempt.ID, *attempt.Report)
 	if err != nil {
 		return err
 	}

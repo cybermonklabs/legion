@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -146,28 +145,30 @@ func (answer *issueWorkflowSnapshot) cutHiddenPulls(cut workflowstore.PullCut, h
 	answer.LegacyMergedPulls = slices.DeleteFunc(slices.Clone(answer.LegacyMergedPulls), func(p workflowstore.LegacyMergedPull) bool { return cut.Hidden(p.Repository, p.Number) })
 }
 
+// cutWorkflowWriteAnswer leaves a launch confirmation whole for the daemon that asked for it: the daemon
+// starts its worker from the confirmed place, and refuses to without one.
 func cutWorkflowWriteAnswer(cut workflowstore.PullCut, answer any, daemon bool) any {
 	switch value := answer.(type) {
 	case report.Receipt:
-		return cut.Receipt(value, daemon)
+		return cut.Receipt(value, false)
 	case *report.Receipt:
 		if value == nil {
 			return value
 		}
-		receipt := cut.Receipt(*value, daemon)
+		receipt := cut.Receipt(*value, false)
 		return &receipt
 	case report.Confirmation:
 		return cut.Confirmation(value, daemon)
 	case report.Retirement:
 		if value.Receipt != nil {
-			receipt := cut.Receipt(*value.Receipt, daemon)
+			receipt := cut.Receipt(*value.Receipt, false)
 			value.Receipt = &receipt
 		}
 		return value
 	case model.PlanRecord:
 		value.Tasks = slices.Clone(value.Tasks)
 		for i := range value.Tasks {
-			value.Tasks[i] = cut.PlanTask(value.Tasks[i], daemon)
+			value.Tasks[i] = cut.PlanTask(value.Tasks[i], false)
 		}
 		return value
 	default:
@@ -211,10 +212,6 @@ func answerPullObservations(answer any) []workflowstore.PullCutObservation {
 }
 
 func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer issueWriter, issue, attempt string, answer any) (any, error) {
-	return s.cutTaskWriteAnswerUsing(ctx, q, func() (issueWriter, error) { return writer, nil }, issue, attempt, answer)
-}
-
-func (s *server) cutTaskWriteAnswerUsing(ctx context.Context, q store.Queryer, writer func() (issueWriter, error), issue, attempt string, answer any) (any, error) {
 	reader, _ := viewerFrom(ctx)
 	cut, workflow, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) {
 		return readTaskWorkflowForWrite(ctx, q, issue)
@@ -222,24 +219,18 @@ func (s *server) cutTaskWriteAnswerUsing(ctx context.Context, q store.Queryer, w
 	if err != nil || cut.Empty() {
 		return answer, err
 	}
-	caller, err := writer()
+	if _, confirms := answer.(report.Confirmation); !confirms {
+		return cutWorkflowWriteAnswer(cut, answer, false), nil
+	}
+	cut, holds, err := workflowDaemonReader(ctx, q, writer, workflow, cut)
 	if err != nil {
 		return nil, err
-	}
-	cut, holds, err := workflowDaemonReader(ctx, q, caller, workflow, cut)
-	if err != nil {
-		return nil, err
-	}
-	if record, ok := answer.(model.PlanRecord); ok {
-		snapshot := issueWorkflowSnapshot{TaskWorkflow: workflow, Plan: &record}
-		snapshot.cutHiddenPulls(cut, holds)
-		return *snapshot.Plan, nil
 	}
 	return cutWorkflowWriteAnswer(cut, answer, holds(workflow.Attempt(attempt))), nil
 }
 
-func (s *server) planAnswer(ctx context.Context, q store.Queryer, r *http.Request, record model.PlanRecord) (model.PlanRecord, error) {
-	answer, err := s.cutTaskWriteAnswerUsing(ctx, q, func() (issueWriter, error) { return s.requestWriter(r, nil) }, record.Issue, "", record)
+func (s *server) planAnswer(ctx context.Context, q store.Queryer, record model.PlanRecord) (model.PlanRecord, error) {
+	answer, err := s.cutTaskWriteAnswer(ctx, q, issueWriter{}, record.Issue, "", record)
 	if err != nil {
 		return model.PlanRecord{}, err
 	}

@@ -245,7 +245,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if taskForm && !unchanged(held) || !taskForm && !input.matchesLegacyPlan(held) {
 			return false
 		}
-		answer, err := s.planAnswer(ctx, q, r, planRecord(held))
+		answer, err := s.planAnswer(ctx, q, planRecord(held))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return true
@@ -430,7 +430,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			answer, err := s.planAnswer(ctx, tx, r, planRecord(*previous))
+			answer, err := s.planAnswer(ctx, tx, planRecord(*previous))
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -522,7 +522,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, waiting, eligibility)
 		return
 	}
-	answer, err := s.planAnswer(ctx, tx, r, record)
+	answer, err := s.planAnswer(ctx, tx, record)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -555,7 +555,7 @@ func (s *server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 	}
 	var answer model.PlanRecord
 	if err == nil && same {
-		answer, err = s.planAnswer(r.Context(), q, r, record)
+		answer, err = s.planAnswer(r.Context(), q, record)
 	}
 	if release != nil {
 		release()
@@ -601,7 +601,7 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := s.planAnswer(ctx, tx, r, record)
+	answer, err := s.planAnswer(ctx, tx, record)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -710,7 +710,7 @@ func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if !write.taskForm {
 		return nil, nil, s.refusePositionalPlan(r, write.issue, write.project, write.actor)
 	}
-	if err := s.guardRemovedTasks(r, tx, write.issue, write.previous, selected, write.reasons, write.archives); err != nil {
+	if err := s.guardRemovedTasks(ctx, tx, write.issue, write.previous, selected, write.reasons, write.archives); err != nil {
 		return nil, nil, err
 	}
 	if err := bindTaskPullRequests(ctx, tx, s.deps.Events, selected, write.pullReads); err != nil {
@@ -755,7 +755,7 @@ func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := s.planAnswer(ctx, tx, r, record)
+	answer, err := s.planAnswer(ctx, tx, record)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -936,7 +936,7 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		reply, err = s.planAnswer(ctx, tx, r, reply)
+		reply, err = s.planAnswer(ctx, tx, reply)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -982,7 +982,7 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reply, err = s.planAnswer(ctx, tx, r, reply)
+	reply, err = s.planAnswer(ctx, tx, reply)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
