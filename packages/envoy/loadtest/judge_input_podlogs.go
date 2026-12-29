@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -76,7 +75,7 @@ func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *i
 	rl := requestLines{byFamily: map[routeFamily][]int64{}, windowStart: ws, windowEnd: we}
 	var unread string
 	for _, path := range logs {
-		f, err := os.Open(path)
+		f, err := openStepLog(path)
 		if err != nil {
 			return nil, nil, nil, nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
 		}
