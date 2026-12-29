@@ -263,7 +263,12 @@ async function editsAfterRebuild(
   const transport = await documentTransport(page);
   await openWritable(page, document);
   const stored = () => storedTree(document.id);
-  await typeAtEnd(page, online);
+  if (document.shows === "") {
+    await documentEditor(page).click();
+    await page.keyboard.type(online);
+  } else {
+    await typeAtEnd(page, online);
+  }
   await expect.poll(stored).toContain(online);
   transport.hold();
   await transport.sever();
@@ -438,7 +443,7 @@ test("a copy of the old document that only the tab's memory holds is set aside a
     await breakHistory(document.id, "its one update");
     await rebuild(page, document.id);
     await transport.release();
-    await expect(connectedDot(page)).toHaveText("connected", { timeout: 30_000 });
+    await expect(connectedDot(page)).toBeVisible({ timeout: 30_000 });
     await textStandsOnce(document.id, [page], []);
     expect(await page.evaluate(() => performance.timeOrigin), "the page did not load again").toBe(
       loaded

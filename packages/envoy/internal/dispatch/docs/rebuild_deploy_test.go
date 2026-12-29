@@ -45,7 +45,7 @@ func TestARebuildIsRefusedBesideAProcessOfAnotherBuild(t *testing.T) {
 				t.Fatalf("the refused rebuild left the history %+v, want %+v", after, history)
 			}
 			if after := savedVersionsOf(t, service, artifactID); !maps.Equal(after, saved) {
-				t.Fatalf("the refused rebuild left the versions %q, want %q", after, saved)
+				t.Fatalf("the refused rebuild left the versions %v, want %v", after, saved)
 			}
 			if retired, err := readRetiredClients(context.Background(), database.Pool, artifactID); err != nil || len(retired) != 0 {
 				t.Fatalf("the refused rebuild recorded the old clients %v (%v), want none", retired, err)

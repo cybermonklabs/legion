@@ -258,7 +258,7 @@ func TestARebuildKeepsWhatTheStoredUpdatesHold(t *testing.T) {
 	}
 	requireSource(t, report, FromStoredUpdates, len(saved))
 	if after := savedVersionsOf(t, service, artifactID); written.Wrote || !maps.Equal(after, saved) {
-		t.Fatalf("the rebuild wrote a version (%t): %q, want %q until the settlement", written.Wrote, after, saved)
+		t.Fatalf("the rebuild wrote a version (%t): %v, want %v until the settlement", written.Wrote, after, saved)
 	}
 	if text, err := service.Text(context.Background(), artifactID); err != nil || text != newest {
 		t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, newest)
@@ -272,7 +272,7 @@ func TestARebuildKeepsWhatTheStoredUpdatesHold(t *testing.T) {
 	after := savedVersionsOf(t, service, artifactID)
 	number := len(saved) + 1
 	if len(after) != number || after[number] != newest {
-		t.Fatalf("the versions after the settlement are %q, want one more than %q, holding %q", after, saved, newest)
+		t.Fatalf("the versions after the settlement are %v, want one more than %v, holding %q", after, saved, newest)
 	}
 	if authors := versionAuthors(t, database, artifactID, number); len(authors) != 1 || !bob.SameAs(authors[0]) {
 		t.Fatalf("version %d is credited to %+v, want bob alone, who typed", number, authors)
@@ -343,7 +343,7 @@ func TestARebuildOfAClosedIssuesDocumentKeepsItsStoredEdits(t *testing.T) {
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	if after := savedVersionsOf(t, service, artifactID); after[len(saved)+1] != newest {
-		t.Fatalf("the versions after the settlement are %q, want one more than %q, holding %q", after, saved, newest)
+		t.Fatalf("the versions after the settlement are %v, want one more than %v, holding %q", after, saved, newest)
 	}
 }
 
@@ -384,7 +384,7 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 				t.Fatalf("the refused rebuild left the history %+v, want %+v", after, history)
 			}
 			if after := savedVersionsOf(t, service, artifactID); !maps.Equal(after, saved) {
-				t.Fatalf("the refused rebuild left the versions %q, want %q", after, saved)
+				t.Fatalf("the refused rebuild left the versions %v, want %v", after, saved)
 			}
 			if retired, err := readRetiredClients(context.Background(), database.Pool, artifactID); err != nil || len(retired) != 0 {
 				t.Fatalf("the refused rebuild recorded the old clients %v (%v), want none", retired, err)

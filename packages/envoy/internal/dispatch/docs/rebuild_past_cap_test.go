@@ -83,7 +83,7 @@ func TestARebuildPastTheCapOfItemsKeepsTheNewestTextAndItsComment(t *testing.T) 
 	settleCurrentGeneration(t, service, artifactID)
 	after := savedVersionsOf(t, service, artifactID)
 	if number := len(saved) + 1; len(after) != number || after[number] != pastCapNewest {
-		t.Fatalf("the versions after the settlement are %q, want one more than %q, holding the newest text", after, saved)
+		t.Fatalf("the versions after the settlement are %v, want one more than %v, holding the newest text", after, saved)
 	}
 	requireCommentKept(t, service, artifactID, commentID, quote, body)
 }
