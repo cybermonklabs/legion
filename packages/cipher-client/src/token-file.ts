@@ -106,6 +106,7 @@ export class TokenFileClient {
       credentialId: "",
       credentialExpiresAt: null,
       approveRequest: null,
+      authority: null,
     };
   }
 }

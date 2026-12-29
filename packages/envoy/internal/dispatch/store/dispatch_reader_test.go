@@ -16,6 +16,7 @@ const (
 	readerGrantFile                      = "20261224052013_dispatch_reader_columns.up.sql"
 	readerTaskRunStartsGrantVersion      = 20261226015608
 	readerRunReportsGrantVersion         = 20261227104800
+	readerReplacedTextsGrantVersion      = 20261228183200
 	readerNewestOnMainAtTheCutoversMerge = 20261226082000
 	searchUpkeepFirstVersion             = 20261224030000
 	searchUpkeepLastVersion              = 20261224030651
@@ -35,6 +36,11 @@ var dispatchReaderNeverRead = []string{
 	"push_subscriptions.endpoint",
 	"push_subscriptions.p256dh",
 	"workflow_run_launches.binding_id",
+}
+
+var readerColumnsOfReplacedTexts = []string{
+	"server_processes.excerpts_owed_by_document",
+	"server_processes.keyword_spec_vectors",
 }
 
 var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}
@@ -224,6 +230,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		"read_inputs_digest",
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
+	const everyProcess = "select * from public.server_processes limit 1"
 	for _, history := range []struct {
 		name string
 		open func(*testing.T) *Store
@@ -284,6 +291,10 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}},
 		{name: "deployed cutover late", open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
+				alter table server_processes add column keyword_spec_vectors integer not null default 0;
+				alter table server_processes add column excerpts_owed_by_document boolean;
+			`)
 			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
 				return version > readerGrantVersion && version <= readerNewestOnMainAtTheCutoversMerge &&
 					version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion
@@ -300,6 +311,19 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			if err := readAs(t, tx, role, headRead); err != nil {
 				t.Errorf("after the late cutover, %s as a member of dispatch_reader: %v", headRead, err)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MigrateThrough(t.Context(), migrationBefore(t, readerReplacedTextsGrantVersion)); err != nil {
+				t.Fatal(err)
+			}
+			tx = readerTx(t, st)
+			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, readerColumnsOfReplacedTexts) {
+				t.Errorf("before the grant of the replaced texts' columns the census finds %v unread, want %v", unread, readerColumnsOfReplacedTexts)
+			}
+			if err := readAs(t, tx, readerProbeRole(t, tx), everyProcess); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Errorf("before the grant of the replaced texts' columns, %s as a member of dispatch_reader: %v, want permission denied", everyProcess, err)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
@@ -326,6 +350,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			if err := readAs(t, tx, role, headRead); err != nil {
 				t.Errorf("%s as a member of dispatch_reader: %v", headRead, err)
+			}
+			if err := readAs(t, tx, role, everyProcess); err != nil {
+				t.Errorf("%s as a member of dispatch_reader: %v", everyProcess, err)
 			}
 			const reports = "select r.summary, r.state, l.session, l.execution_model from public.workflow_run_reports r join public.workflow_run_launches l using (issue_key, run_id, launch) limit 1"
 			if err := readAs(t, tx, role, reports); err != nil {

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A message that arrives while Claude Code runs a turn is no longer lost when the turn is stopped
+  before the model has answered anything. After an Escape or a Stop, another agent's message, which
+  Claude Code dropped, is in the next request. Where the session is killed, closed, cleared or
+  switched first, it gets the message once when it resumes, but of other agents' messages only the
+  newest eight. The session that a `/clear` or a `/resume` opens gets none of the messages that waited
+  for the one before. A Retry of a message
+  that still waits adds no second copy: before, it arrived as another agent's message. A message
+  that arrives in the moment between a turn's start and its first request is no longer counted as
+  read by that request, which does not hold it.
+time: 2026-12-28T17:15:00Z
+custom:
+  Issue: INFRA-9373
