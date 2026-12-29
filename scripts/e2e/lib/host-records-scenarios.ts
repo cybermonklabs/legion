@@ -15,6 +15,7 @@ import {
   manyRecords,
   messageKinds,
   repeated,
+  restart,
   sideQuestion,
   streamRestored,
   tag,
@@ -38,6 +39,7 @@ import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row"
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Model } from "./host-records-model";
 import { oldLauncherSaves } from "./host-records-old-launcher";
+import { baseLegion, olderBridge } from "./host-records-older-bridge";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import { pastedCards } from "./host-records-pasted-cards";
@@ -49,7 +51,8 @@ import {
 } from "./host-records-receipt-workload";
 import type { Relay } from "./host-records-relay-wire";
 import { releasedPluginStop } from "./host-records-released-plugin-stop";
-import { returnAndBack } from "./host-records-return";
+import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
+import { type ReturnAndBackOptions, returnAndBack } from "./host-records-return";
 import { roleMessage } from "./host-records-role";
 import {
   eligible,
@@ -692,7 +695,26 @@ export class Scenarios {
       mayShow: host.placement === "pod",
     });
   }
-  private async returned(host: Host): Promise<void> {
+  /** The return of a session whose launcher keeps it in the session database, each time on an empty disk. */
+  private async returnedOnTheDatabase(dir: string): Promise<void> {
+    const host = this.host(dir, false);
+    const legion = await baseLegion(this.rig);
+    host.localKeeper = true;
+    host.legion = legion;
+    await host.start(false, this.rig.basePlugin);
+    await this.returned(host, (build, between) =>
+      this.changeBuild(host, build, async () => {
+        await between?.();
+        host.emptyRoot();
+        host.legion = build === "base" ? legion : undefined;
+      })
+    );
+  }
+  private async returned(
+    host: Host,
+    changeBuild: ReturnAndBackOptions["changeBuild"] = (build, between) =>
+      this.changeBuild(host, build, between)
+  ): Promise<void> {
     await returnAndBack({
       relay: this.relay,
       dir: host.dir,
@@ -701,7 +723,7 @@ export class Scenarios {
         const words = marker(label);
         return { words, delivery: await this.take(host, words, from === "person") };
       },
-      changeBuild: (build, between) => this.changeBuild(host, build, between),
+      changeBuild,
       follow: (topic) => follow(this, host, topic),
       unfollow: (topic) => follow(this, host, topic, true),
       interests: () => interests(this, host),
@@ -754,6 +776,21 @@ export class Scenarios {
       follows: async (topic) => (await interests(this, host)).includes(topic),
       stop: () => host.kill(),
       start: () => host.start(true, this.rig.plugin, false),
+      capture: (label) => host.capture(label),
+    };
+  }
+  private retryOf(host: Host): RetrySession {
+    return {
+      relay: this.relay,
+      id: host.id,
+      dir: host.dir,
+      tag,
+      works: async () => {
+        const busy = await startBusyTurn(this, host);
+        return () => this.model.release(busy);
+      },
+      rows: async (words) => matching(await host.stored("transcript"), host.id, words).map(rowText),
+      restart: () => restart(host),
       capture: (label) => host.capture(label),
     };
   }
@@ -906,6 +943,14 @@ export class Scenarios {
           : `${schedule.case}/${schedule.name} requires --base-image <image@sha256:digest>`
       );
     }
+    if (schedule.name === "older-bridge") {
+      await this.inOwnSessions(() => olderBridge(this, dir));
+      return;
+    }
+    if (schedule.name === "return-on-the-database") {
+      await this.inOwnSessions(() => this.returnedOnTheDatabase(dir));
+      return;
+    }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const cleared = local && schedule.name === "new-session";
     const terminal =
@@ -918,6 +963,7 @@ export class Scenarios {
             "terminal-save",
             "outage-line",
             "line-stops-nothing",
+            "retry-in-the-other-mode",
             "records-silent",
             "records-damaged",
           ].includes(schedule.name)));
@@ -985,6 +1031,10 @@ export class Scenarios {
           break;
         case "later-attempts":
           await laterAttempts(this, host);
+          break;
+        case "retry-in-the-other-mode":
+        case `retry-in-the-other-mode${BY_BRIDGE}`:
+          await retriedInTheOtherMode(this.retryOf(host));
           break;
         case "nats-restore":
           await streamRestored(this, host);
