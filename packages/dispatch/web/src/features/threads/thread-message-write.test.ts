@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from "bun:test";
-import { DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -43,8 +42,9 @@ test("a message of a box of Threads a reload interrupted is made again once, und
       expect(tab.kept(key)).toMatchObject({
         detail: { body: "Under the root.", issueKey: "ACME-1" },
         kind: "threads-message",
-        request: { messageSource: DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE },
+        request: { issueComposer: true },
       });
+      expect(tab.kept(key)).not.toHaveProperty("request.messageSource");
 
       const after = new Writes(signedIn(), tab.page(), memoryFiles());
       after.resume("alice");
@@ -53,7 +53,7 @@ test("a message of a box of Threads a reload interrupted is made again once, und
         [
           {
             body: { body: "Under the root.", in_reply_to: "m-0" },
-            messageSource: DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE,
+            issueComposer: true,
             method: "POST",
             path: "/api/v1/issues/ACME-1/messages",
           },

@@ -61,6 +61,13 @@ func publishBuild(t *testing.T, database *store.Store, build, entry string) {
 	}
 }
 
+func registerTestDashboard(t *testing.T, database *store.Store) {
+	t.Helper()
+	const build = "test-dashboard"
+	publishBuild(t, database, build, currentPageBuild)
+	registerProcess(t, database, build, 0)
+}
+
 func TestDashboardBuildsNamesTheEntryChunksOfTheLiveProcesses(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{dashboardEntry: "/assets/index-a.js"})
@@ -235,46 +242,59 @@ func TestAWriteFromAnotherPageBuildWaitsWhenItsRegistryVerdictIsUnavailable(t *t
 
 func TestOnlyAnIssueComposerWriteCanPassFromARetiredPage(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{dashboardEntry: "/assets/index-new.js"})
-	issue := createInteractionIssue(t, handler, "TEST", "Composer intent", "before")
-	oneSettledBuild(t, database)
+	const session = "s-intake-retirement"
+	const oldEntry, liveEntry = "/assets/index-old.js", "/assets/index-new.js"
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		session: {capabilities: []string{"aside"}},
+	}, nil)
+	rig := newIntentRig(t, "TEST", listener, nil, testServerOptions{
+		dashboardEntry:    liveEntry,
+		newIssueSession:   session,
+		controllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
+	})
+	runRelayBeside(t, rig.served)
+	awaitSearchIntakeReader(t, rig)
+	oneSettledBuild(t, rig.database)
 	const key = "retired-page-message"
-	write := func(path string, input any, source ...string) *httptest.ResponseRecorder {
+	write := func(build, path, key string, input any, source ...string) *httptest.ResponseRecorder {
 		request := newDispatchRequest(t, http.MethodPost, path, input, "alice")
-		request.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-old.js")
+		request.Header.Set(contracts.DispatchWebBuildHeader, build)
 		request.Header.Set(contracts.IdempotencyKeyHeader, `"`+key+`"`)
 		for _, value := range source {
 			request.Header.Add(contracts.DispatchMessageSourceHeader, value)
 		}
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		rig.handler.ServeHTTP(response, request)
 		return response
 	}
-	message := "/api/v1/issues/" + issue.Key + "/messages"
-	intake := "/api/v2/issues/" + issue.Key + "/search-intake"
+	message := "/api/v1/issues/" + rig.issue + "/messages"
+	intake := "/api/v2/issues/" + rig.issue + "/search-intake"
 	messageBody := map[string]string{"body": "Please review the result."}
-	intakeBody := searchIntakeMessageInput{Body: "Please review the result.", Session: "controller"}
-	const composer = "issue-composer"
+	intakeBody := searchIntakeMessageInput{Body: "Please review the result.", Session: session}
+	const composer = contracts.DispatchIssueComposerMessageSource
+	if response := write(liveEntry, intake, "live-search-intake", intakeBody, composer); response.Code != http.StatusCreated {
+		t.Fatalf("the same Search intake from the live build: got %d %s, want 201", response.Code, response.Body.String())
+	}
 	for _, row := range []struct {
 		name     string
 		response *httptest.ResponseRecorder
 	}{
-		{"unmarked", write(message, messageBody)},
-		{"conflicting sources", write(message, messageBody, composer, "live-view")},
-		{"search intake with composer source", write(intake, intakeBody, composer)},
+		{"unmarked", write(oldEntry, message, key, messageBody)},
+		{"conflicting sources", write(oldEntry, message, key, messageBody, "issue-composer", "live-view")},
+		{"search intake with composer source", write(oldEntry, intake, key, intakeBody, composer)},
 	} {
 		if row.response.Code != http.StatusGone || refusalCode(row.response.Body.Bytes()) != "BUILD_RETIRED" {
 			t.Fatalf("%s: got %d %s, want 410 BUILD_RETIRED", row.name, row.response.Code, row.response.Body.String())
 		}
 	}
-	if rows := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
+	if rows := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
 		t.Fatalf("retired requests claimed %d keys, want 0", rows)
 	}
-	first := write(message, messageBody, composer)
+	first := write(oldEntry, message, key, messageBody, composer)
 	if first.Code != http.StatusCreated {
 		t.Fatalf("marked issue message on the same retired page: got %d %s, want 201", first.Code, first.Body.String())
 	}
-	repeat := write(message, messageBody, composer)
+	repeat := write(oldEntry, message, key, messageBody, composer)
 	if repeat.Code != http.StatusCreated || !replayed(repeat) {
 		t.Fatalf("marked issue message repeated under its original key: got %d %s, want a replayed 201", repeat.Code, repeat.Body.String())
 	}

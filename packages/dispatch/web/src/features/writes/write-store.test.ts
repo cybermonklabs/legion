@@ -224,8 +224,9 @@ const buildRetired: KeptState = {
 
 test.each([
   { title: "an interrupted legacy Send", state: { status: "sending" } as const },
-  { title: "a marked Send that read 410", source: "issue-composer" as const, state: buildRetired },
-])("recovery drops the legacy Search offer and resends $title", async ({ source, state }) => {
+  { title: "a marked Send that read 410", issueComposer: true as const, state: buildRetired },
+])("recovery drops the legacy Search offer and resends $title", async (scenario) => {
+  const { issueComposer, state } = scenario;
   const tab = keptTab();
   const kept = tab.page();
   const key = keyMinted(Date.now());
@@ -259,7 +260,7 @@ test.each([
     key: deliberateKey,
     kind: "threads-message",
     label: "New thread",
-    request: source === undefined ? message : { ...message, messageSource: source },
+    request: issueComposer === true ? { ...message, issueComposer } : message,
     state,
   });
   const sent = recordedKeys(posted);
@@ -268,7 +269,7 @@ test.each([
     reloaded.resume("alice");
     await settle();
     expect(sent.keys).toEqual([deliberateKey]);
-    expect(sent.sources).toEqual([source ?? null]);
+    expect(sent.sources).toEqual([issueComposer ? "issue-composer" : null]);
     expect(tab.kept(key)).toBeUndefined();
     expect(reloaded.rows()).toEqual([]);
   } finally {
@@ -303,7 +304,7 @@ test("a composer Send that reads the retirement refusal stays saved for reload u
       })
     ).rejects.toMatchObject({ code: "BUILD_RETIRED", status: 410 });
     expect(tab.kept(key)).toMatchObject({
-      request: { messageSource: "issue-composer" },
+      request: { issueComposer: true },
       state: buildRetired,
     });
     retired = false;

@@ -296,7 +296,9 @@ export interface WriteRequest<T = unknown> {
   readonly path: string;
   readonly body?: unknown;
   readonly ifMatch?: string;
-  readonly messageSource?: AgentMessageSource | typeof DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE;
+  // Older builds can still load a saved request with this extra field.
+  readonly issueComposer?: true;
+  readonly messageSource?: AgentMessageSource;
   readonly underKey?: true;
   readonly [answeredWith]?: T;
 }
@@ -1271,6 +1273,9 @@ export class DispatchApiClient {
     timingRoute?: WritePressRoute
   ): Promise<T> {
     const { body, method, path } = request;
+    const messageSource = request.issueComposer
+      ? DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE
+      : request.messageSource;
     const keyed = goesUnderKey(request);
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
@@ -1284,9 +1289,7 @@ export class DispatchApiClient {
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
         ...(request.ifMatch === undefined ? {} : { "If-Match": request.ifMatch }),
-        ...(request.messageSource === undefined
-          ? {}
-          : { [DISPATCH_MESSAGE_SOURCE_HEADER]: request.messageSource }),
+        ...(messageSource === undefined ? {} : { [DISPATCH_MESSAGE_SOURCE_HEADER]: messageSource }),
       },
       ...(keepalive ? { keepalive: true } : {}),
       method,
@@ -1930,7 +1933,7 @@ export class DispatchApiClient {
     return this.send(
       {
         ...writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input),
-        messageSource: DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE,
+        issueComposer: true,
       },
       bounds
     );

@@ -66,6 +66,7 @@ func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	oneSettledBuild(t, rig.database)
+	publishBuild(t, rig.database, "build-staged", "/assets/index-staged.js")
 
 	client := openLiveSocketAt(t, gws.DefaultDialer, liveSocketOfBuild(rig, "/assets/index-old.js"), asUser("alice")).
 		servedBy(rig.database).read()

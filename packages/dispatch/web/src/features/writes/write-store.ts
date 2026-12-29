@@ -1,5 +1,4 @@
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
-import { DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
@@ -1282,7 +1281,7 @@ export class Writes {
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
     const reloadWillRetry =
-      entry.request?.messageSource === DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE &&
+      entry.request?.issueComposer === true &&
       refusal instanceof ApiError &&
       refusal.status === 410 &&
       refusal.code === "BUILD_RETIRED";

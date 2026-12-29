@@ -1272,7 +1272,7 @@ What a reader sees while two servers are serving:
   An explicitly marked Send from the issue composer can still go through its usual write checks.
   Other HTTP requests from a retired page receive `410 BUILD_RETIRED` before Dispatch claims an idempotency key.
   When Dispatch cannot verify the serving build for a request subject to retirement, it returns a retryable `503 DATABASE_UNAVAILABLE`.
-  The page offers **Reload** and preserves drafts. If an older tab reads the refusal before reloading, send the restored draft again.
+  The page offers **Reload** and preserves drafts. A legacy tab that has already cleared its pending Send after a refusal restores the text as a draft. Choose the recipient and press Send again to submit that draft.
   A page in a background tab can reload itself within the budget of three reloads in five minutes when it has no change still being sent, open dialog, or unsaved text.
   While two versions are serving, each version's pages can keep using the API.
   A request that carries no browser version, such as a command-line request, continues on its usual path.
