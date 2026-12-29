@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -113,12 +114,18 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential),
-		MemberKind: memberKindOf(viewer, resolved), Admin: s.adminReaches(r, viewer, "")}
+	me := meOf(r, actor, human)
+	me.MemberKind = memberKindOf(viewer, resolved)
+	me.Admin = s.adminReaches(r, viewer, "")
+	WriteJSON(w, http.StatusOK, me)
+}
+
+func meOf(r *http.Request, actor model.Actor, human bool) meV2 {
+	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
-	case actor.Owner != nil:
+	case actor.Owner != nil && (actor.Credential == nil || !actor.Credential.ResultsOnly):
 		me.Person = new(model.CanonicalLogin(*actor.Owner))
 	}
 	if !human && actor.Kind == "session" && actor.ID != "" {
@@ -130,13 +137,10 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, required, err := s.signInRequired(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if _, broker := ciphertoken.Presented(r); broker {
+		_, me.SignInRequired = signInRequiredOf(actor)
 	}
-	me.SignInRequired = required
-	WriteJSON(w, http.StatusOK, me)
+	return me
 }
 
 type agentTokensV2Query struct {
