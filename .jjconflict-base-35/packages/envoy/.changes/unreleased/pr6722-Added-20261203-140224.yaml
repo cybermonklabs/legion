@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `GET /api/v1/projects/{key}/results?commit=<sha>` answers `run_reads` beside `results`: every
+  read Dispatch recorded of a CI-results run of the project at that commit, whatever `?check=`
+  says, each with its `repository`, `run_id`, `attempt`, `workflow_path`, `event`, `outcome`
+  (`recorded` or `refused`), `reason_code` and `reason` (a refusal's code and words, each `""` on a
+  recorded read), `results` (how many results the read wrote) and `read_at`, newest first by
+  `read_at`, then the higher run and the higher attempt, and `[]` where none is recorded. So a
+  refusal is read through Dispatch itself, with no log or database access. `results` is the answer
+  it was, so a client that reads it alone reads the same answer as before; the route adds no path.
+  Migration `20261203134531` builds the index `spec_check_run_reads_project_commit` on
+  `spec_check_run_reads (project_key, head_sha)`, which that read takes, concurrently and outside
+  a transaction, so it takes no `ACCESS EXCLUSIVE` lock; its census answers 0.
+time: 2026-12-03T14:02:24Z
+custom:
+    Issue: pr6722

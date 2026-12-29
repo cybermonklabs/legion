@@ -1,0 +1,518 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+python3 - "$script_dir/ci-failed-targets.py" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+writer = sys.argv.pop(1)
+
+
+def event(kind, payload, label=None, **fields):
+    key = {'completed': 'targetCompleted', 'finished': 'buildFinished'}.get(kind, kind)
+    return {'id': {key: {'label': label} if label is not None else {}}, kind: payload, **fields}
+
+
+def start(command):
+    return event('started', {'command': command})
+
+
+def finish(name, code):
+    return event('finished', {'exitCode': {'name': name, 'code': code}}, lastMessage=True)
+
+
+XML = '<testsuite><testcase name="one"/></testsuite>'
+OTHER_XML = '<testsuite><testcase name="two"/></testsuite>'
+
+
+def cas_uri(xml):
+    data = xml.encode()
+    return f'bytestream://127.0.0.1:9092/blobs/{hashlib.sha256(data).hexdigest()}/{len(data)}'
+
+
+def test_attempt(label, uri, **coordinate):
+    result = {'status': 'PASSED', 'testActionOutput': [{'name': 'test.xml', 'uri': uri}]}
+    return event('testResult', result, id={'testResult': {'label': label, **coordinate}})
+
+
+class FailedTargets(unittest.TestCase):
+    def record(self, command, termination, exit_code, events=(), tail=b'', missing=False, reports=None,
+               stopped_at=None, earlier=None, producer='fixture', archived=None, report_index=None, archive_links=None):
+        with tempfile.TemporaryDirectory() as directory:
+            bep = Path(directory) / 'bep.json'
+            out = Path(directory) / 'failed-targets.json'
+            index = Path(directory) / 'xml-index.json'
+            for name, content in (archived or {}).items():
+                file = Path(directory) / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(content)
+            for name, target in (archive_links or {}).items():
+                link = Path(directory) / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(Path(directory) / target)
+            if report_index is not None:
+                index.write_bytes(report_index if isinstance(report_index, bytes) else json.dumps(report_index).encode())
+            if reports is not None:
+                for xml in reports.values():
+                    if xml is not None:
+                        (Path(directory) / xml[0]).write_text(xml[1])
+                index.write_text(json.dumps({uri: xml[0] for uri, xml in reports.items() if xml is not None}))
+            before = Path(directory) / 'earlier.json'
+            if earlier is not None:
+                before.write_text(json.dumps(earlier))
+            if not missing:
+                bep.write_bytes(b''.join(json.dumps(e).encode() + b'\n' for e in events) + tail)
+            result = subprocess.run([
+                sys.executable, writer, str(bep), str(out), '--command', command,
+                '--termination', termination, '--head-sha', 'a' * 40, '--base-sha', 'b' * 40,
+                '--producer', producer, '--run-id', 'unit-1',
+                *(['--xml-index', str(index)] if reports is not None or report_index is not None else []),
+                *(['--exit-code', str(exit_code)] if exit_code is not None else []),
+                *(['--stopped-at', str(stopped_at)] if stopped_at is not None else []),
+                *(['--earlier', str(before)] if earlier is not None else []),
+            ], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            record = json.loads(out.read_text())
+            self.assertEqual((record['version'], record['head_sha'], record['base_sha']), (1, 'a' * 40, 'b' * 40))
+            self.assertEqual((record['producer'], record['run_id']), (producer, 'unit-1'))
+            self.assertEqual((record['command'], record['termination'], record['exit_code']), (command, termination, exit_code))
+            return record
+
+    def test_failed_test_is_not_a_build_failure_or_an_unrun_test(self):
+        failed = event('testSummary', {'overallStatus': 'FAILED'}, '//demo:failed')
+        passed = event('testSummary', {'overallStatus': 'PASSED'}, '//demo:passed')
+        unrun = event('testSummary', {'overallStatus': 'TOOL_HALTED_BEFORE_TESTING'}, '//demo:unrun')
+        metadata = event('completed', {}, id={'targetCompleted': {'label': '//demo:failed', 'aspect': 'an aspect'}})
+        record = self.record('test', 'exited', 3, [start('test'), passed, failed, unrun, metadata, finish('TESTS_FAILED', 3)])
+        self.assertEqual(record['event_file'], 'complete')
+        self.assertEqual(record['tests_judged'], 2)
+        self.assertEqual(record['failed_targets'], [
+            {'label': '//demo:failed', 'configuration': None, 'kind': 'test_failure', 'status': 'FAILED', 'phase': 'test'},
+        ])
+        self.assertEqual(record['unjudged_targets'][0]['status'], 'TOOL_HALTED_BEFORE_TESTING')
+
+    def test_completed_build_failure_is_not_a_test_failure(self):
+        failed = event('completed', {}, '//demo:broken')
+        unrun = {'id': {'targetCompleted': {'label': '//demo:unrun'}}, 'aborted': {'reason': 'INCOMPLETE'}}
+        record = self.record('build', 'exited', 1, [start('build'), failed, unrun, finish('BUILD_FAILURE', 1)])
+        self.assertEqual(record['event_file'], 'complete')
+        self.assertEqual(record['tests_judged'], 0)
+        self.assertEqual(record['failed_targets'], [
+            {'label': '//demo:broken', 'configuration': None, 'kind': 'build_failure', 'status': 'FAILED_TO_BUILD', 'phase': 'build'},
+        ])
+        self.assertEqual(record['unjudged_targets'], [
+            {'label': '//demo:unrun', 'configuration': None, 'status': 'ABORTED:INCOMPLETE'},
+        ])
+
+    def test_timeout_rejects_teardown_failures_even_in_parseable_tail(self):
+        false_failure = event('completed', {}, '//demo:teardown-artifact')
+        record = self.record('build', 'timed_out', 124, [start('build'), false_failure, finish('BUILD_FAILURE', 1)])
+        self.assertEqual(record['event_file'], 'incomplete')
+        self.assertEqual(record['tests_judged'], 0)
+        self.assertEqual(record['failed_targets'], [])
+
+    def test_a_stopped_command_counts_the_events_before_its_stop(self):
+        failed = event('testSummary', {'overallStatus': 'TIMEOUT'}, '//demo:failed')
+        teardown = event('testSummary', {'overallStatus': 'FAILED'}, '//demo:teardown-artifact')
+        before = [start('test'), failed]
+        size = sum(len(json.dumps(e)) + 1 for e in before)
+        for termination, exit_code, stopped_at, labels in (
+            ('interrupted', None, size, ['//demo:failed']),
+            ('timed_out', 124, size, ['//demo:failed']),
+            ('interrupted', 8, size + 9, ['//demo:failed']),
+            ('interrupted', None, size - 1, []),
+            ('interrupted', None, None, []),
+        ):
+            with self.subTest(termination=termination, stopped_at=stopped_at):
+                events = [*before, teardown, finish('INTERRUPTED', 8)]
+                record = self.record('test', termination, exit_code, events, stopped_at=stopped_at)
+                self.assertEqual([row['label'] for row in record['failed_targets']], labels)
+                self.assertEqual((record['event_file'], record['events_read']), ('incomplete', stopped_at is not None))
+                self.assertEqual(record['tests_judged'], len(labels) or None)
+
+    def test_a_file_without_a_whole_first_event_was_not_read(self):
+        for name, termination, exit_code, tail, stopped_at in (
+            ('empty, stopped', 'interrupted', None, b'', 0),
+            ('empty, exited', 'exited', 3, b'', None),
+            ('first line is not JSON', 'exited', 3, b'{"id":\n', None),
+        ):
+            with self.subTest(name):
+                record = self.record('test', termination, exit_code, tail=tail, stopped_at=stopped_at)
+                self.assertEqual((record['event_file'], record['events_read'], record['failed_targets']), ('incomplete', False, []))
+
+    def test_the_first_error_keeps_the_action_message_of_a_long_command(self):
+        for command, want in (('go', 'ERROR: compile failed\ngo\nx.go:1:1: planted'), ('go ' * 5000, None)):
+            with self.subTest(length=len(command)):
+                printed = [f'INFO: earlier\nERROR: compile failed\n{command}\n', 'x.go:1:1: planted\nERROR: a later one\n']
+                events = [start('build'), *(event('progress', {'stderr': text}) for text in printed), finish('BUILD_FAILURE', 1)]
+                error = self.record('build', 'exited', 1, events)['first_error']
+                self.assertEqual(error['phase'], 'build')
+                self.assertTrue(error['text'].startswith('ERROR: compile failed\n'))
+                self.assertTrue(error['text'].endswith('x.go:1:1: planted'))
+                self.assertLess(len(error['text']), 4100)
+                if want:
+                    self.assertEqual(error['text'], want)
+
+    def test_the_first_error_ends_where_bazel_goes_on(self):
+        for printed, want in (
+            ([('ERROR: compile failed\ntsc\n', 'x.ts(1,1): planted\n'), ('[1,016 / 1,017] Compiling y\n', ''), ('INFO: done\n', 'summary\n')],
+             'ERROR: compile failed\ntsc\nx.ts(1,1): planted'),
+            ([('ERROR: build interrupted\n', ''), ('ERROR: Build did NOT complete successfully\nFAILED: \n', '')], None),
+            ([('ERROR: No test targets were found, yet testing was requested\n', '')], None),
+        ):
+            with self.subTest(want=want):
+                events = [start('test'), *(event('progress', {'stderr': err, 'stdout': out}) for err, out in printed), finish('BUILD_FAILURE', 1)]
+                error = self.record('test', 'exited', 1, events)['first_error']
+                self.assertEqual(error and error['text'], want)
+
+    def test_an_earlier_failure_is_added_once(self):
+        row = {'configuration': None, 'kind': 'build_failure', 'status': 'FAILED_TO_BUILD', 'phase': 'test-build'}
+        error = {'phase': 'test-build', 'text': 'ERROR: planted'}
+        earlier = {'failed_targets': [{'label': '//demo:once', **row}, {'label': '//demo:both', **row}], 'first_error': error}
+        both = event('completed', {}, '//demo:both')
+        both['id']['targetCompleted']['configuration'] = {'id': 'of-the-tests'}
+        record = self.record('test', 'exited', 1, [start('test'), both, finish('BUILD_FAILURE', 1)], earlier=earlier)
+        self.assertEqual([(row['phase'], row['label']) for row in record['failed_targets']],
+                         [('test-build', '//demo:once'), ('test', '//demo:both')])
+        self.assertEqual(record['first_error'], error)
+
+    def test_timeout_without_a_file_is_not_a_clean_pass(self):
+        record = self.record('build', 'timed_out', 124, missing=True)
+        self.assertEqual(record['event_file'], 'missing')
+        self.assertEqual(record['tests_judged'], 0)
+        self.assertEqual(record['failed_targets'], [])
+
+    def test_cut_event_file_is_incomplete(self):
+        record = self.record('test', 'exited', 3, [start('test')], tail=b'{"id":')
+        self.assertEqual(record['event_file'], 'incomplete')
+        self.assertIsNone(record['tests_judged'])
+        self.assertEqual(record['failed_targets'], [])
+
+    def test_incomplete_event_file_can_still_name_a_judged_target(self):
+        failed = event('testSummary', {'overallStatus': 'FAILED'}, '//demo:failed')
+        record = self.record('test', 'exited', 3, [start('test'), failed], tail=b'{"id":')
+        self.assertEqual(record['event_file'], 'incomplete')
+        self.assertEqual(record['tests_judged'], 1)
+        self.assertEqual(record['failed_targets'][0]['label'], '//demo:failed')
+
+    def test_event_file_from_another_revision_is_not_attributed_to_this_one(self):
+        failed = event('testSummary', {'overallStatus': 'FAILED'}, '//demo:failed')
+        for head, state, labels in [('b' * 40, 'incomplete', []), ('a' * 40, 'complete', ['//demo:failed'])]:
+            with self.subTest(head=head):
+                metadata = event('buildMetadata', {'metadata': {'COMMIT_SHA': head}})
+                record = self.record('test', 'exited', 3, [start('test'), metadata, failed, finish('TESTS_FAILED', 3)])
+                self.assertEqual(record['event_file'], state)
+                self.assertEqual([row['label'] for row in record['failed_targets']], labels)
+
+    def test_exited_test_with_no_eligible_targets_is_distinct(self):
+        record = self.record('test', 'exited', 4, [start('test'), finish('NO_TESTS_FOUND', 4)])
+        self.assertEqual(record['event_file'], 'complete')
+        self.assertEqual(record['tests_judged'], 0)
+        self.assertEqual(record['failed_targets'], [])
+
+    def test_flaky_bazel_summary_is_not_a_failed_target(self):
+        retry = event('testSummary', {'overallStatus': 'FLAKY'}, '//demo:flaky')
+        record = self.record('test', 'exited', 0, [start('test'), retry, finish('SUCCESS', 0)])
+        self.assertEqual(record['tests_judged'], 1)
+        self.assertEqual(record['failed_targets'], [])
+        self.assertEqual(record['test_summaries'], [
+            {'label': '//demo:flaky', 'configuration': None, 'status': 'FLAKY'},
+        ])
+
+    def test_a_passing_bazel_result_does_not_imply_a_first_case_pass(self):
+        events = [start('test')]
+        reports = {
+            'file:///renamed.xml': ('saved-retry.xml', '<testsuite><testcase name="case"><flakyFailure/></testcase></testsuite>'),
+            'file:///skipped.xml': ('saved-skip.xml', '<testsuite><testcase name="case"><skipped/></testcase></testsuite>'),
+            'file:///broken.xml': ('saved-broken.xml', '<testsuite>'),
+            'file:///missing.xml': None,
+            'file:///doctype.xml': ('saved-doctype.xml', '<!DOCTYPE testsuite [<!ENTITY text "case">]><testsuite><testcase name="&text;"/></testsuite>'),
+        }
+        for n, uri in enumerate(reports, start=1):
+            coordinate = {'label': '//demo:suite', 'configuration': {'id': 'cfg'}, 'run': 2, 'shard': n, 'attempt': 3}
+            result = {'status': 'PASSED', 'testActionOutput': [{'name': 'test.xml', 'uri': uri}]}
+            if n == 1:
+                result['cachedLocally'] = True
+            events.append(event('testResult', result, id={'testResult': coordinate}))
+        events.append(finish('SUCCESS', 0))
+        record = self.record('test', 'exited', 0, events, reports=reports)
+        self.assertEqual(record['failed_targets'], [])
+        self.assertEqual([attempt['case_evidence'] for attempt in record['test_attempts']],
+                         ['framework_retry', 'all_cases_skipped', 'unreadable_xml', 'missing_xml', 'unreadable_xml'])
+        attempt = record['test_attempts'][0]
+        self.assertEqual([attempt[key] for key in ('configuration', 'run', 'shard', 'attempt', 'cached')],
+                         ['cfg', 2, 1, 3, True])
+        self.assertEqual(attempt['xml_path'], 'saved-retry.xml')
+        self.assertEqual(attempt['outputs']['test.xml'], 'file:///renamed.xml')
+
+    def hosted_attempts(self, events, archived, index=None, *, archive_links=None):
+        result = self.record('test', 'exited', 0, [start('test'), *events, finish('SUCCESS', 0)],
+                             producer='github-actions', archived=archived, report_index=index, archive_links=archive_links)
+        self.assertEqual(result['event_file'], 'complete')
+        return [(row['label'], row['attempt'], row['case_evidence'], row['xml_path']) for row in result['test_attempts']]
+
+    def test_an_incomplete_archive_keeps_only_attempt_bound_reports_with_verified_bytes(self):
+        events = [
+            test_attempt('//demo:bad', cas_uri(XML.replace('one', 'bad'))),
+            test_attempt('//demo:kept', cas_uri(XML)),
+            test_attempt('//demo:missing', cas_uri(OTHER_XML), attempt=2),
+        ]
+        archived = {
+            'test-reports/demo/bad/test.xml': OTHER_XML,
+            'test-reports/demo/kept/test.xml': XML,
+            'test-reports/demo/missing/test.xml': OTHER_XML,
+            'test-reports/demo/unrelated/run-1-shard-1-attempt-2/test.xml': OTHER_XML,
+        }
+        self.assertEqual(self.hosted_attempts(events, archived), [
+            ('//demo:bad', 1, 'unreadable_xml', None),
+            ('//demo:kept', 1, 'reported_cases', 'test-reports/demo/kept/test.xml'),
+            ('//demo:missing', 2, 'missing_xml', None),
+        ])
+
+    def test_cas_evidence_can_be_shared_without_another_attempts_file_path(self):
+        uri = cas_uri(XML)
+        events = [test_attempt('//demo:shared', uri, attempt=number) for number in (1, 2)]
+        first = 'test-reports/demo/shared/test.xml'
+        second = 'test-reports/demo/shared/run-1-shard-1-attempt-2/test.xml'
+        for recorded_path in (None, second):
+            archived = {first: XML}
+            if recorded_path:
+                archived[recorded_path] = XML
+            with self.subTest(recorded_path=recorded_path):
+                self.assertEqual(self.hosted_attempts(events, archived, {uri: recorded_path or first}), [
+                    ('//demo:shared', 1, 'reported_cases', first),
+                    ('//demo:shared', 2, 'reported_cases', recorded_path),
+                ])
+        wrong_size = f'{uri.rsplit("/", 1)[0]}/{len(XML) + 1}'
+        self.assertEqual(self.hosted_attempts([test_attempt('//demo:shared', wrong_size)], {first: XML}), [
+            ('//demo:shared', 1, 'unreadable_xml', None),
+        ])
+
+    def test_a_truncated_index_does_not_hide_verified_shared_cas_evidence(self):
+        uri = cas_uri(XML)
+        events = [test_attempt('//demo:shared', uri, attempt=number) for number in (1, 2)]
+        first = 'test-reports/demo/shared/test.xml'
+        self.assertEqual(self.hosted_attempts(events, {first: XML}, b'{"'), [
+            ('//demo:shared', 1, 'reported_cases', first),
+            ('//demo:shared', 2, 'reported_cases', None),
+        ])
+
+    def test_archive_recovery_preserves_shard_and_configuration_paths(self):
+        configs = ['one-config', 'two-config']
+        uri = cas_uri(XML)
+        paths = [f'failed-tests/demo/mixed/run-2-shard-3-attempt-1/{hashlib.sha256(cfg.encode()).hexdigest()}/test.xml'
+                 for cfg in configs]
+        events = [event('testSummary', {'overallStatus': 'FLAKY'}, '//demo:mixed')]
+        events += [test_attempt('//demo:mixed', uri, configuration={'id': cfg}, run=2, shard=3) for cfg in configs]
+        self.assertEqual(self.hosted_attempts(events, dict.fromkeys(paths, XML)), [
+            ('//demo:mixed', 1, 'reported_cases', path) for path in paths
+        ])
+
+    def test_a_hosted_report_path_shared_by_two_attempts_is_ambiguous(self):
+        uri = cas_uri(XML)
+        retry = test_attempt('//demo:x', uri, attempt=2)
+        nested = test_attempt('//demo:x/run-1-shard-1-attempt-2', uri)
+        path = 'test-reports/demo/x/run-1-shard-1-attempt-2/test.xml'
+        archive = {path: XML}
+        self.assertEqual(self.hosted_attempts([retry], archive), [
+            ('//demo:x', 2, 'reported_cases', path),
+        ])
+        self.assertEqual(self.hosted_attempts([nested], archive), [
+            ('//demo:x/run-1-shard-1-attempt-2', 1, 'reported_cases', path),
+        ])
+        self.assertEqual(self.hosted_attempts([retry, nested], archive), [
+            ('//demo:x', 2, 'missing_xml', None),
+            ('//demo:x/run-1-shard-1-attempt-2', 1, 'missing_xml', None),
+        ])
+
+    def test_a_hosted_report_at_a_symlink_is_unreadable(self):
+        events = [test_attempt('//demo:linked', cas_uri(XML))]
+        path = 'test-reports/demo/linked/test.xml'
+        self.assertEqual(self.hosted_attempts(events, {path: XML}), [
+            ('//demo:linked', 1, 'reported_cases', path),
+        ])
+        self.assertEqual(self.hosted_attempts(events, {'report.xml': XML}, archive_links={path: 'report.xml'}), [
+            ('//demo:linked', 1, 'unreadable_xml', None),
+        ])
+
+    def test_mutable_sources_require_both_an_indexed_file_and_the_right_attempt(self):
+        base = 'file:///runner/bazel-out/opt/testlogs/demo'
+        first_uri = f'{base}/owned/test_attempts/attempt_1.xml'
+        final_uri = f'{base}/owned/test.xml'
+        wrong_uri = f'{base}/other/test.xml'
+        first = 'test-reports/demo/owned/test.xml'
+        second = 'test-reports/demo/owned/run-1-shard-1-attempt-2/test.xml'
+        other = 'test-reports/demo/wrong-label/test.xml'
+        archive = dict.fromkeys((first, second, other), XML)
+        events = [test_attempt('//demo:owned', first_uri), test_attempt('//demo:owned', final_uri, attempt=2)]
+        self.assertEqual(self.hosted_attempts(events, archive), [
+            ('//demo:owned', 1, 'missing_xml', None),
+            ('//demo:owned', 2, 'missing_xml', None),
+        ])
+        self.assertEqual(self.hosted_attempts([*events, test_attempt('//demo:wrong-label', wrong_uri)], archive,
+                                              {first_uri: first, final_uri: second, wrong_uri: other}), [
+            ('//demo:owned', 1, 'reported_cases', first),
+            ('//demo:owned', 2, 'reported_cases', second),
+            ('//demo:wrong-label', 1, 'missing_xml', None),
+        ])
+        self.assertEqual(self.hosted_attempts([events[0], test_attempt('//demo:owned', first_uri, attempt=2)],
+                                              archive, {first_uri: first}), [
+            ('//demo:owned', 1, 'reported_cases', first),
+            ('//demo:owned', 2, 'missing_xml', None),
+        ])
+        self.assertEqual(self.hosted_attempts([events[0], test_attempt('//demo:owned', first_uri, attempt=2)],
+                                              archive, {first_uri: second}), [
+            ('//demo:owned', 1, 'missing_xml', None),
+            ('//demo:owned', 2, 'missing_xml', None),
+        ])
+
+    def test_a_mutable_final_xml_belongs_only_to_the_final_attempt(self):
+        uri = 'file:///runner/bazel-out/opt/testlogs/demo/local/test.xml'
+        first = 'test-reports/demo/local/test.xml'
+        final = 'test-reports/demo/local/run-1-shard-1-attempt-2/test.xml'
+        events = [test_attempt('//demo:local', uri), test_attempt('//demo:local', uri, attempt=2)]
+        archive = {first: XML, final: OTHER_XML}
+        self.assertEqual(self.hosted_attempts(events, archive, {uri: final}), [
+            ('//demo:local', 1, 'missing_xml', None),
+            ('//demo:local', 2, 'reported_cases', final),
+        ])
+        self.assertEqual(self.hosted_attempts(events, archive, {uri: first}), [
+            ('//demo:local', 1, 'missing_xml', None),
+            ('//demo:local', 2, 'missing_xml', None),
+        ])
+
+    def test_a_stopped_run_can_still_read_a_local_final_report_with_shard_and_run(self):
+        uri = 'file:///runner/bazel-out/opt/testlogs/demo/test/shard_3_of_4_run_2_of_3/test.xml'
+        path = 'test-reports/demo/test/run-2-shard-3-attempt-1/test.xml'
+        events = [start('test'), test_attempt('//demo:test', uri, shard=3, run=2)]
+        stopped_at = sum(len(json.dumps(row)) + 1 for row in events)
+        result = self.record('test', 'interrupted', 8, events, stopped_at=stopped_at,
+                             producer='github-actions', archived={path: XML}, report_index={uri: path})
+        self.assertEqual(result['event_file'], 'incomplete')
+        self.assertEqual([(row['case_evidence'], row['xml_path']) for row in result['test_attempts']],
+                         [('reported_cases', path)])
+
+    def test_a_stopped_archive_can_have_a_later_summary_and_configuration(self):
+        uri = cas_uri(XML)
+        configured = test_attempt('//demo:partial', uri, configuration={'id': 'first'})
+        events = [start('test'), configured]
+        stopped_at = sum(len(json.dumps(row)) + 1 for row in events)
+        events += [event('testSummary', {'overallStatus': 'FAILED'}, '//demo:partial'),
+                   test_attempt('//demo:partial', uri, configuration={'id': 'later'})]
+        config = hashlib.sha256(b'first').hexdigest()
+        path = f'failed-tests/demo/partial/{config}/test.xml'
+        wrong = 'failed-tests/demo/other/test.xml'
+        for index in (None, {uri: path}, {uri: wrong}):
+            with self.subTest(index=index):
+                result = self.record('test', 'interrupted', 8, events, stopped_at=stopped_at,
+                                     producer='github-actions', archived={path: XML, wrong: XML}, report_index=index)
+                self.assertEqual(result['failed_targets'], [])
+                self.assertEqual([(row['configuration'], row['case_evidence'], row['xml_path'])
+                                  for row in result['test_attempts']], [('first', 'reported_cases', path)])
+
+    def test_a_non_string_configuration_does_not_lose_bazel_evidence(self):
+        events = [start('test'), *(test_attempt('//demo:unknown', cas_uri(XML), configuration={'id': number})
+                                   for number in (1, 2)), finish('SUCCESS', 0)]
+        result = self.record('test', 'exited', 0, events, producer='github-actions')
+        self.assertEqual(result['event_file'], 'complete')
+        self.assertEqual([(row['configuration'], row['status'], row['case_evidence']) for row in result['test_attempts']],
+                         [(1, 'PASSED', 'missing_xml'), (2, 'PASSED', 'missing_xml')])
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'uses the Linux CI timeout')
+class BazelBudget(unittest.TestCase):
+    PULL_REQUEST = ('test-build', 'test', 'build')
+    EVENTS = {'test-build': 'test-build', 'test': 'bep', 'build': 'build'}
+    RECORDS = {'test-build': 'ci-failed-targets-test-build', 'test': 'ci-failed-targets', 'build': 'ci-failed-targets-build'}
+
+    def run_phases(self, phases, stopped, behavior, seconds=5):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            records = root / 'bazel-bep'
+            bazel = root / 'bazel'
+            bazel.write_text('#!/usr/bin/env bash\n'
+                             '[[ $ci_bazel_phase == "$BAZEL_PROBE_STOPPED" ]] || exit 0\n'
+                             'echo "Bazel locale=$LC_ALL"; echo "Bazel stderr" >&2\n'
+                             'case $BAZEL_PROBE_BEHAVIOR in\n'
+                             '  term) trap "exit 8" TERM; sleep infinity & wait ;;\n'
+                             '  kill) trap "" TERM; exec sleep infinity ;;\n'
+                             '  terminated) trap "" TERM; sleep 1; kill -TERM $PPID; exec sleep infinity ;;\n'
+                             '  unrelated) echo "timeout: sending signal KILL to command" >&2; kill -KILL $$ ;;\n'
+                             'esac\n')
+            bazel.chmod(0o755)
+            wrapper = Path(writer).with_name('ci-build-and-test.sh')
+            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', RUNNER_TEMP=str(root), BEP_DIR=str(records),
+                       TESTED_SHA='a' * 40, BAZEL_PROBE_STOPPED=stopped, BAZEL_PROBE_BEHAVIOR=behavior, LC_ALL='POSIX')
+            run = subprocess.run(['bash', '-c', 'source "$1"; ci_bazel_prepare "$2"; shift 2\n'
+                                  'for phase; do ci_bazel_phase=$phase ci_bazel_run "${phase#test-}" || exit; done',
+                                  'step', str(wrapper), str(seconds), *phases], env=env, text=True, capture_output=True, timeout=30)
+            command = 'test' if stopped == 'test' else 'build'
+            broken = event('completed', {}, '//demo:broken')
+            events = [json.dumps(e) + '\n' for e in (start(command), broken, event('completed', {}, '//demo:clean-up'))]
+            (records / f'{self.EVENTS[stopped]}.json').write_text(''.join(events))
+            (root / f'ci-build-and-test/{self.EVENTS[stopped]}.size').write_text(str(len(''.join(events[:2]))))
+            subprocess.run(['bash', str(wrapper), 'record', 'fixture', behavior], env=env, check=True)
+            name = 'ci-failed-targets' if stopped == phases[0] == 'build' else self.RECORDS[stopped]
+            written = {path.stem: json.loads(path.read_text()) for path in records.glob('ci-failed-targets*.json')}
+            result = written.pop(name)
+            self.assertLessEqual({other['termination'] for other in written.values()}, {'exited', 'not_started'})
+            return run, result
+
+    def assert_stopped(self, stopped, run, result, termination, exit_code):
+        self.assertIn('Bazel locale=POSIX', run.stdout)
+        self.assertIn('Bazel stderr', run.stderr)
+        self.assertEqual((run.returncode, result['command'], result['termination'], result['exit_code']),
+                         (exit_code, 'test' if stopped == 'test' else 'build', termination, exit_code))
+        self.assertEqual([row['label'] for row in result['failed_targets']], ['//demo:broken'])
+
+    def test_the_deadline_in_any_command_records_timeout_even_if_the_client_needs_kill(self):
+        stops = [(phases, stopped, expected, *behavior)
+                 for phases, stopped, expected in (
+                     (('build', 'test'), 'build', 'with no tests judged'),
+                     (self.PULL_REQUEST, 'test-build', 'with no tests judged'),
+                     (self.PULL_REQUEST, 'test', None),
+                     (self.PULL_REQUEST, 'build', 'after the tests had ended'))
+                 for behavior in (('term', 124, 5), ('kill', 137, 10))]
+        with ThreadPoolExecutor(len(stops)) as pool:
+            runs = [pool.submit(self.run_phases, phases, stopped, behavior) for phases, stopped, _, behavior, *_ in stops]
+        for (phases, stopped, expected, behavior, exit_code, minimum_elapsed), done in zip(stops, runs):
+            with self.subTest(phases=phases, stopped=stopped, behavior=behavior):
+                run, result = done.result()
+                self.assert_stopped(stopped, run, result, 'timed_out', exit_code)
+                message = re.search(r'::error::Bazel build budget expired (.+) \(budget: 5 s, elapsed: (\d+) s\)', run.stderr)
+                self.assertEqual(message and message[1], expected, run.stderr)
+                if message:
+                    self.assertGreaterEqual(int(message[2]), minimum_elapsed)
+
+    def test_an_unrelated_kill_keeps_interrupted_even_with_bazel_output_about_signals(self):
+        for stopped in self.PULL_REQUEST:
+            with self.subTest(stopped=stopped):
+                run, result = self.run_phases(self.PULL_REQUEST, stopped, 'unrelated')
+                self.assert_stopped(stopped, run, result, 'interrupted', 137)
+                self.assertIn('timeout: sending signal KILL to command', run.stderr)
+                self.assertNotIn('budget expired', run.stderr)
+
+    def test_a_timeout_that_something_else_stops_keeps_interrupted_though_it_kills_the_client(self):
+        run, result = self.run_phases(self.PULL_REQUEST, 'build', 'terminated', seconds=30)
+        self.assert_stopped('build', run, result, 'interrupted', 137)
+        self.assertIn('timeout: sending signal KILL to command', run.stderr)
+        self.assertNotIn('budget expired', run.stderr)
+
+    def test_a_command_with_no_time_left_does_not_start(self):
+        run, result = self.run_phases(('build', 'test'), 'build', 'term', seconds=0)
+        self.assertEqual((run.returncode, run.stdout), (124, ''))
+        self.assertIn('budget expired with no tests judged (budget: 0 s', run.stderr)
+        self.assertEqual((result['command'], result['termination'], result['exit_code']), (None, 'not_started', None))
+
+
+unittest.main()
+PY
