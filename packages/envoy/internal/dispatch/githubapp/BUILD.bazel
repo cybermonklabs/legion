@@ -100,8 +100,8 @@ go_test(
         "user_agent_test.go",
         "user_scopes_test.go",
     ],
-    data = glob(["*.go"]),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapp/githubapp_test.tsv",
+    data = glob(["*.go"]),  # keep
     embed = [":githubapp"],
     services = ["postgres"],
     deps = [
