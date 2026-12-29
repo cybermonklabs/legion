@@ -137,45 +137,46 @@ type IssueTreeDocumentNode struct {
 // are its current values but its text, its rank and its node's state, visibility, project and
 // parties: a check's are its check fields.
 type IssueTreeNode struct {
-	ChildCount     int                 `json:"child_count"`
-	ChildrenCursor *string             `json:"children_cursor,omitempty"`
-	Child          *model.IssueChild   `json:"child,omitempty"`
-	Kind           string              `json:"kind"`
-	ID             string              `json:"id"`
-	BlockID        string              `json:"block_id,omitempty"`
-	Supertag       string              `json:"supertag"`
-	Role           string              `json:"role" enum:"tree,context,query"`
-	Parent         *IssueTreeParent    `json:"parent"`
-	RepliesToBlock *IssueTreeEnd       `json:"replies_to_block,omitempty"`
-	Rank           *string             `json:"rank"`
-	Author         []model.Actor       `json:"author" nullable:"false"`
-	State          string              `json:"state" enum:"live,gone,proposed,settled,overtaken,rejected,withdrawn,deleted"`
-	Visibility     string              `json:"visibility" enum:"project,author"`
-	MadeAt         *time.Time          `json:"made_at"`
-	PlacementSeq   *int64              `json:"placement_seq,omitempty"`
-	EditedAt       *time.Time          `json:"edited_at,omitempty"`
-	DeletedAt      *time.Time          `json:"deleted_at,omitempty"`
-	DeletedBy      *model.Actor        `json:"deleted_by,omitempty"`
-	RejectedAt     *time.Time          `json:"rejected_at,omitempty"`
-	RejectedBy     *model.Actor        `json:"rejected_by,omitempty"`
-	WithdrawnAt    *time.Time          `json:"withdrawn_at,omitempty"`
-	WithdrawnBy    *model.Actor        `json:"withdrawn_by,omitempty"`
-	Attributes     map[string]string   `json:"attributes" nullable:"false"`
-	Text           string              `json:"text"`
-	TextTree       DisplayTree         `json:"text_tree,omitempty"`
-	Document       *IssueTreeDocument  `json:"document,omitempty"`
-	Issue          string              `json:"issue,omitempty"`
-	PlanPosition   *int                `json:"plan_position,omitempty"`
-	PlanStart      *int                `json:"plan_start,omitempty"`
-	PlanDone       *int                `json:"plan_done,omitempty"`
-	PlanCycle      []string            `json:"plan_cycle,omitempty"`
-	Converted      *bool               `json:"converted,omitempty"`
-	Documents      *IssueTreeDocuments `json:"documents,omitempty"`
-	Answer         *IssueTreeAnswer    `json:"answer,omitempty"`
-	Revision       string              `json:"revision,omitempty"`
-	Serves         []string            `json:"serves,omitempty"`
-	On             *IssueTreeOn        `json:"on,omitempty"`
-	Under          string              `json:"under,omitempty"`
+	ChildCount     int                  `json:"child_count"`
+	ChildrenCursor *string              `json:"children_cursor,omitempty"`
+	Child          *model.IssueChild    `json:"child,omitempty"`
+	Kind           string               `json:"kind"`
+	ID             string               `json:"id"`
+	BlockID        string               `json:"block_id,omitempty"`
+	Supertag       string               `json:"supertag"`
+	Role           string               `json:"role" enum:"tree,context,query"`
+	Parent         *IssueTreeParent     `json:"parent"`
+	RepliesToBlock *IssueTreeEnd        `json:"replies_to_block,omitempty"`
+	Rank           *string              `json:"rank"`
+	Author         []model.Actor        `json:"author" nullable:"false"`
+	State          string               `json:"state" enum:"live,gone,proposed,settled,overtaken,rejected,withdrawn,deleted"`
+	Visibility     string               `json:"visibility" enum:"project,author"`
+	MadeAt         *time.Time           `json:"made_at"`
+	PlacementSeq   *int64               `json:"placement_seq,omitempty"`
+	EditedAt       *time.Time           `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time           `json:"deleted_at,omitempty"`
+	DeletedBy      *model.Actor         `json:"deleted_by,omitempty"`
+	RejectedAt     *time.Time           `json:"rejected_at,omitempty"`
+	RejectedBy     *model.Actor         `json:"rejected_by,omitempty"`
+	WithdrawnAt    *time.Time           `json:"withdrawn_at,omitempty"`
+	WithdrawnBy    *model.Actor         `json:"withdrawn_by,omitempty"`
+	Attributes     map[string]string    `json:"attributes" nullable:"false"`
+	Text           string               `json:"text"`
+	TextTree       DisplayTree          `json:"text_tree,omitempty"`
+	Document       *IssueTreeDocument   `json:"document,omitempty"`
+	Issue          string               `json:"issue,omitempty"`
+	PlanPosition   *int                 `json:"plan_position,omitempty"`
+	PlanStart      *int                 `json:"plan_start,omitempty"`
+	PlanDone       *int                 `json:"plan_done,omitempty"`
+	PlanCycle      []string             `json:"plan_cycle,omitempty"`
+	Converted      *bool                `json:"converted,omitempty"`
+	Documents      *IssueTreeDocuments  `json:"documents,omitempty"`
+	Answer         *IssueTreeAnswer     `json:"answer,omitempty"`
+	Resolution     *IssueTreeResolution `json:"resolution,omitempty"`
+	Revision       string               `json:"revision,omitempty"`
+	Serves         []string             `json:"serves,omitempty"`
+	On             *IssueTreeOn         `json:"on,omitempty"`
+	Under          string               `json:"under,omitempty"`
 }
 
 // IssueTreeOn is the place in a document's text a comment was written on: the document's address
@@ -197,6 +198,17 @@ type IssueTreeAnswer struct {
 	Selected []string    `json:"selected" nullable:"false"`
 	Text     *string     `json:"text"`
 	TextTree DisplayTree `json:"text_tree,omitempty"`
+}
+
+// IssueTreeResolution is the close of an ask that no answer ended: the kind of close its writer
+// chose (resolved, retracted or declined), the reason they gave, who wrote it and when. An ask
+// carries it in place of an answer, and an ask that is neither answered nor closed carries
+// neither.
+type IssueTreeResolution struct {
+	Kind   string      `json:"kind"`
+	Reason string      `json:"reason"`
+	By     model.Actor `json:"by"`
+	At     time.Time   `json:"at"`
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in

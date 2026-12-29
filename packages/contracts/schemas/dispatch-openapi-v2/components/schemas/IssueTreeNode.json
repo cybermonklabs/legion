@@ -111,6 +111,9 @@
     "replies_to_block": {
       "$ref": "#/components/schemas/IssueTreeEnd"
     },
+    "resolution": {
+      "$ref": "#/components/schemas/IssueTreeResolution"
+    },
     "revision": {
       "type": "string"
     },

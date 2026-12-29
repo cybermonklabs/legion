@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "reason",
+    "by",
+    "at"
+  ],
+  "type": "object"
+}
