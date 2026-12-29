@@ -1014,11 +1014,12 @@ describe("FallbackReader", () => {
     reader.shutdown()
   })
 
-  test("exclusivity: two readers on the same socket do not both confirm", async () => {
+  test("exclusivity: two readers deliver the same message, only one confirmation and one turn", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
 
+    // Reader 1
     const c1Controller = new AbortController()
     const c1 = createLauncherClient({
       socketPath: launcher.socketPath,
@@ -1034,12 +1035,13 @@ describe("FallbackReader", () => {
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
-      conversation: "conv-1",
+      conversation: "conv-excl",
       cwd: "/work",
     })
     await reader1.waitForOpen()
+    expect(reader1.state().conversationOpen).toBe(true)
 
-    // Create reader2 on the SAME launcher socket
+    // Reader 2
     const c2Controller = new AbortController()
     const c2 = createLauncherClient({
       socketPath: launcher.socketPath,
@@ -1051,33 +1053,57 @@ describe("FallbackReader", () => {
     })
     const reader2 = createFallbackReader(c2, () => {})
 
-    // Open conversation for reader2 too
+    // Open conversation for reader2
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
-      conversation: "conv-1",
+      conversation: "conv-excl",
       cwd: "/work",
     })
     await reader2.waitForOpen()
+    expect(reader2.state().conversationOpen).toBe(true)
 
-    // Both readers are now open — deliver from reader1
-    const d1 = reader1.deliver("msg-excl", [{ type: "text", text: "excl" }])
+    // Both readers are now ready. Deliver the SAME message from both.
+    const d1 = reader1.deliver("msg-same", [{ type: "text", text: "same message" }])
+    const d2 = reader2.deliver("msg-same", [{ type: "text", text: "same message" }])
+
+    // The launcher gets TWO turn requests for the same message
     const t1 = await launcher.nextRequest("turn")
+    expect(t1.message).toBe("msg-same")
+
+    // Confirm the first turn — reader1 or reader2 gets the confirmation
     launcher.answer(t1.id, { state: "started", turn: "turn-excl", proof: "turn" })
+
+    // The second turn request arrives; refuse it as busy with the same turn
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.message).toBe("msg-same")
+    launcher.answer(t2.id, { state: "busy", turn: "turn-excl" })
+
+    // The first delivery settles as confirmed
     const r1 = await d1
     expect(r1.outcome).toBe("confirmed")
 
-    // Deliver from reader2 — should NOT create a duplicate turn
-    const d2 = reader2.deliver("msg-excl2", [{ type: "text", text: "excl2" }])
-    const t2 = await launcher.nextRequest("turn")
-    // Reader1 still holds turn-excl; reader2 should not get a turn
-    // (the synthetic launcher just answers, so we confirm it arrives)
-    launcher.answer(t2.id, { state: "started", turn: "turn-excl2", proof: "turn" })
-    const r2 = await d2
-    expect(r2.outcome).toBe("confirmed")
+    // End the turn so the second reader's busy-wait resolves
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-excl",
+      cwd: "/work",
+      ended: { turn: "turn-excl", reason: "completed" },
+    })
 
-    // The two readers must have disjoint turns
-    expect(reader1.state().currentTurn).not.toBe(reader2.state().currentTurn)
+    // The second reader retries; refuse it as stopped since the work is done
+    const t3 = await launcher.nextRequest("turn")
+    expect(t3.message).toBe("msg-same")
+    launcher.answer(t3.id, { state: "refused", code: "stopped" })
+    const r2 = await d2
+    expect(r2.outcome).toBe("stopped")
+
+    // Exactly 3 turn requests total (first confirm, busy, retry-stopped)
+    // but only 1 confirmation
+    const turns = launcher.requests.filter((r) => r.kind === "turn")
+    expect(turns).toHaveLength(3)
+    const confirmed = [r1, r2].filter((r) => r.outcome === "confirmed")
+    expect(confirmed).toHaveLength(1)
 
     reader1.shutdown()
     reader2.shutdown()
@@ -1094,7 +1120,7 @@ describe("FallbackReader", () => {
     const d1 = reader.deliver("msg-lock-1", [{ type: "text", text: "lock1" }])
     const d2 = reader.deliver("msg-lock-2", [{ type: "text", text: "lock2" }])
 
-    // The first request should arrive before the second
+    // The first request should arrive
     const t1 = await launcher.nextRequest("turn")
     expect(t1.message).toBe("msg-lock-1")
 
@@ -1103,7 +1129,13 @@ describe("FallbackReader", () => {
     const r1 = await d1
     expect(r1.outcome).toBe("confirmed")
 
-    // The second delivery should be waiting for the turn to end
+    // KEY ASSERTION: after d1 settles, the second turn request must NOT have
+    // been sent yet — the deliveryLock holds d2 until d1's promise settles.
+    // Allow one tick for any queued microtasks to flush.
+    await Promise.resolve()
+    const turnsAfterD1 = launcher.requests.filter((r) => r.kind === "turn")
+    expect(turnsAfterD1).toHaveLength(1)
+
     // End the turn so the second can proceed
     launcher.sendConversationUpdate({
       state: "open",
@@ -1158,6 +1190,71 @@ describe("FallbackReader", () => {
 
     const result = await delivering
     expect(result.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
+  test("proof is preserved in confirmed delivery result", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    const delivering = reader.deliver("msg-proof", [{ type: "text", text: "proof" }])
+    const turnReq = await launcher.nextRequest("turn")
+    launcher.answer(turnReq.id, { state: "started", turn: "turn-proof", proof: "turn" })
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+    if (result.outcome === "confirmed") {
+      expect(result.proof).toBe("turn")
+      expect(result.turn).toBe("turn-proof")
+    }
+
+    reader.shutdown()
+  })
+
+  test("end reason stopped: held messages survive for the next turn", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    // Message gets stopped — goes into heldMessages
+    const d1 = reader.deliver("msg-end-stopped", [{ type: "text", text: "stopped" }])
+    const t1 = await launcher.nextRequest("turn")
+    launcher.answer(t1.id, { state: "refused", code: "stopped" })
+    await d1
+    expect(reader.state().heldMessages).toHaveLength(1)
+    expect(reader.state().heldMessages[0]?.messageId).toBe("msg-end-stopped")
+
+    // Turn ends with "stopped" reason
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1",
+      cwd: "/work",
+      turn: "turn-stopped",
+    })
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1",
+      cwd: "/work",
+      ended: { turn: "turn-stopped", reason: "stopped" },
+    })
+
+    // The held message survives the stopped end reason
+    await waitUntil("turn ended", () => reader.state().currentTurn === undefined)
+    expect(reader.state().heldMessages).toHaveLength(1)
+
+    // Redeliver the held message — it should get a turn
+    const d2 = reader.deliver("msg-end-stopped", [{ type: "text", text: "stopped" }])
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.message).toBe("msg-end-stopped")
+    launcher.answer(t2.id, { state: "started", turn: "turn-redelivered", proof: "turn" })
+    const r2 = await d2
+    expect(r2.outcome).toBe("confirmed")
+    expect(reader.state().heldMessages).toHaveLength(0)
 
     reader.shutdown()
   })
@@ -1505,7 +1602,6 @@ describe("relay delivery", () => {
     expect(blocks[0]?.["type"]).toBe("text")
     expect(blocks[0]?.["text"]).toContain("a real relay event")
 
-
     await waitUntil("relay received ACK", () => relay.published.some((p) => p.body === "received"))
     launcher.answer(turnReq.id, { state: "started", turn: "turn-event", proof: "turn" })
     await waitUntil("relay done ACK", () => relay.published.some((p) => p.body === "done"))
@@ -1578,7 +1674,9 @@ describe("relay delivery", () => {
 
     await waitUntil(
       "stopped delivery settled",
-      () => server.reader.state().heldMessages.length > 0 && relay.published.some((p) => p.body === "nak"),
+      () =>
+        server.reader.state().heldMessages.length > 0 &&
+        relay.published.some((p) => p.body === "nak"),
     )
 
     expect(server.reader.state().heldMessages).toHaveLength(1)
@@ -1727,7 +1825,7 @@ describe("relay delivery", () => {
     server.shutdown()
   })
 
-  test("missing event ID: relay frame without event_id or dedupe_key is NAKed", async () => {
+  test("missing event ID: relay frame without event_id or dedupe_key is skipped with done", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
@@ -1772,9 +1870,9 @@ describe("relay delivery", () => {
       reply: "_INBOX.noid.1",
     })
 
-    await waitUntil("no-id frame NAKed", () => relay.published.some((p) => p.body === "nak"))
-    expect(relay.published.filter((p) => p.body === "done")).toHaveLength(0)
-    expect(warnings.some((w) => w.includes("no stable event ID"))).toBe(true)
+    await waitUntil("no-id frame skipped", () => relay.published.some((p) => p.body === "done"))
+    expect(relay.published.filter((p) => p.body === "nak")).toHaveLength(0)
+    expect(warnings.some((w) => w.includes("cannot deduplicate"))).toBe(true)
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(0)
 
     server.shutdown()
@@ -2244,6 +2342,16 @@ describe("primary plugin exclusion", () => {
     const stderr = await new Response(proc.stderr).text()
     expect(stderr).toContain("primary plugin owns this session")
   })
+
+  test("PRIMARY_PLUGIN_VARIABLE has the literal value ENVOY_PRIMARY_PLUGIN", () => {
+    // This test uses the literal string, not the imported constant.
+    // If someone renames the constant in source but not the env var, this catches it.
+    expect(PRIMARY_PLUGIN_VARIABLE).toBe("ENVOY_PRIMARY_PLUGIN")
+  })
+
+  test("LAUNCHER_SOCKET_VARIABLE has the literal value ENVOY_LAUNCHER_SOCKET", () => {
+    expect(LAUNCHER_SOCKET_VARIABLE).toBe("ENVOY_LAUNCHER_SOCKET")
+  })
 })
 
 describe("real server process", () => {
@@ -2321,6 +2429,55 @@ describe("real server process", () => {
     proc.kill("SIGTERM")
     const exitCode = await proc.exited
     expect(exitCode).not.toBeUndefined()
+  })
+
+  test("SIGTERM exits even when stdin pipe is held open by the parent", async () => {
+    // Integration test: the real signal handler must close the MCP transport
+    // so the process exits even though the parent keeps stdin's write end open.
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const proc = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
+      env: {
+        ...process.env,
+        [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
+        [PRIMARY_PLUGIN_VARIABLE]: "",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-stdin-held",
+      cwd: "/work",
+    })
+
+    // Wait for readiness before sending SIGTERM
+    const stderrReader = proc.stderr.getReader()
+    const dec = new TextDecoder()
+    let stderr = ""
+    while (!stderr.includes("ready") && !stderr.includes("conversation open")) {
+      const { value, done } = await stderrReader.read()
+      if (done) break
+      stderr += dec.decode(value)
+    }
+    stderrReader.releaseLock()
+
+    // stdin pipe stays open — parent never calls proc.stdin.end()
+    proc.kill("SIGTERM")
+
+    // proc.exited resolves when the process exits; the test-framework
+    // timeout (--timeout flag) is the deadline — no real timer needed.
+    const exitCode = await proc.exited
+    expect(exitCode).not.toBeUndefined()
+
+    try {
+      proc.stdin.end()
+    } catch {}
   })
 
   test("the binary delivers a relay event through the launcher after busy", async () => {
@@ -2615,6 +2772,105 @@ describe("binary with Envoy integration", () => {
     expect(reader.state().heldMessages).toHaveLength(0)
 
     reader.shutdown()
+  })
+
+  test("envoy_unsubscribe sends remaining topics to the service", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+    const envoy = relayEnvoy()
+    cleanups.push(() => envoy.standIn.stop())
+
+    const sessionId = "unsub-service-test"
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(import.meta.dir, "../bin/fallback-server.ts")],
+      env: {
+        ...process.env,
+        ...brokerEnv(envoy.standIn, dir),
+        [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
+        [PRIMARY_PLUGIN_VARIABLE]: "",
+        ENVOY_URL: envoy.standIn.url,
+        ENVOY_SESSION_ID: sessionId,
+      },
+      stderr: "pipe",
+    })
+
+    const client = new Client({ name: "unsub-test-client", version: "0" })
+    const conversationReady = launcher.nextRequest("conversation")
+    const connecting = client.connect(transport)
+
+    await conversationReady
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-unsub-service",
+      cwd: "/work",
+    })
+
+    await connecting
+
+    try {
+      // Subscribe to two topics
+      await client.callTool({
+        name: "envoy_subscribe",
+        arguments: { topics: ["notifications.topic.alpha", "notifications.topic.beta"] },
+      })
+
+      // Count registrations so far
+      const regsBefore = envoy.registrations.length
+
+      // Unsubscribe from one topic — the remaining topic must reach the service
+      const unsubResult = await client.callTool({
+        name: "envoy_unsubscribe",
+        arguments: { topics: ["notifications.topic.alpha"] },
+      })
+      const unsubContent = JSON.parse(
+        (unsubResult.content as Array<{ text: string }>)[0]?.text ?? "{}",
+      )
+      expect(unsubContent["removed"]).toContain("notifications.topic.alpha")
+      expect(unsubContent["kept"]).toContain("notifications.topic.beta")
+
+      // The service must have received a new registration with just the remaining topic
+      await waitUntil("unsubscribe registration", () => envoy.registrations.length > regsBefore)
+      const lastReg = envoy.registrations[envoy.registrations.length - 1] as Record<string, unknown>
+      const topics = lastReg["topics"] as string[]
+      expect(topics).toContain("notifications.topic.beta")
+      expect(topics).not.toContain("notifications.topic.alpha")
+    } finally {
+      await client.close()
+    }
+  })
+
+  test("broker credential rejection: binary exits 3 when token trade is refused", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const standIn = startRelaySocketStandIn()
+    cleanups.push(() => standIn.stop())
+    // Configure the stand-in to refuse token trades
+    standIn.trades = "refuse"
+
+    const proc = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
+      env: {
+        ...process.env,
+        ...brokerEnv(standIn, dir),
+        [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
+        [PRIMARY_PLUGIN_VARIABLE]: "",
+        ENVOY_URL: standIn.url,
+        ENVOY_SESSION_ID: "test-broker-refuse",
+        RELAY_CONNECT_TIMEOUT_MS: "2000",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+
+    const exitCode = await proc.exited
+    expect(exitCode).toBe(3)
+    const stderr = await new Response(proc.stderr).text()
+    expect(stderr).toContain("relay connection failed")
+    expect(standIn.tradesAsked).toBeGreaterThan(0)
   })
 })
 

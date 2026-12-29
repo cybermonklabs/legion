@@ -570,8 +570,10 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       } catch {}
 
       if (messageId === undefined) {
-        options.warn(`relay: no stable event ID in frame at seq ${streamSeq}; NAKing`)
-        ack(reply, "nak")
+        options.warn(
+          `relay: no stable event ID in frame at seq ${streamSeq}; skipping (cannot deduplicate)`,
+        )
+        ack(reply, "done")
         return
       }
       if (delivered.has(messageId)) {
