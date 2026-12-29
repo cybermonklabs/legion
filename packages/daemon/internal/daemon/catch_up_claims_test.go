@@ -628,60 +628,99 @@ func (c *publishedCatchUp) losesItsGates() {
 	})
 }
 
-// A third transaction holds the approval until both others wait, so the stored notice always reaches it
-// first: with the locks in another order the two then wait for each other.
-func TestAnUnreadEndAndTheConfirmationOfAStartDoNotEndEachOther(t *testing.T) {
+// A third transaction holds the approval until both others wait, so the end of the message always reaches
+// it first. If either then needs a decision that the other has locked, PostgreSQL ends one of them.
+func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *testing.T) {
 	t.Parallel()
-	for _, reason := range []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
-		t.Run(reason, func(t *testing.T) {
-			t.Parallel()
-			c := publishCatchUp(t, record.DecisionDesignApproved)
-			c.told()
-			c.settled()
-			later := c.answer
-			later.Ref = "dispatch://INFRA-12/ask/ask-2"
-			c.write("keep a later answer and an approval, which the task of a start names", func(ctx context.Context, tx pgx.Tx) error {
-				if err := c.runner.records.AddParkedDecision(ctx, tx, later); err != nil {
-					return err
+	const child = "INFRA-13"
+	kept := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	answer := func(issue, ask string) record.ParkedDecision {
+		return record.ParkedDecision{Issue: issue, Ref: "dispatch://" + issue + "/ask/" + ask, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: kept}
+	}
+	own, held := answer("INFRA-12", "ask-1"), answer(child, "ask-3")
+	stored := func(reason string) func(*publishedCatchUp) func() error {
+		return func(c *publishedCatchUp) func() error {
+			c.finished()
+			last := c.publish(c.storedEnd(reason, c.sent.key))
+			return func() error {
+				c.acknowledged(last)
+				if logs := c.logs.String(); strings.Contains(logs, "40P01") {
+					return fmt.Errorf("the stored notice met a deadlock: %s", logs)
 				}
-				return c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", record.KeptApproval{
-					Step: record.DesignStepSpec, Artifact: c.review.Artifact, Approved: c.review.Version, Latest: c.review.Version + 1})
-			})
-			held := c.startHolds()
-			ended := c.storedEnd(reason, c.sent.key)
-			var last uint64
-			confirmed := make(chan error, 1)
-			c.write("hold the approval until the stored notice and the confirmation wait", func(ctx context.Context, tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, "select 1 from readmitted_approvals where issue = 'INFRA-12' for update"); err != nil {
-					return err
-				}
-				last = c.publish(ended)
-				c.awaitBlocked(ctx, "the stored notice waiting for the approval", 1)
-				go func() {
-					confirmed <- outboxTreeStore(t, c.pool).PutDelivery(context.WithoutCancel(ctx), claim.Token(held.Claim), supervise.Delivery{ID: held.Delivery,
-						Task: "the start names the decisions", Phase: phase.Implementing, Generation: 1, QueuedAt: c.clock, DeliveredAt: c.clock, ConfirmedAt: c.clock})
-				}()
-				c.awaitBlocked(ctx, "the stored notice and the confirmation both waiting", 2)
 				return nil
+			}
+		}
+	}
+	for how, end := range map[string]func(*publishedCatchUp) (ended func() error){
+		"the stored notice that it expired":            stored(listenerwire.ReasonExpired),
+		"the stored notice that its reader refused it": stored(listenerwire.ReasonRecipientRefused),
+		"the answer to its next send": func(c *publishedCatchUp) func() error {
+			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
+			c.runner.notices = &answeredSend{answer: func(outboxPublish) (notify.Published, error) {
+				return notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}
+			}}
+			ended := make(chan error, 1)
+			go func() { ended <- c.runner.notice(context.WithoutCancel(c.t.Context()), row, notice) }()
+			return func() error { return <-ended }
+		},
+	} {
+		for where, left := range map[string]bool{"in the root's tree": false, "of a child that left the root's tree": true} {
+			t.Run(how+", while a start holds an answer "+where, func(t *testing.T) {
+				t.Parallel()
+				c := childsCatchUp(t, child, own)
+				c.tellsAndStops()
+				c.write("keep a later answer of the child and an approval", func(ctx context.Context, tx pgx.Tx) error {
+					if err := c.runner.records.AddParkedDecision(ctx, tx, held); err != nil {
+						return err
+					}
+					return c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", record.KeptApproval{
+						Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8})
+				})
+				start := c.startHolds()
+				if left {
+					c.leaves(child)
+				}
+				claims := outboxTreeStore(t, c.pool)
+				var ended func() error
+				confirmed := make(chan error, 1)
+				c.write("hold the approval until the end of the message and the confirmation wait", func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "select 1 from readmitted_approvals where issue = 'INFRA-12' for update"); err != nil {
+						return err
+					}
+					ended = end(c)
+					c.awaitBlocked(ctx, "the end of the message waiting", 1)
+					go func() {
+						confirmed <- claims.PutDelivery(context.WithoutCancel(ctx), claim.Token(start.Claim), supervise.Delivery{ID: start.Delivery,
+							Task: "the start names the decisions", Phase: phase.Implementing, Generation: 1, QueuedAt: c.clock, DeliveredAt: c.clock, ConfirmedAt: c.clock})
+					}()
+					c.awaitBlocked(ctx, "the end of the message and the confirmation both waiting", 2)
+					return nil
+				})
+				if err := <-confirmed; err != nil {
+					t.Errorf("confirm the task of the start: %v", err)
+				}
+				if err := ended(); err != nil {
+					t.Errorf("end the message: %v", err)
+				}
+				var owed []string
+				for _, root := range []string{"INFRA-12", child} {
+					for _, decision := range keptDecisions(t, c.pool, c.runner.records, root) {
+						owed = append(owed, decision.Ref)
+					}
+				}
+				slices.Sort(owed)
+				want := []string{own.Ref, c.answer.Ref}
+				if left {
+					want = append(want, held.Ref)
+				}
+				if !slices.Equal(owed, want) {
+					t.Errorf("the two roots owe %q, want %q: what nobody read, and what the start held of a tree that is not its own", owed, want)
+				}
+				if approval, kept := readKeptApproval(t, c.pool, "INFRA-12"); kept {
+					t.Errorf("the root is owed the approval %+v, want none: the start told it", approval)
+				}
 			})
-			if err := <-confirmed; err != nil {
-				t.Errorf("confirm the task of the start: %v", err)
-			}
-			c.acknowledged(last)
-			if strings.Contains(c.logs.String(), "40P01") {
-				t.Errorf("the stored notice met a deadlock:\n%s", c.logs.String())
-			}
-			var owed []string
-			for _, decision := range keptDecisions(t, c.pool, c.runner.records, "INFRA-12") {
-				owed = append(owed, decision.Ref)
-			}
-			if want := []string{c.answer.Ref, c.review.Ref}; !slices.Equal(owed, want) {
-				t.Errorf("the root owes %q, want what nobody read, %q, and not %s, which the start told", owed, want, later.Ref)
-			}
-			if approval, kept := readKeptApproval(t, c.pool, "INFRA-12"); kept {
-				t.Errorf("the root is owed the approval %+v, want none: the start told it", approval)
-			}
-		})
+		}
 	}
 }
 
