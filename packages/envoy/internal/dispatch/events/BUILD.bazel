@@ -48,6 +48,7 @@ go_test(
         "reset_test.go",
         "route_patterns_test.go",
         "static_recipients_plan_test.go",
+        "static_recipients_request_test.go",
         "static_recipients_test.go",
         "static_recipients_timing_test.go",
         "stream_test.go",
