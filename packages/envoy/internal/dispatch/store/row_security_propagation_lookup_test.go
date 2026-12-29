@@ -482,7 +482,7 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 		commentRow  = blocks + ` and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)`
 	)
 	database := openTestStore(t)
-	changeRow(t, database, `drop index if exists public.graph_tuples_block_owner`)
+	changeRow(t, database, `drop index public.graph_tuples_block_owner_key`)
 	changeRow(t, database, `drop index public.user_ask_snooze_ask`)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
