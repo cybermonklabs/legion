@@ -469,7 +469,7 @@ func callerWrites() map[string]callerRequest {
 	onDocument("POST /api/v1/artifacts/{id}/_test/stored-version", map[string]any{"markdown": "- [x] one\n"})
 	plain("POST /api/v1/artifacts/_test/quiesce", nil)
 	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		githubtest.SeedPublic(t, tour.Database.Pool, "acme/widgets", 3130, 1)
+		githubtest.EnsurePublic(t, tour.Database.Pool, "acme/widgets", 3130, 1)
 		return callerSend{target: pattern, body: map[string]any{"kind": "visibility", "repository": "acme/widgets", "github_user_id": "10", "age_ms": 1000}}
 	})
 	plain("POST /api/v1/live/_test/disconnect", nil)

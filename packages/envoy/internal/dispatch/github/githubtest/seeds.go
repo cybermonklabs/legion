@@ -33,9 +33,16 @@ func HideGenerations(t testing.TB, pool *store.Pool) (restore func()) {
 	}
 }
 
-// SeedPublic records GitHub's answer, just now and at generation, that repository is public. It
-// leaves an answer that is there already.
+// SeedPublic records GitHub's answer, just now and at generation, that repository is public.
 func SeedPublic(t testing.TB, pool *store.Pool, repository string, id, generation int64) {
+	t.Helper()
+	exec(t, pool, `
+		insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
+		values ($1, $2, $3, $4, now())`, repository, id, string(github.Public), generation)
+}
+
+// EnsurePublic tolerates an earlier tour step that seeded the same repository.
+func EnsurePublic(t testing.TB, pool *store.Pool, repository string, id, generation int64) {
 	t.Helper()
 	exec(t, pool, `
 		insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
