@@ -512,8 +512,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	base := askEventPayload(ledger, ask, changes, scope)
-	ask = base.Ask
+	base := model.NewAskEventPayload(ask, changes, scope)
 	payload := any(base)
 	if transition.Payload != nil {
 		payload = transition.Payload(base)

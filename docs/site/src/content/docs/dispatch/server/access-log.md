@@ -31,21 +31,6 @@ So two equal values mean the same search only within one process.
 To trace a result read that used a secrets broker token, join its access line by `log_id` to the `dispatch: broker-backed GitHub token used` line and, where GitHub compared the commits, the `dispatch: broker-backed GitHub comparison answered` line.
 Join the token line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
 
-## Upload alignment
-
-Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
-
-```text
-msg="dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided" artifact=<artifact-id> orphans=<count>
-```
-
-`orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget.
-It includes fallen-back parts and unfinished searches in degraded parts, not anchors whose text the upload deleted elsewhere.
-A markless open anchor counts when its stored block id identifies one such live block.
-An upload under the bound logs zero, even when it deletes anchored text.
-An upload whose transaction rolls back writes no line, and a document created from Markdown, which holds no anchors yet, writes none.
-
-
 ## Handler error lines
 
 A line with an `error.types` field must never hold the error's message, beyond the fixed words of `error.sentinel` and `error.refusal`, or a Postgres error's detail.

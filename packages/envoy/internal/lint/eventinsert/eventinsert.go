@@ -23,7 +23,7 @@ var Analyzer = &analysis.Analyzer{
 
 var Writers = map[string]int{
 	"going/eval/write.go":                                              1,
-	"internal/dispatch/events/broker.go":                               2,
+	"internal/dispatch/events/broker.go":                               1,
 	"internal/dispatch/legion/legiontest/legiontest.go":                1,
 	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": 4,
 	"internal/dispatch/store/storetest/listseed/listseed.go":           9,

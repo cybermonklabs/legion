@@ -58,7 +58,6 @@ const projectionCases: readonly {
   { name: "undefined error", value: { ...noAnswerResponse, error: undefined }, cause: undefined },
   { name: "null error", value: { ...noAnswerResponse, error: null }, cause: undefined },
   { name: "numeric error", value: { ...noAnswerResponse, error: 0 }, cause: undefined },
-  { name: "positive numeric error", value: { ...noAnswerResponse, error: 1 }, cause: undefined },
   { name: "boolean error", value: { ...noAnswerResponse, error: false }, cause: undefined },
   { name: "object error", value: { ...noAnswerResponse, error: {} }, cause: undefined },
   { name: "array error", value: { ...noAnswerResponse, error: [] }, cause: undefined },
@@ -101,11 +100,6 @@ const projectionCases: readonly {
   { name: "empty object", value: {}, cause: undefined },
   { name: "array", value: [], cause: undefined },
   { name: "array containing a response", value: [noAnswerResponse], cause: undefined },
-  {
-    name: "array containing a response",
-    value: [{ ...noAnswerResponse, cause: "unreadable" }],
-    cause: undefined,
-  },
   {
     name: "array with attached response fields",
     value: Object.assign([], noAnswerResponse),

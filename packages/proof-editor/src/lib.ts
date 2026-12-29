@@ -2,7 +2,6 @@ import {
   defaultValueCtx,
   Editor,
   editorViewCtx,
-  editorViewOptionsCtx,
   parserCtx,
   prosePluginsCtx,
   remarkCtx,
@@ -74,13 +73,11 @@ import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
 import { autolinkHandlers } from "./autolink-address";
-import { findBlock } from "./block-pointers";
 import {
   assertCreatable,
   type BlockSchema,
   creatableDomParser,
   type HostBlockRenderer,
-  writingClipboardMarkdown,
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
@@ -91,7 +88,6 @@ import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
-import { compositionPastePlugin } from "./composition-paste";
 import { copySelectionPlugin } from "./copy-selection";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
@@ -107,7 +103,7 @@ import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
-import { blockIdOf } from "./editor/schema/block-ids";
+import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
@@ -165,7 +161,6 @@ import {
   readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
-import { copiedText, recordMarkCopiesPlugin } from "./record-mark-copies";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -205,7 +200,6 @@ import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
-import { transfersPlugin } from "./transfers";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
 import { wholeTextInputPlugin } from "./whole-text-input";
@@ -422,12 +416,6 @@ function cssEscapeAttrValue(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
 }
 
-function drawnBlock(view: EditorView, blockId: string): HTMLElement | null {
-  const found = findBlock(view.state.doc, blockId);
-  const dom = found === null ? null : view.nodeDOM(found.pos);
-  return dom?.nodeType === 1 ? (dom as HTMLElement) : null;
-}
-
 function installSelfHealingParser(ctx: Ctx): void {
   const schema = ctx.get(schemaCtx);
   const remark = ctx.get(remarkCtx);
@@ -460,9 +448,9 @@ export interface ProofEditorConstruction {
   setAccess(access: ProofEditorAccess): void;
   destroy(): Promise<void>;
   /** Has the editor take the input its page holds that it has not read yet, an open
-   *  composition's text and a paste put off past it among it, and answers once `saved` says that
-   *  input is a saved row (`./flush-input.ts`). A host calls it before it tears the editor down:
-   *  the teardown would lose that input. */
+   *  composition's text among it, and answers once `saved` says that input is a saved row
+   *  (`./flush-input.ts`). A host calls it before it tears the editor down: the teardown would
+   *  lose that input. */
   saveInputBeforeTeardown(saved: () => Promise<void>): Promise<void>;
   readonly view: EditorView;
 }
@@ -557,9 +545,6 @@ async function theConstruction(
         ? blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef)
         : []
     )
-    // Before the block-id plugins and every later plugin, so its paste and drop handlers decide how
-    // each transfer came before any other reads it (./transfers.ts).
-    .use(transfersPlugin)
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
     .use(liveTableCellSchemas)
@@ -615,11 +600,6 @@ async function theConstruction(
     .use(caretBeforeEnterPlugin)
     .use(caretOnFocusPlugin)
     .use(recordMarkHistoryPlugin)
-    // A paste or a drop of a copy of a record's marked words does not bring its mark
-    // (./record-mark-copies.ts), and a paste during a composition goes in once it ends
-    // (./composition-paste.ts)
-    .use(recordMarkCopiesPlugin)
-    .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
     .use(referenceDecorationsPlugin)
@@ -651,18 +631,6 @@ async function theConstruction(
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
-      // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes the
-      // id each typed block of the copy holds and no record mark (./record-mark-copies.ts).
-      const typedBlocks = new Set(opts.blockSchema?.types.map((type) => type.name));
-      ctx.update(editorViewOptionsCtx, (prev) => ({
-        ...prev,
-        clipboardTextSerializer: (slice) =>
-          writingClipboardMarkdown(() =>
-            copiedText(slice, ctx.get(schemaCtx), ctx.get(serializerCtx), (node) =>
-              typedBlocks.has(node.type.name)
-            )
-          ),
-      }));
     })
     .create();
 
@@ -821,8 +789,8 @@ async function theConstruction(
       return true;
     },
     focusBlock(blockId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
-      if (view.isDestroyed) return false;
-      const element = drawnBlock(view, blockId);
+      const escaped = cssEscapeAttrValue(blockId);
+      const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
       if (element === null) return false;
       if (reveal) revealFoldsAt(view, element);
       // The editor's own focus scroll again, for a block, at its fold where one still hides it.
