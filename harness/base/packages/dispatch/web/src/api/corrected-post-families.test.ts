@@ -1,0 +1,1334 @@
+import { expect, spyOn, test } from "bun:test";
+import { ID_AMBIGUOUS } from "@legion/contracts";
+import {
+  type FetchStatus,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+  useQuery,
+} from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { commentThreadPage } from "../__tests__/comment-fixture";
+import {
+  type CorrectionFeed,
+  correction,
+  correctionFeed,
+  DELETION,
+  EDITED_AT,
+  readAroundAFailedRefetch,
+} from "../__tests__/correction-feed";
+import { graphNode } from "../__tests__/graph-fixture";
+import { messageCorrectionFields } from "../__tests__/message-fixture";
+import { sentRequest } from "../__tests__/stop-late-write";
+import { heldSends } from "../features/conversation/held-sends";
+import { saveCommentEdit } from "../features/conversation/send-request";
+import { issueMarginCommentsKey, useMarginItems } from "../features/margin/useMarginItems";
+import { replyRow } from "../features/threads/replies-fixture";
+import { ApiError, ambiguousItems, api } from "./client";
+import { markCorrectedPost } from "./corrected-post";
+import { useEventFeed } from "./event-feed";
+import { referenceTargetsQuery, whoAmIQuery } from "./queries";
+import { DispatchQueryClient, hearLiveEvent } from "./query-client";
+import type {
+  Artifact,
+  CommentWithTrees,
+  DispatchEvent,
+  GraphReferences,
+  IDCandidate,
+  IssueReferences,
+  MessageRead,
+  MessageWithTrees,
+  ReferenceLink,
+} from "./types";
+
+const POST = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
+const OTHER = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
+const OLD_WORDS = "Hold the deploy until Friday.";
+const WORDS_TREE = { content: [{ text: OLD_WORDS, type: "text" }], type: "doc" };
+
+function commentOf(id = POST, more: Partial<CommentWithTrees> = {}): CommentWithTrees {
+  return {
+    anchor: null,
+    ask_id: null,
+    author: { id: "alice", kind: "user" },
+    body: OLD_WORDS,
+    created_at: "2026-11-19T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    reply_block: null,
+    reply_to: null,
+    suggestion: null,
+    ...more,
+  } as CommentWithTrees;
+}
+
+function messageOf(id = POST): MessageWithTrees {
+  return {
+    author: { id: "alice", kind: "user" },
+    body: OLD_WORDS,
+    broadcast_id: null,
+    created_at: "2026-11-19T00:00:00Z",
+    deliveries: [],
+    id,
+    in_reply_to: null,
+    issue_key: "CORE-1",
+    reply_block: null,
+    target: "session:019a1c01-0d7b-7a2a-8e93-000000000a01",
+    ...messageCorrectionFields(),
+  };
+}
+
+const INSERT_ANCHOR = {
+  artifact_id: "doc-1",
+  block_id: null,
+  mark_id: "mark-1",
+  orphaned: false,
+  quote: OLD_WORDS,
+  version: 1,
+};
+
+const insertComment = () => ({
+  ...commentOf(),
+  anchor: INSERT_ANCHOR,
+  body_tree: WORDS_TREE,
+  suggestion: { accepted: null, replace_with: OLD_WORDS },
+});
+
+const wordyMessage = () => ({ ...messageOf(), body_tree: WORDS_TREE });
+
+function quotingReply(kind: "comment" | "message") {
+  const reply_block = {
+    block_id: "b1",
+    node: `${kind}/${POST}#b1`,
+    removed: false,
+    text: OLD_WORDS,
+    text_tree: WORDS_TREE,
+  };
+  return kind === "comment"
+    ? { ...commentOf(OTHER), body: "Agreed.", reply_block, reply_to: POST }
+    : { ...messageOf(OTHER), body: "Agreed.", in_reply_to: POST, reply_block };
+}
+
+const askThread = () => ({
+  ask: { id: "ask-1" },
+  replies: [insertComment(), quotingReply("comment")],
+});
+
+const DOCUMENT = {
+  id: "doc-1",
+  name: "spec.md",
+  versions: [
+    { number: 1, summary: null },
+    { number: 2, summary: OLD_WORDS },
+  ],
+};
+
+const VERSION_TWO = { markdown: "Hold the deploy until Monday.\n", number: 2, summary: OLD_WORDS };
+
+function threadRows(kind: "comment" | "message") {
+  return [
+    replyRow(POST, {
+      kind,
+      subject: OLD_WORDS,
+      ...(kind === "comment" ? { anchor: INSERT_ANCHOR } : {}),
+    }),
+    replyRow(OTHER, { kind, reply: { ...replyRow(OTHER).reply, first_line: OLD_WORDS, id: POST } }),
+  ];
+}
+
+const threadsReadPages = (threads: readonly object[]) => ({
+  pageParams: [null],
+  pages: [
+    {
+      before: null,
+      remaining: 0,
+      threads: threads.map((thread) => ({ ...thread, last_activity_at: "2026-11-19T00:00:00Z" })),
+    },
+  ],
+});
+
+interface CopyMarks {
+  readonly deleted_at?: string | null;
+  readonly edited_at?: string | null;
+}
+
+interface WriteRow {
+  readonly family: string;
+  readonly kind: "comment" | "message";
+  readonly key: QueryKey;
+  readonly answer: unknown;
+  readonly copies: (answer: unknown) => readonly CopyMarks[];
+  readonly deletedCopies?: (answer: unknown) => readonly CopyMarks[];
+  readonly deleted?: DispatchEvent;
+}
+
+const at = (value: unknown, ...path: (string | number)[]): unknown =>
+  path.reduce<unknown>(
+    (held, step) =>
+      typeof held === "object" && held !== null ? Reflect.get(held, step) : undefined,
+    value
+  );
+const marksAt = (value: unknown, ...path: (string | number)[]): CopyMarks =>
+  (at(value, ...path) ?? {}) as CopyMarks;
+const threadCopies = (answer: unknown, ...path: (string | number)[]): CopyMarks[] => [
+  marksAt(answer, ...path, "replies", 0),
+  marksAt(answer, ...path, "replies", 1, "reply_block"),
+];
+
+const commentEvent: DispatchEvent = {
+  actor: { id: "alice", kind: "user" },
+  artifact_id: null,
+  created_at: "2026-11-19T00:00:00Z",
+  id: 7,
+  issue_key: "CORE-1",
+  notify: true,
+  payload: { ...commentOf(), body_truncated: false },
+  project: "CORE",
+  seq: 7,
+  trees: {},
+  type: "comment.created",
+} as unknown as DispatchEvent;
+
+const postEvent = (kind: "comment" | "message") => ({
+  ...commentEvent,
+  payload:
+    kind === "comment"
+      ? {
+          ...commentOf(),
+          anchor: INSERT_ANCHOR,
+          body_truncated: false,
+          suggestion: { accepted: null, replace_with: OLD_WORDS },
+        }
+      : { ...messageOf(), body_truncated: false },
+  trees: { "payload.body": WORDS_TREE },
+  type: `${kind}.created`,
+});
+
+const POST_DELETES = {
+  comment: correction("comment", POST, false, { anchor: { ...INSERT_ANCHOR, quote: "" } }),
+  message: correction("message", POST, false),
+};
+
+const ACCEPTED_DELETE = correction("comment", POST, false, {
+  anchor: { ...INSERT_ANCHOR, quote: "Friday" },
+  renamed_version: {
+    artifact_id: "doc-1",
+    number: 2,
+    summary: 'Accepted suggestion: "Friday" → "Monday"',
+  },
+});
+
+const referenceRow = (issue: string, node: ReferenceLink["node"], name = OLD_WORDS) => ({
+  kinds: ["mentions"],
+  name,
+  node,
+  via: { id: issue, kind: "issue" },
+});
+
+const commentReferences = (): IssueReferences => ({
+  linked_from: [
+    referenceRow(
+      "CORE-1",
+      graphNode({
+        id: POST,
+        issue_key: "OPS-1",
+        kind: "comment",
+        project: "OPS",
+        ref: `dispatch://OPS-1/comment/${POST}`,
+      })
+    ),
+    referenceRow(
+      "CORE-1",
+      graphNode({
+        id: OTHER,
+        issue_key: "OPS-1",
+        kind: "comment",
+        project: "OPS",
+        ref: `dispatch://OPS-1/comment/${OTHER}`,
+      }),
+      "Agreed."
+    ),
+  ],
+  links: [],
+  members: [],
+  truncated: false,
+});
+
+const messageBlockReferences = (): IssueReferences => ({
+  linked_from: [],
+  links: [
+    referenceRow(
+      "CORE-2",
+      graphNode({
+        block_id: "b1",
+        id: `message/${POST}#b1`,
+        issue_key: "OPS-1",
+        kind: "block",
+        parent: { id: POST, kind: "message", ref: `dispatch://OPS-1/message/${POST}` },
+        project: "OPS",
+        ref: `dispatch://OPS-1/message/${POST}#b-b1`,
+      })
+    ),
+    referenceRow(
+      "CORE-2",
+      graphNode({
+        id: OTHER,
+        issue_key: "OPS-1",
+        kind: "message",
+        project: "OPS",
+        ref: `dispatch://OPS-1/message/${OTHER}`,
+      }),
+      "Agreed."
+    ),
+  ],
+  members: [],
+  truncated: false,
+});
+
+const ROWS: readonly WriteRow[] = [
+  {
+    answer: askThread(),
+    copies: (answer) => threadCopies(answer),
+    family: "ask",
+    key: ["ask", "ask-1"],
+    kind: "comment",
+  },
+  {
+    answer: askThread(),
+    copies: (answer) => threadCopies(answer),
+    family: "ask-thread",
+    key: ["ask-thread", "ask-1"],
+    kind: "comment",
+  },
+  {
+    answer: [{ id: "ask-1", thread: askThread() }],
+    copies: (answer) => threadCopies(answer, 0, "thread"),
+    family: "asks",
+    key: ["asks", "CORE-1", "thread"],
+    kind: "comment",
+  },
+  {
+    answer: threadsReadPages([{ id: "ask-1", thread: askThread() }]),
+    copies: (answer) => threadCopies(answer, "pages", 0, "threads", 0, "thread"),
+    family: "asks",
+    key: ["asks", "CORE-1", "threads", {}],
+    kind: "comment",
+  },
+  {
+    answer: [{ id: "ask-1", thread: askThread() }],
+    copies: (answer) => threadCopies(answer, 0, "thread"),
+    family: "inbox",
+    key: ["inbox"],
+    kind: "comment",
+  },
+  {
+    answer: [insertComment(), quotingReply("comment")],
+    copies: (answer) => [marksAt(answer, 0), marksAt(answer, 1, "reply_block")],
+    family: "artifact",
+    key: ["artifact", "doc-1", "comments"],
+    kind: "comment",
+  },
+  {
+    answer: [{ id: "ask-2", thread: askThread() }],
+    copies: (answer) => threadCopies(answer, 0, "thread"),
+    family: "artifact",
+    key: ["artifact", "doc-1", "asks"],
+    kind: "comment",
+  },
+  {
+    answer: DOCUMENT,
+    copies: () => [],
+    deleted: ACCEPTED_DELETE,
+    family: "artifact",
+    key: ["artifact", "doc-1"],
+    kind: "comment",
+  },
+  {
+    answer: VERSION_TWO,
+    copies: () => [],
+    deleted: ACCEPTED_DELETE,
+    family: "artifact",
+    key: ["artifact", "doc-1", "version", 2],
+    kind: "comment",
+  },
+  {
+    answer: VERSION_TWO,
+    copies: () => [],
+    deleted: ACCEPTED_DELETE,
+    family: "artifact",
+    key: ["artifact", "doc-1", 2],
+    kind: "comment",
+  },
+  {
+    answer: DOCUMENT,
+    copies: () => [],
+    deleted: ACCEPTED_DELETE,
+    family: "artifact-ref",
+    key: ["artifact-ref", "CORE/spec"],
+    kind: "comment",
+  },
+  {
+    answer: { artifacts: [DOCUMENT], key: "CORE-1" },
+    copies: () => [],
+    deleted: ACCEPTED_DELETE,
+    family: "issue",
+    key: ["issue", "CORE-1"],
+    kind: "comment",
+  },
+  {
+    answer: { comment: insertComment(), replies: [quotingReply("comment")] },
+    copies: (answer) => [marksAt(answer, "comment"), marksAt(answer, "replies", 0, "reply_block")],
+    family: "comment",
+    key: ["comment", POST],
+    kind: "comment",
+  },
+  {
+    answer: [insertComment(), quotingReply("comment")],
+    copies: (answer) => [marksAt(answer, 0), marksAt(answer, 1, "reply_block")],
+    family: "comments",
+    key: ["comments", "CORE-1"],
+    kind: "comment",
+  },
+  {
+    answer: threadsReadPages([
+      { comment: insertComment(), replies: [quotingReply("comment")] },
+      {
+        comment: commentOf(OTHER, { body: "Ship it?" }),
+        replies: [{ ...commentOf(), body_tree: WORDS_TREE, reply_to: OTHER }],
+      },
+    ]),
+    copies: (answer) => [
+      marksAt(answer, "pages", 0, "threads", 0, "comment"),
+      marksAt(answer, "pages", 0, "threads", 0, "replies", 0, "reply_block"),
+      marksAt(answer, "pages", 0, "threads", 1, "replies", 0),
+    ],
+    family: "comments",
+    key: ["comments", "CORE-1", "threads", { person: "in" }],
+    kind: "comment",
+  },
+  {
+    answer: { pageParams: [0], pages: [[postEvent("comment")]] },
+    copies: (answer) => [marksAt(answer, "pages", 0, 0, "payload")],
+    family: "events",
+    key: ["events", "CORE-1"],
+    kind: "comment",
+  },
+  {
+    answer: [postEvent("message")],
+    copies: (answer) => [marksAt(answer, 0, "payload")],
+    family: "events",
+    key: ["events", "CORE-1", "margin-pinned", [POST]],
+    kind: "message",
+  },
+  {
+    answer: [{ message: wordyMessage(), replies: [quotingReply("message")] }],
+    copies: (answer) => [
+      marksAt(answer, 0, "message"),
+      marksAt(answer, 0, "replies", 0, "reply_block"),
+    ],
+    family: "agents",
+    key: ["agents", "019a1c01-0d7b-7a2a-8e93-000000000a01", "messages"],
+    kind: "message",
+  },
+  {
+    answer: { message: wordyMessage(), replies: [quotingReply("message")] },
+    copies: (answer) => [marksAt(answer, "message"), marksAt(answer, "replies", 0, "reply_block")],
+    family: "issue-message",
+    key: ["issue-message", "CORE-1", POST],
+    kind: "message",
+  },
+  {
+    answer: [{ message: wordyMessage(), replies: [quotingReply("message")] }],
+    copies: (answer) => [
+      marksAt(answer, 0, "message"),
+      marksAt(answer, 0, "replies", 0, "reply_block"),
+    ],
+    family: "issue-messages",
+    key: ["issue-messages", "CORE-1"],
+    kind: "message",
+  },
+  {
+    answer: threadsReadPages([
+      { message: wordyMessage(), replies: [quotingReply("message")] },
+      {
+        message: { ...messageOf(OTHER), body: "Ship it?" },
+        replies: [{ ...wordyMessage(), in_reply_to: OTHER }],
+      },
+    ]),
+    copies: (answer) => [
+      marksAt(answer, "pages", 0, "threads", 0, "message"),
+      marksAt(answer, "pages", 0, "threads", 0, "replies", 0, "reply_block"),
+      marksAt(answer, "pages", 0, "threads", 1, "replies", 0),
+    ],
+    family: "issue-messages",
+    key: ["issue-messages", "CORE-1", "threads", { person: "in" }],
+    kind: "message",
+  },
+  {
+    answer: {
+      pageParams: [0],
+      pages: [
+        {
+          limit: 20,
+          offset: 0,
+          rows: [
+            {
+              ask_id: "ask-1",
+              kind: "reply",
+              project: "CORE",
+              root: "CORE-1",
+              reply: { body: OLD_WORDS, body_tree: WORDS_TREE, id: POST },
+            },
+          ],
+          total: 1,
+        },
+      ],
+    },
+    copies: (answer) => [marksAt(answer, "pages", 0, "rows", 0, "reply")],
+    family: "me answers",
+    key: ["me", "answers"],
+    kind: "comment",
+  },
+  {
+    answer: {
+      pageParams: [0],
+      pages: [{ limit: 20, offset: 0, rows: threadRows("comment"), total: 2 }],
+    },
+    copies: (answer) => [marksAt(answer, "pages", 0, "rows", 0)],
+    deletedCopies: (answer) => [marksAt(answer, "pages", 0, "rows", 1, "reply")],
+    family: "me replies",
+    key: ["me", "replies", "dismissed"],
+    kind: "comment",
+  },
+  {
+    answer: { limit: 20, offset: 0, rows: threadRows("message"), total: 2 },
+    copies: (answer) => [marksAt(answer, "rows", 0)],
+    deletedCopies: (answer) => [marksAt(answer, "rows", 1, "reply")],
+    family: "me replies",
+    key: ["me", "replies", "unread", "CORE-1"],
+    kind: "message",
+  },
+  {
+    answer: {
+      pageParams: [0],
+      pages: [
+        {
+          limit: 50,
+          offset: 0,
+          person: "alice",
+          rows: [
+            {
+              created_at: "2026-11-19T00:00:00Z",
+              href: `/issues/CORE-1/comments/${POST}`,
+              id: POST,
+              kind: "comment",
+              relations: ["authored_by"],
+              title: OLD_WORDS,
+              title_tree: WORDS_TREE,
+            },
+            {
+              created_at: "2026-11-18T00:00:00Z",
+              href: `/issues/CORE-1/comments/${OTHER}`,
+              id: OTHER,
+              kind: "comment",
+              relations: ["authored_by"],
+              title: "Agreed.",
+            },
+          ],
+          total: 2,
+        },
+      ],
+    },
+    copies: (answer) => [marksAt(answer, "pages", 0, "rows", 0)],
+    family: "people",
+    key: ["people", "alice", "nodes"],
+    kind: "comment",
+  },
+  {
+    answer: {
+      targets: [
+        { gone: false, kind: "comment", name: OLD_WORDS, ref: `dispatch://CORE-1/comment/${POST}` },
+        {
+          gone: false,
+          kind: "block",
+          name: OLD_WORDS,
+          ref: `dispatch://CORE-1/comment/${POST}#b-b1`,
+          text_tree: WORDS_TREE,
+        },
+      ],
+    },
+    copies: (answer) => [marksAt(answer, "targets", 0), marksAt(answer, "targets", 1)],
+    family: "reference-targets",
+    key: referenceTargetsQuery([
+      `dispatch://CORE-1/comment/${POST}`,
+      `dispatch://CORE-1/comment/${POST}#b-b1`,
+    ]).queryKey,
+    kind: "comment",
+  },
+  {
+    answer: {
+      edges: [
+        {
+          created_at: "2026-11-19T00:00:00Z",
+          direction: "in",
+          excerpt: { text: OLD_WORDS },
+          kind: "mentions",
+          node: { id: POST, kind: "comment" },
+          source_seq: 7,
+        },
+        {
+          created_at: "2026-11-19T00:00:00Z",
+          direction: "in",
+          excerpt: { block_id: "b2", text: OLD_WORDS },
+          kind: "mentions",
+          node: {
+            block_id: "b2",
+            id: `comment/${POST}#b2`,
+            kind: "block",
+            parent: { id: POST, kind: "comment" },
+          },
+          source_seq: 8,
+        },
+      ],
+      node: { id: "CORE-1", kind: "issue" },
+    },
+    copies: (answer) => [marksAt(answer, "edges", 0, "node"), marksAt(answer, "edges", 1, "node")],
+    family: "references to",
+    key: ["references", "to", "dispatch://CORE-1"],
+    kind: "comment",
+  },
+  {
+    answer: {
+      edges: [],
+      node: {
+        block_id: "b2",
+        id: `comment/${POST}#b2`,
+        kind: "block",
+        parent: { id: POST, kind: "comment" },
+        pin: {
+          ref: `dispatch://CORE-1/comment/${POST}#b-b2@v1`,
+          state: "unchanged",
+          text: OLD_WORDS,
+          text_tree: WORDS_TREE,
+          version: 1,
+        },
+        text: OLD_WORDS,
+        text_tree: WORDS_TREE,
+      },
+    },
+    copies: (answer) => [marksAt(answer, "node")],
+    family: "references to",
+    key: ["references", "to", `dispatch://CORE-1/comment/${POST}#b-b2@v1`],
+    kind: "comment",
+  },
+  {
+    answer: commentReferences(),
+    copies: (answer) => [marksAt(answer, "linked_from", 0, "node")],
+    family: "issue",
+    key: ["issue", "CORE-1", "references"],
+    kind: "comment",
+  },
+  {
+    answer: messageBlockReferences(),
+    copies: (answer) => [marksAt(answer, "links", 0, "node")],
+    family: "issue",
+    key: ["issue", "CORE-2", "references"],
+    kind: "message",
+  },
+  {
+    answer: {
+      results: [
+        {
+          href: `/issues/CORE-1/comments/${POST}`,
+          id: POST,
+          kind: "comment",
+          rank: 1,
+          snippet: OLD_WORDS,
+          snippet_tree: WORDS_TREE,
+        },
+      ],
+    },
+    copies: (answer) => [marksAt(answer, "results", 0)],
+    family: "search",
+    key: ["search", "deploy", {}],
+    kind: "comment",
+  },
+];
+
+for (const row of ROWS) {
+  test(`a delete writes its mark into ${row.family} (${JSON.stringify(row.key)}), and keeps none of the post's words in any field`, () => {
+    const client = new QueryClient();
+    client.setQueryData(row.key, row.answer);
+    expect(JSON.stringify(client.getQueryData(row.key))).toContain(OLD_WORDS);
+    markCorrectedPost(client, row.deleted ?? POST_DELETES[row.kind]);
+    const answer = client.getQueryData(row.key);
+    const marked = [...row.copies(answer), ...(row.deletedCopies?.(answer) ?? [])];
+    expect(marked.map((copy) => copy.deleted_at)).toEqual(marked.map(() => DELETION.deleted_at));
+    expect(JSON.stringify(answer)).not.toContain(OLD_WORDS);
+    if (row.family === "me answers") {
+      expect(at(answer, "pages", 0, "rows", 0, "project")).toBe("CORE");
+      expect(at(answer, "pages", 0, "rows", 0, "root")).toBe("CORE-1");
+    }
+  });
+
+  test(`an edit writes its time into ${row.family} (${JSON.stringify(row.key)})`, () => {
+    const client = new QueryClient();
+    client.setQueryData(row.key, row.answer);
+    markCorrectedPost(client, correction(row.kind, POST, true));
+    const answer = client.getQueryData(row.key);
+    expect(row.copies(answer).map((copy) => copy.edited_at)).toEqual(
+      row.copies(row.answer).map(() => EDITED_AT)
+    );
+    expect(JSON.stringify(answer)).toContain(OLD_WORDS);
+    if (row.family === "me answers") {
+      expect(at(answer, "pages", 0, "rows", 0, "project")).toBe("CORE");
+      expect(at(answer, "pages", 0, "rows", 0, "root")).toBe("CORE-1");
+    }
+  });
+}
+
+test("a delete empties the name of an issue's references row whose node is the post or a block of it, and leaves another post's row as it was", () => {
+  const reads = [
+    {
+      key: ["issue", "CORE-1", "references"],
+      kind: "comment",
+      list: "linked_from",
+      read: commentReferences,
+    },
+    {
+      key: ["issue", "CORE-2", "references"],
+      kind: "message",
+      list: "links",
+      read: messageBlockReferences,
+    },
+  ] as const;
+  for (const { key, kind, list, read } of reads) {
+    const client = new QueryClient();
+    client.setQueryData(key, read());
+    markCorrectedPost(client, POST_DELETES[kind]);
+    const rows = client.getQueryData<IssueReferences>(key)?.[list];
+    const post = rows?.[0];
+    expect(
+      { deleted_at: post?.node.deleted_at, deleted_by: post?.node.deleted_by, name: post?.name },
+      kind
+    ).toEqual({ ...DELETION, name: "" });
+    expect(rows?.[1], kind).toEqual(read()[list]?.[1]);
+  }
+});
+
+const PREFIX_READ = ["references", "to", "dispatch://CORE-1/comment/5e6f7a8b"];
+
+function prefixRefusal(): ApiError {
+  const item = (id: string, first_line: string): IDCandidate => ({
+    first_line,
+    id,
+    issue_key: "CORE-1",
+    kind: "comment",
+    ref: `dispatch://CORE-1/comment/${id}`,
+  });
+  return new ApiError(409, {
+    candidates: [item(POST, OLD_WORDS), item(OTHER, "Agreed.")],
+    code: ID_AMBIGUOUS,
+    error: 'the id prefix "5e6f7a8b" names 2 items; write more of the id',
+  });
+}
+
+function refusedItems(client: QueryClient): readonly IDCandidate[] | undefined {
+  return ambiguousItems(client.getQueryState(PREFIX_READ)?.error);
+}
+
+test("references to: an edit writes its time, and a delete its mark, into a refusal of an id written short that lists the post, which stays a refusal and keeps none of the post's first line", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await client
+    .fetchQuery({ queryFn: () => Promise.reject(prefixRefusal()), queryKey: PREFIX_READ })
+    .catch(() => undefined);
+  const other = refusedItems(client)?.[1];
+
+  markCorrectedPost(client, correction("comment", POST, true));
+  expect(refusedItems(client)?.[0]).toMatchObject({ edited_at: EDITED_AT, first_line: OLD_WORDS });
+
+  markCorrectedPost(client, correction("comment", POST, false));
+  const state = client.getQueryState(PREFIX_READ);
+  const items = refusedItems(client);
+  expect({
+    code: state?.error instanceof ApiError ? state.error.code : undefined,
+    data: state?.data,
+    item: items?.[0],
+    other: items?.[1] === other,
+    status: state?.status,
+  }).toEqual({
+    code: ID_AMBIGUOUS,
+    data: undefined,
+    item: {
+      ...DELETION,
+      edited_at: EDITED_AT,
+      id: POST,
+      issue_key: "CORE-1",
+      kind: "comment",
+      ref: `dispatch://CORE-1/comment/${POST}`,
+    },
+    other: true,
+    status: "error",
+  });
+  expect(JSON.stringify(items)).not.toContain(OLD_WORDS);
+  client.clear();
+});
+
+test("references to: a refusal a read out at the delete lands takes the delete's mark", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const held = Promise.withResolvers<never>();
+  const out = client
+    .fetchQuery({ queryFn: () => held.promise, queryKey: PREFIX_READ })
+    .catch(() => undefined);
+  markCorrectedPost(client, correction("comment", POST, false));
+  held.reject(prefixRefusal());
+  await out;
+  expect(refusedItems(client)?.[0]?.deleted_at).toBe(DELETION.deleted_at);
+  expect(JSON.stringify(refusedItems(client))).not.toContain(OLD_WORDS);
+  client.clear();
+});
+
+test("references to: a delete that arrives while a refused prefix is read again marks the refusal, which the cache holds while the read it asks again is out", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const refusals: ((reason: unknown) => void)[] = [];
+  const observer = new QueryObserver(client, {
+    queryFn: () => {
+      const { promise, reject } = Promise.withResolvers<never>();
+      refusals.push(reject);
+      return promise;
+    },
+    queryKey: PREFIX_READ,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await waitFor(() => expect(refusals.length).toBe(1));
+    refusals[0]?.(prefixRefusal());
+    await waitFor(() => expect(client.getQueryState(PREFIX_READ)?.status).toBe("error"));
+    void observer.refetch();
+    await waitFor(() => expect(refusals.length).toBe(2));
+    expect(client.getQueryState(PREFIX_READ)?.error, "TanStack kept the refusal").toBeNull();
+
+    markCorrectedPost(client, correction("comment", POST, false));
+    await waitFor(() => expect(refusals.length).toBe(3));
+    expect(client.getQueryState(PREFIX_READ)?.fetchStatus).toBe("fetching");
+    expect(refusedItems(client)?.[0]?.deleted_at).toBe(DELETION.deleted_at);
+    expect(JSON.stringify(refusedItems(client))).not.toContain(OLD_WORDS);
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
+
+test("references to: a delete writes its mark into an answer a refused prefix read holds beside its refusal, which stays the read's error", async () => {
+  const answer = { edges: [], node: graphNode({ id: POST, kind: "comment", text: OLD_WORDS }) };
+  const later = Promise.withResolvers<never>();
+  let asked = 0;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(PREFIX_READ, answer);
+  const page = new QueryObserver(client, {
+    queryFn: () => {
+      asked += 1;
+      return asked === 1 ? Promise.reject(prefixRefusal()) : later.promise;
+    },
+    queryKey: PREFIX_READ,
+  });
+  const unsubscribe = page.subscribe(() => {});
+  const held = () => {
+    const state = client.getQueryState(PREFIX_READ);
+    const node = (state?.data as GraphReferences | undefined)?.node;
+    return {
+      isError: page.getCurrentResult().isError,
+      items: refusedItems(client)?.map((item) => [item.id, item.first_line, item.deleted_at]),
+      node: [node?.deleted_at, node?.text],
+      status: state?.status,
+      words: JSON.stringify([state?.data, state?.error]).includes(OLD_WORDS),
+    };
+  };
+  const written = {
+    isError: true,
+    items: [
+      [POST, undefined, DELETION.deleted_at],
+      [OTHER, "Agreed.", undefined],
+    ],
+    node: [DELETION.deleted_at, ""],
+    status: "error" as const,
+    words: false,
+  };
+  try {
+    await waitFor(() => expect(client.getQueryState(PREFIX_READ)?.status).toBe("error"));
+    void page.refetch();
+    await waitFor(() => expect(asked).toBe(2));
+    markCorrectedPost(client, correction("comment", POST, false));
+    const atDelete = { ...held(), askedAgain: asked === 3 };
+    await client.cancelQueries({ exact: true, queryKey: PREFIX_READ });
+    expect({ atDelete, givenUp: held() }).toEqual({
+      atDelete: { ...written, askedAgain: true },
+      givenUp: written,
+    });
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
+
+test("an answer a read out at a delete lands with the post's words keeps the delete's mark, and no body, when the refetch after it fails", async () => {
+  const list = ["issue-messages", "CORE-1"];
+  const read: MessageRead = { message: messageOf(), replies: [] };
+  const held = Promise.withResolvers<MessageRead[]>();
+  let reads = 0;
+  const fetchList = (): Promise<MessageRead[]> => {
+    reads += 1;
+    if (reads === 1) return Promise.resolve([read]);
+    if (reads === 2) return held.promise;
+    return Promise.reject(new Error("the read failed"));
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const feed = correctionFeed(client);
+  const hook = renderHook(
+    () => {
+      useEventFeed();
+      return useQuery({ queryFn: fetchList, queryKey: list });
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  const message = () => client.getQueryData<MessageRead[]>(list)?.[0]?.message;
+
+  try {
+    await waitFor(() => expect(hook.result.current.data?.[0]?.message.body).toBe(OLD_WORDS));
+    feed.start();
+    void hook.result.current.refetch();
+    await waitFor(() => expect(reads).toBe(2));
+    const landAfterTheMark = client.getQueryCache().subscribe(() => {
+      if (message()?.deleted_at !== DELETION.deleted_at) return;
+      landAfterTheMark();
+      held.resolve([read]);
+    });
+    await feed.deliver(correction("message", POST, false), [list]);
+
+    expect(reads).toBe(3);
+    expect({ body: message()?.body, deleted_at: message()?.deleted_at }).toEqual({
+      body: "",
+      deleted_at: DELETION.deleted_at,
+    });
+  } finally {
+    hook.unmount();
+    feed.restore();
+    client.clear();
+  }
+});
+
+test("an issue's references read whose refetch fails after a linking comment's delete keeps the delete's mark, an empty name and none of its words", async () => {
+  const deleted = {
+    ...correction("comment", POST, false, {
+      issue_key: "OPS-1",
+      references_changed: [{ id: "CORE-1", kind: "issue" }],
+    }),
+    issue_key: "OPS-1",
+    project: "OPS",
+  } as DispatchEvent;
+  const read = await readAroundAFailedRefetch(
+    ["issue", "CORE-1", "references"],
+    commentReferences(),
+    deleted,
+    (cached) => {
+      const row = cached?.linked_from?.[0];
+      return {
+        deleted_at: row?.node.deleted_at,
+        deleted_by: row?.node.deleted_by,
+        name: row?.name,
+      };
+    }
+  );
+  expect(read.before.name).toBe(OLD_WORDS);
+  expect(read.after).toEqual({ ...DELETION, name: "" });
+  expect(read.kept).not.toContain(OLD_WORDS);
+});
+
+test("a correction is kept only while a read out at its arrival is out", async () => {
+  const list = ["issue-messages", "CORE-1"];
+  const read: MessageRead = { message: messageOf(), replies: [] };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const held = Promise.withResolvers<MessageRead[]>();
+  const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
+  expect(client.getQueryState(list)?.fetchStatus).toBe("fetching");
+  markCorrectedPost(client, correction("message", POST, false));
+  held.resolve([read]);
+  await out;
+  expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.body).toBe("");
+
+  client.setQueryData(list, [read]);
+  expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.body).toBe(OLD_WORDS);
+  client.clear();
+});
+
+test("a kept correction is written into the answer of a read it was kept for, and not into another query's", async () => {
+  const list = ["issue-messages", "CORE-1"];
+  const other = ["issue-messages", "CORE-2"];
+  const read: MessageRead = { message: messageOf(), replies: [] };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const held = Promise.withResolvers<MessageRead[]>();
+  const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
+  markCorrectedPost(client, correction("message", POST, false));
+
+  await client.fetchQuery({ queryFn: () => Promise.resolve([read]), queryKey: other });
+  expect(client.getQueryState(list)?.fetchStatus).toBe("fetching");
+  expect(client.getQueryData<MessageRead[]>(other)?.[0]?.message.body).toBe(OLD_WORDS);
+
+  held.resolve([read]);
+  await out;
+  expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.body).toBe("");
+  client.clear();
+});
+
+const SPEC: Artifact = {
+  created_at: "2026-11-19T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  id: "doc-1",
+  issue_key: "CORE-1",
+  kind: "doc",
+  name: "spec.md",
+  primary: true,
+  project: "CORE",
+  ref_key: "CORE-1/spec",
+  session_id: null,
+  slug: "spec",
+  versions: [],
+};
+
+test("a margin action refused after its comment's delete puts back no word of the comment", async () => {
+  const client = new DispatchQueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  const comments = issueMarginCommentsKey("CORE-1", SPEC.id);
+  const suggestion = { accepted: null, replace_with: "Hold the deploy until Monday." };
+  client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
+  client.setQueryData(["asks", "CORE-1"], []);
+  client.setQueryData(comments, [commentOf(POST, { anchor: INSERT_ANCHOR, suggestion })]);
+  client.setQueryData(["inbox"], []);
+  client.setQueryData(["user-state"], {});
+  const save = Promise.withResolvers<never>();
+  const acceptComment = spyOn(api, "acceptComment").mockReturnValue(save.promise);
+  const listComments = spyOn(api, "listCommentThreads").mockRejectedValue(
+    new Error("the read failed")
+  );
+  const places = new Map();
+  const hook = renderHook(
+    () =>
+      useMarginItems({ key: "CORE-1", kind: "issue" }, "comments", SPEC, places, places, undefined),
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(MemoryRouter, null, createElement(QueryClientProvider, { client }, children)),
+    }
+  );
+  const shown = () => hook.result.current.commentRecords[0];
+  try {
+    act(() => hook.result.current.mutateItem({ id: POST, kind: "accept" }));
+    await waitFor(() => expect(acceptComment).toHaveBeenCalled());
+    await waitFor(() => expect(shown()?.suggestion?.accepted).toBe(true));
+
+    const deleted = correction("comment", POST, false);
+    act(() => {
+      hearLiveEvent(client, deleted, "alice");
+      markCorrectedPost(client, deleted);
+    });
+    expect({ body: shown()?.body, suggestion: shown()?.suggestion }).toEqual({
+      body: "",
+      suggestion: null,
+    });
+    await act(async () => {
+      save.reject(new ApiError(409, { code: "POST_DELETED", error: "this comment is deleted" }));
+    });
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    await waitFor(() => expect(listComments).toHaveBeenCalled());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+
+    expect({
+      body: shown()?.body,
+      deleted_at: shown()?.deleted_at,
+      suggestion: shown()?.suggestion,
+    }).toEqual({ body: "", deleted_at: DELETION.deleted_at, suggestion: null });
+  } finally {
+    hook.unmount();
+    acceptComment.mockRestore();
+    listComments.mockRestore();
+    client.clear();
+  }
+});
+
+test("an answer that lands carrying a later edit than a kept one keeps its own edit's time", async () => {
+  const list = ["issue-messages", "CORE-1"];
+  const later = "2026-11-20T00:45:00.5Z";
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData<MessageRead[]>(list, []);
+  const held = Promise.withResolvers<MessageRead[]>();
+  const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
+  markCorrectedPost(client, correction("message", POST, true));
+  expect(client.getQueryData<MessageRead[]>(list)).toEqual([]);
+  held.resolve([{ message: { ...messageOf(), edited_at: later }, replies: [] }]);
+  await out;
+  expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.edited_at).toBe(later);
+  client.clear();
+});
+
+const NEW_WORDS = "Hold the deploy until Monday.";
+
+test("the margin's read after its own save of an edit is neither given up nor asked again by the viewer's edit event, and lands with the edit's mark", async () => {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
+  client.setQueryData(["asks", "CORE-1"], []);
+  client.setQueryData(issueMarginCommentsKey("CORE-1", SPEC.id), [
+    commentOf(POST, { anchor: INSERT_ANCHOR }),
+  ]);
+  client.setQueryData(["inbox"], []);
+  client.setQueryData(["user-state"], {});
+  const read = Promise.withResolvers<CommentWithTrees[]>();
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
+    commentThreadPage(await read.promise)
+  );
+  const places = new Map();
+  const hook = renderHook(
+    () =>
+      useMarginItems({ key: "CORE-1", kind: "issue" }, "comments", SPEC, places, places, undefined),
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(MemoryRouter, null, createElement(QueryClientProvider, { client }, children)),
+    }
+  );
+  const shown = () => hook.result.current.commentRecords[0];
+  try {
+    act(() => {
+      void hook.result.current.editComment(POST, () =>
+        Promise.resolve({ body: NEW_WORDS, id: POST })
+      );
+    });
+    await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
+
+    act(() => markCorrectedPost(client, correction("comment", POST, true), "alice"));
+    expect({ edited_at: shown()?.edited_at, reads: listComments.mock.calls.length }).toEqual({
+      edited_at: EDITED_AT,
+      reads: 1,
+    });
+    await act(async () =>
+      read.resolve([commentOf(POST, { anchor: INSERT_ANCHOR, body: NEW_WORDS })])
+    );
+    await waitFor(() => expect(shown()?.body).toBe(NEW_WORDS));
+    expect(shown()?.edited_at).toBe(EDITED_AT);
+  } finally {
+    hook.unmount();
+    listComments.mockRestore();
+    client.clear();
+  }
+});
+
+const ISSUE_COMMENTS = ["comments", "CORE-1"];
+
+interface CommentsPage {
+  readonly asked: readonly ReturnType<typeof Promise.withResolvers<CommentWithTrees[]>>[];
+  readonly client: QueryClient;
+  readonly feed: CorrectionFeed;
+  close(): void;
+  post(): CommentWithTrees | undefined;
+  reading(): { readonly fetchStatus: FetchStatus | undefined; readonly reads: number };
+  refetch(): void;
+}
+
+async function commentsPage(): Promise<CommentsPage> {
+  const asked: ReturnType<typeof Promise.withResolvers<CommentWithTrees[]>>[] = [];
+  let reads = 0;
+  const fetchComments = (): Promise<CommentWithTrees[]> => {
+    reads += 1;
+    if (reads === 1) return Promise.resolve([commentOf(), commentOf(OTHER)]);
+    const read = Promise.withResolvers<CommentWithTrees[]>();
+    asked.push(read);
+    return read.promise;
+  };
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue({
+    body: NEW_WORDS,
+    id: POST,
+  });
+  const feed = correctionFeed(client);
+  const hook = renderHook(
+    () => {
+      useEventFeed();
+      return useQuery({ queryFn: fetchComments, queryKey: ISSUE_COMMENTS });
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  const close = () => {
+    hook.unmount();
+    feed.restore();
+    saveCommentBody.mockRestore();
+    client.clear();
+  };
+  try {
+    await waitFor(() => expect(hook.result.current.data).toBeDefined());
+    feed.start();
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return {
+    asked,
+    client,
+    close,
+    feed,
+    post: () =>
+      client
+        .getQueryData<CommentWithTrees[]>(ISSUE_COMMENTS)
+        ?.find((comment) => comment.id === POST),
+    reading: () => ({ fetchStatus: client.getQueryState(ISSUE_COMMENTS)?.fetchStatus, reads }),
+    refetch: () => void hook.result.current.refetch(),
+  };
+}
+
+async function saveTheEdit(page: CommentsPage): Promise<void> {
+  const edit = {
+    base: OLD_WORDS,
+    blocks: undefined,
+    id: POST,
+    ifMatch: '"1"',
+    save: saveCommentEdit,
+  };
+  act(() => {
+    heldSends(page.client).send(
+      ["comment-edit", POST],
+      sentRequest(NEW_WORDS, null, { edit, sendKey: "edit-send" })
+    );
+  });
+  await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 2 }));
+}
+
+test("the viewer's edit event that arrives while the read their save's landing started is out sends no other read, and that read lands with the edit's mark", async () => {
+  const page = await commentsPage();
+  try {
+    await saveTheEdit(page);
+    page.feed.receive(correction("comment", POST, true));
+    expect({ edited_at: page.post()?.edited_at, ...page.reading() }).toEqual({
+      edited_at: EDITED_AT,
+      fetchStatus: "fetching",
+      reads: 2,
+    });
+    page.asked[0]?.resolve([commentOf(POST, { body: NEW_WORDS }), commentOf(OTHER)]);
+    await waitFor(() => expect(page.post()?.body).toBe(NEW_WORDS));
+    expect(page.post()?.edited_at).toBe(EDITED_AT);
+  } finally {
+    page.close();
+  }
+});
+
+for (const [whose, edited] of [
+  ["of another comment", correction("comment", OTHER, true)],
+  [
+    "of the post by another person",
+    { ...correction("comment", POST, true), actor: { id: "bob", kind: "user" } } as DispatchEvent,
+  ],
+] as const) {
+  test(`an edit ${whose} that arrives while the read the viewer's save of the post started is out gives that read up and asks it again`, async () => {
+    const page = await commentsPage();
+    try {
+      await saveTheEdit(page);
+      page.feed.receive(edited);
+      expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 3 });
+    } finally {
+      page.close();
+    }
+  });
+}
+
+test("the viewer's edit event that arrives once the read their save started has landed gives a later read up and asks it again", async () => {
+  const page = await commentsPage();
+  try {
+    await saveTheEdit(page);
+    page.asked[0]?.resolve([commentOf(POST, { body: NEW_WORDS }), commentOf(OTHER)]);
+    await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "idle", reads: 2 }));
+    page.refetch();
+    await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 3 }));
+
+    page.feed.receive(correction("comment", POST, true));
+    expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 4 });
+  } finally {
+    page.close();
+  }
+});
+
+test("a delete empties a cached event's anchor quote where its own event's is empty, and keeps a replace suggestion's", () => {
+  const anchor = {
+    artifact_id: "doc-1",
+    block_id: null,
+    mark_id: "mark-1",
+    orphaned: false,
+    version: 1,
+  };
+  const pinned = ["events", "CORE-1", "margin-pinned", [POST]];
+  const quoteAfter = (cached: string, deleted: string) => {
+    const client = new QueryClient();
+    client.setQueryData(pinned, [
+      {
+        ...commentEvent,
+        payload: { ...commentEvent.payload, anchor: { ...anchor, quote: cached } },
+      },
+    ]);
+    markCorrectedPost(
+      client,
+      correction("comment", POST, false, { anchor: { ...anchor, quote: deleted } })
+    );
+    const payload = at(client.getQueryData(pinned), 0, "payload");
+    return { deleted_at: at(payload, "deleted_at"), quote: at(payload, "anchor", "quote") };
+  };
+  expect({
+    insert: quoteAfter("Friday at noon", ""),
+    replace: quoteAfter("the old wording", "the old wording"),
+  }).toEqual({
+    insert: { deleted_at: DELETION.deleted_at, quote: "" },
+    replace: { deleted_at: DELETION.deleted_at, quote: "the old wording" },
+  });
+});
+
+test("a delete empties a cached Inbox thread row's anchor quote where its own event's is empty, and keeps a quote of the document's text", () => {
+  const rows = ["me", "replies", "inbox"];
+  const rowAfter = (cached: string, deleted: string) => {
+    const client = new QueryClient();
+    client.setQueryData(rows, {
+      limit: 20,
+      offset: 0,
+      rows: [replyRow(POST, { anchor: { ...INSERT_ANCHOR, quote: cached }, subject: OLD_WORDS })],
+      total: 1,
+    });
+    markCorrectedPost(
+      client,
+      correction("comment", POST, false, { anchor: { ...INSERT_ANCHOR, quote: deleted } })
+    );
+    return at(client.getQueryData(rows), "rows", 0);
+  };
+  const insert = rowAfter(OLD_WORDS, "");
+  const kept = rowAfter("the old wording", "the old wording");
+  expect({
+    insert: { deleted_at: at(insert, "deleted_at"), quote: at(insert, "anchor", "quote") },
+    kept: { deleted_at: at(kept, "deleted_at"), quote: at(kept, "anchor", "quote") },
+  }).toEqual({
+    insert: { deleted_at: DELETION.deleted_at, quote: "" },
+    kept: { deleted_at: DELETION.deleted_at, quote: "the old wording" },
+  });
+  expect(JSON.stringify(insert)).not.toContain(OLD_WORDS);
+});

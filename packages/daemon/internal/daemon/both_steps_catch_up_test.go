@@ -139,8 +139,10 @@ func TestBothKeptApprovalsReachTheArchitectOnce(t *testing.T) {
 	}{
 		{"a new architect's start, then a catch-up", aStartTellsBothApprovalsAcrossARestart},
 		{"a newer task replaces the start that a provider error took back", aReplacedStartLosesNoApproval},
+		{"a newer task replaces a start whose approval cannot be told now", aReplacedStartQueuesNothingToTell},
 		{"what changed during the turn of a start that a provider error took back", aTakenBackStartRestoresNoOldApproval},
 		{"each write that takes a task back", eachWriteThatTakesATaskBackRestoresItsApproval},
+		{"the store that the daemon opens takes a task back", theStoreTheDaemonOpensRestoresAnApproval},
 		{"the way back over what the daemon recorded", theWayBackReadsWhatTheDaemonRecorded},
 		{"an unread end restores one approval beside the other", anUnreadEndRestoresOneApprovalBesideTheOther},
 		{"one catch-up after the other", func(t *testing.T) {
@@ -231,7 +233,7 @@ func (c *bothApprovals) custody() []storedApproval {
 
 func (c *bothApprovals) owedByTheRun() []string {
 	c.t.Helper()
-	rows, err := c.pool.Query(c.t.Context(), "select event_id from processed_events where source = $1 order by event_id", record.KeptApprovalOwedSource)
+	rows, err := c.pool.Query(c.t.Context(), "select event_id from processed_events where source = 'kept-approval-owed' order by event_id")
 	if err != nil {
 		c.t.Fatalf("read the records of what the run owed: %v", err)
 	}

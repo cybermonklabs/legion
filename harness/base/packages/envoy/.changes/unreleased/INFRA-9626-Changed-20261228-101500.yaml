@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The census knows no hold that ends by a time bound, since the broker ends none. Where the
+  broker's answer carries `effective_phase`, `effective_reason` and `effective_at`, they must repeat
+  the stored row, or `envoy-infra census read` and `CensusGate` give no reading, with the reason
+  `hold_unreadable`. A row released by a bound counted as released before, and a hold of the caller
+  that ended by one during the census gave `hold_changed`.
+time: 2026-12-28T10:15:00Z
+custom:
+  Issue: INFRA-9626

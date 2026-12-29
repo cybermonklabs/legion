@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `DISPATCH_TIMING_GET_ROUTES` names `/api/v1/issues/{key}/messages/{id}`, the read of one
+  issue-message conversation, so the dashboard can time an Inbox press that opens a conversation
+  through it.
+time: 2026-12-25T04:26:03Z
+custom:
+  Issue: LINUX-3826

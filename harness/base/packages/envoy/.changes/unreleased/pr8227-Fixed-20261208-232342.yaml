@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `store.Registry.UpsertPlanned` returns its preliminary read error directly instead of
+  inspecting the unread revision and misreporting a concurrent-change conflict.
+time: 2026-12-08T23:23:42Z
+custom:
+    Issue: pr8227

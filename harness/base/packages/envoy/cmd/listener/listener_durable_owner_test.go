@@ -1,0 +1,320 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		logical func(r *durableRig) string
+		served  bool
+	}{
+		{name: "a consumer of another logical name", logical: func(*durableRig) string { return "ses_someone_else" }},
+		{name: "control: the durable's own consumer", logical: func(r *durableRig) string { return r.durable }, served: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDurableRig(t, consumernames.ModeFresh)
+			ctx := context.Background()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := r.durable + "~FORGEDBYAPRINCIPAL0000"
+			if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+				Durable:        name,
+				DeliverSubject: natsgo.NewInbox(),
+				AckPolicy:      natsgo.AckExplicitPolicy,
+				Metadata:       map[string]string{consumernames.LogicalMetadataKey: tc.logical(r)},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Current: name, Start: 1}, 0); err != nil {
+				t.Fatal(err)
+			}
+			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+			if sub != nil {
+				t.Cleanup(func() { _ = sub.Unsubscribe() })
+			}
+			info, infoErr := js.ConsumerInfo(bus.Stream, name)
+			if infoErr != nil {
+				t.Fatal(infoErr)
+			}
+			if tc.served {
+				if err != nil || info.Config.MaxAckPending != consumerMaxAckPending {
+					t.Fatalf("control: the bind = %v, max ack pending %d; want it bound and corrected to %d", err, info.Config.MaxAckPending, consumerMaxAckPending)
+				}
+				return
+			}
+			if !errors.Is(err, consumernames.ErrMalformedRecord) {
+				t.Fatalf("the bind over another's consumer = %v, want ErrMalformedRecord", err)
+			}
+			if info.Config.MaxAckPending == consumerMaxAckPending || info.PushBound {
+				t.Fatalf("the refused bind touched %s: max ack pending %d, push bound %t", name, info.Config.MaxAckPending, info.PushBound)
+			}
+			if _, err := durableInfo(ctx, r.client, r.durable); !errors.Is(err, consumernames.ErrMalformedRecord) {
+				t.Fatalf("durableInfo over another's consumer = %v, want ErrMalformedRecord", err)
+			}
+		})
+	}
+}
+
+func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		made    func(*natsgo.ConsumerConfig)
+		setting string
+	}{
+		{name: "replay at the original rate", made: func(c *natsgo.ConsumerConfig) { c.ReplayPolicy = natsgo.ReplayOriginalPolicy }, setting: `replay_policy "original", not "instant"`},
+		{name: "a deliver subject that is no reply inbox", made: func(c *natsgo.ConsumerConfig) { c.DeliverSubject = "elsewhere.deliver" }, setting: `deliver_subject "elsewhere.deliver", not a reply inbox`},
+		{name: "no deliver subject", made: func(c *natsgo.ConsumerConfig) { c.DeliverSubject = "" }, setting: "deliver_subject none, not a reply inbox"},
+		{name: "control: as the listener creates it", made: func(*natsgo.ConsumerConfig) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDurableRig(t, consumernames.ModeFresh)
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := r.durable + "~PRECREATEDBYAPRINCIPAL"
+			made := listenerDurableConfig(r.client, name, bus.StreamSubjects())
+			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
+			made.Metadata = map[string]string{consumernames.LogicalMetadataKey: r.durable}
+			tc.made(&made)
+			if _, err := js.AddConsumer(bus.Stream, &made); err != nil {
+				t.Fatal(err)
+			}
+			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: name, ReservedAt: time.Now().Add(-time.Minute)}
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+				t.Fatal(err)
+			}
+			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+			if sub != nil {
+				t.Cleanup(func() { _ = sub.Unsubscribe() })
+			}
+			if tc.setting == "" {
+				if err != nil || r.current(t) != name {
+					t.Fatalf("control: the bind = %v, current %q; want %s adopted and bound", err, r.current(t), name)
+				}
+				return
+			}
+			if !errors.Is(err, errListenerDurableRefused) || !errors.Is(err, consumernames.ErrUnexpectedConsumer) ||
+				!strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), tc.setting) {
+				t.Fatalf("the bind over %s = %v; want the listener's refusal, ErrUnexpectedConsumer naming it and %s", name, err, tc.setting)
+			}
+			if current := r.current(t); current != "" {
+				t.Fatalf("the refused candidate was published: current %q", current)
+			}
+			if info, err := js.ConsumerInfo(bus.Stream, name); err != nil || info.PushBound {
+				t.Fatalf("the refused candidate = %+v, %v; want it held and bound to no one", info, err)
+			}
+		})
+	}
+}
+
+func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
+	t.Parallel()
+	edge := &edgeGrant{inboxPrefix: natsgrant.EdgeInboxPrefix("m")}
+	for _, tc := range []struct {
+		name    string
+		edge    *edgeGrant
+		deliver string
+		adopted bool
+	}{
+		{name: "the edge listener's own candidate", edge: edge, adopted: true},
+		{name: "control: a shared listener's own candidate", adopted: true},
+		{name: "a shared listener's candidate, at the edge", edge: edge, deliver: "_INBOX.PRECREATED"},
+		{name: "another edge machine's candidate, at the edge", edge: edge, deliver: natsgrant.EdgeInboxPrefix("n") + ".PRECREATED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDurableRig(t, consumernames.ModeFresh, tc.edge.connectOptions()...)
+			ctx := context.Background()
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := r.durable + "~PRECREATEDBYTHELISTENER"
+			made := durableCreateConfig(r.client, name, r.durable, bus.StreamSubjects())
+			if tc.edge != nil && !strings.HasPrefix(made.DeliverSubject, tc.edge.inboxPrefix+".") {
+				t.Fatalf("setup: the edge listener's durable delivers to %s, not under %s", made.DeliverSubject, tc.edge.inboxPrefix)
+			}
+			if tc.deliver != "" {
+				made.DeliverSubject = tc.deliver
+			}
+			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
+			if _, err := js.AddConsumer(bus.Stream, &made); err != nil {
+				t.Fatal(err)
+			}
+			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "the listener before its crash", Candidate: name, ReservedAt: time.Now().Add(-time.Minute)}
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+				t.Fatal(err)
+			}
+			current, err := ensureFreshDurable(ctx, r.client, r.durable, bus.StreamSubjects(), nil)
+			if tc.adopted {
+				if err != nil || current != name || r.current(t) != name {
+					t.Fatalf("ensureFreshDurable over its own candidate delivering to %s = %q, %v, record current %q; want %s adopted", made.DeliverSubject, current, err, r.current(t), name)
+				}
+				return
+			}
+			if !errors.Is(err, errListenerDurableRefused) || !errors.Is(err, consumernames.ErrUnexpectedConsumer) ||
+				!strings.Contains(err.Error(), `deliver_subject "`+made.DeliverSubject+`"`) {
+				t.Fatalf("ensureFreshDurable over %s delivering to %s = %q, %v; want the listener's refusal, ErrUnexpectedConsumer naming the deliver subject", name, made.DeliverSubject, current, err)
+			}
+			if current := r.current(t); current != "" {
+				t.Fatalf("the refused candidate was published: current %q", current)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
+	t.Parallel()
+	dayAhead := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	for _, tc := range []struct {
+		name    string
+		setting map[string]any
+		refused string
+	}{
+		{name: "paused a day ahead", setting: map[string]any{"pause_until": dayAhead}, refused: "pause_until"},
+		{name: "headers only", setting: map[string]any{"headers_only": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDurableRig(t, consumernames.ModeFresh)
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload")); err != nil {
+				t.Fatal(err)
+			}
+			candidate := r.durable + "~PRECREATEDUPDATABLE"
+			made := listenerDurableConfig(r.client, candidate, bus.StreamSubjects())
+			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
+			made.Metadata = map[string]string{consumernames.LogicalMetadataKey: r.durable}
+			createRawConsumer(t, r.conn, made, tc.setting)
+			received := make(chan *natsgo.Msg, 16)
+			handler := func(msg *natsgo.Msg) {
+				received <- msg
+				_ = msg.Ack()
+			}
+			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
+			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+				t.Fatal(err)
+			}
+			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, handler, nil)
+			if tc.refused != "" {
+				if !errors.Is(err, errListenerDurableRefused) || !errors.Is(err, consumernames.ErrUnexpectedConsumer) ||
+					!strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("the bind over a candidate %s = %v; want the listener's refusal naming it and %s", tc.name, err, tc.refused)
+				}
+				if current := r.current(t); current != "" {
+					t.Fatalf("the refused candidate was published: current %q", current)
+				}
+				return
+			}
+			if err == nil && r.current(t) != candidate {
+				err = errors.New("the candidate was not published")
+			}
+			if err != nil {
+				t.Fatalf("bind %s: %v", candidate, err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			msg := testwait.Receive(t, "the adopted candidate's first message", received)
+			if string(msg.Data) != "the payload" {
+				t.Fatalf("the listener bound over the adopted candidate %s received %q; want the payload whole", candidate, msg.Data)
+			}
+			info, err := js.ConsumerInfo(bus.Stream, candidate)
+			if err != nil || info.Config.HeadersOnly {
+				t.Fatalf("the adopted candidate after the bind = %+v, %v; want it whole", info, err)
+			}
+		})
+	}
+}
+
+func createRawConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerConfig, setting map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]any{}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	maps.Copy(fields, setting)
+	request, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "config": fields, "action": "create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+config.Durable, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		Config map[string]any `json:"config"`
+		Error  *struct {
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error != nil {
+		t.Fatalf("create %s with %v: %s, %v", config.Durable, setting, reply.Data, err)
+	}
+	for key := range setting {
+		if _, ok := answer.Config[key]; !ok {
+			t.Fatalf("control: the server made %s without %s: %s", config.Durable, key, reply.Data)
+		}
+	}
+}
+
+func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
+	t.Parallel()
+	r := newDurableRig(t, consumernames.ModeFresh)
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, suffix string
+		setting      map[string]any
+		changed      bool
+	}{
+		{name: "as the listener creates it", suffix: "AS"},
+		{name: "control: stored with max deliver 5", suffix: "CONTROL", setting: map[string]any{"max_deliver": 5}, changed: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			candidate := r.durable + "~STORED" + c.suffix
+			made := durableCreateConfig(r.client, candidate, r.durable, bus.StreamSubjects())
+			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
+			createRawConsumer(t, r.conn, made, c.setting)
+			info, err := r.client.ConsumerInfo(ctx, candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			create, err := jetstreamConfig(made)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, changed := bus.CorrectedConfig(info.Config, create)
+			if changed != c.changed {
+				t.Fatalf("the correction of %s as the server stored it = changed %t, want %t:\nstored %+v\nnext   %+v", candidate, changed, c.changed, info.Config, next)
+			}
+			if c.changed && next.MaxDeliver != 20 {
+				t.Fatalf("the correction writes max deliver %d, want the listener's 20", next.MaxDeliver)
+			}
+		})
+	}
+}

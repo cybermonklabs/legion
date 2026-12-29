@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "scopes": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session": {
+      "type": "string"
+    },
+    "token_name": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "scopes"
+  ],
+  "type": "object"
+}

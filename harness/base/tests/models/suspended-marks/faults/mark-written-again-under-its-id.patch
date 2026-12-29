@@ -1,0 +1,11 @@
+The owner writes a mark again under the id that it had.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -193,6 +193,7 @@
+     if (op.at == 1) go(x, p, { ...op, mark: x.marks.get(op.s) })
+     else if (op.at == 2) {
+       if (r.st != "suspending" or (op.mark.st == "stands" and op.mark.id == r.id)) drop(x, p)
++      else if (r.id > 0) go(x, p, { ...op, id: r.id, gen: r.gen })
+       else go(setRecord({ ...x, nextId: x.nextId + 1 }, op.s, { ...r, id: x.nextId + 1 }), p,
+         { ...op, id: x.nextId + 1, gen: r.gen })
+     } else if (op.mark.rev == x.marks.get(op.s).rev)

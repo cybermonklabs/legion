@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "empty": {
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/PriorityRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "priority_work_parked": {
+      "$ref": "#/components/schemas/PriorityWorkParkedV2"
+    },
+    "total": {
+      "type": "integer"
+    },
+    "work_under_no_priority": {
+      "$ref": "#/components/schemas/WorkUnderNoPriorityV2"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset",
+    "work_under_no_priority",
+    "priority_work_parked"
+  ],
+  "type": "object"
+}

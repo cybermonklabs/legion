@@ -2,36 +2,43 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func (r *owingStart) owedApprovals() []string {
-	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select step || ' ' || approved_version || '/' || latest_version
-		|| case when held_by_delivery is null then '' else ' held' end from readmitted_approvals where issue = $1 order by step`, r.key)
+func approvalsOwed(t *testing.T, pool *pgxpool.Pool, root string) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select step || ' ' || approved_version || '/' || latest_version
+		|| case when held_by_delivery is null then '' else ' held' end from readmitted_approvals where issue = $1 order by step`, root)
 	if err != nil {
-		r.t.Fatalf("read the approvals owed: %v", err)
+		t.Fatalf("read the approvals owed: %v", err)
 	}
 	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		r.t.Fatalf("read the approvals owed: %v", err)
+		t.Fatalf("read the approvals owed: %v", err)
 	}
 	return owed
 }
 
 func (r *owingStart) wantOwed(when string, want ...string) {
 	r.t.Helper()
-	if owed := r.owedApprovals(); !slices.Equal(owed, want) {
+	if owed := approvalsOwed(r.t, r.pool, r.key); !slices.Equal(owed, want) {
 		r.t.Fatalf("the approvals owed %s are %q, want %q", when, owed, want)
 	}
 }
@@ -144,6 +151,32 @@ func aReplacedStartLosesNoApproval(t *testing.T) {
 	}
 }
 
+func aReplacedStartQueuesNothingToTell(t *testing.T) {
+	spent := approvedOlder(mainPathRoot, criteriaApproval)
+	spent.ApprovedVersion = new(spent.LatestVersion)
+	for _, tc := range []struct {
+		name string
+		gate record.DesignGate
+		want []string
+	}{
+		{"it is withheld", unclassifiedGate(mainPathRoot, criteriaApproval), []string{"criteria 7/8"}},
+		{"a person approved the latest version", spent, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwingStart(t)
+			r.turnOfTheStartEndsInAProviderError(r.turnOfTheStartBegins())
+			r.sendsTheCatchUps()
+			r.write("change the gate of the criteria", func(ctx context.Context, tx pgx.Tx) error { return r.records.PutGate(ctx, tx, tc.gate) })
+			r.hears(supervise.RequestDeliver{Claim: r.token, Task: "Read the log of the last run."})
+			if queued := catchUpRows(t, r.pool, r.key); len(queued) != 0 {
+				t.Errorf("%d catch-ups are queued once the start was replaced, and the first says %q, want none", len(queued), noticeText(t, queued[0]))
+			}
+			r.wantOwed("once the start was replaced", tc.want...)
+		})
+	}
+}
+
 func aTakenBackStartRestoresNoOldApproval(t *testing.T) {
 	newer := criteriaApproval
 	newer.Approved, newer.Latest = 8, 9
@@ -219,5 +252,54 @@ func eachWriteThatTakesATaskBackRestoresItsApproval(t *testing.T) {
 			}
 			r.wantOwed("once the task was taken back", "criteria 7/8 held", "spec 7/8")
 		})
+	}
+}
+
+func theStoreTheDaemonOpensRestoresAnApproval(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.PostgresDSN, cfg.Gates.Design = pool.Config().ConnString(), config.DesignGateRootIssues.Steps()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := cfg.Project + "-1"
+	token, err := claim.NewToken(project, root, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := json.Marshal(record.KeptDecisions{KeptApproval: criteriaApproval})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	task := supervise.Delivery{ID: "outbox:900", Task: "Own " + root + ".", Generation: 1, QueuedAt: now, ConfirmedAt: now, Kept: kept}
+	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: root, Tree: root, Project: cfg.Project, Repo: "acme/widgets",
+		GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1,
+		HandedOver: true, Rank: "U"},
+		supervise.Claim{Token: token, Project: project, Tree: root, Issue: root, Role: claim.RoleArchitect, Generation: 1,
+			State: supervise.StateWorking, Session: "ses_architect", Locator: pluginTestLocator(token), LastTurnStart: now, Pending: &task})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutGate(ctx, tx, approvedOlder(root, criteriaApproval))
+	}); err != nil {
+		t.Fatalf("register the gate of the criteria: %v", err)
+	}
+	boot, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, repositoriesGitHub(t)
+	var owed []string
+	o.supervising = func(s *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		defer stop()
+		task.ConfirmedAt = time.Time{}
+		if err := s.deps.Store.PutDelivery(boot, token, task); err != nil {
+			t.Errorf("write the start's task back unconfirmed: %v", err)
+		}
+		owed = approvalsOwed(t, pool, root)
+	}
+	ended := run(boot, cfg, quietLogger(), bootEnviron(cfg, o))
+	if want := []string{"criteria 7/8 held"}; !slices.Equal(owed, want) {
+		t.Fatalf("the approvals owed once the booted daemon took the task back are %q, want %q; the boot ended with %v", owed, want, ended)
 	}
 }

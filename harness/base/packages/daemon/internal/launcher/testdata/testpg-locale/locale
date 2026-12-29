@@ -1,0 +1,6 @@
+#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = "-a" ]; then
+	printf '%s\n' C C.utf8 en_US.utf8 POSIX
+else
+	exec /usr/bin/locale "$@"
+fi

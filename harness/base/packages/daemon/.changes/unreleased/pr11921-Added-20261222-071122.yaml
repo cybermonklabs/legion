@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    A daemon that uses a GitHub App token command can read the App's identity and full installation list through Cipher. Rate readings cover each listed installation, and the boot log names the implement credential mode without printing the credential.
+time: 2026-12-22T07:11:22Z
+custom:
+    Issue: pr11921

@@ -1,0 +1,59 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261215080457_refs_to_block_range.up.sql sha256:81056d8e714f1568b435ad8b1190c85b148fb3329e433ee1c12272342c99bf60
+-- 20261215080457_refs_to_block_range.up.sql
+--
+-- The index of the links into blocks by a range of their node ids, in byte order, for the
+-- references read's in statement. That statement (refs' linksInQuery, behind GET
+-- /api/v1/issues/{key}/references and its /api/v2 form) reads the links into the blocks of each of
+-- the issue's own documents, and of each of its own asks, comments and messages, by the range of
+-- their node ids, one range for each document or item: a document's block's node id is its ref_key,
+-- '#' and its block id, and an item's block's is its kind, '/', its uuid, '#' and its block id, and
+-- neither a ref_key nor a kind or a uuid holds a '#', so the ids of one document's or item's blocks
+-- are exactly those from `<prefix>#` up to `<prefix>$`, not including it, in byte order. It read
+-- them before by the list of every block id (`to_id = any(...)`), one probe of the index of targets
+-- for each block: on a copy of production for an issue with 200 own documents, about 5,761 own
+-- targets, those probes of the five link tables took about 115-125 ms of the statement's 190 ms.
+--
+-- The range is written `collate "C"`, since production's database collation is en_US.UTF8, whose
+-- order ignores punctuation, so the ids of one document's blocks are no range of it; and an index
+-- serves a range only in its own column's collation. refs_to (0001), `refs (to_kind, to_id)`, is in
+-- the database's collation, so no index of refs served the range; refs_to stays, since an equality
+-- in the database's collation, which every other read of refs by its target makes, cannot read a
+-- `"C"` index. The key is refs_to's own, to_kind and then to_id, with to_id in `"C"`, and the
+-- predicate is the block kinds of to_kind, the only kinds the range reads, so the index holds no
+-- row of a link into any other node. The statement writes that list of kinds as literals beside the
+-- range (refs' blockNodeKinds), so the planner proves the predicate from the statement's text under
+-- a generic plan too.
+--
+-- A node id holds its document's ref_key, which nothing bounds but artifacts_ref_key_key's own
+-- B-tree entry (0121), so a link into a block whose node id passes the 2704 bytes a B-tree entry
+-- holds cannot be written to this index; refs_to keys the same to_id, so no such link can be
+-- written today either.
+--
+-- It is built `concurrently`, outside the runner's transaction, because refs is written by every
+-- write that states a reference (store/README.md, "An index on a large table can be built
+-- concurrently"). A plain build holds SHARE on it for one read of the table, which blocks every one
+-- of those writes until it ends. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary
+-- read or write waits on, at the cost of two passes over the table and a wait for the transactions
+-- already open. A failed build leaves an INVALID index of this name on refs, which the runner drops
+-- with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- This index and its four siblings (20261215080458 to 20261215080501) build at boot, before the
+-- process listens: openDatabase (cmd/dispatch/startup_database.go) runs every migration before the
+-- server starts, and the runner sets no statement timeout for a concurrent build
+-- (store/README.md). They build inside the app's startup allowance of 30 minutes, 180 startup
+-- probes 10 s apart (infra/gcp/dispatch_kube.go, dispatchAppStartupFailures). On the table census
+-- of 2026-11-28, refs held 991,424 rows and block_refs 1,303,188; that census gives no count for
+-- ask_block_refs, comment_block_refs or message_block_refs, and no build of the five was timed on
+-- production's tables. Each build reads its table twice and sorts only the rows whose to_kind is a
+-- block kind. To keep that work off the boot, an operator builds the five indexes before the
+-- deploy, running each migration's `create index concurrently if not exists` statement by hand,
+-- outside a transaction, against the production database; each migration's `if not exists` then
+-- finds a valid index of its name on its table, builds nothing, and records its version. Each
+-- one's .down.sql drops its index `concurrently`.
+--
+-- refs' TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex holds each range read of the
+-- in statement to this index and its four siblings, by to_kind and both bounds of the range, under
+-- custom and generic plans.
+create index concurrently if not exists refs_to_block_range on refs (to_kind, to_id collate "C")
+    where to_kind in ('block', 'comment_block', 'message_block', 'ask_block');
