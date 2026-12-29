@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -344,7 +345,8 @@ func (rig *controllerAPIRig) requireRefusedP0Cases(t *testing.T, cases []control
 func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	t.Parallel()
 	listener := newRoleRouteListener(t)
-	rig := newControllerAPIRig(t, testServerOptions{envoyURL: listener.server.URL, settle: time.Hour})
+	preflight := &statementHook{request: "the close", sql: controllerP0SessionSelect}
+	rig := newControllerAPIRig(t, testServerOptions{envoyURL: listener.server.URL, settle: time.Hour, tracer: preflight})
 	const project = brokerTestProject
 	const replacement = "replacement-controller-session"
 	const replacementRevision int64 = 2
@@ -545,12 +547,9 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	t.Run("clear-between-preflight-and-commit", func(t *testing.T) {
 		issue := rig.issue(t, project, "Open issue for preflight revocation", map[string]any{"priority": 2})
 		before := readP0Issue(t, rig.database, issue.Key)
-		ran := false
-		rig.served.afterIssueLoad = func(_ context.Context, key string) {
-			if key != issue.Key || ran {
-				return
-			}
-			ran = true
+		opened := false
+		rig.served.afterIssueLoad = func(_ context.Context, key string) { opened = opened || key == issue.Key }
+		preflight.after = sync.OnceFunc(func() {
 			cleared := rig.asPerson(t, http.MethodPut, path, map[string]any{"session": nil})
 			requireTaken(t, "clear by a person", cleared, http.StatusOK)
 			record := decodeBody[controllerAPIRecord](t, cleared)
@@ -559,10 +558,11 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 			}
 			requireControllerRecord(t, record, nil, record.WrittenAt, new(int64(4)))
 			requireControllerRecord(t, rig.readController(t, project), nil, record.WrittenAt, new(int64(4)))
-		}
+		})
 		defer func() { rig.served.afterIssueLoad = nil }()
-		refused := rig.send(t, "replacement", http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done", "priority": 0})
-		if !ran {
+		closing := rig.caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, "replacement", map[string]any{"status": "done", "priority": 0})
+		refused := rig.serve(closing.WithContext(crossRankMark(closing.Context(), preflight.request)))
+		if !opened {
 			t.Fatalf("the close did not pass preflight: status=%d body=%s", refused.Code, refused.Body.String())
 		}
 		requireP0Refusal(t, refused)
