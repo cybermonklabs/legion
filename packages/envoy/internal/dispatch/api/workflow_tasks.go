@@ -575,7 +575,7 @@ func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target runReport
 		return err
 	}
 	if !eligible {
-		return errReportStale
+		return errorf(apicode.RunReportConflict, "DIAG requireUnstoppedTaskLaunch: the team's lifecycle stops work")
 	}
 	return nil
 }
@@ -804,11 +804,11 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, errReportDaemon
 	}
 	if a.TeamRun != team || !a.Current {
-		return nil, errReportStale
+		return nil, errorf(apicode.RunReportConflict, "DIAG bindTaskLaunch: team run or current")
 	}
 	slot := workflow.Slot(a.TaskKey)
 	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision {
-		return nil, errReportStale
+		return nil, errorf(apicode.RunReportConflict, "DIAG bindTaskLaunch: readiness revision")
 	}
 	if err := requireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
 		return nil, err
@@ -837,7 +837,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, err
 	}
 	if !workflow.CheckInputRevisionMatches(a, placement) {
-		return nil, errReportStale
+		return nil, errorf(apicode.RunReportConflict, "DIAG bindTaskLaunch: check input revision")
 	}
 	if input.Session != "" {
 		if err := requireTaskArchitect(ctx, write.tx, write.issue, input.Session, a); err != nil {

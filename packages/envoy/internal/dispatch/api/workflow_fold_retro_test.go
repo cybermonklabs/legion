@@ -20,11 +20,12 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 	for _, tc := range []struct {
 		name, disposition, receiptState string
 		wantAuthority                   int
-		reopen                          bool
+		reopen, resume                  bool
 	}{
-		{"ordinary close", model.IssueCloseOrdinary, report.Accepted, http.StatusOK, false},
-		{"folded close", model.IssueCloseCancelled, report.Historical, http.StatusConflict, false},
-		{"reopened before release", model.IssueCloseCancelled, report.Historical, http.StatusConflict, true},
+		{"ordinary close", model.IssueCloseOrdinary, report.Accepted, http.StatusOK, false, false},
+		{"folded close", model.IssueCloseCancelled, report.Historical, http.StatusConflict, false, false},
+		{"reopened before release", model.IssueCloseCancelled, report.Historical, http.StatusConflict, true, false},
+		{"DIAG reopened to todo before release", model.IssueCloseCancelled, report.Historical, http.StatusConflict, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -100,8 +101,12 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 			}
 
 			if tc.reopen {
+				reopenTo := "testing"
+				if tc.resume {
+					reopenTo = "todo"
+				}
 				wantStatus(t, "reopen the folded child before releasing its retro", f.call(t, http.MethodPatch, "", person,
-					map[string]any{"status": "testing"}), http.StatusOK)
+					map[string]any{"status": reopenTo}), http.StatusOK)
 			}
 			workflow := f.workflow(t)
 			held := taskSlotIn(t, workflow, slot.ID)
@@ -207,6 +212,7 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 					t.Fatalf("replacement = %+v, want a new attempt for the same task as %+v", replacement, grant)
 				}
 				replacementWorker := f.worker(t, "session-replacement-fold-retro")
+				diagFoldRetroState(t, f, replacement.Attempt)
 				replacementBinding := f.confirmAt(t, replacement.Attempt, replacementWorker, taskWorkflowHead)
 				f.reportFor(t, replacement.Attempt, replacementBinding, replacementWorker, facts)
 				if after := taskAttemptIn(t, f.workflow(t), replacement.Attempt); !after.PassStands {
@@ -220,4 +226,71 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 			}
 		})
 	}
+}
+
+// diagFoldRetroState logs, before the replacement confirm, the two conditions that could refuse
+// it: requireUnstoppedTaskLaunch's eligibility, and the verified-repository proof of the pull.
+func diagFoldRetroState(t *testing.T, f taskSettlementFixture, attempt string) {
+	t.Helper()
+	ctx := t.Context()
+	pool := f.database.Pool
+	var teamIssue string
+	if err := pool.QueryRow(ctx, `select coalesce(nullif(task->>'team_issue', ''), issue_key) from workflow_task_attempts
+		where issue_key = $1 and id = $2::uuid`, f.issue.Key, attempt).Scan(&teamIssue); err != nil {
+		t.Logf("DIAG team issue: %v", err)
+		return
+	}
+	var eligible bool
+	if err := pool.QueryRow(ctx, `
+		with lifecycle as (
+			select id, seq, stops_work from workflow_task_issue_lifecycle where issue_key = $4
+			union all
+			select id, seq, true from events where issue_key = $4 and
+				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled')
+		)
+		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
+			and (l.launch is null or (l.team_lifecycle_event_id is not null
+				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
+		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2::uuid and l.launch = $3
+		where team.key = $4`, f.issue.Key, attempt, 1, teamIssue).Scan(&eligible); err != nil {
+		t.Logf("DIAG eligibility: %v", err)
+	}
+	var status string
+	var closed bool
+	if err := pool.QueryRow(ctx, `select status, closed_at is not null from issues where key = $1`, teamIssue).Scan(&status, &closed); err != nil {
+		t.Logf("DIAG team status: %v", err)
+	}
+	t.Logf("DIAG team issue %s status=%s closed=%t requireUnstoppedTaskLaunch-eligible=%t", teamIssue, status, closed, eligible)
+	rows, err := pool.Query(ctx, `
+		select 'lifecycle view', id, seq, stops_work from workflow_task_issue_lifecycle where issue_key = $1
+		union all
+		select type, id, seq, true from events where issue_key = $1 and
+			(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled')
+		order by 3 desc limit 4`, teamIssue)
+	if err != nil {
+		t.Logf("DIAG lifecycle: %v", err)
+	} else {
+		for rows.Next() {
+			var source string
+			var id, seq int64
+			var stops bool
+			if err := rows.Scan(&source, &id, &seq, &stops); err != nil {
+				t.Logf("DIAG lifecycle row: %v", err)
+				break
+			}
+			t.Logf("DIAG lifecycle %s id=%d seq=%d stops_work=%t", source, id, seq, stops)
+		}
+		rows.Close()
+	}
+	var headSHA, verifiedRepo, verifiedSHA string
+	var sameSHA, sameAt, inRepo bool
+	if err := pool.QueryRow(ctx, `select head_sha, coalesce(verified_head_repository, ''), coalesce(verified_repository_head_sha, ''),
+			coalesce(verified_repository_head_sha = head_sha, false), coalesce(verified_repository_event_at = event_at, false),
+			coalesce(lower(verified_head_repository) = lower(repo), false)
+		from pull_request_heads where repo = $1 and number = $2`, settlementRepo, settlementPull).
+		Scan(&headSHA, &verifiedRepo, &verifiedSHA, &sameSHA, &sameAt, &inRepo); err != nil {
+		t.Logf("DIAG pull head: %v", err)
+	}
+	t.Logf("DIAG pull %s#%d head=%s verified_repo=%q verified_sha=%s same_sha=%t same_event_at=%t in_repo=%t",
+		settlementRepo, settlementPull, headSHA, verifiedRepo, verifiedSHA, sameSHA, sameAt, inRepo)
 }
