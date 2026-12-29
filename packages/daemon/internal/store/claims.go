@@ -263,18 +263,23 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 }
 
 type storedClaim struct {
-	state      supervise.ClaimState
-	session    string
-	over       bool
-	hasProcess bool
-	unlisted   bool
+	state       supervise.ClaimState
+	session     string
+	over        bool
+	hasProcess  bool
+	unlisted    bool
+	role        claim.Role
+	generation  uint64
+	incarnation string
 }
 
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, session *string
-	err := tx.QueryRow(ctx, `select state, session, over, locator is not null from claims where token = $1 for update`,
-		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess)
+	err := tx.QueryRow(ctx, `select state, session, over, locator is not null, role, generation,
+		coalesce(locator->>'incarnation', '') from claims where token = $1 for update`,
+		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess, &stored.role, &stored.generation,
+		&stored.incarnation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if state == nil {
 			return stored, nil

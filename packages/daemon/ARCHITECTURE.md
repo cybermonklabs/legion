@@ -81,6 +81,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.
 
+- The role-keyed claim state in the state lane is the claim selected by the whole-state projection, not the claim whose process wrote last.
+  The daemon injects publication at the pool's transaction-final boundary, after every source mutation and before commit.
+  Source-table triggers mark changed issues in keyed transaction-local rows, including visibility changes from issue status, slots and tree cleanup.
+  Marks, selected-state baselines and queued events roll back with their transaction or savepoint.
+  Publication takes the existing state counter's lock before sorted issue-baseline locks, so a transaction that already sequenced a state event cannot invert that order.
+  Write transactions run at read committed, so selection reads after the counter lock see the preceding publisher's committed source changes and baseline.
+  A boot seeds the baselines before serving, and a lifecycle outbox timer refreshes selection at each linger deadline without changing a claim or polling.
+
 - Under `runtime.tmux.pane_user`, each pane's own command starts its shim as the pane user, and every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> worker-shim host <op>`, and each op and each answer line has a bound.
   Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and nothing else; the daemon never installs it.
   Without a pane user, a pane reads every key the daemon reads.
