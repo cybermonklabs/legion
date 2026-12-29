@@ -255,6 +255,8 @@ test("repeated teaching changes one existing pull request, with both source link
 test.each([
   "open paraphrase",
   "open replacement",
+  "open across components",
+  "open with an earlier owner review",
   "open without first receipt",
   "closed before target",
   "closed without first receipt",
@@ -277,8 +279,14 @@ test.each([
         scenario === "closed before target" ||
         scenario === "closed after target" ||
         closedWithoutReceipt;
-      const replacement =
-        scenario !== "open paraphrase" && scenario !== "open without first receipt";
+      const differentComponent = scenario === "open across components";
+      const earlierReview = scenario === "open with an earlier owner review";
+      const replacement = !(
+        differentComponent ||
+        earlierReview ||
+        scenario === "open paraphrase" ||
+        scenario === "open without first receipt"
+      );
       await writeFile(fixture, JSON.stringify({ ...initial, unreadableReviewers: noFirstReceipt }));
       await writeFile(preload, fakeGh);
       await writeFile(
@@ -336,13 +344,19 @@ test.each([
       const state = await read();
       expect(state.pulls).toHaveLength(1);
       const original = state.pulls[0].head.ref;
+      if (earlierReview) {
+        state.reviewers[8] = [];
+        state.reviews = [
+          { user: { login: "test-owner" }, state: "APPROVED", commit_id: state.pulls[0].head.sha },
+        ];
+      }
       if (scenario === "closed before target" || closedWithoutReceipt)
         state.pulls[0].state = "closed";
       await save({
         ...state,
         unreadableReviewers: false,
         replaceId: replacement ? prior?.id : undefined,
-        keepPath: scenario !== "open paraphrase" && scenario !== "open replacement",
+        keepPath: !differentComponent && scenario !== "open replacement",
         closeAfterTarget: scenario === "closed after target",
         closeAfterWrite: scenario === "closed after write",
       });
@@ -358,7 +372,12 @@ test.each([
         return;
       }
 
-      const later = await appendAnswer(25, "Verify every replica before moving traffic.");
+      const later = await appendAnswer(
+        25,
+        differentComponent
+          ? "For the runner component, verify every replica before moving traffic."
+          : "Verify every replica before moving traffic."
+      );
       const two = learn(later.id);
       if (two.exitCode !== 0) throw new Error(two.stderr.toString() || two.stdout.toString());
       const result = await read();
@@ -370,7 +389,10 @@ test.each([
         `https://github.com/${repo}/pull/${expectedPull}`
       );
       const current = result.pulls.at(-1).head.ref;
-      const updated = result.branches[current].files["ARCHITECTURE.md"].text;
+      const files = result.branches[current].files;
+      const expectedPath = differentComponent ? "runner/ARCHITECTURE.md" : "ARCHITECTURE.md";
+      const updated = files[expectedPath]?.text;
+      expect(updated).toBeString();
       const link24 = `https://github.com/${repo}/pull/24#pullrequestreview-24`;
       const link25 = `https://github.com/${repo}/pull/25#pullrequestreview-25`;
       const published = `- ${secondLine} [Owner answer](${closedBeforeWrite || !replacement ? link25 : `${link24}) [Owner answer](${link25}`})`;
@@ -380,12 +402,21 @@ test.each([
         expect(old.split("\n")).toContain(`- ${firstLine} [Owner answer](${link24})`);
         expect(old).not.toContain(link25);
         expect(updated).not.toContain(link24);
+      } else if (differentComponent) {
+        expect(files["ARCHITECTURE.md"].text.split("\n")).toContain(
+          `- ${firstLine} [Owner answer](${link24})`
+        );
+        expect(files["ARCHITECTURE.md"].text).not.toContain(link25);
       } else if (replacement) {
         expect(updated).not.toContain(firstLine);
       } else {
         expect(updated.split("\n")).toContain(`- ${firstLine} [Owner answer](${link24})`);
       }
-      expect(result.branches[current].files["runner/ARCHITECTURE.md"]).toBeUndefined();
+      if (!differentComponent) expect(files["runner/ARCHITECTURE.md"]).toBeUndefined();
+      if (earlierReview) {
+        expect(result.pulls[0].head.sha).not.toBe(state.reviews[0].commit_id);
+        expect(result.reviewers[8]).toEqual(["test-owner"]);
+      }
       const records = await ledger.readDays();
       const learned = records.find(
         (row) => row.type === "principle_line" && row.answer_id === later.id
@@ -393,6 +424,7 @@ test.each([
       const targets = records.filter(
         (row) => row.type === "principle_target" && row.principle_id === learned?.id
       );
+      expect(targets.at(-1)?.target).toMatchObject({ path: expectedPath });
       expect(targets.map((row) => row.publication_id)).toEqual(
         scenario === "closed after target"
           ? [earlier.id, later.id]
@@ -403,7 +435,7 @@ test.each([
       ).toMatchObject([
         {
           link: `https://github.com/${repo}/pull/${expectedPull}`,
-          receipt: { publishedLine: published },
+          receipt: { destination: { path: expectedPath }, publishedLine: published },
         },
       ]);
       if (closedWithoutReceipt) {
@@ -424,6 +456,28 @@ test.each([
       }
       expect(learn(later.id).exitCode).toBe(0);
       expect((await read()).writes).toBe(result.writes);
+      if (differentComponent) {
+        result.pulls[0].state = "closed";
+        await save(result);
+        const replay = await appendAnswer(
+          25,
+          "For the runner component, verify every replica before moving traffic."
+        );
+        const rejected = learn(replay.id);
+        expect(rejected.exitCode).toBe(0);
+        expect(JSON.parse(rejected.stdout.toString())).toMatchObject({
+          skipped: true,
+          reason: "owner_rejected_lesson",
+        });
+        const retired = (await ledger.readDays())
+          .filter(
+            (row) =>
+              row.type === "principle_retired" && row.reason === "owner_rejected_pull_request"
+          )
+          .map((row) => row.principle_id);
+        expect(retired).toEqual([prior?.id, learned?.id]);
+        expect((await read()).pulls).toHaveLength(1);
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

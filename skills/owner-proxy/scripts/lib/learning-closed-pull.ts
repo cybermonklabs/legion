@@ -19,7 +19,7 @@ export function latestPublicationTarget(records: readonly ProxyEntry[], id: stri
 export async function recordClosedLessons(
   ledger: Ledger,
   records: readonly ProxyEntry[],
-  target: GitHubDestination,
+  repo: string,
   publicationId: string,
   pull: LearningPull,
   owner: Owner,
@@ -38,7 +38,20 @@ export async function recordClosedLessons(
     )
       continue;
     const plan = latestPublicationTarget(records, line.id) ?? line;
-    if (plan.publication_id !== publicationId || !isDeepStrictEqual(plan.target, target)) continue;
+    const destination = asObject(plan.target);
+    if (
+      plan.publication_id !== publicationId ||
+      destination?.kind !== "github" ||
+      typeof destination.repo !== "string" ||
+      destination.repo.toLowerCase() !== repo.toLowerCase() ||
+      typeof destination.path !== "string"
+    )
+      continue;
+    const target: GitHubDestination = {
+      kind: "github",
+      repo: destination.repo,
+      path: destination.path,
+    };
     const saved = asObject(latestPublication(records, line.id)?.receipt);
     const answerLink = answerText(line.answer_link);
     const receipt = saved
@@ -120,15 +133,7 @@ export async function recoverRejectedGitHubAnswer(
     const pull = await findLearningPull(target.repo, id, owner);
     if (
       pull?.state === "closed" &&
-      (await recordClosedLessons(
-        ledger,
-        records,
-        { kind: "github", repo: target.repo, path: target.path },
-        id,
-        pull,
-        owner,
-        stop
-      ))
+      (await recordClosedLessons(ledger, records, target.repo, id, pull, owner, stop))
     )
       return true;
   }

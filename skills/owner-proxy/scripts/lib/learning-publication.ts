@@ -64,8 +64,8 @@ export async function planPublication(
   let previousTarget = receipt?.destination;
   let previousLine = answerText(receipt?.publishedLine);
   if (target.kind === "github") {
-    let selected: GitHubDestination | undefined;
-    let pending: { target: GitHubDestination; id: string } | undefined;
+    let selected: string | undefined;
+    let pending: string | undefined;
     const examined = new Set<string>();
     for (const entry of records.toReversed()) {
       if (
@@ -96,19 +96,15 @@ export async function planPublication(
       examined.add(id);
       const pull = await findLearningPull(saved.repo, id, config.owner);
       if (pull?.state === "closed") {
-        await recordClosedLessons(ledger, records, saved, id, pull, config.owner, stop);
+        await recordClosedLessons(ledger, records, saved.repo, id, pull, config.owner, stop);
       } else if (pull && !selected) {
-        selected = saved;
-        publicationId = id;
+        selected = id;
       } else if (!pull && !pending && !latestPublication(records, entry.id)) {
-        pending = { target: saved, id };
+        pending = id;
       }
     }
-    if (selected) target = selected;
-    else if (pending) {
-      target = pending.target;
-      publicationId = pending.id;
-    } else if (
+    publicationId = selected ?? pending ?? publicationId;
+    if (
       asObject(previousTarget)?.kind === "github" &&
       asObject(previousTarget)?.repo === target.repo &&
       (principles?.path ? asObject(previousTarget)?.path === target.path : !previous?.principles)
@@ -147,7 +143,7 @@ export async function publishPlannedGitHub(
       await recordClosedLessons(
         ledger,
         records,
-        destination,
+        destination.repo,
         lesson.id,
         closed,
         lesson.owner,

@@ -170,8 +170,15 @@ export async function publishGitHub(
     const requested = asObject(await github(`${prPath}/requested_reviewers`))?.users;
     if (!Array.isArray(requested))
       throw new Error("Could not read the learning pull request's requested reviewers");
-    const reviewed = (await githubList(`${prPath}/reviews`)).some((review) =>
-      ownerLogin(review.user, lesson.owner)
+    const head = asObject(pull.head)?.sha;
+    const reviewed = (await githubList(`${prPath}/reviews`)).some(
+      (review) =>
+        typeof head === "string" &&
+        review.commit_id === head &&
+        (review.state === "APPROVED" ||
+          review.state === "CHANGES_REQUESTED" ||
+          review.state === "COMMENTED") &&
+        ownerLogin(review.user, lesson.owner)
     );
     if (!reviewed && !requested.some((user) => ownerLogin(user, lesson.owner))) {
       await githubWrite(
