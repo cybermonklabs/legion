@@ -1210,7 +1210,9 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return true
 	}
 	var c counts
-	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.jobsFailures+1 >= rerunJobsTries, &c, nil)
+	// MUTANT t5-lasttry (never merge): the job list's last try counts every failure of the request,
+	// a refused token included, not only failed job lists.
+	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.failures+1 >= rerunJobsTries, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
 	if !read.stopped && read.err == nil {
 		decided = true
