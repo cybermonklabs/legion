@@ -18,13 +18,6 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
 
-- When the listener starts, it owes each retained record that has a live subscriber a read (`mergestate.Listener.RefreshSubscribed`), since it recorded no webhook while it was down.
-  Its first scan, 30 seconds later, owes each clean record a read again and sends each topic to discovery again, which owes each clean record of the topic a read.
-  Each of these three writes keeps the record's owed sequence when the record already owes a read that no claim holds at that sequence: the reader writes its claim before it sends a query, so that read goes to GitHub after the write.
-  A claim at the owed sequence, live or run out, gets a new sequence, so the answer of a query that may have left before the start cannot settle the record.
-  So a start sends no more reads than before this rule, and fewer when its writes reach a record before the reader claims the record's read.
-  A topic record holds no claim, so the start always owes its discovery again.
-
 - One Dispatch process reads at a time (`mergestate.Reader.Run`), so neither more processes nor more pushes raise the reads past the limit below.
   That process has the hold `merge-state-reader`, a row of `duty_holds` that runs out after 45 seconds unless it is renewed.
   Each other process whose roles include `worker` tries to take it every 10 seconds.
@@ -77,8 +70,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).
   A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or in the next round after a new session subscribes to it.
   A scan that makes a topic record gives it a new `incarnation`, and discovery marks the topic resolved, or makes it wait, only while its record still holds the owed sequence and the incarnation that discovery listed.
-  So a discovery whose topic record a scan removed and made again, which starts its sequence at 1 again, leaves the new record to the next round, which reads the catalog again.
-  A release before this one drops the incarnation when it writes a topic record; discovery then looks the topic up once more.
+  A topic record that a scan removed and made again starts its sequence at 1 again, so without the incarnation a discovery that read its catalog before the removal could mark the new record resolved, and a repository installed behind the topic since would get no read.
+  The cost: when the topic record is made again, or a release before this one drops the incarnation by writing the record, while a discovery runs, the next round lists the App's repositories once more and owes each clean record of the topic one more read.
 
 - A session subscribes to the logical topic `notifications.github.<owner>.<repo>.pr.<n>.merge_state`, which `pr.<n>.>` covers, but the listener publishes nothing on it.
   It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.
@@ -87,9 +80,10 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `merge_state`.
   The model's README derives the limit above and names the tests that hold it.
 
-- The reader logs `merge state read counts` at INFO at the first query it sends GitHub 10 minutes or more after the last such line, or after its first sent query.
-  The line gives the window (`since`, `until`), its `queries` and `reads`, the number of `records` read, the reads by what GitHub answered (`mergeable`, `conflicting`, `unknown`, `closed`, `unanswered`), and in `top` the 20 records read most, for example `acme/widgets#7 reads=21 unknown=21`.
+- The reader logs `merge state read counts` at INFO at the first query it sends GitHub 10 minutes or more after the last such line, or after its first sent query; the 10 minutes count from when the reader began to claim each query's pull requests.
+  The line gives the window (`since`, `until`), the `queries` sent in it, the pull requests those queries named (`reads`, one for each pull request in each query), the number of `records` named, those reads by what GitHub answered (`mergeable`, `conflicting`, `unknown`, `closed`, `unanswered`, which counts a failed query and a pull request GitHub left out of its answer), and in `top` the 20 records read most, for example `acme/widgets#7 reads=21 unknown=21`.
   A query refused before it was sent is not counted and starts no window.
+  The line names no installation and no listener start, and counts only the paced reader's merge-state queries: not the repository lists of discovery.
   An idle reader logs a window late, at its next query, and a reader that stops first does not log it.
   Counting asks GitHub nothing.
 

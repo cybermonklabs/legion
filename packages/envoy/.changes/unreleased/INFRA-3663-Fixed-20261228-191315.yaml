@@ -1,16 +1,13 @@
 kind: Fixed
 body: |-
-  A listener start's refresh, its first scan and topic discovery no longer owe a merge-state record
-  a new read sequence when the record already owes a read that no claim holds at its sequence: the
-  reader claims a record before it asks GitHub, so that read goes to GitHub after the write. A claim
-  at the owed sequence, live or run out, still gets a new sequence, so the answer of a query that
-  left before the start cannot settle the record. A start sends no more reads than before, and
-  fewer when its writes reach a record before the reader claims its read. Topic records always owe
-  their discovery again. Discovery marks a topic record resolved only while it holds the incarnation
-  discovery listed, so a discovery whose topic record was removed and made again looks the topic up
-  once more and finds a repository added since. At its first query sent to GitHub 10 minutes or more
-  after the last such line, the merge-state reader logs `merge state read counts`: its queries and
-  reads, split by record and by what GitHub answered.
+  Merge-state discovery marks a topic record resolved only while the record holds the incarnation
+  discovery listed, so a discovery whose topic record a scan removed and made again no longer marks
+  the new record resolved with a catalog from before it: a repository installed behind the topic
+  since now gets its read. When a topic record is made again, or a release before this one rewrites
+  it, during a discovery, the topic is looked up once more and each clean record of the topic is read
+  once more. The merge-state reader also logs `merge state read counts` at its first query sent to
+  GitHub 10 minutes or more after the last such line: the queries it sent, the pull requests they
+  named, split by record and by what GitHub answered. This change does not reduce reads.
 time: 2026-12-28T19:13:15Z
 custom:
   Issue: INFRA-3663
