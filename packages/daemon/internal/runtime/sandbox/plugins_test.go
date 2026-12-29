@@ -28,9 +28,6 @@ func testPlugins() *runtime.PluginInstall {
 	return &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 }
 
-// bunInstallFixture is the shell fragment a fake successful bun add writes into the
-// generation directory. It creates the pi-envoy dist/dispatch.js the production guard
-// checks (plugins.go installBlock lines 93-97).
 const bunInstallFixture = "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n"
 
 func TestAnInstallingLaunchWrapsTheAgentArgvInTheInstallScript(t *testing.T) {
@@ -1187,7 +1184,7 @@ func TestABlockWorkLaunchUsesItsOwnImageDispatchResult(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
-		workerImage string // empty => omitted, testImage => identical explicit, testWorkDiskWorkerImage => distinct
+		workerImage string
 		report      bootprobe.ImageReport
 		want        bool
 	}{
@@ -1271,7 +1268,6 @@ func TestImageReportRoundTripPreservesBlockWorkDispatchPlugin(t *testing.T) {
 
 func TestOldVerdictWithoutBlockWorkDispatchPluginDefaultsToFalse(t *testing.T) {
 	t.Parallel()
-	// An old verdict lacks BlockWorkDispatchPlugin; JSON unmarshal gives the zero value (false).
 	old := `{"ModelFallback":"off","CapacityWaits":0,"CapacityReason":"","DispatchPlugin":true}`
 	var got bootprobe.ImageReport
 	if err := json.Unmarshal([]byte(old), &got); err != nil {

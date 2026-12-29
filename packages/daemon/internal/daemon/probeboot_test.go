@@ -319,7 +319,6 @@ func TestOldVerdictLackingBlockWorkDispatchPluginDefaultsToFalse(t *testing.T) {
 		Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
 		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion", Contract: 396,
 	}
-	// An old verdict written without BlockWorkDispatchPlugin in its JSON.
 	old := bootProbeVerdict{
 		bootProbeIdentity: key, Format: 1, CompletedAt: now,
 		Report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff, DispatchPlugin: true},
@@ -328,8 +327,6 @@ func TestOldVerdictLackingBlockWorkDispatchPluginDefaultsToFalse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Remove the BlockWorkDispatchPlugin field if present to simulate an old writer.
-	// Since omitempty on a false bool omits it, the marshal already omits it.
 	path := filepath.Join(t.TempDir(), "verdict.json")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)

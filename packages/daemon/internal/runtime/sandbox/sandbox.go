@@ -1436,7 +1436,6 @@ func (r *Runtime) deleteFencedOrRefuse(ctx context.Context, s *sandbox, msg stri
 	return nil
 }
 
-// installProbeReport stores the dispatch plugin flags the image probe or its cached verdict found.
 func (r *Runtime) installProbeReport(report bootprobe.ImageReport) {
 	r.imageDispatchPlugin.Store(report.DispatchPlugin)
 	r.blockWorkDispatchPlugin.Store(report.BlockWorkDispatchPlugin)
