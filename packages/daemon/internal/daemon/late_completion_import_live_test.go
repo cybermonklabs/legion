@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -456,6 +457,32 @@ func lateControlBoot(token claim.Token) string {
 	return "the-release-before-left-no-import-for-" + string(token)
 }
 
+func (r *lateCompletionLive) seedEndedRunOfClaim(token claim.Token, place int) {
+	r.t.Helper()
+	if _, err := r.st.Pool().Exec(context.Background(), `insert into step_starts
+		(issue, generation, task, kind, attempt, claim, role, entry, entry_task, run, started_at)
+		values ($1, 1, $2, 'step', row($3, 0)::retained_attempt, $4, $5, 1, $2, 'ended', now() - interval '40 minutes')`,
+		r.key, stepplan.DefaultTask, place, string(token), string(claim.RoleTester)); err != nil {
+		r.t.Fatalf("write the ended run the release before left for %s: %v", token, err)
+	}
+	r.note("the release before left %s an ended run at place %d of task %s, which no import carries", token, place, stepplan.DefaultTask)
+}
+
+func (r *lateCompletionLive) recordMapsTheClaim(token claim.Token) phase.Phase {
+	t := r.t
+	t.Helper()
+	status, body := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record?claim="+string(token), nil, false)
+	var read struct {
+		Key             string      `json:"key"`
+		CompletionPhase phase.Phase `json:"completionPhase"`
+	}
+	if err := json.Unmarshal(body, &read); err != nil || status != http.StatusOK || read.Key != r.key || read.CompletionPhase == "" {
+		t.Fatalf("the record route answered %d %s (%v) for %s; want 200 and the completionPhase its ended run maps to", status, body, err, token)
+	}
+	r.note("read back: the shipped record route maps %s to completionPhase %s, so the plugin would send its completion", token, read.CompletionPhase)
+	return read.CompletionPhase
+}
+
 func (r *lateCompletionLive) daemonRefusesAnUnimportedClaim() {
 	t := r.t
 	token := r.token(claim.RoleTester)
@@ -479,6 +506,11 @@ func (r *lateCompletionLive) daemonRefusesAnUnimportedClaim() {
 	var granted api.GrantResponse
 	if err := json.Unmarshal(body, &granted); err != nil {
 		t.Fatalf("decode the grant of %s: %v", token, err)
+	}
+	r.seedEndedRunOfClaim(token, 2)
+	mapped := r.recordMapsTheClaim(token)
+	if stage, err := store.ReadTaskWorkflowImport(context.Background(), r.st.Pool(), r.key); err != nil || strings.Contains(string(stage.Legacy), string(token)) {
+		t.Fatalf("what the upgrade captured of %s holds %s (%v); want the control claim outside the import", r.key, token, err)
 	}
 	held := r.reportInventory()
 	mark := time.Now()
@@ -504,9 +536,29 @@ func (r *lateCompletionLive) daemonRefusesAnUnimportedClaim() {
 			token, under, session)
 	}
 	r.sameInventory("the daemon's refusal of "+string(token), held)
-	r.note("read back: the daemon answered %s, the claim of the same role the release before left with no import, 409 %s at its own route, and wrote nothing: %s",
-		token, refusal.Code, refusal.Error)
+	r.note("read back: the daemon answered %s, the claim the record route maps to %s and no import serves, 409 %s at its own route, and wrote nothing: %s",
+		token, mapped, refusal.Code, refusal.Error)
 	r.sameReport("the implementer's", r.retained, r.implementReceipt)
+}
+
+func (r *lateCompletionLive) dispatchReports() []string {
+	r.t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, r.dispatch.database)
+	if err != nil {
+		r.t.Fatalf("connect to Dispatch's database to read the reports of %s: %v", r.key, err)
+	}
+	defer conn.Close(ctx)
+	rows, err := conn.Query(ctx, `select run_id::text || ' launch ' || launch || ' ' || state || ' ' || id::text
+		from workflow_run_reports where issue_key = $1 order by seq`, r.key)
+	if err != nil {
+		r.t.Fatalf("read the reports Dispatch holds of %s: %v", r.key, err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read the reports Dispatch holds of %s: %v", r.key, err)
+	}
+	return held
 }
 
 func (r *lateCompletionLive) reportsOfSession(session string) int {

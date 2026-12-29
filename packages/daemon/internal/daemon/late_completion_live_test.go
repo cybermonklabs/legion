@@ -934,31 +934,19 @@ func (r *lateCompletionLive) completionsSince(mark time.Time) []loggedRecord {
 	})
 }
 
-func (r *lateCompletionLive) reportInventory() map[string]string {
+func (r *lateCompletionLive) reportInventory() []string {
 	r.t.Helper()
-	held := map[string]string{}
-	for _, attempt := range r.workflowView().Attempts {
-		if attempt.Report != nil {
-			held[attempt.ID] = attempt.Report.ID
-		}
-	}
-	return held
+	return r.dispatchReports()
 }
 
-func (r *lateCompletionLive) sameInventory(what string, stood map[string]string) {
+func (r *lateCompletionLive) sameInventory(what string, stood []string) {
 	r.t.Helper()
 	held := r.reportInventory()
-	same := len(held) == len(stood)
-	for attempt, receipt := range stood {
-		if held[attempt] != receipt {
-			same = false
-		}
-	}
-	if !same {
-		r.t.Fatalf("Dispatch held the reports %v of %s before %s and %v after; want every report of the issue unchanged",
+	if !slices.Equal(held, stood) {
+		r.t.Fatalf("Dispatch held the report rows %v of %s before %s and %v after; want every row of the issue unchanged, returned and historical rows included",
 			stood, r.key, what, held)
 	}
-	r.note("read back: Dispatch holds the same %d reports of %s after %s", len(held), r.key, what)
+	r.note("read back: Dispatch's own rows for %s are the same %d after %s: %v", r.key, len(held), what, held)
 }
 
 func (r *lateCompletionLive) answersAfterTurn(mark time.Time, token claim.Token) []loggedRecord {
