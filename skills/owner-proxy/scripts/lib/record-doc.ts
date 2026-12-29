@@ -178,9 +178,12 @@ export async function appendDayRecord<T extends { at: string }>(
   const day = recordDay(canonical.at);
   const name = recordName(day);
   const slug = recordSlug(day);
-  const read = () => readRecordDocument(deps.dispatchGet, project, slug, `${name} of project ${project}`);
+  const read = () =>
+    readRecordDocument(deps.dispatchGet, project, slug, `${name} of project ${project}`);
   const contains = (doc: RecordDocument) =>
-    readMarkedEntries(doc.markdown, section, parse).entries.some((e) => JSON.stringify(e) === wanted);
+    readMarkedEntries(doc.markdown, section, parse).entries.some(
+      (e) => JSON.stringify(e) === wanted
+    );
   let sends = 0;
   let created: CommandText | null = null;
   let refused = "";
@@ -203,7 +206,11 @@ export async function appendDayRecord<T extends { at: string }>(
         const why = created.ok ? "it was made, yet no read finds it" : created.text.split("\n")[0];
         return failed(`${name} cannot be made: ${why}`);
       }
-      created = await deps.dispatchArtifact(project, name, `# Owner proxy record ${day}\n\n## ${section}\n`);
+      created = await deps.dispatchArtifact(
+        project,
+        name,
+        `# Owner proxy record ${day}\n\n## ${section}\n`
+      );
       continue;
     }
     if (contains(doc)) return { ok: true, sends };

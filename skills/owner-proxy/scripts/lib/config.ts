@@ -15,7 +15,7 @@ import {
 } from "./config-values.ts";
 import { type GraphConfig, graphConfigOf, type Mode, parseDuration } from "./graph-config.ts";
 
-export { credentialFor, type Credential, type CredentialPermission } from "./config-credentials.ts";
+export { type Credential, type CredentialPermission, credentialFor } from "./config-credentials.ts";
 export { effectiveMode, effectiveModeResult } from "./config-mode.ts";
 export { ConfigError } from "./config-values.ts";
 export type { Mode } from "./graph-config.ts";
@@ -82,37 +82,53 @@ function instructionsOf(value: unknown, field: string): string | undefined {
 
 function projectsOf(value: unknown): Record<string, ProjectConfig> {
   const projects = optionalMapping(value, "projects");
-  return Object.fromEntries(Object.entries(projects).map(([key, value]) => {
-    const field = `projects.${key}`;
-    if (!PROJECT_KEY.test(key)) throw new ConfigError(`${field} must use a Dispatch project key`);
-    const raw = mapping(value, field);
-    const kinds: Partial<Record<Kind, Mode>> = {};
-    for (const [name, mode] of Object.entries(optionalMapping(raw.kinds, `${field}.kinds`))) {
-      const kind = KINDS.find((kind) => kind === name);
-      if (kind === undefined) throw new ConfigError(`${field}.kinds.${name} is not a project kind`);
-      kinds[kind] = modeOf(mode, `${field}.kinds.${kind}`);
-    }
-    return [key, {
-      kinds: raw.kinds === undefined ? undefined : kinds,
-      instructions: instructionsOf(raw.instructions, `${field}.instructions`),
-      principles: principlesOf(raw.principles, `${field}.principles`),
-    }];
-  }));
+  return Object.fromEntries(
+    Object.entries(projects).map(([key, value]) => {
+      const field = `projects.${key}`;
+      if (!PROJECT_KEY.test(key)) throw new ConfigError(`${field} must use a Dispatch project key`);
+      const raw = mapping(value, field);
+      const kinds: Partial<Record<Kind, Mode>> = {};
+      for (const [name, mode] of Object.entries(optionalMapping(raw.kinds, `${field}.kinds`))) {
+        const kind = KINDS.find((kind) => kind === name);
+        if (kind === undefined)
+          throw new ConfigError(`${field}.kinds.${name} is not a project kind`);
+        kinds[kind] = modeOf(mode, `${field}.kinds.${kind}`);
+      }
+      return [
+        key,
+        {
+          kinds: raw.kinds === undefined ? undefined : kinds,
+          instructions: instructionsOf(raw.instructions, `${field}.instructions`),
+          principles: principlesOf(raw.principles, `${field}.principles`),
+        },
+      ];
+    })
+  );
 }
 export function loadConfig(path?: string): ProxyConfig {
-  const filename = resolve(path ?? join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "legion", "owner-proxy.yaml"));
+  const filename = resolve(
+    path ??
+      join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "legion", "owner-proxy.yaml")
+  );
   try {
     const { raw, changed_at } = readConfigFile(filename);
-    const records = raw.records ?? (/^dispatch:\/\/[A-Z][A-Z0-9]*$/.test(String(raw.ledger)) ? raw.ledger : undefined);
+    const records =
+      raw.records ??
+      (/^dispatch:\/\/[A-Z][A-Z0-9]*$/.test(String(raw.ledger)) ? raw.ledger : undefined);
     const graph = graphConfigOf({ ...raw, records }, parseDuration);
     const owner = mapping(raw.owner, "owner");
     const github = optionalMapping(raw.github, "github");
     const configuredKinds = mapping(raw.kinds, "kinds");
-    const kinds = Object.fromEntries(KINDS.map((kind) => [
-      kind, modeOf(configuredKinds[kind], `kinds.${kind}`),
-    ])) as Record<Kind, Mode>;
+    const kinds = Object.fromEntries(
+      KINDS.map((kind) => [kind, modeOf(configuredKinds[kind], `kinds.${kind}`)])
+    ) as Record<Kind, Mode>;
     const minimums = optionalMapping(raw.shadow_minimum_answers, "shadow_minimum_answers");
-    const shadow_minimum_answers = { approvals: 20, questions: 20, code_owner_reviews: 10, deployments: 10 };
+    const shadow_minimum_answers = {
+      approvals: 20,
+      questions: 20,
+      code_owner_reviews: 10,
+      deployments: 10,
+    };
     for (const kind of KINDS) {
       const value = minimums[kind];
       if (value === undefined) continue;
@@ -121,7 +137,7 @@ export function loadConfig(path?: string): ProxyConfig {
       }
       shadow_minimum_answers[kind] = value;
     }
-    const sample = raw.sample === undefined ? 0.10 : raw.sample;
+    const sample = raw.sample === undefined ? 0.1 : raw.sample;
     if (typeof sample !== "number" || !Number.isFinite(sample) || sample < 0 || sample > 1) {
       throw new ConfigError("sample must be a number from 0 to 1");
     }
@@ -168,6 +184,9 @@ export function loadConfig(path?: string): ProxyConfig {
       graph,
     };
   } catch (error) {
-    throw new ConfigError(`${filename}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw new ConfigError(
+      `${filename}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    );
   }
 }

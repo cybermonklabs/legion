@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import { entrySection, parseEntry, type ProxyEntry, renderEntry } from "./entry.ts";
+import { entrySection, type ProxyEntry, parseEntry, renderEntry } from "./entry.ts";
 import { datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
-import { dispatchBackend, type DispatchLedgerDeps } from "./ledger-dispatch.ts";
+import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
 
 export type { DispatchLedgerDeps };
@@ -17,7 +17,12 @@ export interface LedgerBackend {
   dated: boolean;
   days(from?: string, to?: string): Promise<string[]>;
   read(day: string): Promise<LedgerSnapshot>;
-  insert(snapshot: LedgerSnapshot, day: string, section: string, rendered: string): Promise<InsertResult>;
+  insert(
+    snapshot: LedgerSnapshot,
+    day: string,
+    section: string,
+    rendered: string
+  ): Promise<InsertResult>;
 }
 
 export interface Ledger {
@@ -31,13 +36,17 @@ export class LedgerConflictError extends Error {
 }
 
 function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string): ProxyEntry[] {
-  const span = backend.dated ? datedSection(snapshot.markdown, day) : { start: 0, end: snapshot.markdown.length };
+  const span = backend.dated
+    ? datedSection(snapshot.markdown, day)
+    : { start: 0, end: snapshot.markdown.length };
   if (!span) return [];
   const text = snapshot.markdown.slice(span.start, span.end);
-  const sections = new Set(markdownLines(text).flatMap(({ text: line, top }) => {
-    const name = top && /^## ([a-z][a-z0-9_]*)\s*$/.exec(line)?.[1];
-    return name && name !== "graph_items" ? [name] : [];
-  }));
+  const sections = new Set(
+    markdownLines(text).flatMap(({ text: line, top }) => {
+      const name = top && /^## ([a-z][a-z0-9_]*)\s*$/.exec(line)?.[1];
+      return name && name !== "graph_items" ? [name] : [];
+    })
+  );
   return [...sections].flatMap((section) => {
     const result = readMarkedEntries(text, section, parseEntry);
     if (result.bad.length) throw new Error(`Ledger ${day} ${section}: ${result.bad[0]?.why}`);
@@ -55,8 +64,14 @@ function ordered(entries: ProxyEntry[]): ProxyEntry[] {
 
 export function createLedger(backend: LedgerBackend): Ledger {
   async function readDays(from?: string, to?: string): Promise<ProxyEntry[]> {
-    const days = (await backend.days(from, to)).filter((day) => (!from || from <= day) && (!to || day <= to));
-    return ordered((await Promise.all(days.map(async (day) => entriesOf(backend, await backend.read(day), day)))).flat());
+    const days = (await backend.days(from, to)).filter(
+      (day) => (!from || from <= day) && (!to || day <= to)
+    );
+    return ordered(
+      (
+        await Promise.all(days.map(async (day) => entriesOf(backend, await backend.read(day), day)))
+      ).flat()
+    );
   }
   return {
     readDays,
@@ -70,12 +85,14 @@ export function createLedger(backend: LedgerBackend): Ledger {
         const records = entriesOf(backend, snapshot, day);
         const existing = records.find((record) => record.id === entry.id);
         if (existing) {
-          if (!isDeepStrictEqual(entry, existing)) throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
+          if (!isDeepStrictEqual(entry, existing))
+            throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
           return existing;
         }
         if (options?.ifLatest !== undefined) {
           const latest = ordered(records).findLast((record) => sameItem(record, entry));
-          if ((latest?.id ?? null) !== options.ifLatest) throw new LedgerConflictError(`Ledger claim conflict for ${entry.item}`);
+          if ((latest?.id ?? null) !== options.ifLatest)
+            throw new LedgerConflictError(`Ledger claim conflict for ${entry.item}`);
         }
         let result: InsertResult;
         try {
@@ -87,13 +104,17 @@ export function createLedger(backend: LedgerBackend): Ledger {
         if (result.status === "rejected") throw new Error(result.reason || "Ledger write rejected");
         let returned: ProxyEntry | undefined;
         try {
-          returned = entriesOf(backend, await backend.read(day), day).find((record) => record.id === entry.id);
+          returned = entriesOf(backend, await backend.read(day), day).find(
+            (record) => record.id === entry.id
+          );
         } catch (error) {
           throw new Error(`Ambiguous ledger write ${entry.id}: ${String(error)}`);
         }
         if (returned && isDeepStrictEqual(entry, returned)) return returned;
         if (returned) throw new LedgerConflictError(`Ledger conflict at entry ${entry.id}`);
-        throw new Error(`Ambiguous ledger write ${entry.id}: ${result.reason ?? "entry did not read back"}`);
+        throw new Error(
+          `Ambiguous ledger write ${entry.id}: ${result.reason ?? "entry did not read back"}`
+        );
       }
       throw new LedgerConflictError(`Ledger changed repeatedly while appending ${entry.id}`);
     },
@@ -106,13 +127,26 @@ export function createLedger(backend: LedgerBackend): Ledger {
         if (index < 0) latest.push(entry);
         else latest[index] = entry;
       }
-      return ordered(latest.filter((entry) => ![
-        "verdict", "owner_wait", "confirmed", "unknown", "cancelled", "followed", "owner_answer",
-      ].includes(entry.type) && entry.state !== "final"));
+      return ordered(
+        latest.filter(
+          (entry) =>
+            ![
+              "verdict",
+              "owner_wait",
+              "confirmed",
+              "unknown",
+              "cancelled",
+              "followed",
+              "owner_answer",
+            ].includes(entry.type) && entry.state !== "final"
+        )
+      );
     },
   };
 }
 
 export function openLedger(ref: string, options: { dispatch?: DispatchLedgerDeps } = {}): Ledger {
-  return createLedger(ref.startsWith("dispatch://") ? dispatchBackend(ref, options.dispatch) : fileBackend(ref));
+  return createLedger(
+    ref.startsWith("dispatch://") ? dispatchBackend(ref, options.dispatch) : fileBackend(ref)
+  );
 }

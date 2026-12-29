@@ -1,8 +1,16 @@
-import { captureCommand, dispatchApiAnswer, type DispatchGet } from "./commands.ts";
+import { captureCommand, type DispatchGet, dispatchApiAnswer } from "./commands.ts";
 import { datedDays } from "./entry-format.ts";
 import { field, stringField } from "./json.ts";
 import type { LedgerBackend, LedgerSnapshot } from "./ledger.ts";
-import { type CommandText, type RecordDocument, readDocumentText, readRecordDocument, recordName, recordSectionPlacement, recordSlug } from "./record-doc.ts";
+import {
+  type CommandText,
+  type RecordDocument,
+  readDocumentText,
+  readRecordDocument,
+  recordName,
+  recordSectionPlacement,
+  recordSlug,
+} from "./record-doc.ts";
 
 type Scope = "issue" | "project";
 interface Edit {
@@ -26,20 +34,40 @@ const dispatch: DispatchLedgerDeps = {
     return dispatchApiAnswer(result.code, result.stdout, result.stderr);
   },
   async create(project, name, content) {
-    const result = await captureCommand(["dispatch", "artifact", "--project", project, "--name", name, "--content", content], { timeoutMs });
+    const result = await captureCommand(
+      ["dispatch", "artifact", "--project", project, "--name", name, "--content", content],
+      { timeoutMs }
+    );
     return { ok: result.code === 0, text: (result.stderr || result.stdout).trim() };
   },
   async insert(edit) {
-    const result = await captureCommand([
-      "dispatch", "doc-edit", `--${edit.scope}`, edit.key, "--artifact", edit.slug,
-      "--precondition-json", JSON.stringify({ document: edit.token }), "--ops-json-file", "-",
-    ], { timeoutMs, stdin: JSON.stringify([{ op: "insert", after: edit.after, markdown: edit.markdown }]) });
+    const result = await captureCommand(
+      [
+        "dispatch",
+        "doc-edit",
+        `--${edit.scope}`,
+        edit.key,
+        "--artifact",
+        edit.slug,
+        "--precondition-json",
+        JSON.stringify({ document: edit.token }),
+        "--ops-json-file",
+        "-",
+      ],
+      {
+        timeoutMs,
+        stdin: JSON.stringify([{ op: "insert", after: edit.after, markdown: edit.markdown }]),
+      }
+    );
     return { ok: result.code === 0, text: (result.stderr || result.stdout).trim() };
   },
 };
 
 export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch): LedgerBackend {
-  const match = /^dispatch:\/\/([A-Z][A-Z0-9]*(?:-\d+)?)(?:\/(?:artifact\/([A-Za-z0-9_.-]+)|(spec)))?$/.exec(ref);
+  const match =
+    /^dispatch:\/\/([A-Z][A-Z0-9]*(?:-\d+)?)(?:\/(?:artifact\/([A-Za-z0-9_.-]+)|(spec)))?$/.exec(
+      ref
+    );
   if (!match) throw new Error(`Invalid Dispatch ledger reference: ${ref}`);
   const key = match[1] as string;
   const slug = match[2] ?? match[3];
@@ -65,9 +93,12 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
         return datedDays(doc.markdown);
       }
       const response = await deps.get(`/api/v1/projects/${key}/artifacts?unlinked=true`);
-      if (response.status !== 200 || !Array.isArray(response.body)) throw new Error(`Could not list ledger documents of ${ref}`);
+      if (response.status !== 200 || !Array.isArray(response.body))
+        throw new Error(`Could not list ledger documents of ${ref}`);
       return response.body.flatMap((artifact) => {
-        const day = field(artifact, "kind") === "doc" && /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(stringField(artifact, "name"));
+        const day =
+          field(artifact, "kind") === "doc" &&
+          /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(stringField(artifact, "name"));
         return day ? [day[1] as string] : [];
       });
     },
@@ -80,12 +111,18 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
     async insert(snapshot: LedgerSnapshot, day, section, rendered) {
       if (!snapshot.token && !dated) {
         const created = await deps.create(key, recordName(day), `# Owner proxy record ${day}\n`);
-        return await readExisting(day)
+        return (await readExisting(day))
           ? { status: "stale" }
           : { status: "ambiguous", reason: created.text || "New day did not read back" };
       }
       const doc = snapshot as RecordDocument;
-      const answer = await deps.insert({ scope, key, slug: slug ?? recordSlug(day), token: doc.token, ...recordSectionPlacement(doc, section, rendered, dated ? day : undefined) });
+      const answer = await deps.insert({
+        scope,
+        key,
+        slug: slug ?? recordSlug(day),
+        token: doc.token,
+        ...recordSectionPlacement(doc, section, rendered, dated ? day : undefined),
+      });
       if (answer.ok) return { status: "sent" };
       if (/^PRECONDITION_FAILED:/m.test(answer.text)) return { status: "stale" };
       if (/^(CAP_EXCEEDED|FORBIDDEN|UNAUTHORIZED|INVALID_OP):/m.test(answer.text)) {

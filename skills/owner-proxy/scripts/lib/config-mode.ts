@@ -11,20 +11,27 @@ export function effectiveModeResult(
   kind: Kind,
   project?: string
 ): EffectiveModeResult {
-  const mode = (project ? config.projects[project]?.kinds?.[kind] : undefined) ?? config.kinds[kind];
+  const mode =
+    (project ? config.projects[project]?.kinds?.[kind] : undefined) ?? config.kinds[kind];
   if (mode !== "decide") return { mode };
 
   const owner: ModeRecords = {};
   const local: ModeRecords = {};
   for (const record of records) {
     if (record.kind !== kind) continue;
-    const scoped = record.project === undefined ? owner : record.project === project ? local : undefined;
+    const scoped =
+      record.project === undefined ? owner : record.project === project ? local : undefined;
     if (!scoped) continue;
-    if (record.type === "round" && (!scoped.round || Date.parse(record.at) >= Date.parse(scoped.round.at))) {
+    if (
+      record.type === "round" &&
+      (!scoped.round || Date.parse(record.at) >= Date.parse(scoped.round.at))
+    ) {
       scoped.round = record;
     }
-    if ((record.type === "mode_hold" || record.type === "mode_hold_cleared") &&
-      (!scoped.hold || Date.parse(record.at) >= Date.parse(scoped.hold.at))) {
+    if (
+      (record.type === "mode_hold" || record.type === "mode_hold_cleared") &&
+      (!scoped.hold || Date.parse(record.at) >= Date.parse(scoped.hold.at))
+    ) {
       scoped.hold = record;
     }
   }
@@ -32,29 +39,52 @@ export function effectiveModeResult(
   const round = local.round ?? owner.round;
   if (!round) return { mode: "shadow", reason: "No measured shadow round for this kind" };
   if (round.state !== "met") {
-    return { mode: "shadow", reason: `Latest shadow round is ${round.state === "unmet" ? "unmet" : "unmeasured"}` };
+    return {
+      mode: "shadow",
+      reason: `Latest shadow round is ${round.state === "unmet" ? "unmet" : "unmeasured"}`,
+    };
   }
   const minimum = config.shadow_minimum_answers[kind];
-  if (typeof round.owner_answers !== "number" || !Number.isSafeInteger(round.owner_answers) || round.owner_answers < minimum) {
+  if (
+    typeof round.owner_answers !== "number" ||
+    !Number.isSafeInteger(round.owner_answers) ||
+    round.owner_answers < minimum
+  ) {
     return { mode: "shadow", reason: `Shadow round requires at least ${minimum} owner answers` };
   }
   const roundAt = Date.parse(round.at);
   const configAt = Date.parse(config.changed_at);
   const answered = records.some((record) => {
-    if (record.type !== "shadow_report" || record.kind !== kind || record.project !== round.project ||
-      record.round_id !== round.id || typeof record.answered_at !== "string") return false;
+    if (
+      record.type !== "shadow_report" ||
+      record.kind !== kind ||
+      record.project !== round.project ||
+      record.round_id !== round.id ||
+      typeof record.answered_at !== "string"
+    )
+      return false;
     const answeredAt = Date.parse(record.answered_at);
     return roundAt <= answeredAt && answeredAt < configAt;
   });
   if (!answered) {
-    return { mode: "shadow", reason: "No matching shadow report was answered before the config edit" };
+    return {
+      mode: "shadow",
+      reason: "No matching shadow report was answered before the config edit",
+    };
   }
 
-  if (owner.hold?.type === "mode_hold") return { mode: "shadow", reason: "Owner mode hold is active" };
-  if (local.hold?.type === "mode_hold") return { mode: "shadow", reason: `Mode hold is active for ${project}` };
+  if (owner.hold?.type === "mode_hold")
+    return { mode: "shadow", reason: "Owner mode hold is active" };
+  if (local.hold?.type === "mode_hold")
+    return { mode: "shadow", reason: `Mode hold is active for ${project}` };
   return { mode: "decide" };
 }
 
-export function effectiveMode(config: ProxyConfig, records: readonly ProxyEntry[], kind: Kind, project?: string): Mode {
+export function effectiveMode(
+  config: ProxyConfig,
+  records: readonly ProxyEntry[],
+  kind: Kind,
+  project?: string
+): Mode {
   return effectiveModeResult(config, records, kind, project).mode;
 }

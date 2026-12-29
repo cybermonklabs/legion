@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { newEntry, parseEntry, registerEntryType, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  newEntry,
+  parseEntry,
+  registerEntryType,
+  renderEntry,
+} from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readMarkedEntries } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 
 const common = {
@@ -26,7 +31,13 @@ for (const [type, details] of Object.entries({
   found: { arrived: "2026-12-10T23:59:00.000Z", free_at: null, found_by: "event", event_id: 19 },
   judging: { judge_session: "judge-1", started: common.at, slot: 2, event_ids: [19] },
   verdict_before: basis,
-  verdict: { ...basis, verdict: "act", act_text: "é\n```\n## proxy", evidence: ["dispatch://REC-1"], sample: false },
+  verdict: {
+    ...basis,
+    verdict: "act",
+    act_text: "é\n```\n## proxy",
+    evidence: ["dispatch://REC-1"],
+    sample: false,
+  },
   owner_wait: { reason: "proxy opened the pull request" },
   retry: { attempts: 2 },
   intent: { operation: "approve" },
@@ -76,14 +87,35 @@ for (const [type, details] of Object.entries({
 
 test("assigns a ULID and UTC time without guessing the actor or session", () => {
   const before = Date.now();
-  const first = newEntry({ type: "wake", kind: "proxy", actor: "proxy-writer", session: "parent-1" });
-  const second = newEntry({ type: "wake", kind: "proxy", actor: "proxy-writer", session: "parent-1" });
+  const first = newEntry({
+    type: "wake",
+    kind: "proxy",
+    actor: "proxy-writer",
+    session: "parent-1",
+  });
+  const second = newEntry({
+    type: "wake",
+    kind: "proxy",
+    actor: "proxy-writer",
+    session: "parent-1",
+  });
   expect(first.id).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
   expect(first.id).not.toBe(second.id);
   expect(Date.parse(first.at)).toBeGreaterThanOrEqual(before);
   expect(Date.parse(first.at)).toBeLessThanOrEqual(Date.now());
   expect(() => parseEntry({ ...first, actor: "" })).toThrow(/actor/);
   expect(() => parseEntry({ ...first, session: "" })).toThrow(/session/);
+});
+
+test("a Dispatch arrival keeps the source's microsecond precision in the ledger", () => {
+  const arrived = "2026-11-29T10:55:37.379575Z";
+  const entry = parseEntry({ ...common, ...item, type: "found", arrived });
+  const result = readMarkedEntries(
+    `## questions\n\n${renderEntry(entry)}`,
+    "questions",
+    parseEntry
+  );
+  expect(result.entries[0]?.arrived).toBe(arrived);
 });
 
 test("rejects non-JSON data, invalid dates and verdict receipts missing their hash", () => {
@@ -102,7 +134,9 @@ test("a registered type validates its own fields without dropping the common ide
   const raw = { ...common, kind: "proxy", type: "fixture_extension", score: 3, labels: ["a"] };
   expect(parseEntry(raw)).toEqual({ ...raw, verified: true });
   expect(() => parseEntry({ ...raw, score: 2 })).toThrow(/score 3/);
-  expect(() => parseEntry({ ...raw, type: "unknown_fixture_extension" })).toThrow(/unknown_fixture_extension/);
+  expect(() => parseEntry({ ...raw, type: "unknown_fixture_extension" })).toThrow(
+    /unknown_fixture_extension/
+  );
 });
 
 test("a fenced heading cannot move an entry to another section and a partial record is reported", () => {

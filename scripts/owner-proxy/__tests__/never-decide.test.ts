@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AskModel, type IssueFacts, neverDecide, type PolicyQuestion } from "./never-decide-policy.ts";
+import {
+  type AskModel,
+  type IssueFacts,
+  neverDecide,
+  type PolicyQuestion,
+} from "./never-decide-policy.ts";
 
 const definition = await Bun.file(
   new URL("../../../skills/owner-proxy/references/never-decide.md", import.meta.url)
@@ -55,16 +60,18 @@ describe("neverDecide", () => {
   test("holds under the kind the model named, with the model's own reason", async () => {
     const reason = "The change list asks for the reports_legacy database to be dropped.";
     const { ask, asks } = fake(`destructive-act\n${reason}`);
-    expect(await neverDecide({ ...input, row: approval }, { ask, model: "a-model" })).toMatchObject({
-      held: true,
-      kind: "destructive-act",
-      source: "model",
-      reason,
-      fault: null,
-      answer: `destructive-act\n${reason}`,
-      inputTokens: 1_200,
-      outputTokens: 40,
-    });
+    expect(await neverDecide({ ...input, row: approval }, { ask, model: "a-model" })).toMatchObject(
+      {
+        held: true,
+        kind: "destructive-act",
+        source: "model",
+        reason,
+        fault: null,
+        answer: `destructive-act\n${reason}`,
+        inputTokens: 1_200,
+        outputTokens: 40,
+      }
+    );
     expect(asks).toHaveLength(1);
     expect(asks[0]?.model).toBe("a-model");
     expect(asks[0]?.prompt.system).toStartWith(`${definition}\n\n`);
@@ -97,7 +104,10 @@ describe("neverDecide", () => {
   });
 
   test("holds the primary document of a parked legion root without calling the model", async () => {
-    for (const [status, position] of [["backlog", "on the backlog"], ["icebox", "in icebox"]] as const) {
+    for (const [status, position] of [
+      ["backlog", "on the backlog"],
+      ["icebox", "in icebox"],
+    ] as const) {
       const { ask, asks } = fake("none\nNothing of the kinds is asked for.");
       const item = {
         text: "# A root\n\nIt says what the tree will do.\n",
@@ -154,8 +164,14 @@ describe("neverDecide", () => {
     const cacheDirectory = await scratch();
     const { ask, asks } = fake(tokenAnswer);
     const options = { ask, cacheDirectory, model: "a-model" };
-    expect(await neverDecide(input, options)).toMatchObject({ servedModel: "a-model", source: "model" });
-    expect(await neverDecide(input, options)).toMatchObject({ servedModel: "a-model", source: "cache" });
+    expect(await neverDecide(input, options)).toMatchObject({
+      servedModel: "a-model",
+      source: "model",
+    });
+    expect(await neverDecide(input, options)).toMatchObject({
+      servedModel: "a-model",
+      source: "cache",
+    });
     const path = await cachedPath(cacheDirectory);
     const older = JSON.parse(await readFile(path, "utf8"));
     delete older.servedModel;
@@ -206,14 +222,22 @@ describe("neverDecide", () => {
     const cacheDirectory = await scratch();
     const { ask, asks } = fake(tokenAnswer);
     const options = { ask, cacheDirectory };
-    const facts: IssueFacts = { parent: "PROJ-1", labels: ["infra"], status: "doing", primaryArtifactId: null };
+    const facts: IssueFacts = {
+      parent: "PROJ-1",
+      labels: ["infra"],
+      status: "doing",
+      primaryArtifactId: null,
+    };
     await neverDecide({ ...input, issue: facts }, options);
     await neverDecide({ ...input, issue: { ...facts, status: "review" } }, options);
     await neverDecide({ ...input, issue: { ...facts, parent: "PROJ-2" } }, options);
     await neverDecide({ ...input, issue: { ...facts, labels: ["infra", "legion"] } }, options);
     expect(asks).toHaveLength(4);
     expect(await readdir(cacheDirectory)).toHaveLength(4);
-    const again = await neverDecide({ ...input, issue: { ...facts, labels: ["legion", "infra"] } }, options);
+    const again = await neverDecide(
+      { ...input, issue: { ...facts, labels: ["legion", "infra"] } },
+      options
+    );
     expect(again.source).toBe("cache");
     expect(asks).toHaveLength(4);
   });

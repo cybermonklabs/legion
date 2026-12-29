@@ -1,0 +1,79 @@
+import { expect, test } from "bun:test";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decisionContext } from "../../../skills/owner-proxy/scripts/lib/judge-context.ts";
+import type { DispatchItem } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+
+const priorAnswer = {
+  kind: "answer" as const,
+  link: "dispatch://TEST-7/ask/01333333-1111-4222-8333-444444444444",
+  date: "2026-01-01T00:00:00Z",
+  quotes: ["Include the migration costs in the comparison."],
+  same_question: false,
+  context: "A direct answer on comparing two migration proposals.",
+};
+
+// Not parallel: the judge launcher reads OWNER_PROXY_OMP from the process environment.
+test("decision support passes only the factual question and issue to a fresh skill reader", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-decision-reader-"));
+  const launcher = join(directory, "omp");
+  const oldLauncher = process.env.OWNER_PROXY_OMP;
+  const work: DispatchItem = {
+    item: "dispatch://TEST-42/ask/01222222-1111-4222-8333-444444444444",
+    id: "01222222-1111-4222-8333-444444444444",
+    issue: "TEST-42",
+    project: "TEST",
+    kind: "questions",
+    revision: null,
+    arrived: "2026-01-02T00:00:00Z",
+    documents: [],
+  };
+  try {
+    await writeFile(
+      launcher,
+      `#!${process.execPath}\n${`
+      const flags = process.argv.slice(2);
+      if (!flags.some((flag) => flag.startsWith("--skills=") && flag.includes("dispatch-decision-support"))) process.exit(4);
+      const {default: activate} = await import(flags[flags.indexOf("--extension") + 1]);
+      const tools = new Map();
+      activate({on() {}, registerTool(tool) { tools.set(tool.name, tool); }});
+      for await (const line of console) {
+        const request = JSON.parse(line);
+        for (const uri of ["skill://dispatch-decision-support", "skill://using-dispatch"]) {
+          await tools.get("decision_read_skill").execute("test-read", {uri});
+        }
+        await Bun.write("reader-input.json", request.message);
+        console.log(JSON.stringify({type: "message_end", message: {role: "assistant", content: [{type: "text", text: JSON.stringify(${JSON.stringify([priorAnswer])})}]}}));
+        console.log(JSON.stringify({type: "prompt_result", id: request.id, status: "completed"}));
+      }
+    `}`
+    );
+    await chmod(launcher, 0o700);
+    process.env.OWNER_PROXY_OMP = launcher;
+    const facts = {
+      subject: "Should we compare both migration proposals?",
+      evidence: [
+        {
+          link: "dispatch://TEST-42",
+          text: "This detail must stay in the facts packet.",
+        },
+      ],
+    };
+    const context = await decisionContext(work, facts, "owner@example.test", directory, {
+      directory,
+      model: "test-model",
+      timeoutMs: 3_000,
+    });
+    expect(context.records).toEqual([priorAnswer]);
+    const input = await readFile(
+      join(directory, "decision-support", context.session, "reader-input.json"),
+      "utf8"
+    );
+    expect(JSON.parse(input)).toEqual({ question: facts.subject, issue: "TEST-42" });
+  } finally {
+    if (oldLauncher === undefined) delete process.env.OWNER_PROXY_OMP;
+    else process.env.OWNER_PROXY_OMP = oldLauncher;
+    await rm(directory, { recursive: true, force: true });
+  }
+});

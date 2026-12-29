@@ -1,9 +1,9 @@
 import { parseArgs } from "node:util";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
+import { field } from "./json.ts";
 import { describeDispatchItem, dispatchAskTarget } from "./judge-packet.ts";
 import { resumeJudge, startJudge } from "./judge-runtime.ts";
 import { matchesWork, readWork } from "./judge-work.ts";
-import { field } from "./json.ts";
 import { openLedger } from "./ledger.ts";
 
 export { resumeJudge, startJudge } from "./judge-runtime.ts";
@@ -13,41 +13,66 @@ interface JudgeCommandDependencies<WorkItem> {
 }
 
 export async function judgeCommand<WorkItem>(
-  args: string[], configPath?: string, deps: JudgeCommandDependencies<WorkItem> = {},
+  args: string[],
+  configPath?: string,
+  deps: JudgeCommandDependencies<WorkItem> = {}
 ) {
-  const { values } = parseArgs({ args, options: {
-    item: { type: "string" }, ledger: { type: "string" }, "work-json": { type: "string" },
-  } });
-  if (values["work-json"] !== undefined && (values["work-json"] !== "-" || values.item || values.ledger)) {
+  const { values } = parseArgs({
+    args,
+    options: {
+      item: { type: "string" },
+      ledger: { type: "string" },
+      "work-json": { type: "string" },
+    },
+  });
+  if (
+    values["work-json"] !== undefined &&
+    (values["work-json"] !== "-" || values.item || values.ledger)
+  ) {
     throw new Error("Use --work-json - or --item with --ledger");
   }
   const config = loadConfig(configPath);
   if (values["work-json"] === "-") {
     const raw: unknown = JSON.parse(await Bun.stdin.text());
     const work = readWork(raw);
+    const prepare = () =>
+      deps.preparePackets?.(raw as WorkItem, config) ?? Promise.resolve(undefined);
     if (field(raw, "reason") === "resume") {
-      const latest = (await openLedger(config.ledger).readDays()).findLast((entry) => matchesWork(entry, work));
-      if (latest && (latest.type === "judging" || latest.type === "verdict_before") && typeof latest.judge_session === "string") {
-        const { session, pid } = await resumeJudge(latest.judge_session, config);
+      const latest = (await openLedger(config.ledger).readDays()).findLast((entry) =>
+        matchesWork(entry, work)
+      );
+      if (
+        latest &&
+        (latest.type === "judging" || latest.type === "verdict_before") &&
+        typeof latest.judge_session === "string"
+      ) {
+        const { session, pid } = await resumeJudge(latest.judge_session, config, prepare);
         return { session, pid };
       }
     }
-    const packetDir = work.packetDir ?? await deps.preparePackets?.(raw as WorkItem, config);
-    const { session, pid } = await startJudge({ ...work, packetDir }, config);
+    const { session, pid } = await startJudge(work, config, prepare);
     return { session, pid };
   }
   if (!values.item || !values.ledger) throw new Error("Use --work-json - or --item with --ledger");
   const { issue } = dispatchAskTarget(values.item);
-  const project = issue.split("-")[0]!;
-  if (effectiveMode(config, [], "approvals", project) === "off" &&
-      effectiveMode(config, [], "questions", project) === "off") {
+  const project = issue.slice(0, issue.indexOf("-"));
+  if (
+    effectiveMode(config, [], "approvals", project) === "off" &&
+    effectiveMode(config, [], "questions", project) === "off"
+  ) {
     throw new Error("This project has no live Dispatch kind");
   }
   const item = await describeDispatchItem(values.item);
   const ref = values.ledger;
-  const result = await startJudge({ ...item, entry_id: null, free_at: null, mode: "shadow" }, { ...config, ledger: ref });
+  const result = await startJudge(
+    { ...item, entry_id: null, free_at: null, mode: "shadow" },
+    { ...config, ledger: ref }
+  );
   await result.completion;
-  const entry = (await openLedger(ref).readDays()).findLast((record) => record.judge_session === result.session);
-  if (entry?.type !== "verdict") throw new Error(String(entry?.reason ?? "The judge did not record a final verdict"));
+  const entry = (await openLedger(ref).readDays()).findLast(
+    (record) => record.judge_session === result.session
+  );
+  if (entry?.type !== "verdict")
+    throw new Error(String(entry?.reason ?? "The judge did not record a final verdict"));
   return { entry };
 }

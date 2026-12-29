@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../graph/entry.ts";
 import {
@@ -20,7 +21,6 @@ import {
   type UndatedOutcome,
   verdictOutcomes,
 } from "../graph/outcome.ts";
-import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 
 const directories = temporaryDirectories("graph-outcome");
 
