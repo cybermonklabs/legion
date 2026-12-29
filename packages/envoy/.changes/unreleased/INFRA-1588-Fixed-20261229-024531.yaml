@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar can send a message to an agent that works on none of the issues of the request. Before, such a message was refused, and the other changes of the same request were lost with it."
+time: 2026-12-29T02:45:31Z
+custom:
+  Issue: INFRA-1588
