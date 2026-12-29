@@ -19280,10 +19280,10 @@ describe("envoy OMP extension", () => {
         expect(firstReply?.body.body).toContain("first");
       });
 
-      test("shutdown after session_switch stops only the current session's command", async () => {
+      test("shutdown after session_switch stops both sessions' commands and answers both", async () => {
         const other = otherSessionDirectory();
         const { agent, context, fixture, loopRunning, replied, replies, work } =
-          await bootShellSession("shell-switch-shutdown-isolate", {
+          await bootShellSession("shell-switch-shutdown-all", {
             accept: (count) => ({
               accepted: true,
               body:
@@ -19293,41 +19293,38 @@ describe("envoy OMP extension", () => {
             }),
           });
 
-        agent.push(directDispatchEnvelope("steer", "shell-switch-shutdown-isolate-1"));
-        const pidA = await loopRunning(join(work, "a_pid"), "session A's command to write its pid");
-        expect(pidA).toBeGreaterThan(0);
-        expect(alive(pidA)).toBe(true);
+        agent.push(directDispatchEnvelope("steer", "shell-switch-shutdown-all-1"));
+        await loopRunning(join(work, "a_pid"), "session A's command to write its pid");
 
         await moveHost(fixture, other);
         const moved = natsState.controls.get("notifications.agent.ses_after_shell");
         if (moved === undefined) throw new Error("the new agent subject was not subscribed");
         moved.push(
-          directDispatchEnvelope("steer", "shell-switch-shutdown-isolate-2", {
+          directDispatchEnvelope("steer", "shell-switch-shutdown-all-2", {
             messageID: NEXT_MESSAGE_ID,
           })
         );
-        const pidBWritten = await until("session B's command to write its pid", () => {
+        await until("session B's command to write its pid", () => {
           const text = existsSync(join(other, "b_pid"))
             ? readFileSync(join(other, "b_pid"), "utf8")
             : "";
           return /^\d+\n$/u.test(text) ? text : undefined;
         });
-        const pidB = Number(pidBWritten);
-        expect(pidB).toBeGreaterThan(0);
-        expect(alive(pidB)).toBe(true);
 
         await fixture.handlers.get("session_shutdown")?.({}, context);
 
-        await replied(1);
+        await replied(2);
+
         const bReply = replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID));
         expect(bReply?.body).toMatchObject({
           body: "!echo $$ > b_pid; exec sleep 600\n\nThe command printed nothing.\n\nThe command was stopped.",
         });
 
-        expect(alive(pidA)).toBe(true);
-
-        writeFileSync(join(work, "a_go"), "");
-        await replied(2);
+        const aReply = replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID));
+        expect(aReply?.body).toMatchObject({
+          command_outcome: "ran",
+        });
+        expect(aReply?.body.body).toContain("The command was stopped.");
       });
     });
 

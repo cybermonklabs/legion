@@ -2941,7 +2941,7 @@ function installPersonTurns(
   return {
     btwEvents,
     noteBtw,
-    stopRunningShellCommands: piShellShutdownCallback(() => vars.sessionID),
+    stopRunningShellCommands: piShellShutdownCallback(),
     answeringCommands,
     commandAnswerKey,
     answerCommand,

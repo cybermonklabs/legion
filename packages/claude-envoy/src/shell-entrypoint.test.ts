@@ -410,8 +410,8 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
     expect(getRunningCommand(state.sessionId)).toBeUndefined()
   })
 
-  test("descendant killed: child processes terminated on stop", async () => {
-    const pidFile = join(directory, "child-claude.pid")
+  test("descendant killed: grandchild process terminated on stop", async () => {
+    const pidFile = join(directory, "grandchild-claude.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const { adapter, state } = claudeAdapter(
       {},
@@ -424,17 +424,17 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
     const running = runClaudeShellCommand(
       adapter,
       state.sessionId,
-      `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
+      `!sh -c '(sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`,
       { limitMs: 10_000, messageId: "msg_desc" },
     )
     await started
 
-    const childPid = await readChildPid(pidFile)
+    const grandchildPid = await readChildPid(pidFile)
 
     stopAllCommands()
     await running
 
-    await awaitProcessExit(childPid)
+    await awaitProcessExit(grandchildPid)
   })
 })
 
@@ -578,8 +578,8 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
     expect(getRunningCommand(state.sessionId)).toBeUndefined()
   })
 
-  test("descendant killed: child processes terminated on stop", async () => {
-    const pidFile = join(directory, "child-codex.pid")
+  test("descendant killed: grandchild process terminated on stop", async () => {
+    const pidFile = join(directory, "grandchild-codex.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const { adapter, state } = codexAdapter(
       {},
@@ -592,17 +592,17 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
     const running = runCodexShellCommand(
       adapter,
       state.sessionId,
-      `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
+      `!sh -c '(sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`,
       { limitMs: 10_000, messageId: "msg_desc" },
     )
     await started
 
-    const childPid = await readChildPid(pidFile)
+    const grandchildPid = await readChildPid(pidFile)
 
     stopAllCommands()
     await running
 
-    await awaitProcessExit(childPid)
+    await awaitProcessExit(grandchildPid)
   })
 })
 
@@ -1730,8 +1730,8 @@ describe("shell and model turn lifetimes are independent", () => {
     server.close()
   })
 
-  test("shutdown (stopAllCommands) kills running command and its descendant processes", async () => {
-    const pidFile = join(directory, "child-shutdown.pid")
+  test("shutdown (stopAllCommands) kills running command and its grandchild processes", async () => {
+    const pidFile = join(directory, "grandchild-shutdown.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const adapter = makeHostAdapter(
       {
@@ -1747,16 +1747,17 @@ describe("shell and model turn lifetimes are independent", () => {
         },
       },
     )
+    const cmd = `sh -c '(sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`
     const running = executeShellCommand(
       adapter,
       "ses_shutdown",
-      `sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
-      `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
+      cmd,
+      `!${cmd}`,
       { limitMs: 30_000, messageId: "msg_shutdown" },
     )
     await started
 
-    const childPid = await readChildPid(pidFile)
+    const grandchildPid = await readChildPid(pidFile)
 
     stopAllCommands()
     const outcome = await running
@@ -1764,11 +1765,11 @@ describe("shell and model turn lifetimes are independent", () => {
     expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped)
     expect(getRunningCommand("ses_shutdown")).toBeUndefined()
 
-    await awaitProcessExit(childPid)
+    await awaitProcessExit(grandchildPid)
   })
 
-  test("timeout kills running command and its descendant processes", async () => {
-    const pidFile = join(directory, "child-timeout.pid")
+  test("timeout kills running command and its grandchild processes", async () => {
+    const pidFile = join(directory, "grandchild-timeout.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const adapter = makeHostAdapter(
       {
@@ -1784,23 +1785,24 @@ describe("shell and model turn lifetimes are independent", () => {
         },
       },
     )
+    const cmd = `sh -c '(sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`
     const running = executeShellCommand(
       adapter,
       "ses_timeout",
-      `sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
-      `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
+      cmd,
+      `!${cmd}`,
       { limitMs: 200, messageId: "msg_timeout" },
     )
     await started
 
-    const childPid = await readChildPid(pidFile)
+    const grandchildPid = await readChildPid(pidFile)
 
     const outcome = await running
 
     expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.timeout(200))
     expect(getRunningCommand("ses_timeout")).toBeUndefined()
 
-    await awaitProcessExit(childPid)
+    await awaitProcessExit(grandchildPid)
   })
 
   test("negative control: stopSessionCommands is what kills a shell, not turn state", async () => {

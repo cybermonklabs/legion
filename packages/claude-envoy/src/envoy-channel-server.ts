@@ -73,7 +73,6 @@ import {
 import {
   executeShellCommand,
   type ShellHostAdapter,
-  type ShellSessionState,
   stopAllCommands as stopAllShellCommands,
 } from "@legion/envoy-client/shell-host"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
@@ -235,6 +234,7 @@ import { shorterInterval } from "./shorter-interval"
 import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
+import { createClaudeShellAdapter } from "./shell-adapter"
 import {
   type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,
@@ -4216,26 +4216,22 @@ export async function runEnvoyChannelServer(): Promise<void> {
     (text) => serverStderr(`envoy-channel: ${text}\n`),
   )
 
-  const shellAdapter = (): ShellHostAdapter => {
-    const session: ShellSessionState = {
-      sessionId: identity.id,
-      isShuttingDown: () => stopping,
-      isSessionOpen: (sid) => !stopping && identity.id === sid,
-      isSessionCurrent: (sid) => !stopping && identity.id === sid,
-      getWorkingDirectory: () => directory,
-    }
-    return {
-      session,
-      shellConfig: () => ({
-        shell: process.env["SHELL"] ?? "/bin/bash",
-        env: { ...process.env } as Record<string, string | undefined>,
-      }),
-      async onContextInject(_sessionId, report, _messageId) {
-        const text = shellCommandMessage(report)
-        await claude.showStatus(text)
+  const shellAdapter = (): ShellHostAdapter =>
+    createClaudeShellAdapter(
+      {
+        sessionId: () => identity.id,
+        isShuttingDown: () => stopping,
+        isRelayOpen: () => !stopping,
+        isCurrent: () => !stopping,
+        workingDirectory: () => directory,
       },
-    }
-  }
+      {
+        async onContextInject(_sessionId, report, _messageId) {
+          const text = shellCommandMessage(report)
+          await claude.showStatus(text)
+        },
+      },
+    )
 
   const router = (
     state: UserTurnState,

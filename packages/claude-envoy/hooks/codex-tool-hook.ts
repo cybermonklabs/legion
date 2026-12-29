@@ -136,7 +136,7 @@ async function postToolUse(text: string): Promise<void> {
   const context = JSON.stringify({
     hookSpecificOutput: {
       additionalContext,
-      hookEventName: "PostToolUse",
+      hookEventName: hookEventName ?? "PostToolUse",
     },
   })
   let updateMark: string | undefined

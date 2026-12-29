@@ -123,8 +123,8 @@ export function refusePiShellOnClose(shuttingDown: boolean, body: string): strin
   return shuttingDown ? shellCommandShutdownReport(body) : shellCommandMovedReport(body);
 }
 
-export function piShellShutdownCallback(currentSessionId: () => string): () => void {
-  return () => stopSessionCommands(currentSessionId());
+export function piShellShutdownCallback(): () => void {
+  return () => stopAllCommands();
 }
 
 export {
