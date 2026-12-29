@@ -361,7 +361,7 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 // for a table of which the role could not read every column before.
 func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	t.Parallel()
-	const control = "20261225191823_repository_columns_pull_request_heads.up.sql"
+	const control = "20261229080024_repository_columns_pull_request_heads.up.sql"
 	list, err := os.ReadFile("testdata/lock_form_migrations.txt")
 	if err != nil {
 		t.Fatal(err)

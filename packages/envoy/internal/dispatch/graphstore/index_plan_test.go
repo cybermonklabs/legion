@@ -1624,7 +1624,7 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 			predicate: "to_kind in ('block', 'comment_block', 'ask_block', 'message_block') " +
 				`and (split_part(to_id, '#', 1) collate "C") is not null`,
 		},
-		migration: "20261227030100_graph_tuples_block_owner_key.up.sql",
+		migration: "20261229080122_graph_tuples_block_owner_key.up.sql",
 	},
 	{
 		requiredGraphIndex: requiredGraphIndex{
