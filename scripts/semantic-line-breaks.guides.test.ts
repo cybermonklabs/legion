@@ -156,9 +156,13 @@ test("runbook links to Kubernetes and rollback procedures resolve", () => {
       ) {
         continue;
       }
-      // The rollback files still link to the Kubernetes guides this change deletes, and the
-      // change that deletes those files carries their link removals.
-      if (source.startsWith(`${ROLLBACKS}/`) && file.startsWith(`${KUBERNETES}/`)) continue;
+      if (
+        source.startsWith(`${ROLLBACKS}/`) &&
+        file.startsWith(`${KUBERNETES}/`) &&
+        file !== `${KUBERNETES}/the-ways-back-a-rollback-runs.md`
+      ) {
+        continue;
+      }
       checked++;
       const location = `${source}:${position?.start.line} → ${url}`;
       if (!existsSync(resolve(REPO_ROOT, file))) {
