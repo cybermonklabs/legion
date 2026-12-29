@@ -11,6 +11,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -145,6 +147,31 @@ func matchIssueListStamps(t *testing.T) {
 	matchContentMigration(t, path, triggersAtOnce(written))
 }
 
+func matchIssueListPolicies(t *testing.T) {
+	t.Helper()
+	for name, tables := range map[string][]string{
+		"20261227153101_issue_folds_policy":           {"issue_folds"},
+		"20261227153102_issue_last_event_policy":      {"issue_last_event"},
+		"20261227153103_issues_never_appended_policy": {"issues_never_appended"},
+		"20261227153104_workflow_run_policies":        {"workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"},
+	} {
+		path := "migrations/" + name + ".up.sql"
+		header, _, found := strings.Cut(heldMigration(t, path), "set local lock_timeout")
+		if !found {
+			t.Fatalf("%s bounds no lock", path)
+		}
+		var policies strings.Builder
+		for _, table := range tables {
+			policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policies.WriteString(policy)
+		}
+		matchContentMigration(t, path, header+RowSecurityClasses.readsStopped(contentPolicies.Wait, tables, policies.String()))
+	}
+}
+
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there
 // before the first stamp is.
 func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
@@ -169,6 +196,128 @@ func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
 		if stamps := "migrations/" + migrations[first].Name; path > stamps {
 			t.Errorf("%s adds a protection column after %s, whose stampers can read it", path, stamps)
 		}
+	}
+}
+
+const viewerFunctionTables = `create table public.projects (key text primary key, visibility text not null default 'public');
+	create table public.project_privacy_preparations (project_key text, revision integer, state text);
+	`
+
+func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	ctx := t.Context()
+	changeRow(t, database, `create table public.retention_parent (id text);
+		create table public.required_content (id text)`)
+	classes := RowSecurityList{
+		"retention_parent": {Class: RowSecurityServer},
+		"retired_content":  {Class: RowSecurityServer, Retirable: true, PartitionOf: "retention_parent"},
+		"required_content": {Class: RowSecurityServer},
+	}
+	for _, name := range []string{"retired_content", "required_content"} {
+		sql, err := rowSecurityPolicySQL(classes, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "required_content" {
+			changeRow(t, database, "drop table public.required_content")
+		}
+		_, err = database.Pool.Exec(ctx, sql)
+		if name == "retired_content" && err != nil {
+			t.Fatalf("retired partition prevents rollout: %v", err)
+		}
+		if name == "required_content" && !ReadSQLState(err).Is("42P01") {
+			t.Fatalf("missing required table = %v, want SQLSTATE 42P01", err)
+		}
+	}
+	changeRow(t, database, viewerFunctionTables)
+	for _, name := range []string{"20261225163000_request_roles.up.sql", "20261225163001_viewer_functions.up.sql"} {
+		body, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changeRow(t, database, string(body))
+	}
+	changeRow(t, database, "create table public.retired_content (id text)")
+	present, err := rowSecurityPolicySQL(classes, "retired_content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, present)
+	var enabled bool
+	if err := database.Pool.QueryRow(ctx, `select relrowsecurity and exists (select from pg_policy where polrelid = pg_class.oid)
+		from pg_class where oid = 'public.retired_content'::regclass`).Scan(&enabled); err != nil || !enabled {
+		t.Fatalf("present retirable relation enabled with policies = %t (%v), want true", enabled, err)
+	}
+	changeRow(t, database, "drop table public.retired_content")
+	changeRow(t, database, "drop table public.retention_parent")
+	sql, err := rowSecurityPolicySQL(classes, "retired_content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, sql); !ReadSQLState(err).Is("42P01") {
+		t.Fatalf("retired partition without its required parent = %v, want SQLSTATE 42P01", err)
+	}
+}
+
+func TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads(t *testing.T) {
+	database := openMigratedTestStore(t, 20261225192310)
+	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
+	changeRow(t, database, `insert into messages (id, issue_key, author, body)
+		values ('e7000000-0000-4000-8000-000000000001', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'original text')`)
+	changeRow(t, database, `insert into comments (id, issue_key, author, body)
+		values ('e7000000-0000-4000-8000-000000000002', 'KEYCASE-2', '{"kind":"user","id":"dave"}', 'original text')`)
+	viewers := []Viewer{{}, {Open: true, Person: "carol"}, {Person: "carol", Sees: []string{"SEEDA"}}}
+	previous := make([][]string, len(viewers))
+	read := func(viewer Viewer) []string {
+		t.Helper()
+		var visible []string
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), "set local role dispatch_app"); err != nil {
+				return err
+			}
+			if err := SetViewer(t.Context(), tx, viewer); err != nil {
+				return err
+			}
+			return tx.QueryRow(t.Context(), `select array(
+				select 'message' from messages where id = 'e7000000-0000-4000-8000-000000000001'
+				union all select 'comment' from comments where id = 'e7000000-0000-4000-8000-000000000002'
+				order by 1)`).Scan(&visible)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return visible
+	}
+	for index, viewer := range viewers {
+		previous[index] = read(viewer)
+	}
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version <= 20261225192310 || migration.Version > 20261225194000 {
+			continue
+		}
+		t.Run(migration.Name, func(t *testing.T) {
+			if err := database.applyMigration(t.Context(), shippedMigrations(t), migration); err != nil {
+				t.Fatal(err)
+			}
+			changeRow(t, database, `insert into messages (issue_key, author, body)
+				values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'older writer')`)
+			changeRow(t, database, `insert into comments (issue_key, author, body)
+				values ('KEYCASE-2', '{"kind":"user","id":"dave"}', 'older writer')`)
+			changeRow(t, database, `update messages set body = body || ' updated'
+				where id = 'e7000000-0000-4000-8000-000000000001'`)
+			changeRow(t, database, `update comments set body = body || ' updated'
+				where id = 'e7000000-0000-4000-8000-000000000002'`)
+			for index, viewer := range viewers {
+				visible := read(viewer)
+				for _, row := range visible {
+					if !slices.Contains(previous[index], row) {
+						t.Errorf("viewer %+v gained %s across %s", viewer, row, migration.Name)
+					}
+				}
+				previous[index] = visible
+			}
+		})
 	}
 }
 

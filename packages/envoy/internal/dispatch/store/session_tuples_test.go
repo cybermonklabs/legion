@@ -369,6 +369,7 @@ func TestSessionTuplesStepRequiresPositiveTestRows(t *testing.T) {
 
 func TestSessionTuplesMarksAreServerOnly(t *testing.T) {
 	database := openTestStore(t)
+	changeRow(t, database, asksAsStepTwo)
 	changeRow(t, database, `insert into session_tuple_marks(session_id) values('server-only')`)
 	request, err := OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {

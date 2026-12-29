@@ -504,7 +504,18 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
      The rows of the schema belong to no project, so under the policies a limited person would get an incomplete one.
 
 3. Turn it on with `envoy-dispatch row-security on`.
-   It refuses, changes nothing and exits 1 while the database has no validated checks of the stored keys.
+   It refuses, changes nothing and exits 1 while one of these holds, and says which:
+
+   - A step of the key fill is not finished.
+
+   - A partition has not the policies of its table (`protectPartition`).
+
+   - `dispatch_app` has a right on a table that no request may use: one of class `RowSecurityServer` without `Requests`, or one whose entry says `ClosedLater`.
+     No policy judges the rows of such a table.
+     A later release closes the tables with `ClosedLater`, once none of their handlers reads or writes them in a request.
+
+   - The database has no validated checks of the stored keys.
+
    No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
@@ -526,8 +537,9 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    Inserted too early, it makes the one person that Dispatch knows of a reader of a session that somebody else used as well.
    So insert it only when all of this holds:
 
-   - Every server records each use of a session, and the migration has run that sets `agent_sessions.seen_before` for every session of its moment.
-     That mark is for good, so it would also take the person from the sessions that began after your row.
+   - Every server records each use of a session.
+     The database refuses the row while a session that it covers names one person although it was used before its row was made, and names that session (`session_history_complete_check`).
+     Choose a later time then.
 
    - Every broker keeps for which session and person it issued a token, and each token from before has expired.
 

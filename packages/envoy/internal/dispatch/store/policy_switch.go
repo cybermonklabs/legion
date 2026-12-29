@@ -16,7 +16,7 @@ var ErrRowSecurityNotReady = errors.New("nothing can be hidden yet")
 
 type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
-var rowSecurityConditions = []rowSecurityCondition{keyChecksMissing}
+var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
 
 func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 	return []string{"the database has no validated checks of the stored keys"}, nil
@@ -76,7 +76,9 @@ func (s *Store) RowSecurityGaps(ctx context.Context) (since *time.Time, gaps []s
 }
 
 const gapsBesideConditionsSQL = `select
-	array(select 'row security has been on for less than 24 hours'::text from public.row_security_switch where seen_at > now() - interval '24 hours')`
+	array(select 'row security has been on for less than 24 hours'::text from public.row_security_switch where seen_at > now() - interval '24 hours')
+	|| array(select 'the record of who used each session has no start, which the first limited person needs'::text
+		where not exists (select from public.session_history_complete))`
 
 func (s *Store) rowSecurityGaps(ctx context.Context, conditions []rowSecurityCondition) (since *time.Time, gaps []string, err error) {
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {

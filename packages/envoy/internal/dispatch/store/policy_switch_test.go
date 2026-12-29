@@ -91,13 +91,31 @@ func TestNoRequestReadsOrTurnsTheSwitch(t *testing.T) {
 func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 	t.Parallel()
 	database, request := openSwitchStore(t)
-	checks := "the database has no validated checks of the stored keys"
-	began, missing, err := database.TurnRowSecurityOn(t.Context())
-	if err != nil || !began.IsZero() || !slices.Equal(missing, []string{checks}) {
-		t.Errorf("turning row security on = since %v, lacking %q (%v); want no time, and %q alone", began, missing, err, checks)
+	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
 	}
-	if got, want := switchTimes(t, database), "on at , seen at "; got != want {
-		t.Errorf("after the refusal the switch holds %q, want %q", got, want)
+	checks := "the database has no validated checks of the stored keys"
+	for _, row := range []struct {
+		change string
+		want   []string
+	}{
+		{`update key_fill_control set paused = false`, []string{checks}},
+		{`update key_fills set done_at = null where table_name in ('asks', 'comments')`,
+			[]string{"the key fill of asks has not ended", "the key fill of comments has not ended", checks}},
+		{`update key_fill_control set paused = true`,
+			[]string{"the key fill is paused", "the key fill of asks has not ended", "the key fill of comments has not ended", checks}},
+	} {
+		changeRow(t, database, row.change)
+		since, missing, err := database.TurnRowSecurityOn(t.Context())
+		missing = slices.DeleteFunc(missing, func(sentence string) bool {
+			return strings.HasPrefix(sentence, "a request can read or write every row of ")
+		})
+		if slices.Sort(missing); err != nil || !since.IsZero() || !slices.Equal(missing, slices.Sorted(slices.Values(row.want))) {
+			t.Errorf("after %s turning row security on = since %v, lacking %q (%v); want no time, and %q", row.change, since, missing, err, row.want)
+		}
+		if got, want := switchTimes(t, database), "on at , seen at "; got != want {
+			t.Errorf("after %s and the refusal the switch holds %q, want %q", row.change, got, want)
+		}
 	}
 	requireHiding(t, request, "while it is off", "row security is off")
 	since, gaps, err := database.RowSecurityGaps(t.Context())
@@ -111,12 +129,13 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 	}
 	requireSwitch(t, database, "once it was turned on", "on")
 	requireHiding(t, request, "once it was turned on", "")
-	young := "row security has been on for less than 24 hours"
+	young, record := "row security has been on for less than 24 hours", "the record of who used each session has no start, which the first limited person needs"
 	for _, step := range []struct {
 		change string
 		want   []string
 	}{
-		{`update row_security_switch set seen_at = now()`, []string{young}},
+		{`delete from session_history_complete`, []string{young, record}},
+		{`insert into session_history_complete (complete_from) values (now())`, []string{young}},
 		{`update row_security_switch set seen_at = now() - interval '25 hours'`, nil},
 	} {
 		changeRow(t, database, step.change)
