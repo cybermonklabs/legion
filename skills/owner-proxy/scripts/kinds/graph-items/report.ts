@@ -10,22 +10,31 @@ import { printable } from "./print.ts";
 import { readGraphRecords } from "./records.ts";
 import { readWakes } from "./wakes.ts";
 
-// The day the report covers: the day of the latest entry the report gives the hook,
-// or today in UTC when it gives none.
-export function reportDay(entries: readonly ProxyEntry[], now: Date): string {
-  const latest = entries.reduce((day, entry) => (entry.at > day ? entry.at : day), "");
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+// The day the report covers: the date the report names, or, from a caller that names
+// none, the day of the latest entry it gives the hook, or else today in UTC.
+export function reportDay(entries: readonly ProxyEntry[], now: Date, day?: string): string {
+  if (day !== undefined) {
+    if (!DAY.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) {
+      throw new Error(`the report day must be a date in YYYY-MM-DD form, not ${day}`);
+    }
+    return day;
+  }
+  const latest = entries.reduce((last, entry) => (entry.at > last ? entry.at : last), "");
   return (latest === "" ? now.toISOString() : latest).slice(0, 10);
 }
 
-// reportSection (C-hooks): the kind's lines come from its own records, wake lines and
-// kept judge runs, so the engine's entries give the hook only the day.
+// reportSection (C-hooks): the kind's lines for the report's day come from its own
+// records, wake lines and kept judge runs, not from the engine's entries.
 export async function graphReportSection(
   entries: readonly ProxyEntry[],
   config: ProxyConfig,
-  deps: GraphDeps
+  deps: GraphDeps,
+  reported?: string
 ): Promise<string> {
   const graph = config.graph;
-  const day = reportDay(entries, deps.now());
+  const day = reportDay(entries, deps.now(), reported);
   let records: GraphEntry[] = [];
   if (graph.declared) {
     try {

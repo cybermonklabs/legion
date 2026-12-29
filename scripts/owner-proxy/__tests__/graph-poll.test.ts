@@ -15,7 +15,8 @@ import {
   registeredKind,
   type WorkItem,
 } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
-import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import type { WakeScope } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { CLOSE, entry, fenced, LINK, openItem, recordText } from "./fixtures/graph-kind.ts";
@@ -185,6 +186,42 @@ test("the registered reportSection gives the kind's daily lines from its own rec
   expect(lines).toContain("unreadable wakes, ");
   expect(lines).toContain("verdicts by act, ");
   expect(lines).toContain("link 1");
+});
+
+// PROXY's report passes the report's date as a third argument; the registry still
+// declares two, so the test names the three-argument form it calls.
+type DayHook = (
+  entries: readonly ProxyEntry[],
+  config: ProxyConfig,
+  day: string
+) => Promise<string>;
+
+test("the registered reportSection reports the day the report names, even with no entries", async () => {
+  poll("shadow", {});
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const today = new Date().toISOString().slice(0, 10);
+  await appendGraphRecord(
+    current.deps,
+    "REC",
+    entry({
+      verdict: "link",
+      act: LINK.act as never,
+      evidence: LINK.evidence,
+      reason: LINK.reason,
+      item: A,
+      at: `${yesterday}T12:00:00.000Z`,
+      revision: sha256Hex(recordText(A)),
+      state: "final",
+    })
+  );
+  const config = loadConfig(current.configPath);
+  const hook = registeredKind("graph_items")?.reportSection as DayHook | undefined;
+  const lines = (await hook?.([], config, yesterday)) ?? "";
+  expect(lines).toContain(`graph_items shadow verdicts by act, ${yesterday}: close 0, link 1,`);
+  expect(lines).not.toContain(today);
+  await expect(hook?.([], config, "yesterday") ?? Promise.resolve("")).rejects.toThrow(
+    "YYYY-MM-DD"
+  );
 });
 
 test("the registered reportSection reports unreadable records in one line", async () => {

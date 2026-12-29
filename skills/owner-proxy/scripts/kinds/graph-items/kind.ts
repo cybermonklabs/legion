@@ -1,5 +1,5 @@
 import type { ProxyConfig } from "../../lib/config.ts";
-import { newEntry } from "../../lib/entry.ts";
+import { newEntry, type ProxyEntry } from "../../lib/entry.ts";
 import type { Ledger } from "../../lib/ledger.ts";
 import type { KindRegistration, SourceResult, SourceScope } from "../registry.ts";
 import type { GraphDeps } from "./deps.ts";
@@ -60,7 +60,10 @@ export function createGraphKind(deps: GraphKindDeps): KindRegistration {
         throw error;
       }
     },
-    reportSection: (entries, config) => graphReportSection(entries, config, deps.graph(config)),
+    // PROXY's hook passes the report's date as a third argument; day is optional so the
+    // hook also fits the registry's two-argument declaration until that lands.
+    reportSection: (entries: readonly ProxyEntry[], config: ProxyConfig, day?: string) =>
+      graphReportSection(entries, config, deps.graph(config), day),
     verdictDueMs: (config) => config.graph.verdictDueMs,
     cap: GRAPH_MAX_RUNNING,
   };
