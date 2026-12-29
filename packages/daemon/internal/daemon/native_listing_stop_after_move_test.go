@@ -65,26 +65,6 @@ func (g *listedProofGate) IssueEvent(ctx context.Context, key string, id int64) 
 	return nil, false, errors.New("dispatch: the read of the event timed out")
 }
 
-func (g *listedProofGate) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
-	events, err := g.Client.EventsAfter(ctx, key, after)
-	if err != nil {
-		return dispatch.EventPage{}, err
-	}
-	page := dispatch.EventPage{Last: after}
-	for _, raw := range events {
-		var head struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(raw, &head); err != nil {
-			return dispatch.EventPage{}, err
-		}
-		if head.Seq > after {
-			page.Events, page.Last = append(page.Events, raw), head.Seq
-		}
-	}
-	return page, nil
-}
-
 const (
 	listedRetrySecondListing = "a second listing at 7"
 	listedRetryQueueFull     = "both slots held"
@@ -243,14 +223,12 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 			log := []json.RawMessage{
 				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+				listedProofComment(4),
 				listedProofMove(5, listedProofPerson, "todo", false),
+				listedProofComment(6),
 				listedProofMove(7, listedProofPerson, "todo", false, "title"),
 			}
-			at := 2
-			if tc.notice < 5 {
-				at = 1
-			}
-			log = slices.Insert(log, at, listedProofNotice(tc.notice, 9))
+			log[tc.notice-3] = listedProofNotice(tc.notice, 9)
 			var roots []record.Issue
 			if tc.failRead {
 				roots = append(roots, liveProofRoot())

@@ -68,9 +68,21 @@ type listedProofRig struct {
 	snaps *listedProofSnapshots
 }
 
+type listedProofBoard struct {
+	*eventLogDispatch
+}
+
+func (b *listedProofBoard) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	if err := b.logErrs[issue]; err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return storedEventsPage(issue, after, b.logs[issue])
+}
+
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, _, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w.dispatch = &listedProofBoard{eventLogDispatch: client}
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
 	}
@@ -111,6 +123,10 @@ func listedProofMove(seq int64, actor dispatch.Actor, status string, handed bool
 func listedProofNotice(seq, bySeq int64) json.RawMessage {
 	return issueEvent(writeChild, seq, intake.StopReachedEventType, listedProofPerson,
 		map[string]any{"by": listedProofSource, "by_seq": bySeq, "cause": "backlog"})
+}
+
+func listedProofComment(seq int64) json.RawMessage {
+	return issueEvent(writeChild, seq, "message.created", listedProofPerson, map[string]any{"body": "a note"})
 }
 
 func (r listedProofRig) notice(seq int64) {
