@@ -21,7 +21,10 @@ var ErrMadeLater = errors.New("an issue of the project and of the rank a new iss
 // the new issue takes the rank it goes after: the board orders issues of one rank by their
 // creation, so it still stands after them and before the next rank, and no other issue's rank
 // changes; where an issue of the project and of that rank was made after the create began, it
-// answers ErrMadeLater.
+// answers ErrMadeLater. That guard reads created_at >= now(), so it holds only while the insert of
+// an issue leaves created_at to its column default, now(), the start of the inserting transaction:
+// an insert that sets created_at itself, or a default of clock_timestamp(), would let an issue
+// made after this create began read as made before it.
 func NewIssueRank(ctx context.Context, q Queryer, project, parent string) (string, error) {
 	if parent == "" {
 		last, err := readRank(q.QueryRow(ctx, lastStatement, project, ""), "")

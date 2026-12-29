@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -103,8 +104,8 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 	changed := 0
 	for {
 		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
-		if err != nil && call.window.spent() {
-			return issueWriteResult{}, renumberWindowSpent()
+		if spent := spentWindowRefusal(err, call.window); spent != nil {
+			return issueWriteResult{}, spent
 		}
 		var contended *boardrank.Contended
 		switch {
@@ -341,4 +342,12 @@ func (s *server) appendRankRunEvents(
 		appended = append(appended, event)
 	}
 	return appended, nil
+}
+
+func spentWindowRefusal(err error, window *renumberWindow) error {
+	var refusal *apiError
+	if err == nil || !window.spent() || errors.As(err, &refusal) && refusal.code != apicode.RankContended {
+		return nil
+	}
+	return renumberWindowSpent()
 }
