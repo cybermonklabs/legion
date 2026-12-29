@@ -58,7 +58,7 @@ export interface ProxyConfig {
   graph: GraphConfig;
 }
 
-const PROJECT_KEY = /^[A-Z][A-Z0-9]*$/;
+export const PROJECT_KEY = /^[A-Z][A-Z0-9]*$/;
 
 function principlesOf(value: unknown, field: string): Principles | undefined {
   if (value === undefined) return undefined;
