@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"sort"
 	"sync"
@@ -32,6 +33,8 @@ const (
 	// and each step is a read that the mailbox's leader owes the reader of old copies.
 	fullOldSteps = 4
 	fullOldLine  = time.Second
+	// fullOldWord is how long a replica waits for the reader's word at most.
+	fullOldWord = time.Second
 )
 
 // errFullNoPlace says that a walk found no free place in the time that it had.
@@ -155,6 +158,8 @@ type fullWays struct {
 	bounds  func(ctx context.Context) (first, last uint64, err error)
 	newest  func(ctx context.Context, request fullReadRequest) (uint64, error)
 	mailbox func(ctx context.Context, session int) (string, error)
+	// reader asks the reader of old copies.
+	reader func(ctx context.Context, request fullOldRequest) (fullOldAnswer, error)
 
 	walking chan struct{}
 
@@ -289,8 +294,78 @@ type fullWayPage struct {
 	newest uint64
 	// notYet says that the time was over before there was anything to hand out.
 	notYet bool
+	// wait is how long the session has to wait for its old copies, and read says that the page or the wait is the
+	// reader's.
+	wait time.Duration
+	read bool
 	// steps is how far the way came while the request waited for it, and reads the copies that it read.
 	steps, reads int
+}
+
+// next is page for a session with any place. Where that lies among the old copies the reader of these is asked first,
+// so that a session walks once and not with each question.
+func (s *fullWays) next(ctx context.Context, request fullReadRequest, place, newest uint64) (page fullWayPage, err error) {
+	if newest = max(newest, request.Reach); newest <= place {
+		return page, nil
+	}
+	edges, err := s.edges(ctx, false)
+	if err != nil {
+		return page, err
+	}
+	old := fullOldRequest{SID: request.SID, Question: request.Question, After: place}
+	speaks := true
+	if edges.old(place) {
+		answer, err := s.asksReader(ctx, old)
+		if speaks = err == nil; speaks && !answer.Unknown {
+			return s.passesOn(ctx, request, answer, newest)
+		}
+	}
+	if page, err = s.page(ctx, request, place, newest); err != nil || page.old == 0 {
+		return page, err
+	}
+	if speaks {
+		old.Newest = page.old
+		if answer, err := s.asksReader(ctx, old); err == nil && !answer.Unknown {
+			handed, err := s.passesOn(ctx, request, answer, page.old)
+			handed.steps, handed.reads = page.steps, page.reads
+			return handed, err
+		}
+	}
+	page.wait = fullOldLeast + rand.N(fullOldMost-fullOldLeast)
+	return page, nil
+}
+
+// asksReader leaves half of the request's time for what the replica does without the reader's word.
+func (s *fullWays) asksReader(ctx context.Context, old fullOldRequest) (fullOldAnswer, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return fullOldAnswer{}, errors.New("a request without an end")
+	}
+	ctx, stop := context.WithTimeout(ctx, min(fullOldWord, time.Until(deadline)/2))
+	defer stop()
+	return s.reader(ctx, old)
+}
+
+// passesOn is the page or the wait of the reader as the session gets it.
+func (s *fullWays) passesOn(ctx context.Context, request fullReadRequest, answer fullOldAnswer, newest uint64) (page fullWayPage, err error) {
+	page = fullWayPage{texts: answer.Texts, gone: answer.Gone, wait: time.Duration(answer.RetryAfter) * time.Millisecond, read: true}
+	if page.wait != 0 {
+		return page, nil
+	}
+	reached := page.gone
+	if n := len(page.texts); n != 0 {
+		reached = page.texts[n-1].Number
+	}
+	if reached >= newest {
+		// Another copy can have come since the replica asked.
+		last, err := s.newest(ctx, request)
+		if err != nil {
+			return fullWayPage{}, err
+		}
+		newest = max(newest, last)
+	}
+	page.more = reached < newest
+	return page, nil
 }
 
 // page hands out the oldest copies of a session behind place, as soon as the way reaches there. newest is the

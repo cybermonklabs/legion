@@ -56,10 +56,17 @@ var fullTables = map[string]string{
 	"places": "session\tnumber\tanswered\ttook_ns\tbefore\tafter\trevision",
 	// One row for each read of a session that found something or took long. steps is how far the way back came
 	// while the read waited for it, page_reads the copies that were read for the page, and not_yet says that the
-	// time was over first, so that the session asks again and finds the way where it is then.
-	"reads": "session\twhy\tasked\tanswered\tnewest\tplace\tcopies\tsteps\told\tnot_yet\tpage_reads",
+	// time was over first, so that the session asks again and finds the way where it is then. old says that the page
+	// or the wait is the word of the reader of old copies.
+	"reads": "session\twhy\tasked\tanswered\tnewest\tplace\tcopies\tsteps\told\tnot_yet\tpage_reads\tquestion\twait_ms",
+	// One row for each question of a session, but for the heartbeats that found nothing: when it was asked first and
+	// answered at last, and how often it was sent for that.
+	"questions": "session\tquestion\twhy\tasked\tanswered\ttries\tplace\tcopies\twait_ms\told",
+	// One row for each question that the reader of old copies got, and what it said. One that was answered with the same
+	// page before had lost its answer.
+	"old-answers": "session\tquestion\tasked\tanswered\tafter\tcopies\twait_ms\tsaid",
 	// One row for each going back along a way, with the time at which it asked for a place and got one, and the
-	// copies that it read. It ends without an error where it reached the session's place or old copies.
+	// copies that it read. It ends without an error where it reached the session's place or was too far.
 	"ways": "session\tqueued\tbegan\tended\tsteps\terror",
 	// One row for each copy that the server said it does not have although the mailbox did not begin behind
 	// it, with how often it was asked and whether the copy came.

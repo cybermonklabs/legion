@@ -189,8 +189,12 @@ func (s *fullShelf) behind(place uint64) (numbers []uint64) {
 	return numbers
 }
 
-// ask is one request, as a replica admits it.
+// ask is one request to the way alone, as a replica admits it.
 func (s *fullShelf) ask(session int, place, reach uint64) (page fullWayPage, err error) {
+	return s.request(session, place, reach, s.ways.page)
+}
+
+func (s *fullShelf) request(session int, place, reach uint64, serve func(ctx context.Context, request fullReadRequest, place, newest uint64) (fullWayPage, error)) (page fullWayPage, err error) {
 	ctx, stop := context.WithTimeout(context.Background(), plainAskWait)
 	defer stop()
 	replica := s.ways.replica
@@ -209,10 +213,10 @@ func (s *fullShelf) ask(session int, place, reach uint64) (page fullWayPage, err
 	if err != nil {
 		return page, err
 	}
-	if page, err = s.ways.page(ctx, request, place, newest); err != nil {
+	if page, err = serve(ctx, request, place, newest); err != nil {
 		return page, err
 	}
-	if page.notYet && (page.more || len(page.texts) != 0 || page.gone != 0) || !page.notYet && page.more && len(page.texts) == 0 {
+	if page.notYet && (page.more || len(page.texts) != 0 || page.gone != 0) || !page.notYet && page.more && len(page.texts) == 0 && page.gone == 0 || page.more && page.wait != 0 {
 		s.t.Errorf("a page says %+v", page)
 	}
 	return page, nil

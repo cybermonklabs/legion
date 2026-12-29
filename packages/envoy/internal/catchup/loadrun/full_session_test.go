@@ -26,7 +26,6 @@ type fullSession struct {
 	name  string
 	nc    *natsgo.Conn
 	live  chan fullText
-	pages chan fullPage
 	wake  chan string
 	stop  context.CancelFunc
 	done  chan struct{}
@@ -39,15 +38,15 @@ type fullSession struct {
 	handed   []fullHanded
 	owes     chan struct{}
 
-	// have is the copy up to which the session has all, known says that it knows its place, and waits that
-	// the reader is on its way to old copies for it. reach is the newest copy of which it had a live text:
-	// it names it when it reads, since fan-out's number is stored about a second after the copy.
+	// have is the copy up to which the session has all, and known says that it knows its place. reach is the newest
+	// copy of which it had a live text: it names it when it reads, since fan-out's number is stored about a second after
+	// the copy.
 	have, reach uint64
 	// confirmed is the stored place that the session came with, and then the last copy whose receipt was answered.
 	// It can lie behind have: a session is let go before an answer came, or was told of copies that it has lost.
 	confirmed uint64
 	known     bool
-	waits     bool
+	questions uint64
 	rights    string
 }
 
@@ -66,7 +65,7 @@ type fullOdd struct {
 
 func (r *fullRun) connect(index int) (*fullSession, error) {
 	name := r.c.name(index)
-	s := &fullSession{run: r, index: index, name: name, live: make(chan fullText, 2048), pages: make(chan fullPage, 1), wake: make(chan string, 1), done: make(chan struct{}), had: make(chan time.Time, 1), caught: make(chan time.Time, 1)}
+	s := &fullSession{run: r, index: index, name: name, live: make(chan fullText, 2048), wake: make(chan string, 1), done: make(chan struct{}), had: make(chan time.Time, 1), caught: make(chan time.Time, 1)}
 	var err error
 	for {
 		s.nc, err = natsgo.Connect(r.cluster.urls(), append(plainOptions(name), natsgo.ReconnectHandler(func(*natsgo.Conn) { s.signal("reconnect") }))...)
@@ -82,20 +81,6 @@ func (r *fullRun) connect(index int) (*fullSession, error) {
 	ctx, stop := context.WithCancel(r.ctx)
 	s.stop = stop
 	if _, err := s.nc.Subscribe(fullLivePrefix+name+".*", s.arrived); err != nil {
-		return nil, err
-	}
-	if _, err := s.nc.Subscribe(fullPagePrefix+name, func(msg *natsgo.Msg) {
-		var page fullPage
-		if err := json.Unmarshal(msg.Data, &page); err != nil {
-			r.event("%s got a page that is none: %v", name, err)
-			return
-		}
-		select {
-		case s.pages <- page:
-			_ = msg.Respond(nil)
-		case <-ctx.Done():
-		}
-	}); err != nil {
 		return nil, err
 	}
 	if err := s.nc.FlushTimeout(30 * time.Second); err != nil {
@@ -171,27 +156,16 @@ func (s *fullSession) serve(ctx context.Context) {
 			s.reach = max(s.reach, text.Number)
 			switch {
 			case text.Number <= s.have:
-			case s.known && !s.waits && text.Before == s.have:
+			case s.known && text.Before == s.have:
 				s.take([]fullText{text}, "live")
-			case !s.waits:
+			default:
 				s.read(ctx, "gap")
 			}
-		case page := <-s.pages:
-			s.lost(page.Gone)
-			s.take(page.Texts, "old")
-			if page.Last {
-				s.waits = false
-				s.read(ctx, "rest")
-			}
 		case why := <-s.wake:
-			if !s.waits {
-				s.read(ctx, why)
-			}
+			s.read(ctx, why)
 		case <-timer.C:
 			timer.Reset(s.run.c.Heartbeat)
-			if !s.waits {
-				s.read(ctx, "heartbeat")
-			}
+			s.read(ctx, "heartbeat")
 		}
 	}
 }
@@ -209,9 +183,14 @@ func (s *fullSession) lost(gone uint64) {
 func (s *fullSession) read(ctx context.Context, why string) {
 	for ctx.Err() == nil {
 		var answer fullReadAnswer
-		s.ask(ctx, fullReadSubject, fullReadRequest{SID: s.name, Have: s.have, Reach: s.reach, Stored: !s.known, Why: why}, &answer, func() (bool, string) { return answer.Busy, answer.Error })
+		s.questions++
+		asked := time.Now()
+		tries := s.ask(ctx, fullReadSubject, fullReadRequest{SID: s.name, Question: s.questions, Have: s.have, Reach: s.reach, Stored: !s.known, Why: why}, &answer, func() (bool, string) { return answer.Busy, answer.Error })
 		if ctx.Err() != nil {
 			return
+		}
+		if why != "heartbeat" || len(answer.Texts) != 0 || tries > 1 {
+			s.run.currentRows().row("questions", s.name, s.questions, why, asked, time.Now(), tries, answer.Place, len(answer.Texts), answer.RetryAfter, answer.Old)
 		}
 		if !s.known {
 			s.have, s.confirmed, s.known = answer.Place, answer.Place, true
@@ -220,16 +199,16 @@ func (s *fullSession) read(ctx context.Context, why string) {
 			s.run.odd.unknown.Add(1)
 			return
 		}
-		if answer.Old {
-			s.waits = true
-			return
-		}
 		if answer.RetryAfter != 0 {
-			fullSleep(ctx, time.Duration(answer.RetryAfter)*time.Millisecond)
+			s.pause(ctx, time.Duration(answer.RetryAfter)*time.Millisecond)
 			continue
 		}
 		s.lost(answer.Gone)
-		s.take(answer.Texts, "read")
+		how := "read"
+		if answer.Old {
+			how = "old"
+		}
+		s.take(answer.Texts, how)
 		if !answer.More {
 			select {
 			case s.had <- time.Now():
@@ -239,6 +218,23 @@ func (s *fullSession) read(ctx context.Context, why string) {
 			return
 		}
 		why = "more"
+	}
+}
+
+// pause waits for as long as an answer asks for. A live text that comes meanwhile lies behind copies that the session
+// lacks, so the answers to come bring it.
+func (s *fullSession) pause(ctx context.Context, long time.Duration) {
+	over := time.NewTimer(long)
+	defer over.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-over.C:
+			return
+		case text := <-s.live:
+			s.reach = max(s.reach, text.Number)
+		}
 	}
 }
 
@@ -335,10 +331,11 @@ func (s *fullSession) confirm(ctx context.Context, number uint64) time.Time {
 	return time.Now()
 }
 
-// ask sends request until an answer comes that is neither busy nor an error.
-func (s *fullSession) ask(ctx context.Context, subject string, request, answer any, said func() (busy bool, reason string)) {
+// ask sends request until an answer comes that is neither busy nor an error, and answers how often.
+func (s *fullSession) ask(ctx context.Context, subject string, request, answer any, said func() (busy bool, reason string)) (tries int) {
 	body := encodePlain(request)
 	for ctx.Err() == nil {
+		tries++
 		msg, err := plainAsk(ctx, s.nc, subject, body, s.run.askWait)
 		switch {
 		case err == nil:
@@ -346,7 +343,7 @@ func (s *fullSession) ask(ctx context.Context, subject string, request, answer a
 			if err := json.Unmarshal(msg.Data, answer); err != nil {
 				s.run.countNotReady(false, err.Error())
 			} else if busy, reason := said(); !busy && reason == "" {
-				return
+				return tries
 			} else {
 				s.run.countNotReady(busy, reason)
 			}
@@ -358,6 +355,7 @@ func (s *fullSession) ask(ctx context.Context, subject string, request, answer a
 			sleepPlain(ctx, 250*time.Millisecond)
 		}
 	}
+	return tries
 }
 
 func fullReset(answer any) {
