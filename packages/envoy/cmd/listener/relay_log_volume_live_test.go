@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -203,7 +204,7 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-1"))
 	}
 	for _, s := range sessions {
-		publishSeq(t, publisher, s.id, s.first)
+		storeFor(t, publisher, contracts.LegacyAgentSubject(s.id), s.first)
 		s.nextOf(t, s.first)
 	}
 	whole, _ := relayHandOverLines(relayCancelNewEpoch)
@@ -233,7 +234,7 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 		}
 	}
 	for _, s := range sessions {
-		publishSeq(t, publisher, s.id, s.second)
+		storeFor(t, publisher, contracts.LegacyAgentSubject(s.id), s.second)
 		s.nextOf(t, s.second)
 	}
 	const paused = "session relay paused: the session answered no frame within the receipt wait; it sends again after the pause backoff, or at once at a registration of the session, or at the edge a role claim, heard after the frame it paused on went out"

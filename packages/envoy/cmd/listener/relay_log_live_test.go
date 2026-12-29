@@ -244,7 +244,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 	reading := func() uint64 {
 		t.Helper()
-		return publishSeq(t, publisher, "ses_relay_log_reading", "a reading of the stream's end")
+		return storeFor(t, publisher, contracts.LegacyAgentSubject("ses_relay_log_reading"), "a reading of the stream's end")
 	}
 	before := reading()
 	for _, s := range sessions {
@@ -263,7 +263,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 
 	for _, s := range sessions {
-		s.firstSeq = publishSeq(t, publisher, s.id, s.first)
+		s.firstSeq = storeFor(t, publisher, contracts.LegacyAgentSubject(s.id), s.first)
 	}
 	for _, s := range sessions {
 		s.aInbox = relayInbox(s.nextOf(t, s.first))
@@ -284,7 +284,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	lastBefore := map[string]uint64{}
 	for _, s := range sessions {
 		s.beat.quiet(true)
-		s.secondSeq = publishSeq(t, publisher, s.id, s.second)
+		s.secondSeq = storeFor(t, publisher, contracts.LegacyAgentSubject(s.id), s.second)
 	}
 	for _, s := range sessions {
 		s.nextOf(t, s.second)
@@ -325,7 +325,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	returned := sessions[0]
 	marker := "marker of " + returned.id
 	doneAtB := processSeries(t, b, outcomeSeries(outcomeDone))
-	publishSeq(t, publisher, returned.id, marker)
+	storeFor(t, publisher, contracts.LegacyAgentSubject(returned.id), marker)
 	if inbox := relayInbox(returned.nextOf(t, marker)); inbox == returned.aInbox {
 		t.Errorf("%s's marker came from A's relay inbox %s after A ended its relay", returned.id, inbox)
 	}
@@ -510,18 +510,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	if records := linesIn(b.Output.String(), relayLogRecord, nil); len(records) != 0 {
 		t.Errorf("B, with the setting off, wrote relay log records: %v", records)
 	}
-}
-
-func publishSeq(t *testing.T, publisher *bus.Client, sessionID, text string) uint64 {
-	t.Helper()
-	item := newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), text)
-	before := streamLastSeq(t, publisher)
-	publish(t, publisher, item)
-	after := streamLastSeq(t, publisher)
-	if after != before+1 {
-		t.Fatalf("the stream moved from %d to %d around one publish", before, after)
-	}
-	return after
 }
 
 func requireSeqBetween(t *testing.T, record map[string]any, key string, from, to uint64) {

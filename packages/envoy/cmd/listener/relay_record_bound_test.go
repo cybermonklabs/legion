@@ -234,9 +234,12 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 
 			full := append(slices.Clone(seqs[2:]), newestSeq)
 			r.requireTransportLimits(t, unanswered, items)
-			r.awaitRelay(t, r.sessionID, "complete the message it had not acknowledged and keep the 1024 others", func(view relayView) bool {
-				return !slices.Contains(view.identities, unansweredSeq) && slices.Equal(view.kept, full)
+			completed := r.awaitRelay(t, r.sessionID, "complete and drop the message it had not acknowledged", func(view relayView) bool {
+				return !slices.Contains(view.identities, unansweredSeq) && !slices.Contains(view.kept, unansweredSeq)
 			})
+			if !slices.Equal(completed.kept, full) {
+				t.Errorf("after the copies sent again the record keeps %v, want what it kept before them, %v", completed.kept, full)
+			}
 			requireCounts(t, r.met, outcomeCounts{
 				receivedOutcome: kept + 4, handoverReceiptsMetric: 1, doneOutcome: 2, openReceiptsMetric: kept + 3, openReceiptsTotalMetric: 0, historyEvictedMetric: 2,
 			})
