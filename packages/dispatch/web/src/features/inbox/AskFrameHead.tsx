@@ -1,6 +1,7 @@
 import { Button, KindGlyph } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
@@ -279,7 +280,17 @@ function HeadAssign({
   useLayoutEffect(() => draw(askId, issueKey), [askId, draw, issueKey]);
   const write = useAskAssign(askId);
   const held = useHeldThroughAnswer(write.pending);
+  const refusalHost = useContext(RefusalHost);
   if (!unassigned && !write.pending && !write.failed) return null;
+  const inHostRow = refusalHost !== null;
+  const note = !write.failed ? null : (
+    <QueryError
+      message={write.error ?? `Could not assign ${issueKey} to you.`}
+      oneLine={inHostRow}
+      onRetry={write.retry}
+      retrying={held}
+    />
+  );
   return (
     <span className="relative inline-flex shrink-0 items-center xl:any-pointer-coarse:min-h-11">
       <Button
@@ -294,16 +305,14 @@ function HeadAssign({
       >
         {write.pending ? "Assigning…" : "Assign to me"}
       </Button>
-      {!write.failed ? null : (
+      {note === null ? null : refusalHost !== null ? (
+        createPortal(note, refusalHost)
+      ) : (
         <span
-          // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
+          // biome-ignore lint/plugin/literal-style: without a head refusal row to stand in, the note keeps main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
           className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}
         >
-          <QueryError
-            message={write.error ?? `Could not assign ${issueKey} to you.`}
-            onRetry={write.retry}
-            retrying={held}
-          />
+          {note}
         </span>
       )}
     </span>
@@ -434,7 +443,9 @@ export function AskMoreMenu({
       >
         {assign === undefined ? null : (
           <span className="flex px-2">
-            <HeadAssign {...assign} inMenu />
+            <RefusalHost.Provider value={refusalIn ?? null}>
+              <HeadAssign {...assign} inMenu />
+            </RefusalHost.Provider>
           </span>
         )}
         {onSkipToAnswer === undefined ? null : (
@@ -625,7 +636,9 @@ export function AskFrameHead({
   const headAssign =
     assign === undefined || assignInMenu ? null : (
       <span className="ml-auto flex shrink-0 items-center gap-2 empty:hidden" data-head-assign="">
-        <HeadAssign {...assign} />
+        <RefusalHost.Provider value={refusalHost}>
+          <HeadAssign {...assign} />
+        </RefusalHost.Provider>
       </span>
     );
 

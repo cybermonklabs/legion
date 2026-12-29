@@ -14,6 +14,8 @@ import {
 import { listTrigger, pickFromList } from "./filters";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -232,6 +234,44 @@ test("a refused snooze offers Retry and Discard under the head, over no question
       note.getByRole("button", { exact: true, name: "Discard" }),
       `${at} Discard clears the refusal`
     ).toHaveCount(0);
+  }
+});
+
+// SLOW(>=2s): one question seeded on an issue nobody holds, and its assign write refused once.
+test("a refused Assign to me stands under the head, over no question and no answer control", async ({
+  page,
+}) => {
+  const { id, key } = await seedQuestion();
+  await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`);
+  const reason = "the issue holds another assignee already, so this write stands down";
+  let refused = false;
+  await page.route(`**/api/v1/issues/${key}`, async (route: Route) => {
+    if (route.request().method() !== "PATCH" || refused) return route.fallback();
+    refused = true;
+    await route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 });
+  });
+  const card = await openCard(page, 1440, id);
+  await card.getByRole("button", { exact: true, name: `Assign ${key} to me` }).click();
+
+  const note = card.locator("[data-ask-head-refusal]");
+  await expect(note, "the refusal names its reason").toContainText("another assignee");
+  await expect(note.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+  expect(refused).toBe(true);
+  const box = await boxOf(note, "the refusal");
+  const line = await boxOf(card.locator("[data-pane-head-line]"), "the head's first line");
+  expect(box.top, "the refusal stands under the head").toBeGreaterThanOrEqual(line.bottom - 1);
+  expect(box.right, "the refusal keeps the head's right edge").toBeLessThanOrEqual(line.right + 1);
+  for (const [what, part] of [
+    ["the question", card.locator("[data-ask-question]")],
+    ["the first answer control", card.locator("[data-ask-option]").first()],
+  ] as const) {
+    const under = await boxOf(part, what);
+    const covered =
+      box.left < under.right &&
+      box.right > under.left &&
+      box.top < under.bottom &&
+      box.bottom > under.top;
+    expect(covered, `the refusal covers ${what}`).toBe(false);
   }
 });
 
