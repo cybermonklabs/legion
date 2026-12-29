@@ -233,10 +233,9 @@
 // Delivery retries a page after 502, 504 or a timeout, up to githubPageAttempts. When a retry
 // succeeds, the recorder discards earlier notes. If retries fail, it keeps the final one.
 //
-// An architecture read makes one try. A read whose claim another read took (the fence on
-// architecture_sources.read_claim) stores nothing, and its attempt counts as it reached GitHub. A
-// read GitHub did not answer keeps its source owed until read_retry_at, and the next read's attempt
-// counts on its own.
+// A superseded architecture import try is discarded when a later try reaches GitHub. A stored rate
+// limit that blocks a request also counts as reaching GitHub. If retries end before reaching
+// GitHub again, the last try that reached it supplies the notes.
 //
 // Other errors do not count. Examples are NATS or database failures outside the read, attributing
 // stored pull requests, recording issue.deployed, an oversized note, invalid note text or a

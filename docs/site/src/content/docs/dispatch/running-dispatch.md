@@ -691,6 +691,15 @@ answer (a 5xx, a rate limit, a network failure or the 2-minute deadline, anywher
 lookup of the default branch for the CI checks map included) records the failure and leaves the
 source owed until its retry time: 1 minute after the first such read, then 2, 4, 8, 16 and 32
 minutes, then each hour.
+A read that a database error stopped records nothing on the source's row, not even a failure or a
+retry time, and does not give its claim back: the source stays owed, and the first claim after the
+claim's 5 minutes reads it, with no **Refresh**. A claim given back would let the same server claim
+the source and ask GitHub again at once, so a database error that repeats would cost GitHub requests
+with no bound.
+So a source is read when an event marks it (a push, a grant or an end of the App's access, a save in
+Settings, a **Refresh**), when the hourly mark finds no answer of GitHub for 24 hours, after a read
+GitHub did not answer at its retry time, and after a read a database error stopped once that read's
+claim ends.
 A read of an unchanged branch head makes an installation lookup and a head lookup, mints a token
 or reads the repository only when the server holds none of them cached (a token lasts an hour, and
 the default branch is read again after an hour). It lists the `.dispatch` folder too when the last
