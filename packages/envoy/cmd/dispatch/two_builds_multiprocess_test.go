@@ -14,12 +14,132 @@ import (
 	"testing"
 	"time"
 
+	ygsync "github.com/reearth/ygo/sync"
+
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestTwoBuildsNotifyAnIdlePreviousRoom(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	builds := newTwoBuilds(t)
+	readHead := func(artifactID string) int64 {
+		t.Helper()
+		var head int64
+		if err := builds.database.Pool.QueryRow(testwait.Context(t),
+			`select coalesce(max(version), 0) from doc_updates where artifact_id = $1`, artifactID).Scan(&head); err != nil {
+			t.Fatalf("read the stored head of %s: %v", artifactID, err)
+		}
+		return head
+	}
+	currentOptions := builds.options(map[string]string{
+		"DISPATCH_MIGRATE_STEP":                  "on",
+		"DISPATCH_TEST_ROOM_REREAD":              "off",
+		"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
+	})
+	currentOptions.SettleDelay, currentOptions.WebDist = time.Hour, lanePage(t)
+	builds.b = builds.executable.start(t, builds.databaseURL(t), currentOptions)
+	current := builds.current()
+	waitTwoBuildReady(t, current)
+	setProcessRoomFaults(t, current, processRoomFaults{RereadOff: true, DropSent: []string{"relay", "signal"}})
+	project := uniqueProjectKey(t, "IDLE")
+	current.createProject(t, project, "An idle previous room receives a committed edit")
+	_, artifactID := createDocument(t, current, project, "Only the bridge writes", "Idle room.\n")
+	seedHead := readHead(artifactID)
+	if seedHead <= 0 {
+		t.Fatalf("the idle room has no stored seed head: %d", seedHead)
+	}
+
+	previousOptions := builds.options(map[string]string{
+		"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
+	})
+	previousOptions.SettleDelay, previousOptions.WebDist = time.Hour, builds.build.path("web")
+	builds.a = builds.build.executable().start(t, builds.databaseURL(t), previousOptions)
+	previous := builds.previous()
+	waitTwoBuildHealthy(t, previous)
+	if previousHasRoomFaults(t, builds) {
+		setProcessRoomFaults(t, previous, processRoomFaults{
+			RereadOff: true, DropReceived: []string{"relay", "signal"},
+		})
+	}
+	sides := builds.documentSides(t)
+	page := roomProofSharedPage(sides[0].manifest, sides[1].manifest)
+	browser := openRoomProofBrowser(t, previous, artifactID, dispatchTestLogin,
+		"?"+page.query.Encode(), page.token, "read-write")
+	if before := processRoomCounters(t, previous, artifactID); before.NotifiedHead != 0 {
+		t.Fatalf("the previous room already caught up through a notification before its startup fence: %+v", before)
+	}
+	if _, err := builds.database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_doc_changed', $1)`, artifactID); err != nil {
+		t.Fatalf("fence the previous room's startup catch-up: %v", err)
+	}
+	fenced := testwait.Until(t, "the previous room's load catch-up and LISTEN startup sweep to finish before the edit", func() (docs.RoomCounters, bool) {
+		counters := processRoomCounters(t, previous, artifactID)
+		return counters, counters.ListenStands > 0 && counters.NotifiedHead >= seedHead
+	})
+	if head := readHead(artifactID); head != seedHead {
+		t.Fatalf("opening and fencing the idle previous room wrote document rows: head=%d want %d", head, seedHead)
+	}
+	sentUpdates := func() int {
+		browser.mu.Lock()
+		defer browser.mu.Unlock()
+		count := 0
+		for _, frame := range browser.trace {
+			if frame.sent && frame.frame.kind == roomMessageSync && frame.frame.syncKind == ygsync.MsgUpdate {
+				count++
+			}
+		}
+		return count
+	}
+	beforeSent := sentUpdates()
+
+	const marker = "bridge-to-idle-previous-room"
+	roomProofHTTPAppend(t, current, artifactID, marker)
+	committed := time.Now()
+	const within = 15 * time.Second
+	timer := time.NewTimer(within)
+	defer timer.Stop()
+	for {
+		browser.mu.Lock()
+		text, ended, changed := renderDocument(browser.doc), browser.readErr, browser.changed
+		browser.mu.Unlock()
+		if ended != nil {
+			t.Fatalf("the idle previous browser ended before receiving the bridge's edit: %v", ended)
+		}
+		if strings.Count(text, marker) == 1 {
+			break
+		}
+		select {
+		case <-changed:
+		case <-timer.C:
+			t.Fatalf("the idle previous browser did not receive %q within %s of the bridge's committed HTTP edit; browser=%q stored=%q",
+				marker, within, text, storedDocumentText(t, builds, artifactID))
+		}
+	}
+	elapsed := time.Since(committed)
+	if elapsed > within {
+		t.Fatalf("the idle previous browser received the committed edit after %s, want at most %s", elapsed, within)
+	}
+	after := processRoomCounters(t, previous, artifactID)
+	if after.ListenStands != fenced.ListenStands {
+		t.Fatalf("the previous process reconnected LISTEN during idle receipt, allowing a catch-up sweep: before=%d after=%d",
+			fenced.ListenStands, after.ListenStands)
+	}
+	if head := readHead(artifactID); head <= seedHead {
+		t.Fatalf("the bridge's committed edit did not advance the stored head: seed=%d stored=%d", seedHead, head)
+	}
+	if stored := storedDocumentText(t, builds, artifactID); strings.Count(stored, marker) != 1 {
+		t.Fatalf("the bridge's marked edit is not stored exactly once: %q", stored)
+	}
+	if got := sentUpdates(); got != beforeSent {
+		t.Fatalf("the previous browser sent %d document updates while it was meant to stay idle", got-beforeSent)
+	}
+	t.Logf("idle previous browser received the bridge's committed HTTP edit in %s (limit %s): previous=%s current=%s LISTEN stands=%d; settlement delayed one hour, bridge relay/signal and reread off, previous browser sent no update",
+		elapsed, within, builds.build.commit, builds.executable.stamp, after.ListenStands)
+}
 
 func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	t.Parallel()
