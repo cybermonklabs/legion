@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -120,14 +121,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	if create.existing != "" {
-		s.respondWithExistingExternalIssue(w, r, create.existing, input.Project, actor)
+		s.answerExistingExternalCreate(w, r, input, create.external, create.existing, actor)
 		return
 	}
 	input.Title = create.title
 	waits, blockers, advances, assignee := create.waits, create.waits.targets, create.advances, create.assignee
 	parentKey, labels, priority := create.parentKey, create.labels, create.priority
 	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
-	callerProject := caller.callerProject
+	callerProject, external := caller.callerProject, create.external
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -192,25 +193,33 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
+	externalRepo, externalNumber, explicitPull := external.opening()
+	opening, err := s.prepareOpeningImport(r.Context(), input.Project, parentKey, repo, externalRepo, externalNumber, explicitPull)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if input.External != "" {
-		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(create.externalRepo, create.externalNumber)}); err != nil {
+	if external.reference != "" {
+		if err := lockExternalIssueCreation(r.Context(), tx, external.reference); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, create.externalRepo, create.externalNumber)
+		referenceRepo, referenceNumber, _ := strings.Cut(external.reference, "#")
+		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(referenceRepo, referenceNumber)}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		_, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, referenceRepo, referenceNumber)
 		switch {
 		case err == nil:
-			if err := tx.Rollback(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExternalCreateRace(w, r, tx, input, external, actor)
 			return
 		case !errors.Is(err, pgx.ErrNoRows):
 			s.writeHandlerError(w, r, err)
@@ -249,13 +258,32 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 		}
 	}
+	rankProjects, err := rankOrderProjects(r.Context(), tx, blockers)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	projectOwners := []store.Owner{store.ProjectOwner(input.Project)}
+	for _, project := range rankProjects {
+		projectOwners = append(projectOwners, store.ProjectOwner(project))
+	}
+	// Board moves take this lock before the project owners whose order they publish.
+	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// Take the project owner lock before authorizing against its controller row. A
 	// publication or clear takes these locks in the same order.
 	var number int
 	var artifactID string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
+	if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &number, &artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rankOrdersBefore, err := readRankOrders(r.Context(), tx, rankProjects)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -407,11 +435,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	case assignee == nil && !input.Unassigned:
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
-	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-
 	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -460,22 +483,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	if input.External != "" {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
-		`, key, externalURL(create.externalRepo, create.externalNumber)); err != nil {
+			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
+		`, key, external.link.URL, external.link.Kind); err != nil {
 			if !isUniqueViolation(err) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if err := tx.Rollback(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, create.externalRepo, create.externalNumber)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExternalCreateRace(w, r, tx, input, external, actor)
 			return
 		}
 	}
@@ -507,6 +521,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
+	if opening != nil && (issue.ResolvedRepo == nil || !strings.EqualFold(*issue.ResolvedRepo, opening.Repository)) {
+		opening.Kind = ""
+	}
+	payload.OpeningGitHubReference = opening
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
@@ -523,6 +541,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var orders []*model.Event
+	if err := s.queueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore, &orders); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -571,6 +594,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// transaction is durable.
 	s.deps.Docs.ScheduleSettlement(artifactID)
 	s.publish(r.Context(), *event)
+	s.publish(r.Context(), appendedEvents(orders...)...)
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}
@@ -774,6 +798,7 @@ func (s *server) respondWithExistingExternalIssue(
 	existingKey string,
 	project string,
 	actor model.Actor,
+	opening *model.OpeningGitHubReference,
 ) {
 	adviceReadTx, err := s.begin(r.Context())
 	if err != nil {
@@ -794,12 +819,39 @@ func (s *server) respondWithExistingExternalIssue(
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var verified model.Event
+	if opening != nil && existing.ResolvedRepo != nil && strings.EqualFold(*existing.ResolvedRepo, opening.Repository) {
+		current, err := workflowstore.ReadOpeningGitHubReference(r.Context(), adviceReadTx, existingKey, existing.ResolvedRepo)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if current != nil && current.Number == opening.Number && strings.EqualFold(current.Repository, opening.Repository) &&
+			(current.Kind == "" || current.Kind == "pull_request" && opening.Kind == current.Kind &&
+				current.RepositoryID == 0 && current.PullID == 0 && opening.RepositoryID > 0 && opening.PullID > 0) {
+			payload, err := newIssueEventPayload(r.Context(), adviceReadTx, existing, model.ReferenceChanges{}, []string{"opening_github_reference"})
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			payload.OpeningGitHubReference = opening
+			verified, err = s.appendEvent(r.Context(), adviceReadTx, issueOwner(existingKey).event("issue.updated", actor, payload))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	advice := s.writeAdvice(
 		r.Context(), adviceReadTx, routeName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if verified.ID != 0 {
+		existing.LastSeq = verified.Seq
+		s.publish(r.Context(), verified)
 	}
 	suggestions := s.relatedCheckNotRun(r.Context(), relatedInput{
 		project: project,
