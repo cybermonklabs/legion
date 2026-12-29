@@ -483,14 +483,14 @@ static long opened(long answer, int flags, int dir, const char *path, const void
 
 // What was found of a program or a library, kept in `known`.
 
-enum verdict { HEARD = 1, NO_LOADER, GO, OWN_CALLS, BITS_32, OTHER_MACHINE, OTHER_LOADER };
+enum verdict { HEARD = 1, NO_LOADER, GO, OWN_CALLS, OTHER_MACHINE, SANITIZER, OTHER_LOADER };
 
 static const char *const WHY[] = {
     [NO_LOADER] = "it does not load the C library",
     [GO] = "it is a program of Go and calls the kernel itself",
     [OWN_CALLS] = "its machine code calls the kernel itself",
-    [BITS_32] = "it is a program of 32 bits",
-    [OTHER_MACHINE] = "it is a program for another machine",
+    [OTHER_MACHINE] = "it is a program of 32 bits or for another machine",
+    [SANITIZER] = "its sanitizer's library has to come before any other",
     [OTHER_LOADER] = "it loads another C library",
 };
 #define RIGHTS 8  // more rights than its user: from the file's mode, so never kept
@@ -550,10 +550,35 @@ static int file_has_mark(int fd, const Elf64_Phdr *h, int count) {
     return 0;
 }
 
+// Whether the program needs a sanitizer's library (DT_NEEDED), whose runtime does not start where another comes before.
+static int needs_sanitizer(int fd, const Elf64_Phdr *h, int count, unsigned char *room) {
+    const Elf64_Phdr *dynamic = NULL;
+    for (int i = 0; i < count; i++)
+        if (h[i].p_type == PT_DYNAMIC) dynamic = &h[i];
+    if (!dynamic) return 0;
+    long m = K4(SYS_pread64, fd, room, 7168, dynamic->p_offset);
+    if (m > (long)dynamic->p_filesz) m = (long)dynamic->p_filesz;
+    const Elf64_Dyn *d = (const void *)room;
+    long entries = m > 0 ? m / (long)sizeof *d : 0;
+    uint64_t strings = 0;
+    for (long j = 0; j < entries && d[j].d_tag != DT_NULL; j++)
+        if (d[j].d_tag == DT_STRTAB) strings = d[j].d_un.d_ptr;
+    for (int i = 0; i < count; i++) {
+        if (h[i].p_type != PT_LOAD || strings < h[i].p_vaddr || strings >= h[i].p_vaddr + h[i].p_filesz) continue;
+        uint64_t at = strings - h[i].p_vaddr + h[i].p_offset;
+        for (long j = 0; j < entries && d[j].d_tag != DT_NULL; j++) {
+            char name[16];
+            long got = d[j].d_tag == DT_NEEDED ? K4(SYS_pread64, fd, name, sizeof name, at + d[j].d_un.d_val) : 0;
+            if ((got >= 8 && !memcmp(name, "libasan.", 8)) || (got >= 16 && !memcmp(name, "libclang_rt.asan", 16))) return 1;
+        }
+        break;
+    }
+    return 0;
+}
+
 static int verdict_of_elf(int fd, unsigned char *room, long n) {
     const Elf64_Ehdr *e = (const void *)room;
-    if (room[EI_CLASS] != ELFCLASS64) return BITS_32;
-    if (e->e_machine != EM_X86_64) return OTHER_MACHINE;
+    if (room[EI_CLASS] != ELFCLASS64 || e->e_machine != EM_X86_64) return OTHER_MACHINE;
     if (e->e_phoff + (size_t)e->e_phnum * sizeof(Elf64_Phdr) > (size_t)n) return HEARD;
     const Elf64_Phdr *h = (const void *)(room + e->e_phoff);
     int verdict = NO_LOADER;
@@ -572,6 +597,7 @@ static int verdict_of_elf(int fd, unsigned char *room, long n) {
                 if (!memcmp(notes + at, "\4\0\0\0", 4) && !memcmp(notes + at + 8, "\4\0\0\0Go\0\0", 8)) return GO;
         }
     }
+    if (verdict == HEARD && needs_sanitizer(fd, h, e->e_phnum, room + 9216)) verdict = SANITIZER;
     if (verdict == HEARD && file_has_mark(fd, h, e->e_phnum)) verdict = OWN_CALLS;
     return verdict;
 }
@@ -848,7 +874,7 @@ static char *const *made_variables(long me, struct place *p, char *const *envp, 
 // The variables for a program that this library hears, or `envp` itself.
 static char *const *hand_on(char *const *envp, int verdict) {
     struct place *p = atomic_load(&here);
-    if (!p || !self_size || verdict < 0 || verdict == BITS_32 || verdict == OTHER_MACHINE || verdict == OTHER_LOADER || verdict == UNSEEN)
+    if (!p || !self_size || verdict < 0 || verdict == OTHER_MACHINE || verdict == SANITIZER || verdict == OTHER_LOADER || verdict == UNSEEN)
         return envp;
     long me = K0(SYS_getpid);
     if (made_for.at && made_for.process != me) let_go(made_for.at);
@@ -1100,42 +1126,51 @@ OUT int execle(const char *path, const char *arg, ...) {
     return run_execve(path, argv, envp);
 }
 
-OUT int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
-                    const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
-    REAL(posix_spawn, ENOSYS);
+// posix_spawn and posix_spawnp (`search`), of either version.
+static int spawn(__typeof__(&posix_spawn) real, int search, pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions,
+                 const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
     int before = errno;
     pid_t child = 0;
-    int verdict = before_start(-1, path, argv, 0);
+    char *room = search && listening() ? take_room() : NULL;
+    const char *path = !search ? file : room && find(file, room) ? room : NULL;
+    int verdict = path ? before_start(-1, path, argv, 0) : 0;
     char *const *env = hand_on(envp, verdict);
     errno = before;
-    int answer = real_(&child, path, actions, attr, argv, env);
+    int answer = real(&child, file, actions, attr, argv, env);
     before = errno;
     if (env != envp) let_go(env);
-    if (!answer && listening() && verdict >= 0) say('S', child, AT_FDCWD, path);
+    if (!answer && path && listening() && verdict >= 0) say('S', child, AT_FDCWD, path);
+    give_room(room);
     if (pid) *pid = child;
     errno = before;
     return answer;
 }
 
+// A program that was built against an older C library asks for its version of some of these: name@GLIBC_2.2.5.
+#define FIRST(name) __asm__(".symver old_" #name ", " #name "@GLIBC_2.2.5, remove")
+
+OUT int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
+                    const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
+    REAL(posix_spawn, ENOSYS);
+    return spawn(real_, 0, pid, path, actions, attr, argv, envp);
+}
 OUT int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions,
                      const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
     REAL(posix_spawnp, ENOSYS);
-    int before = errno;
-    pid_t child = 0;
-    char *path = listening() ? take_room() : NULL;
-    int found = path && find(file, path);
-    int verdict = found ? before_start(-1, path, argv, 0) : 0;
-    char *const *env = hand_on(envp, verdict);
-    errno = before;
-    int answer = real_(&child, file, actions, attr, argv, env);
-    before = errno;
-    if (env != envp) let_go(env);
-    if (!answer && found && verdict >= 0) say('S', child, AT_FDCWD, path);
-    give_room(path);
-    if (pid) *pid = child;
-    errno = before;
-    return answer;
+    return spawn(real_, 1, pid, file, actions, attr, argv, envp);
 }
+OUT int old_posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
+                        const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
+    REAL_OF(posix_spawn, "GLIBC_2.2.5", ENOSYS);
+    return spawn(real_, 0, pid, path, actions, attr, argv, envp);
+}
+OUT int old_posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions,
+                         const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
+    REAL_OF(posix_spawnp, "GLIBC_2.2.5", ENOSYS);
+    return spawn(real_, 1, pid, file, actions, attr, argv, envp);
+}
+FIRST(posix_spawn);
+FIRST(posix_spawnp);
 
 // system and popen start the shell by the variables of this process, so these have the two while they run. An array that
 // was lent stays, for a thread that reads it then, and serves again while the variables are the same.
@@ -1397,6 +1432,13 @@ OUT char *realpath(const char *restrict p, char *restrict b) {
     answered(answer != NULL, AT_FDCWD, p, FROM);
     return answer;
 }
+OUT char *old_realpath(const char *restrict p, char *restrict b) {
+    REAL_OF(realpath, "GLIBC_2.2.5", NULL);
+    char *answer = real_(p, b);
+    answered(answer != NULL, AT_FDCWD, p, FROM);
+    return answer;
+}
+FIRST(realpath);
 OUT char *canonicalize_file_name(const char *p) {
     REAL(canonicalize_file_name, NULL);
     char *answer = real_(p);
@@ -1808,6 +1850,28 @@ __attribute__((used)) void *stand_in_for(const char *name) {
     return one && one->ours != (void *)watch_dlsym ? one->ours : NULL;
 }
 
+// Ours of the first version, for a library that asks for name@GLIBC_2.2.5.
+static const struct {
+    const char *name;
+    void *ours;
+} firsts[] = {{"posix_spawn", (void *)old_posix_spawn}, {"posix_spawnp", (void *)old_posix_spawnp}, {"realpath", (void *)old_realpath}};
+
+// The version that a library asks for of its symbol `index` (DT_VERSYM, DT_VERNEED), or NULL.
+static const char *version_needed(uintptr_t strtab, uintptr_t versym, uintptr_t verneed, unsigned index) {
+    unsigned wanted = versym ? ((const uint16_t *)versym)[index] & 0x7fff : 0;
+    for (const ElfW(Verneed) *n = (const void *)verneed; wanted > 1 && n; n = n->vn_next ? (const void *)((const char *)n + n->vn_next) : NULL)
+        for (const ElfW(Vernaux) *a = (const void *)((const char *)n + n->vn_aux); a;
+             a = a->vna_next ? (const void *)((const char *)a + a->vna_next) : NULL)
+            if (a->vna_other == wanted) return (const char *)strtab + a->vna_name;
+    return NULL;
+}
+
+static void *ours_for(const struct stand_in *one, const char *version) {
+    for (size_t i = 0; version && !strcmp(version, "GLIBC_2.2.5") && i < sizeof firsts / sizeof *firsts; i++)
+        if (!strcmp(firsts[i].name, one->name)) return firsts[i].ours;
+    return one->ours;
+}
+
 static struct {
     uintptr_t base;
     const void *headers;
@@ -1853,7 +1917,7 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
         if (h->p_type == PT_GNU_RELRO) relro = info->dlpi_addr + h->p_vaddr, relro_end = relro + h->p_memsz;
     }
     if (!dynamic) return 0;
-    uintptr_t strtab = 0, symtab = 0, jmprel = 0, rela = 0;
+    uintptr_t strtab = 0, symtab = 0, jmprel = 0, rela = 0, versym = 0, verneed = 0;
     size_t pltrelsz = 0, relasz = 0;
     for (const ElfW(Dyn) *d = dynamic; d->d_tag != DT_NULL; d++) switch (d->d_tag) {
         case DT_STRTAB: strtab = table_address(info, d->d_un.d_ptr); break;
@@ -1862,6 +1926,8 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
         case DT_PLTRELSZ: pltrelsz = d->d_un.d_val; break;
         case DT_RELA: rela = table_address(info, d->d_un.d_ptr); break;
         case DT_RELASZ: relasz = d->d_un.d_val; break;
+        case DT_VERSYM: versym = table_address(info, d->d_un.d_ptr); break;
+        case DT_VERNEED: verneed = table_address(info, d->d_un.d_ptr); break;
         }
     if (!strtab || !symtab) return 0;
     long page = 4096;
@@ -1882,7 +1948,8 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
             const struct stand_in *one = stand_in_named((const char *)strtab + s->st_name);
             if (!one || (interpreter_only && !one->interpreter)) continue;
             uintptr_t slot = info->dlpi_addr + r->r_offset;
-            if (*(void **)slot == one->ours || !writable(info, r->r_offset, relro, relro_end)) continue;
+            void *ours = ours_for(one, version_needed(strtab, versym, verneed, symbol));
+            if (*(void **)slot == ours || !writable(info, r->r_offset, relro, relro_end)) continue;
             if (slot >= relro && slot < relro_end && (slot & -page) != opened) {
                 if (opened) K3(SYS_mprotect, opened, page, PROT_READ);
                 long got = K3(SYS_mprotect, slot & -page, page, PROT_READ | PROT_WRITE);
@@ -1892,8 +1959,8 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
                 }
                 opened = slot & -page;
             }
-            *(void **)slot = one->ours;
-            last_slot = slot, last_ours = one->ours;
+            *(void **)slot = ours;
+            last_slot = slot, last_ours = ours;
         }
     }
     if (opened) K3(SYS_mprotect, opened, page, PROT_READ);

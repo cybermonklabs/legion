@@ -55,9 +55,10 @@ def without(source: str, name: str) -> str:
 
 
 def build(source: str, out: pathlib.Path) -> None:
+    out = out.resolve()
     out.with_suffix(".c").write_text(source)
     flags = shlex.split((CRATE / "watch/cflags").read_text())
-    subprocess.run(["cc", *flags, "-Wno-error", "-w", "-o", out, out.with_suffix(".c")], check=True)
+    subprocess.run(["cc", *flags, "-Wno-error", "-w", "-o", out, out.with_suffix(".c")], check=True, cwd=CRATE)
 
 
 def pytest(library: pathlib.Path, report: pathlib.Path, *selection: str) -> subprocess.CompletedProcess:

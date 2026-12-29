@@ -43,7 +43,7 @@ CAT = ["/usr/bin/cat", "/dev/null"]
 NO_HOOK = ("            look_at_libraries(0);\n            hook_python(0);\n", "            look_at_libraries(0);\n")
 NO_LOOK = ("            look_at_libraries(0);\n", "")
 NO_LOOK_AT_END = ("    if (!in_stage) look_at_libraries(0);\n", "")
-NO_DEAF = ("static int deaf(const char *path, int depth) {\n", "static int deaf(const char *path, int depth) {\n    if (path) return 0;\n")
+NO_DEAF = ("static int deaf(int given, const char *path, int depth) {\n", "static int deaf(int given, const char *path, int depth) {\n    if (path) return 0;\n")
 
 SPAWN = r"""
 #define _GNU_SOURCE
@@ -129,8 +129,9 @@ def build(scratch: pathlib.Path, library: pathlib.Path | None) -> dict[str, path
     made = {"watch": library} if library else {}
     for name, text in variants.items():
         (scratch / f"{name}.c").write_text(text)
-        subprocess.run(["cc", *flags, "-w", "-Wno-error", "-o", scratch / f"{name}.so", scratch / f"{name}.c"], check=True)
-        made[name] = scratch / f"{name}.so"
+        out, source_file = (scratch / f"{name}.so").resolve(), (scratch / f"{name}.c").resolve()
+        subprocess.run(["cc", *flags, "-w", "-Wno-error", "-o", out, source_file], check=True, cwd=CRATE)
+        made[name] = out
     (scratch / "spawn_many.c").write_text(SPAWN)
     subprocess.run(["cc", "-O2", "-o", scratch / "spawn_many", scratch / "spawn_many.c"], check=True)
     made["spawn_many"] = scratch / "spawn_many"
