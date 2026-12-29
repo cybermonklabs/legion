@@ -21,6 +21,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func publishStored(t *testing.T, js jetstream.JetStream, stream jetstream.Stream, subject string, data []byte) time.Time {
+	t.Helper()
+	sent := publish(t, js, subject, data)
+	stored, err := stream.GetMsg(t.Context(), sent.Sequence)
+	if err != nil {
+		t.Fatalf("read the stored message at %d: %v", sent.Sequence, err)
+	}
+	return stored.Time
+}
+
 func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor60Seconds(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -30,69 +40,71 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
-	github, dispatch := githubConsumerName(spec.Project), dispatchConsumerName(spec.Project)
+	spec.NakDelay = time.Millisecond
+	wake, dispatch := WakeConsumerName(spec.Project), dispatchConsumerName(spec.Project)
 	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	var stored []time.Time
 	for number := 1; number <= 3; number++ {
-		stored = append(stored, publishStored(t, js, stream, fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", number), pullRequestOpenedEnvelope(t, number)))
+		stored = append(stored, publishStored(t, js, stream, legionWakeSubject, nativeWakeEnvelope(t, fmt.Sprintf("wake-%d", number))))
 	}
-	awaitWaiting(t, stream, github, 3)
+	awaitWaiting(t, stream, wake, 3)
 
 	lags := consumers.Lag(ctx)
-	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, github, WakeConsumerName(spec.Project), keptConsumerName(spec.Project)}) {
-		t.Fatalf("Lag names %q, want the Dispatch, GitHub, listener-wake and stored-notice consumers", names)
+	kept := keptConsumerName(spec.Project)
+	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, wake, kept}) {
+		t.Fatalf("Lag names %q, want the Dispatch, listener wake and stored notice consumers", names)
 	}
-	for _, lag := range []ConsumerLag{lagNamed(t, lags, dispatch), lagNamed(t, lags, WakeConsumerName(spec.Project)), lagNamed(t, lags, keptConsumerName(spec.Project))} {
-		if lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
+	for _, name := range []string{dispatch, kept} {
+		if lag := lagNamed(t, lags, name); lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
 			t.Errorf("%s = %+v, want nothing waiting and nothing unavailable", lag.Name, lag)
 		}
 	}
-	got := lagNamed(t, lags, github)
+	got := lagNamed(t, lags, wake)
 	if got.Waiting != 3 || !got.OldestAt.Equal(stored[0]) || got.OldestAge != clock.Now().Sub(stored[0]) || got.Stalled || !got.LastHandledAt.IsZero() || got.Unavailable != "" {
-		t.Fatalf("GitHub consumer before any is handled = %+v, want 3 waiting, the oldest stored at %s and %s old, not stalled, none handled",
+		t.Fatalf("wake consumer before any is handled = %+v, want 3 waiting, the oldest stored at %s and %s old, not stalled, none handled",
 			got, stored[0], clock.Now().Sub(stored[0]))
 	}
 
 	clock.Advance(consumerStallAfter - time.Second)
-	if got := lagNamed(t, consumers.Lag(ctx), github); got.Stalled {
-		t.Fatalf("GitHub consumer 59 seconds after it opened = %+v, want not stalled yet", got)
+	if got := lagNamed(t, consumers.Lag(ctx), wake); got.Stalled {
+		t.Fatalf("wake consumer 59 seconds after it opened = %+v, want not stalled yet", got)
 	}
 	clock.Advance(2 * time.Second)
-	if got := lagNamed(t, consumers.Lag(ctx), github); !got.Stalled || got.Waiting != 3 {
-		t.Fatalf("GitHub consumer 61 seconds after it opened with none handled = %+v, want 3 waiting and stalled", got)
+	if got := lagNamed(t, consumers.Lag(ctx), wake); !got.Stalled || got.Waiting != 3 {
+		t.Fatalf("wake consumer 61 seconds after it opened with none handled = %+v, want 3 waiting and stalled", got)
 	}
 
 	var naks atomic.Int32
 	stop := runConsumers(t, consumers, handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
-		opened, ok := fact.(PullRequestOpened)
+		delivered, ok := fact.(ListenerWake)
 		if !ok {
 			return Result{}, fmt.Errorf("unexpected fact %T", fact)
 		}
-		if opened.Number == 2 {
+		if delivered.Session == "wake-2" {
 			naks.Add(1)
-			return Result{}, errors.New("pr-2 cannot be applied")
+			return Result{}, errors.New("wake-2 cannot be applied")
 		}
-		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, fmt.Sprintf("pr-%d", opened.Number))
+		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, delivered.Session)
 		return Result{}, err
 	}))
 	defer stop()
 	handledAt := clock.Now()
-	testwait.Eventually(t, "pr-1 and pr-3 acknowledged and pr-2 naked twice", func() bool {
-		return slices.Equal(writeHandlers(t, pool), []string{"pr-1", "pr-3"}) && naks.Load() >= 2 && lagNamed(t, consumers.Lag(ctx), github).Waiting == 1
+	testwait.Eventually(t, "wake-1 and wake-3 acknowledged and wake-2 naked twice", func() bool {
+		return slices.Equal(writeHandlers(t, pool), []string{"wake-1", "wake-3"}) && naks.Load() >= 2 && lagNamed(t, consumers.Lag(ctx), wake).Waiting == 1
 	})
-	got = lagNamed(t, consumers.Lag(ctx), github)
+	got = lagNamed(t, consumers.Lag(ctx), wake)
 	if got.Waiting != 1 || !got.OldestAt.Equal(stored[1]) || !got.LastHandledAt.Equal(handledAt) || got.Stalled || got.Unavailable != "" {
-		t.Fatalf("GitHub consumer after two acknowledgements = %+v, want pr-2 waiting, oldest at its %s, last handled at %s, not stalled", got, stored[1], handledAt)
+		t.Fatalf("wake consumer after two acknowledgements = %+v, want wake-2 waiting, oldest at its %s, last handled at %s, not stalled", got, stored[1], handledAt)
 	}
 
 	clock.Advance(consumerStallAfter + time.Second)
 	nakedBefore := naks.Load()
-	testwait.Eventually(t, "pr-2 naked again after the clock moved", func() bool { return naks.Load() > nakedBefore })
-	if got := lagNamed(t, consumers.Lag(ctx), github); !got.Stalled || got.Waiting != 1 || !got.LastHandledAt.Equal(handledAt) {
-		t.Fatalf("GitHub consumer 61 seconds after its last acknowledgement, naking since = %+v, want stalled, last handled at %s", got, handledAt)
+	testwait.Eventually(t, "wake-2 naked again after the clock moved", func() bool { return naks.Load() > nakedBefore })
+	if got := lagNamed(t, consumers.Lag(ctx), wake); !got.Stalled || got.Waiting != 1 || !got.LastHandledAt.Equal(handledAt) {
+		t.Fatalf("wake consumer 61 seconds after its last acknowledgement, naking since = %+v, want stalled, last handled at %s", got, handledAt)
 	}
 
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", []byte(`{`))
@@ -110,13 +122,13 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
-	github := githubConsumerName(spec.Project)
+	wake := WakeConsumerName(spec.Project)
 	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	publishStored(t, served, stream, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
-	awaitWaiting(t, stream, github, 1)
+	publishStored(t, served, stream, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
+	awaitWaiting(t, stream, wake, 1)
 	clock.Advance(consumerStallAfter + time.Second)
 
 	t.Run("the consumer's info refused", func(t *testing.T) {
@@ -124,8 +136,8 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		standIn.info, standIn.getMsg = refused, nil
 		defer func() { standIn.info = nil }()
 		lags := consumers.Lag(ctx)
-		if names := lagNames(lags); !slices.Equal(names, []string{dispatchConsumerName(spec.Project), github, WakeConsumerName(spec.Project), keptConsumerName(spec.Project)}) {
-			t.Fatalf("Lag = %+v, want all four consumers", lags)
+		if names := lagNames(lags); !slices.Equal(names, []string{dispatchConsumerName(spec.Project), wake, keptConsumerName(spec.Project)}) {
+			t.Fatalf("Lag = %+v, want the Dispatch, listener wake and stored notice consumers", lags)
 		}
 		for _, lag := range lags {
 			if lag.Waiting != 0 || lag.Stalled || !lag.OldestAt.IsZero() || lag.Unavailable != "read the consumer's info: "+refused.Error() {
@@ -138,9 +150,9 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		refused := errors.New("nats: permissions violation")
 		standIn.getMsg = func(context.Context) (*jetstream.RawStreamMsg, error) { return nil, refused }
 		lags := consumers.Lag(ctx)
-		got := lagNamed(t, lags, github)
+		got := lagNamed(t, lags, wake)
 		if got.Waiting != 1 || !got.Stalled || !got.OldestAt.IsZero() || got.Unavailable != "read the oldest waiting message: "+refused.Error() {
-			t.Fatalf("GitHub consumer = %+v, want 1 waiting and stalled kept, the oldest unknown and the refusal named", got)
+			t.Fatalf("wake consumer = %+v, want 1 waiting and stalled kept, the oldest unknown and the refusal named", got)
 		}
 		if dispatch := lagNamed(t, lags, dispatchConsumerName(spec.Project)); dispatch.Unavailable != "" {
 			t.Errorf("Dispatch consumer, nothing waiting = %+v, want no message read and nothing unavailable", dispatch)
@@ -154,22 +166,22 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		}
 		started := clock.Now()
 		lags := answerOnceArmed(t, clock, "Lag",
-			fmt.Sprintf("the GitHub consumer's read armed at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
+			fmt.Sprintf("the wake consumer's read armed at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
 			[]time.Time{started.Add(consumerOldestBound), started.Add(consumerLagBound)},
 			func() []ConsumerLag { return consumers.Lag(ctx) })
-		got := lagNamed(t, lags, github)
+		got := lagNamed(t, lags, wake)
 		if got.Waiting != 1 || !got.Stalled || !got.OldestAt.IsZero() || got.Unavailable != "read the oldest waiting message: "+context.DeadlineExceeded.Error() {
-			t.Fatalf("GitHub consumer = %+v, want 1 waiting and stalled kept, the oldest unknown and the deadline named", got)
+			t.Fatalf("wake consumer = %+v, want 1 waiting and stalled kept, the oldest unknown and the deadline named", got)
 		}
 	})
 
 	standIn.getMsg = nil
 	streamName := stream.CachedInfo().Config.Name
-	if err := served.DeleteConsumer(ctx, streamName, github); err != nil {
-		t.Fatalf("delete the GitHub durable: %v", err)
+	if err := served.DeleteConsumer(ctx, streamName, wake); err != nil {
+		t.Fatalf("delete the wake durable: %v", err)
 	}
-	if lag := lagNamed(t, consumers.Lag(ctx), github); !strings.Contains(lag.Unavailable, jetstream.ErrConsumerNotFound.Error()) {
-		t.Errorf("GitHub lag after deleting its durable = %+v, want consumer not found", lag)
+	if lag := lagNamed(t, consumers.Lag(ctx), wake); !strings.Contains(lag.Unavailable, jetstream.ErrConsumerNotFound.Error()) {
+		t.Errorf("wake lag after deleting its durable = %+v, want consumer not found", lag)
 	}
 	if err := served.DeleteStream(ctx, streamName); err != nil {
 		t.Fatalf("delete the stream: %v", err)
@@ -181,28 +193,34 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 }
 
 //nolint:paralleltest // its reading holds only while the answering filter's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
-func TestTheGitHubCatchUpKnowsTheFirstMessageWhileAFilterThatHoldsNothingDoesNotAnswer(t *testing.T) {
+func TestDispatchCatchUpKnowsTheFirstMessageWhileAFilterThatHoldsNothingDoesNotAnswer(t *testing.T) {
 	ctx := context.Background()
 	served, stream := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
 	spec := consumerSpec(&lockedBuffer{})
-	github := githubConsumerName(spec.Project)
+	dispatch := dispatchConsumerName(spec.Project)
 	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	sent := publish(t, served, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
-	awaitWaiting(t, stream, github, 1)
-	info, err := stream.Consumer(ctx, github)
-	if err != nil {
-		t.Fatalf("read the GitHub consumer: %v", err)
+	const peer = "ACME"
+	if err := consumers.SetRankProjects(ctx, []string{peer}); err != nil {
+		t.Fatal(err)
 	}
-	if filters := info.CachedInfo().Config.FilterSubjects; len(filters) < 2 || filtersTake(filters[:1], "notifications.github.sjawhar.legion.pr.1") {
-		t.Fatalf("control: the GitHub consumer's filters are %q, want several, the first not the pull request's, so a read of one filter after another reads one that holds nothing first", filters)
+	subject, data := capturedProjectEnvelope(t)
+	sent := publish(t, served, subject, data)
+	awaitWaiting(t, stream, dispatch, 1)
+	standIn.uncounted = true
+	info, err := stream.Consumer(ctx, dispatch)
+	if err != nil {
+		t.Fatalf("read the Dispatch consumer: %v", err)
+	}
+	if filters := info.CachedInfo().Config.FilterSubjects; len(filters) < 2 || filtersTake(filters[:1], subject) {
+		t.Fatalf("control: the Dispatch consumer's filters are %q, want several, the first not the project update's, so a read of one filter after another reads one that holds nothing first", filters)
 	}
 	standIn.slowFirstNone = true
-	if got, err := consumers.GitHubCaughtUp(ctx, int64(sent.Sequence)); err != nil || got.CaughtUp || got.Waiting != 1 {
-		t.Fatalf("GitHubCaughtUp(%d) with one filter that holds nothing not answering = %+v, %v; want the message waiting and no error", sent.Sequence, got, err)
+	if got, err := consumers.ReconcilePosition(ctx); err != nil || got.Reached(int64(sent.Sequence)) || got.Idle {
+		t.Fatalf("ReconcilePosition through %d with one filter that holds nothing not answering = %+v, %v; want the message waiting and no error", sent.Sequence, got, err)
 	}
 	if !standIn.slowed.Load() {
 		t.Fatal("control: no filter's read went unanswered")
@@ -231,15 +249,12 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	}
 	publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	for number := 1; number <= 3; number++ {
-		publish(t, admin, fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", number), pullRequestOpenedEnvelope(t, number))
+		publish(t, admin, legionWakeSubject, nativeWakeEnvelope(t, fmt.Sprintf("wake-%d", number)))
 	}
-	publish(t, admin, legionWakeSubject, envelopeJSON(t, "wake-1", "envoy",
-		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, clock.Now().UnixMilli())))
 	notice := expiredKeptNotice()
 	publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
 	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
-	awaitWaiting(t, stream, githubConsumerName(spec.Project), 3)
-	awaitWaiting(t, stream, WakeConsumerName(spec.Project), 1)
+	awaitWaiting(t, stream, WakeConsumerName(spec.Project), 3)
 	awaitWaiting(t, stream, keptConsumerName(spec.Project), 1)
 	clock.Advance(consumerStallAfter + time.Second)
 
@@ -247,13 +262,12 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	oldest, whole := started.Add(consumerOldestBound), started.Add(consumerLagBound)
 	lags := answerOnceArmed(t, clock, "Lag",
 		fmt.Sprintf("every consumer's read armed at once at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
-		[]time.Time{oldest, oldest, oldest, oldest, whole, whole, whole, whole},
+		[]time.Time{oldest, oldest, oldest, whole, whole, whole},
 		func() []ConsumerLag { return consumers.Lag(ctx) })
 	refused := "read the oldest waiting message: " + context.DeadlineExceeded.Error()
 	want := []ConsumerLag{
 		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
-		{Name: githubConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
-		{Name: WakeConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+		{Name: WakeConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
 		{Name: keptConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 	}
 	if !slices.Equal(lags, want) {
@@ -351,20 +365,6 @@ func (s lagStandInStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstr
 		return nil, ctx.Err()
 	}
 	return message, err
-}
-
-func publishStored(t *testing.T, js jetstream.JetStream, stream jetstream.Stream, subject string, data []byte) time.Time {
-	t.Helper()
-	ctx := testwait.Context(t)
-	ack, err := js.Publish(ctx, subject, data)
-	if err != nil {
-		t.Fatalf("publish %s: %v", subject, err)
-	}
-	message, err := stream.GetMsg(ctx, ack.Sequence)
-	if err != nil {
-		t.Fatalf("read message %d back: %v", ack.Sequence, err)
-	}
-	return message.Time
 }
 
 func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {

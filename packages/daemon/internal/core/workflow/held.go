@@ -9,10 +9,27 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	st := &stepping{s: s, at: at}
 	st.s.PullRequest = p.PullRequest
 	ti, found := taskIndex(s.Tasks, p.Task)
-	if !found || standing(s.Tasks[ti]) != Implementing {
+	if !found {
 		return st.s, nil
 	}
 	t := s.Tasks[ti]
+	pr := p.PullRequest
+	if step, ok := stepAt(t, t.At); ok && step.Phase == Merging {
+		if pr.State == PullRequestMerged && pr.Number > 0 &&
+			(t.ID == "" || pr.Repo == t.PullRepo && pr.Number == t.PullNumber) {
+			t.PullState, t.PullHead, t.PullRepo, t.PullNumber = pr.State, pr.Head, pr.Repo, pr.Number
+			if holdsTaskMerge(st.s, t) && (t.State == TaskRunning || t.State == TaskStopped) {
+				st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
+			} else {
+				st.takeStandingMerge(t)
+			}
+			st.finishIssueAfterMerge()
+		}
+		return st.s, st.effects
+	}
+	if standing(t) != Implementing {
+		return st.s, nil
+	}
 	if stepsPassed(t) {
 		return st.s, nil
 	}
@@ -21,7 +38,6 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	if row.Commit == "" && row.Record == "" {
 		return st.s, nil
 	}
-	pr := p.PullRequest
 	switch {
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
 		if !s.Lingers {
@@ -44,9 +60,8 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 			st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
 		}
-	case p.Tells && pr.State == PullRequestOpen:
-		st.tellPullRequestAtAnotherHead(t, row.Commit, pr)
 	}
+	st.finishIssueAfterMerge()
 	return st.s, st.effects
 }
 
@@ -77,11 +92,6 @@ func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Not
 	t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
 	t.PassedHead = head
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-}
-
-func (st *stepping) tellPullRequestAtAnotherHead(t Task, commit string, pr PullRequest) {
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At,
-		Why: pullRequestAtAnotherHeadWords(st.s.Issue, commit, pr, st.s.Implementer)}})
 }
 
 func (s State) OwnsPullRequest(pr PullRequest) bool {

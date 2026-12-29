@@ -23,7 +23,7 @@ func GoingToolsLeftOut() []string {
 func RouteDescription(route Route) string { return route.route.Description }
 
 // CallerAuth is the auth the route indexes print for a caller rule.
-func CallerAuth(rule Caller) string { return rule.auth() }
+func CallerAuth(rule Caller) string { return callerRuleAuth(rule) }
 
 // GoingBoundWrites is each tool whose /api/v1 rows of the going table bind a route of routes,
 // sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no
