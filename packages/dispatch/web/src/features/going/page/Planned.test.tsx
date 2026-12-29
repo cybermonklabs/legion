@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { changePlan, planRow } from "../plan-card/plan-fixture";
 import type { Ticks } from "../plan-card/plan-review";
 import type { ChangePlan } from "../plan-card/run-api";
-import { PlannedChanges, PlannedDocument, PlannedNewIssues } from "./Planned";
+import { PlanDrawingPage, PlannedChanges, PlannedDocument, PlannedNewIssues } from "./Planned";
 import { drawnOnPage, resetPagePlan, setPagePlan } from "./page-plan";
 
 afterEach(() => {
@@ -21,7 +21,11 @@ function showPlan(plan: ChangePlan, ticks: Ticks = {}): void {
 }
 
 function drawn(node: React.ReactNode): void {
-  render(<MemoryRouter>{node}</MemoryRouter>);
+  render(
+    <MemoryRouter>
+      <PlanDrawingPage>{node}</PlanDrawingPage>
+    </MemoryRouter>
+  );
 }
 
 test("a page that shows the issue draws the value now and the new value", () => {
@@ -162,10 +166,70 @@ test("a drawn change stops counting when its page part goes", () => {
   showPlan(changePlan([planRow(0)]));
   const view = render(
     <MemoryRouter>
-      <PlannedChanges item="DEMO-15" />
+      <PlanDrawingPage>
+        <PlannedChanges item="DEMO-15" />
+      </PlanDrawingPage>
     </MemoryRouter>
   );
   expect(drawnOnPage()).toEqual([0]);
   view.unmount();
   expect(drawnOnPage()).toEqual([]);
+});
+
+test("a page that draws no plan of its own leaves every change to the plan card", () => {
+  showPlan(changePlan([planRow(0)]));
+  render(
+    <MemoryRouter>
+      <PlannedChanges item="DEMO-15" />
+    </MemoryRouter>
+  );
+  expect(screen.queryByTestId("going-planned")).toBeNull();
+  expect(drawnOnPage()).toEqual([]);
+});
+
+test("an issue's own header draws its changes and leaves its new children to the Children tab", () => {
+  showPlan(
+    changePlan([
+      planRow(0, { issue: "DEMO-1", item: "DEMO-1" }),
+      planRow(1, {
+        after: { parent: "DEMO-1", title: "Parse footnotes" },
+        class: "create_plain",
+        issue: undefined,
+        item: "DEMO",
+      }),
+    ])
+  );
+  drawn(<PlannedChanges item="DEMO-1" newIssues={false} />);
+  expect(screen.getByTestId("going-planned")).toHaveTextContent("P1");
+  expect(screen.queryByTestId("going-planned-new")).toBeNull();
+});
+
+test("the Children tab draws the new children the plan files under its issue", () => {
+  showPlan(
+    changePlan([
+      planRow(0, {
+        after: { parent: "DEMO-1", title: "Parse footnotes" },
+        class: "create_plain",
+        issue: undefined,
+        item: "DEMO",
+      }),
+    ])
+  );
+  drawn(<PlannedNewIssues parent="DEMO-1" />);
+  expect(screen.getByTestId("going-planned-new")).toHaveTextContent("Parse footnotes");
+});
+
+test("the Children tab of another issue draws none of them", () => {
+  showPlan(
+    changePlan([
+      planRow(0, {
+        after: { parent: "DEMO-1", title: "Parse footnotes" },
+        class: "create_plain",
+        issue: undefined,
+        item: "DEMO",
+      }),
+    ])
+  );
+  drawn(<PlannedNewIssues parent="DEMO-2" />);
+  expect(screen.queryByTestId("going-planned-new")).toBeNull();
 });
