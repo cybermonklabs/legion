@@ -15,7 +15,7 @@ import { useAgentText } from "../refs/AgentName";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { StateMark, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
 import { keepMessage } from "./AgentRuntimeThread";
-import { AgentTranscript } from "./AgentThread";
+import { AgentTranscript, ThreadTakesReplies } from "./AgentThread";
 import { ranWords } from "./activity";
 import { toThreadMessages } from "./conversation";
 import { dispatchMetadata, messageKey } from "./dispatch-marks";
@@ -138,26 +138,28 @@ export function SubagentTranscript({
           {listed ? null : `${known ? " · " : ""}No longer in the session's list`}
         </span>
       </div>
-      <AssistantRuntimeProvider runtime={runtime}>
-        <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-          <AgentTranscript
-            contentIds={contentIds}
-            earlierIds={historyMessages}
-            earlierTurns={transcript.earlierTurns}
-            empty={emptyWords(transcript.read, ended || !listed)}
-            front={front}
-            historyPages={transcript.pages}
-            lineHold={lineHold}
-            initialPlace={null}
-            notice={undefined}
-            onPlace={noPlace}
-            ownSendCount={0}
-            replayCount={transcript.replaced}
-            resetKey={transcriptCursor}
-            testId="agent-subagent-thread"
-          />
-        </ThreadPrimitive.Root>
-      </AssistantRuntimeProvider>
+      <ThreadTakesReplies.Provider value={false}>
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+            <AgentTranscript
+              contentIds={contentIds}
+              earlierIds={historyMessages}
+              earlierTurns={transcript.earlierTurns}
+              empty={emptyWords(transcript.read, ended || !listed)}
+              front={front}
+              historyPages={transcript.pages}
+              lineHold={lineHold}
+              initialPlace={null}
+              notice={undefined}
+              onPlace={noPlace}
+              ownSendCount={0}
+              replayCount={transcript.replaced}
+              resetKey={transcriptCursor}
+              testId="agent-subagent-thread"
+            />
+          </ThreadPrimitive.Root>
+        </AssistantRuntimeProvider>
+      </ThreadTakesReplies.Provider>
       {failed && messages.length > 0 ? (
         <p className={`mt-2 text-sm ${dangerText}`} role="status">
           {READ_WORDS[transcript.read === "failed" ? "failed" : "no-answer"]}

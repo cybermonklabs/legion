@@ -124,6 +124,8 @@ export const TOOL_TEXT_NAMES = {
   result: "Tool call result",
 } as const;
 
+export const ThreadTakesReplies = createContext(true);
+
 const ToolCall = ({
   toolName,
   argsText,
@@ -132,6 +134,7 @@ const ToolCall = ({
   title,
 }: ToolCallMessagePartProps & Pick<ToolThreadPart, "title">): ReactNode => {
   const [expanded, setExpanded] = useState(false);
+  const replies = useContext(ThreadTakesReplies);
   const previewAsk = useAuiState(
     (state) =>
       toolName === "ask" && result === undefined && state.message.status?.type !== "running"
@@ -152,10 +155,16 @@ const ToolCall = ({
           <p className="text-xs font-semibold">Question from the agent</p>
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
           <p className={`text-xs ${textSecondaryOnCanvas}`}>
-            Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
-            If this question stays here after your message is sent, the form is still open, and the
-            agent reads your message only once the form is answered or closed where the session
-            runs.
+            {replies ? (
+              <>
+                Reply in the message box with Delivery mode set to{" "}
+                <strong>{MODE_LABELS.steer}</strong>. If this question stays here after your message
+                is sent, the form is still open, and the agent reads your message only once the form
+                is answered or closed where the session runs.
+              </>
+            ) : (
+              "This question is answered only where the session runs."
+            )}
           </p>
         </div>
       )}

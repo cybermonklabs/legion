@@ -716,8 +716,9 @@ function childSaid(id: string, role: "assistant" | "user", text: string, at: num
 
 async function publishScout(
   sessionId: string,
-  { agent = "task", long = false, title = "Map the relay" } = {}
+  { agent = "task", ended = false, long = false, title = "Map the relay" } = {}
 ): Promise<void> {
+  const started = Date.now() - 60_000;
   await publishAgentStreamFrame(sessionId, {
     kind: "subagents",
     seq: 3,
@@ -725,10 +726,12 @@ async function publishScout(
       {
         agent,
         id: "Scout",
-        startedAt: Date.now() - 60_000,
-        state: "running",
+        startedAt: started,
         title,
         transcriptCursor: CHILD_CURSOR,
+        ...(ended
+          ? { endedAt: started + 60_000, state: "completed" as const }
+          : { state: "running" as const }),
       },
     ],
     v: 1,
@@ -872,6 +875,49 @@ test("at 390 px a subagent's transcript opens from the Subagents list and Back r
     await child.getByRole("button", { name: /^Back to / }).click();
     await expect(child).toHaveCount(0);
     await expectInPlace(thread, reading);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a live view opened at 390 px, the only subagent dropped from the list, and its transcript opened
+test("at 390 px a Subagents list open when the only subagent leaves keeps its row as a button, and the transcript opened from it says that it left", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    await expectLongTurn(view);
+    await publishScout(agent.id, { ended: true });
+    const pills = view.getByTestId("agent-activity-pills");
+    await pills.getByRole("button", { name: "1 subagent · 0 running", exact: true }).click();
+    const list = page.getByRole("dialog", { name: "Subagents" });
+    await expect(list.getByTestId("agent-subagent")).toHaveCount(1);
+
+    await publishAgentStreamFrame(agent.id, { kind: "subagents", seq: 4, subagents: [], v: 1 });
+    await publishAgentStreamFrame(agent.id, {
+      entries: [{ content: "Read the relay's tests", status: "in_progress" }],
+      kind: "plan",
+      seq: 5,
+      v: 1,
+    });
+    await expect(pills, "the plan frame that follows the empty list").toContainText("0/1 done");
+    await expect(list.getByTestId("agent-subagent"), "kept rows").toHaveCount(1);
+    await expect(list.getByRole("button", { name: "Map the relay" }), "buttons").toHaveCount(1);
+
+    const child = await openScout(view, list);
+    await expect(child.getByTestId("agent-subagent-bar")).toContainText(
+      "task · done 1m · No longer in the session's list"
+    );
+    await child.getByRole("button", { name: /^Back to / }).click();
+    await expect(child).toHaveCount(0);
+    await expect(view.getByRole("textbox")).toBeVisible();
   } finally {
     await context.close();
   }

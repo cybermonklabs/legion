@@ -19,7 +19,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { openEntriesFirst, ranWords, splitSubagents } from "./activity";
-import { SubagentOpener } from "./subagent-opener";
+import { SubagentOpener, sendsTranscripts } from "./subagent-opener";
 
 interface StateLook {
   readonly mark: StatusValue;
@@ -154,8 +154,17 @@ export function useNow(ticking: boolean): number {
   return now;
 }
 
-function SubagentRow({ now, subagent }: { now: number; subagent: AgentStreamSubagent }): ReactNode {
-  const open = useContext(SubagentOpener);
+function SubagentRow({
+  now,
+  sends,
+  subagent,
+}: {
+  now: number;
+  sends: boolean;
+  subagent: AgentStreamSubagent;
+}): ReactNode {
+  const opener = useContext(SubagentOpener);
+  const open = sends ? opener : null;
   const { activity, agent, state, title, toolCount, transcriptCursor } = subagent;
   const look = SUBAGENT_LOOKS[state];
   const facts = [
@@ -215,13 +224,14 @@ export function SubagentList({
   const [finishedOpen, setFinishedOpen] = useState(finishedShown);
   const finishedId = useId();
   const { finished, unfinished } = splitSubagents(frame.subagents);
+  const sends = sendsTranscripts(frame);
   const now = useNow(unfinished.some(({ startedAt }) => startedAt !== undefined));
   return (
     <div className="flex flex-col gap-2" data-testid="agent-subagent-list">
       {unfinished.length === 0 ? null : (
         <ul className="flex flex-col gap-2">
           {unfinished.map((subagent) => (
-            <SubagentRow key={subagent.id} now={now} subagent={subagent} />
+            <SubagentRow key={subagent.id} now={now} sends={sends} subagent={subagent} />
           ))}
         </ul>
       )}
@@ -236,7 +246,7 @@ export function SubagentList({
           />
           <ul className="flex flex-col gap-2" hidden={!finishedOpen} id={finishedId}>
             {finished.map((subagent) => (
-              <SubagentRow key={subagent.id} now={now} subagent={subagent} />
+              <SubagentRow key={subagent.id} now={now} sends={sends} subagent={subagent} />
             ))}
           </ul>
         </div>
