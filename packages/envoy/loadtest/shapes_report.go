@@ -768,6 +768,7 @@ type shapeRun struct {
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
 	MixSHA256          string                  `json:"mix_sha256,omitempty"`
+	TopUp              *mixTopUpRecord         `json:"top_up,omitempty"`
 	StillCold          *shapeStillCold         `json:"still_cold,omitempty"`
 	JobEnded           string                  `json:"job_ended,omitempty"`
 	Lost               []string                `json:"lost,omitempty"`
@@ -1234,6 +1235,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		Mix *struct {
 			MixSHA256 string             `json:"mix_sha256"`
 			Schedule  *mixScheduleRecord `json:"schedule"`
+			TopUp     *mixTopUpRecord    `json:"top_up"`
 		} `json:"mix"`
 		Warmup warmupRecord `json:"warmup"`
 	}](filepath.Join(arg.Dir, summaryFileName), "summary", "a run summary", true)
@@ -1242,6 +1244,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	}
 	if replay.Mix != nil {
 		run.MixSHA256, run.Schedule = replay.Mix.MixSHA256, replay.Mix.Schedule
+		run.TopUp = replay.Mix.TopUp
 	}
 	if run.Instance.DataCacheEnabled {
 		run.Record.DataCacheWarmup = dataCacheWarmupOf(run.Record.DataCacheWarmup, replay.Warmup)
@@ -1312,13 +1315,15 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if s := run.Schedule; s != nil {
 		var low *mixScheduleMinute
 		under := 0
-		for i, m := range s.Minutes {
+		for _, m := range s.Minutes {
+			m.Offered -= m.TopUpOffered
+			m.Sent -= m.TopUpSent
 			if m.Offered <= 0 || float64(m.Sent) >= scheduleMinuteSentFloor*float64(m.Offered) {
 				continue
 			}
 			under++
 			if low == nil || float64(m.Sent)/float64(m.Offered) < float64(low.Sent)/float64(low.Offered) {
-				low = &s.Minutes[i]
+				low = &m
 			}
 		}
 		if low != nil {
@@ -3041,6 +3046,20 @@ func renderShapesMarkdown(sum shapesSummary) string {
 			for _, id := range slices.Sorted(maps.Keys(r.Readings)) {
 				fmt.Fprintf(&b, "| %s | %s | %s | %.4g |\n", s.Name, r.Dir, id, r.Readings[id])
 			}
+		}
+	}
+	for _, shape := range sum.Shapes {
+		for _, run := range shape.Runs {
+			if run.TopUp != nil {
+				fmt.Fprintf(&b, "\n### %s, %s\n", shape.Name, run.Dir)
+				renderTopUpMarkdown(&b, run.TopUp)
+			}
+		}
+	}
+	for _, control := range sum.Controls {
+		if control.TopUp != nil {
+			fmt.Fprintf(&b, "\n### Control %s, %s\n", control.Name, control.Dir)
+			renderTopUpMarkdown(&b, control.TopUp)
 		}
 	}
 	return b.String()

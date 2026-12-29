@@ -375,6 +375,23 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Empty keeps `original` spread.
      Plans/*summary.json.mix* record `mix_mode`, `create_project`, `creates_by_project` (planned/sent creates). *REPORT.md* names `original`/`one-project-creates`.
 
+   - `--mix-top-up FILE` (`loadgen run` and `replay-plan`: `-mix-top-up FILE`) raises each named route to at least its file rate.
+     Rates in the file already include the ten-times factor.
+     Reads and writes use the same request builders, forms, search kinds, targets and pacing as their mix entry.
+     The original requests keep their caller kinds and statuses, and the added share takes those of the file's source day.
+     New routes take their entry from the file.
+     The rate multiple comes from the original mix before these additions, and the load floors exclude added requests.
+     With no file, plans, schedules and requests stay unchanged.
+     Plans, *summary.json.mix.top_up*, *REPORT.md* and shape results name the mix rate, given rate, offered rate and counts.
+     Unsupported routes above 100 requests a day at multiple 1 refuse together.
+     Smaller unsupported routes remain named as left out, with their rates and share of the hour.
+     A single-use write pool's capacity and shortfall are reported before load.
+     `loadgen mix-top-up -mix "$newer_mix" -counts "$hourly_counters" -hour 2026-12-26T20:00:00Z -out "$top_up_file"` creates a new file without hand-entered rates.
+     Its source records the day, hour, input hashes and counter basis, and each route retains its mix entry's exact/sample basis.
+     `-counts` is JSON with `calls: [[{"method":"GET","route":"/api/v1/search"},{"20":3111.06}]]`.
+     These are server request-counter counts, not request-log counts.
+     An output name ending in `.gz` compresses the file for the run's ConfigMap.
+
    - Uploads to an issue, document edits, comments and issue changes take their content from the copy's writes of the mix's day (a seed's: its write-target window).
      An upload sends a file, a new document or a document's neighbouring version; comments preserve copied references and safe session replies, and redirect session mentions to registered sessions of the run.
      These uploads, edits and comments send a fresh `Idempotency-Key` for each request, as the client does.

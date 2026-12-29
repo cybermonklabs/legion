@@ -1959,6 +1959,7 @@ func renderReportMarkdown(r report) string {
 	renderBackgroundMarkdown(&b, r.Background)
 	renderMinutesMarkdown(&b, r.Minutes)
 	renderScheduleMarkdown(&b, r.Run.Schedule)
+	renderTopUpMarkdown(&b, r.Run.TopUp)
 	renderRolloutMarkdown(&b, r.Rollout)
 	renderStandInsMarkdown(&b, r.StandIns, r.Measures)
 	renderFixturePreparationMarkdown(&b, r.FixturePreparation)
