@@ -22202,7 +22202,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnAdmittedRootHoldingASlotIsDesignAndTheRestIsQueue"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnAskCountsOnlyForTheIssueItWasOpenedOn"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnAskTurnEndsAtTheWaitTheDaemonRecordedAsAnswered"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnEmptyLogOwesNoFill"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAnIssueThatClosedWithNoLegionWorkIsNotCounted"]	300	-
@@ -25797,7 +25796,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestScannedTimestampsCarryUTCWhateverTheHostZone"]	1800	-
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchIndexesAPathologicalBodyInBoundedTime"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_10","go",["TestSearchIndexesAPathologicalBodyInBoundedTime"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchMigrationsLockOneTableAtATime"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_9","go",["TestSearchMigrationsLockOneTableAtATime"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableFillCompleteFromTheMigration"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_29","go",["TestSearchTableFillCompleteFromTheMigration"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableHoldsFixedValuesOnly"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_5","go",["TestSearchTableHoldsFixedValuesOnly"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_28","go",["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestSearchTableNormalizesNames"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_8","go",["TestSearchTableNormalizesNames"]]
