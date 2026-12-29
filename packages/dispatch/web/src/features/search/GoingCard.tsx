@@ -1,18 +1,20 @@
 import { type RefObject, useLayoutEffect, useState } from "react";
 
-import { ShortAnswerPanel } from "../going/card/AnswerPanel";
+import { AnswerPanel } from "../going/card/AnswerPanel";
 import { type CardTrial, useGoingBar } from "./useGoingBar";
 
 export default function GoingCard({
   input,
   inputRef,
   login,
+  onOpenInPanel,
   project,
   started,
   stopRef,
   words,
 }: Omit<CardTrial, "stopped"> & {
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
+  readonly onOpenInPanel: () => void;
   readonly stopRef: RefObject<(() => boolean) | undefined>;
 }) {
   const [trial] = useState<CardTrial>(() => ({ input, login, project, started, words }));
@@ -24,9 +26,11 @@ export default function GoingCard({
     };
   }, [stopAnswer, stopRef]);
   return (
-    <ShortAnswerPanel
+    <AnswerPanel
       answer={answer}
+      onOpenInPanel={onOpenInPanel}
       onPaint={recordPaintedAnswer}
+      stale={false}
       onStop={
         stoppable
           ? () => {

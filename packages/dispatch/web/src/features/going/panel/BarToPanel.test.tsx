@@ -1,0 +1,133 @@
+import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { screen, within } from "@testing-library/react";
+
+import { realClock, tick } from "../../../__tests__/fake-clock";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { userPreferenceStorageKey } from "../../shell/userPreference";
+import {
+  ASKER,
+  flush,
+  give,
+  openShell,
+  panel,
+  runsStarted,
+  searchBox,
+  type Shell,
+  typeInBar,
+} from "./panel-fixture";
+
+const QUESTION = "what is open on DEMO-1";
+
+const CARD_KEY = userPreferenceStorageKey(ASKER, "search.answer-card");
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  realClock();
+  window.localStorage.removeItem(CARD_KEY);
+});
+
+function bar(): HTMLElement | null {
+  return screen.queryByRole("dialog", { name: "Search" });
+}
+
+async function startInTheBar(shell: Shell, words: string): Promise<void> {
+  await typeInBar(shell, words);
+  await shell.user.keyboard("{Enter}");
+  await flush();
+}
+
+test("Enter on Ask closes the bar and runs the question in the panel", async () => {
+  const shell = openShell();
+  try {
+    await typeInBar(shell, QUESTION);
+    expect(screen.getByRole("option", { name: /^Ask: /u })).toBeTruthy();
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect(shell.onBarClose).toHaveBeenCalled();
+    expect(bar()).toBeNull();
+    expect(within(panel()).getByTestId("plan-run")).toBeTruthy();
+    expect(runsStarted(shell)).toEqual([
+      { context: { block: "", issue: "DEMO-1", path: "/issues/DEMO-1", project: "DEMO" }, line: "ask", words: QUESTION },
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Enter on a change still plans in the bar, not in the panel", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    expect(bar()).not.toBeNull();
+    expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(runsStarted(shell).map((one) => Reflect.get(one as object, "line"))).toEqual(["do"]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Open in panel on the answer card closes the bar and runs the question at the side", async () => {
+  window.localStorage.setItem(CARD_KEY, "on");
+  const shell = openShell();
+  try {
+    await typeInBar(shell, QUESTION);
+    await tick(800, 50);
+    const open = await screen.findByRole("button", { name: "Open in panel" });
+    await shell.user.click(open);
+    await flush();
+    expect(bar()).toBeNull();
+    expect(within(panel()).getByTestId("plan-run")).toBeTruthy();
+    expect(runsStarted(shell).map((one) => Reflect.get(one as object, "line"))).toEqual(["ask"]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Keep at the side moves the bar's open conversation to the panel and stops no run", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await give(shell, "run-1", "call", { label: "Reading DEMO-15" });
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    expect(bar()).toBeNull();
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("set DEMO-15 to P1");
+    expect(shell.sent.filter((one) => one.method === "PUT")).toEqual([]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Ctrl-Shift-K keeps the bar's open conversation at the side", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await shell.user.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+    await flush();
+    expect(bar()).toBeNull();
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("set DEMO-15 to P1");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Ctrl-Shift-K with no conversation open leaves the bar as it is", async () => {
+  const shell = openShell();
+  try {
+    await typeInBar(shell, QUESTION);
+    await shell.user.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+    await flush();
+    expect(bar()).not.toBeNull();
+    expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(searchBox().value).toBe(QUESTION);
+  } finally {
+    shell.restore();
+  }
+});

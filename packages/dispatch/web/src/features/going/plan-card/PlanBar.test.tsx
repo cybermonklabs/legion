@@ -35,6 +35,7 @@ import {
 } from "./plan-bar-fixture";
 import { changePlan, planRow } from "./plan-fixture";
 import type { PlanRow } from "./run-api";
+import { panelState, resetPanel } from "../panel/panel-store";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -879,7 +880,7 @@ test("a held Enter does not approve, in the box or on a tick", async () => {
   }
 });
 
-test("a question marks the Ask line on top, and Enter asks it as a question run", async () => {
+test("a question marks the Ask line on top, and Enter hands it to the panel", async () => {
   const bar = openBar({ asks: true, hits: [astrolabe] });
   try {
     await bar.user.click(box());
@@ -889,8 +890,15 @@ test("a question marks the Ask line on top, and Enter asks it as a question run"
     expect(screen.getByTestId("search-keyboard-hints").textContent).toContain("to ask");
     await bar.user.keyboard("{Enter}");
     await flush();
-    expect(runsStarted(bar)).toEqual(["ask"]);
+    expect(runsStarted(bar)).toEqual([]);
+    expect(bar.onClose).toHaveBeenCalled();
+    expect(panelState().taking).toMatchObject({
+      kind: "ask",
+      line: "ask",
+      words: "what is left of the astrolabe history",
+    });
   } finally {
+    resetPanel();
     bar.restore();
   }
 });
