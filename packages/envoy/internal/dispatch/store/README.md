@@ -600,6 +600,21 @@ No search reads `meaning_vectors` yet.
 The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
+Every database login can read the names, bounds and constraints of all tables, and those of a partition hold its project's key.
+So a project that is private, or whose latest privacy preparation is not cancelled, has no partition, and its vectors stand in the default partition.
+The pass that makes the partitions moves such a project's vectors out to the default partition, and back into a partition once the project may have one.
+Both ways go in steps that commit on their own, and a later pass goes on from the step where one stopped, also after a switch halfway.
+During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
+Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
+A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
+Only then does it take the project's owner lock and ask for the exclusive lock within 500 ms.
+Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
+The drop of an emptied partition has the longer limit itself instead, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
+An autovacuum against wraparound is not cancelled, nor is the build of a graph: the step gives up, and a later pass goes on from there.
+So the key of a project made private while its graph is built stands in names until that build ends.
+While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
+
 `select progress_at from meaning_vectors_fill;` answers when the fill's row last changed, by a batch, a pause or a resume: a resume that measures the database's load over a past hour reads it first, to tell whether that hour can hold the fill's own batches.
 `progress_at` records changes of the row alone, not the partitions' first graph builds that run once the fill is done, or that a pause lets finish.
 Until the fill first changes after migration `20261221001222`, it holds the time of that migration, which can be later than the last batch.
@@ -617,7 +632,12 @@ Two transactions that lock the same rows in different orders can each hold a row
 An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
 A statement that locks with `skip locked` waits for no row and needs no order.
 
-Queue an owner repair for every owner that an attach moves, because a delete planned before the attach can miss the moved copy.
+While a vector stands in a detached partition, the triggers that delete or clear its copy, and the repair of its owner, do not reach it.
+So each move compares the vectors with their sources and queues an owner repair where the source or the owner's place in the project is gone: on the way out before a batch moves, on the way back after the attach.
+It first tries the owners' keys, exclusively, and compares in a later statement, because a statement that did both would compare with a snapshot from before the keys; an owner whose key a writer holds is queued too.
+Do not queue every owner that moves: the repair job takes `MeaningVectorOwnerRepairBatch` owners a minute, oldest first, so a large project would hold up the repairs of all others.
+The table `<partition>_unchecked` keeps the place of the comparison on the way back, from the attach to its end, so a stop does not lose it.
+The last step of an attach queues each owner that it moves under its lock, because a delete planned before the attach can miss the moved copy; those are at most the few vectors that were left.
 Queue one for every owner that changes project too, because the delete and clear triggers read only the owner's project and the project that the row names.
 Keep `force_custom_plan` on the sync and the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
