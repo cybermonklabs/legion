@@ -8,8 +8,10 @@ import {
 } from "./identity";
 import {
   createRecordProjection,
+  type Debt,
   decodeHostRecord,
   encodeRecords,
+  type HostRecord,
   type PersonRowAttribution,
   projectRecords,
   receiptCoversRow,
@@ -56,6 +58,86 @@ describe("append only record projection", () => {
     }
   });
 
+  describe("what a host owes", () => {
+    const card = (eventId: string): HandledIdentity => ({
+      sessionId: BINDING.sessionId,
+      source: "github",
+      eventId,
+    });
+    const owes = (identity: HandledIdentity, debt: Debt, id: string): HostRecord => ({
+      format: 1,
+      required: false,
+      ...BINDING,
+      id,
+      recordedAt: T0,
+      kind: "owed",
+      payload: { identity, debt },
+    });
+    const text = (raw: string): Debt => ({ kind: "card", subject: "notifications.team.a", raw });
+    const passedOver = { kind: "passed-over", shown: false, reason: "late" } as const;
+    const owedOf = (...records: readonly HostRecord[]) =>
+      found(projectRecords(BINDING, records)).owed.map(({ identity, debt }) => [
+        identity.eventId,
+        debt,
+      ]);
+
+    test("stands in the order of its first save, each message once with what was saved last", () => {
+      expect(
+        owedOf(
+          owes(card("one"), text("first"), "1"),
+          owes(card("two"), text("second"), "2"),
+          owes(card("one"), text("first, saved again"), "3")
+        )
+      ).toEqual([
+        ["one", text("first, saved again")],
+        ["two", text("second")],
+      ]);
+    });
+
+    test("ends with a completion of the message, also where the save lands after it", () => {
+      const done = completion(card("one"), passedOver, "done");
+      expect(owedOf(owes(card("one"), text("first"), "1"), done)).toEqual([]);
+      expect(owedOf(done, owes(card("one"), text("first"), "1"))).toEqual([]);
+      expect(owedOf(owes(card("two"), text("second"), "2"), done)).toHaveLength(1);
+    });
+
+    test("ends without a completion where another session took it over", () => {
+      const view = found(
+        projectRecords(BINDING, [
+          owes(card("one"), text("first"), "1"),
+          owes(card("one"), { kind: "none", movedTo: "session-after-clear" }, "2"),
+        ])
+      );
+      expect(view.owed).toEqual([]);
+      expect(decideDelivery(view, card("one"), undefined, T0).kind).toBe("unseen");
+    });
+
+    test("does not make its message a handled one", () => {
+      const view = found(projectRecords(BINDING, [owes(card("one"), text("first"), "1")]));
+      expect(decideDelivery(view, card("one"), undefined, T0).kind).toBe("unseen");
+    });
+
+    test("keeps an answer exactly as it was sent, with its key", () => {
+      const answer: Debt = {
+        kind: "answer",
+        key: "key-1",
+        reply: { body: "Done.", command_outcome: "ran", followUp: true },
+        mayBeStored: true,
+      };
+      const written = JSON.stringify(owes(PERSON, answer, "1"));
+      expect(found(projectRecords(BINDING, [written])).owed).toEqual([
+        { identity: PERSON, debt: answer },
+      ]);
+    });
+
+    test("of another recipient is refused", () => {
+      const stranger = { ...card("one"), sessionId: "recipient-b" };
+      expect(projectRecords(BINDING, [owes(stranger, text("first"), "1")]).kind).toBe(
+        "unavailable"
+      );
+    });
+  });
+
   test("preserves optional unknown raw records and optional fields byte for byte", () => {
     const unknown =
       ' { "format":9,"required":false,"sessionId":"recipient-a","journalId":"journal-a","id":"future-a","recordedAt":1,"kind":"future-kind","payload":{"future":true} }\n';
@@ -82,6 +164,18 @@ describe("append only record projection", () => {
       { identity: { ...PERSON, person: { ...PERSON.person, mode: "future" } } },
     ],
     ["a follow operation", "follow-change", { operation: "future" }],
+    [
+      "an outcome of a queue run",
+      "person-row",
+      {
+        attribution: {
+          ...PERSON.person,
+          recipient: BINDING.sessionId,
+          uuid: "input",
+          queueOutcome: "future",
+        },
+      },
+    ],
   ] as const)(
     "a later build that adds %s gives that record the next format, since this one stops at it in its own",
     (_, kind, added) => {
