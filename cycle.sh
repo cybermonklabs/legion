@@ -22,6 +22,12 @@ tree() { local side=$1 sha=$2 c t; git fetch -q --no-tags $URL $sha 2>/dev/null;
   git worktree remove --force /work/tmp/$side 2>/dev/null; rm -rf /work/tmp/$side; git worktree prune
   t=$(git merge-tree --write-tree $B $sha | head -1) && c=$(mc $t $B $sha) || { echo "PROVES NOTHING: $sha conflicts with $B"; return 1; }
   git worktree add -q /work/tmp/$side $c && { [ $side != base ] || (cd /work/tmp/base && fix_build); }; overlay /work/tmp/$side || return 1
+  if [ $side = final ]; then python3 - /work/tmp/final/$A/search_as_of.go <<'P' || return 1
+import re,sys
+p=sys.argv[1]; s=open(p).read()
+if re.search(r'\bstrings\.', s) and '\t"strings"\n' not in s: open(p,'w').write(s.replace('\t"strconv"\n', '\t"strconv"\n\t"strings"\n', 1)); print('NAMED final: the import of strings is put back in search_as_of.go, which the merge of the two drops')
+P
+  fi
   if [ $side = exact ]; then python3 - /work/tmp/exact/$A/search_as_of.go <<'P' || { echo "PROVES NOTHING: the oracle's change does not fit"; return 1; }
 import sys
 p=sys.argv[1]; s=open(p).read(); a='x.embedding <=> $9::vector'; assert s.count(a)==2, s.count(a); open(p,'w').write(s.replace(a, '('+a+') + 0'))
