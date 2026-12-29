@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "default_limit": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "max_limit": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "min_limit": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "default_limit",
+    "max_limit",
+    "min_limit"
+  ],
+  "type": "object"
+}

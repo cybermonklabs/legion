@@ -1,0 +1,9 @@
+# Ignore the repository named in the subscription's resource URL.
+# must fail: TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -298,3 +298,3 @@
+ 	// On create the parsed resource is the repository we will record, not a routing hint.
+-	if eventSubscriptionCreate(r, host, apiHost) {
++	if false && eventSubscriptionCreate(r, host, apiHost) {
+ 		name, refusal := resourceURLName(r)

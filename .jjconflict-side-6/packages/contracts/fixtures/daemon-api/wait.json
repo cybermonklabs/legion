@@ -1,0 +1,17 @@
+{
+  "wait": {
+    "id": "wait-a",
+    "issue": "LEGION-208",
+    "generation": 1,
+    "task": "a",
+    "kind": "step",
+    "position": 2,
+    "attempt": 1,
+    "claim": "legion-legion-legion-208-tester",
+    "waitingOn": "the check result",
+    "wakeAt": "2026-12-09T00:18:48Z",
+    "declaredAt": "2026-12-08T23:18:48Z",
+    "takenEntry": 3,
+    "takenDelivery": "delivery-a"
+  }
+}

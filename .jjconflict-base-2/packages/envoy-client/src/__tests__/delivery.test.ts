@@ -184,6 +184,9 @@ describe("inbound delivery policy", () => {
       "ses_human"
     );
     expect(senderLabel(envelope({ source: "github" }))).toBe("github");
+    expect(
+      senderLabel(envelope({ source: "agent", sender: { session_id: "legion-daemon:INFRA" } }))
+    ).toBe("legion-daemon:INFRA");
     expect(senderLabel(envelope({ source: "agent" }))).toBe("agent");
     expect(senderLabel(envelope({ source: "human" }))).toBe("human");
   });

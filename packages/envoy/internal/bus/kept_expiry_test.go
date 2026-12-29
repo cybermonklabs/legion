@@ -56,6 +56,9 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 		if got := KeptCopyAttempt(KeptAttemptMsgID(key, role, attempt), key, role); got != attempt {
 			t.Errorf("attempt %d's id %q reads as attempt %d", attempt, KeptAttemptMsgID(key, role, attempt), got)
 		}
+		if got := KeptCopyAttempt(KeptAttemptMsgID(key, role, attempt)+":after:77", key, role); got != attempt {
+			t.Errorf("attempt %d's id after an ended copy reads as attempt %d", attempt, got)
+		}
 	}
 	for _, id := range []string{
 		"",

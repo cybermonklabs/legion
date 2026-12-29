@@ -92,13 +92,7 @@ func startPrograms(t *testing.T) *programs {
 	p.key = p.issuer.PublishKey(t, "cluster-key")
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	// The auth service grants a daemon no send to a role. So a rule of the hub's own configuration,
-	// for a user with that send and its replies alone, stands in for the auth service here.
-	daemonSeed, daemonKey := testnats.User(t)
-	daemonSends, daemonReplies := roleSubjects(t, native.RoleCallerDaemon, daemonIdentity, "")
-	p.hub = testnats.StartWithCallout(t, keys,
-		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
-		testnats.StaticUser{NKey: daemonKey, Publish: []string{daemonSends}, Subscribe: []string{daemonReplies + ".>"}})
+	p.hub = testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	admin, err := testnats.ConnectSeed(t, p.hub, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -115,7 +109,7 @@ func startPrograms(t *testing.T) *programs {
 	require.NoError(t, err)
 	inOpenProject := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{openProject}, OnBehalfOf: "daemon:" + daemonIdentity}
 	p.dispatch = p.newSender(t, native.RoleCallerDispatch, dispatchIdentity, "", everywhere, p.serviceCredential(t, dispatchAccount))
-	p.daemon = p.newSender(t, native.RoleCallerDaemon, daemonIdentity, "", inOpenProject, testnats.SeedOption(t, daemonSeed))
+	p.daemon = p.newSender(t, native.RoleCallerDaemon, daemonIdentity, "", inOpenProject, p.serviceCredential(t, daemonAccount))
 	p.listPrivateProjects(t)
 	p.startRoleService(t)
 	p.startListener(t)
@@ -174,6 +168,7 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 			"role-service/-/*=" + roleServiceAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
+			"daemon/-/-=" + daemonAccount,
 		}, " "),
 		"BROKER_NATS_LEGION_PROJECTS=" + openProject + " " + privateProject,
 		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchIdentity,

@@ -1,0 +1,21 @@
+# proxy-node-id-array-of-three-only: a node id is read only as the MessagePack array of 3
+# [0, repository, object], so a repository's own id, R_ and the array of 2 [0, id], names no
+# repository, and gh pr create and gh issue create, whose documents name their repository by
+# that id alone, are refused GITHUB_ACCOUNT_UNNAMED.
+# must fail: TestCreatePullRequestByRepositoryIDGoesToItsInstallation
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index d986e14465b..d4211bcbacc 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -695,7 +695,8 @@ func repositoryIDOfNodeID(id string) (int64, bool) {
+ 	switch {
+ 	case raw[0] == 0x93:
+ 		count = 3
+-	case raw[0] == 0x92 && kind == "R":
++	// MUTANT: only arrays of 3 are read, so R_'s [0, id] names no repository.
++	case false && raw[0] == 0x92 && kind == "R":
+ 		count = 2
+ 	default:
+ 		return 0, false
