@@ -536,7 +536,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		})
 
 		const sha = "5a75e5a75e5a75e5a75e5a75e5a75e5a75e5a75e"
-		if err := ciStore.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "42", SHA: sha,
+		if _, err := ciStore.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "42", SHA: sha,
 			CheckName: "build", CheckRunID: 4101, Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
 			t.Fatalf("record the settled check input: %v", err)
 		}

@@ -4,7 +4,7 @@ The Go module `github.com/sjawhar/envoy`:
 Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent sessions), the Dispatch server and the secrets broker.
 `ARCHITECTURE.md` holds the module's design: its parts, among them the Dispatch server and `infra/`, their boundaries, the invariants and decisions with their reasons, how it is built and deployed, and links to its component notes.
 Read `cmd/dispatch/AGENTS.md` before you change the Dispatch server, and `infra/AGENTS.md` before you change `infra/`.
-Each package's doc comment holds the rules of that package.
+A package's doc comment, where it has one, holds rules of that package.
 
 ## Local checks
 
@@ -26,18 +26,15 @@ Run each command from `packages/envoy`, unless it names another directory.
 - Never edit a generated Go file (`*generated.go`): change its source in `packages/contracts` and regenerate it there.
 
 - `infra/` is a Go module of its own in the root `go.work`, so `./...` here does not build, vet or test it.
-  Check a change to a package that `infra/` imports in `infra/` too (`ARCHITECTURE.md`, "The infrastructure module").
+  Check a change to a package that `infra/` imports in `infra/` too ([infrastructure dependencies](infra/ARCHITECTURE.md#layers-and-dependencies)).
 
 - Without `DISPATCH_TEST_DATABASE_URL` for Dispatch or `BROKER_TEST_DATABASE_URL` for the broker, most Postgres-backed tests skip, and `go test` still prints `ok`.
   `scripts/database-skips.sh` fails a run on any skip.
 
-- No listener creates a bucket it copies (`bus.CopiedBuckets`): a bucket deleted under a running writer and created again loses every write its stream acknowledged, so a listener that finds one missing answers each write that needs it 503 and names it on `/healthz`, and creates nothing.
-  The package comment of `infra/buckets` says how `envoy-infra buckets` makes and recreates a copied bucket.
-  The known-session bucket is the one a listener serves without; code opens a copied bucket with `bus.EnsureKeyValue` and creates it only on a test fixture's connection (`internal/bus/bustest`).
+- Open a copied bucket in tests with `bus.EnsureKeyValue` on a connection from `internal/bus/bustest`.
+  See [Envoy's copied-bucket rules](ARCHITECTURE.md#invariants) and the [bucket command guide](infra/docs/buckets.md) for creation and recovery.
 
-- In Dispatch, call the listener before a transaction opens, never inside one: `resolveThenLock` (`internal/dispatch/api/envoy_resolve.go`) runs the call with nothing held, then the write's transaction.
-
-- A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
+- See [The Dispatch server](ARCHITECTURE.md#the-dispatch-server) for listener reads, event locks and credential-bearing responses.
 
 - No check asks these questions about a change to the Dispatch server, and a wrong answer gives no caller an error.
   Ask each one of a change that adds what it names:
@@ -105,5 +102,3 @@ Run each command from `packages/envoy`, unless it names another directory.
 
   - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
     Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
-
-- A Dispatch route whose answer holds a credential states `AnswerHoldsSecret` on its declaration (`internal/dispatch/api/routes_table.go`), or the keyed-write layer persists the credential in its cached answer.

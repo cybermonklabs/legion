@@ -4,7 +4,7 @@ import "testing"
 
 func TestAPassAtANewHeadDropsTheOnMainFact(t *testing.T) {
 	t.Parallel()
-	fail := attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"a"})
+	fail := attesterFail("t", cTester, 1, "t1", []string{"a"})
 	back, _ := Step(integrationOverDone(TaskDone), NewReport(200, fail))
 	changeTask(t, &back, "a", func(a *Task) { a.PassedHeadOnMain = true })
 	if a := taskIn(t, back, "a"); a.State != TaskRunning || a.At != 1 || a.PassedHead != "a1" || !onMain(a) {

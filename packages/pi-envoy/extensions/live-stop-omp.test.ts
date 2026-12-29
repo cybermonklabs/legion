@@ -245,6 +245,45 @@ test.skipIf(skip)(
   }
 );
 
+test.skipIf(skip)(
+  "a Stop while Dispatch has not answered a Send's accept ends the turn at once, withdraws the Send once it is accepted, and the Send never becomes a turn",
+  async () => {
+    const session = await startSession();
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const accept = session.holdNextAccept();
+    const late = `Withdraw this Send once it is accepted: ${randomUUID()}`;
+    const lateID = await session.send(late);
+    expect(await accept.asked).toBe(lateID);
+
+    const answer = session.interrupt(turnId);
+    await session.waitForIdle();
+    accept.release();
+    expect(await answer).toEqual({ ...stopped, withdrawn: [lateID] });
+
+    const next = `The next Send after the Stop: ${randomUUID()}`;
+    await session.send(next);
+    const turn = await session.nextModel("the next Send, not the withdrawn one, to start a turn");
+    expect(newestMessage(turn.request.body)).toContain(next);
+    expect(JSON.stringify(ownMessages(turn.request.body))).not.toContain(late);
+    turn.reply([{ type: "text", text: "Read the next Send." }]);
+    const entries: unknown[] = (await readFile((await session.waitForIdle()).sessionFile, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(transcriptRecordsIn(entries, STOP_WITHDRAWN_ENTRY).map(({ data }) => data)).toEqual([
+      { turnId, messageIds: [lateID], at: expect.any(Number) },
+    ]);
+    expect(
+      entries.some((entry) => {
+        const user = UserEntry.safeParse(entry);
+        return user.success && user.data.message.tag === lateID;
+      })
+    ).toBe(false);
+  }
+);
+
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a person's direct post is taken as the turn, and a real host Stop withdraws a second queued post",
