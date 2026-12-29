@@ -133,6 +133,152 @@ func requireRowSecurityChildWaitsForMove(t *testing.T, insert, read, want string
 	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, read), want)
 }
 
+const (
+	rowSecuritySource     = "91000000-0000-4000-8000-000000000002"
+	rowSecurityAlphaQuote = "91000000-0000-4000-8000-000000000003"
+	rowSecurityBetaQuote  = "91000000-0000-4000-8000-000000000004"
+	rowSecurityAlphaOwner = "91000000-0000-4000-8000-000000000005"
+	rowSecurityBetaOwner  = "91000000-0000-4000-8000-000000000006"
+)
+
+const rowSecurityInsertDelivery = `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+	values ($1, $2, 'btw', 'recipient', 'sent')`
+
+const rowSecurityInsertSendKey = `insert into message_send_request_keys (message_id, send_request_key)
+	values ($1, 'new-child-request')`
+
+const rowSecurityMoveSource = `update messages
+	set author = '{"kind":"session","id":"writer","project":"BETA"}', body = 'beta source',
+		in_reply_to = $2, replies_to_quote = 'beta quote'
+	where id = $1`
+
+const rowSecurityAlphaSource = `{
+	"author":{"kind":"session","id":"writer","project":"ALPHA"}, "body":"alpha source", "target":"session:recipient",
+	"project_key":"ALPHA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
+	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"],
+	"writer_project":"ALPHA", "writer_person":null, "writer_recorded":false,
+	"writer_decides":true, "writer_project_known":true, "writer_origin":"legacy-actor", "recipient_project":null
+}`
+
+const rowSecurityBetaSource = `{
+	"author":{"kind":"session","id":"writer","project":"BETA"}, "body":"beta source", "target":"session:recipient",
+	"project_key":"BETA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA","BETA"], "target_owner_required":true, "target_parties":["person:carol"],
+	"copied_project_keys":["ALPHA","BETA"], "copied_owner_required":true, "copied_parties":["person:carol"],
+	"writer_project":"BETA", "writer_person":null, "writer_recorded":false,
+	"writer_decides":true, "writer_project_known":true, "writer_origin":"legacy-actor", "recipient_project":null
+}`
+
+const rowSecurityAlphaDelivery = `{
+	"attempt":1, "delivery":"btw", "session_id":"recipient", "state":"sent",
+	"project_key":"ALPHA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA"], "target_owner_required":true, "target_parties":["person:carol","person:dave"],
+	"copied_project_keys":["ALPHA"], "copied_owner_required":true, "copied_parties":["person:carol","person:dave"]
+}`
+
+const rowSecurityBetaDelivery = `{
+	"delivery":"btw", "session_id":"recipient", "state":"sent",
+	"project_key":"BETA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA","BETA"], "target_owner_required":true, "target_parties":["person:carol"],
+	"copied_project_keys":["ALPHA","BETA"], "copied_owner_required":true, "copied_parties":["person:carol"]
+}`
+
+const rowSecurityBetaSendKey = `{
+	"send_request_key":"new-child-request", "project_key":"BETA", "owner":null, "parties":null,
+	"target_project_keys":["ALPHA","BETA"], "target_owner_required":true, "target_parties":["person:carol"],
+	"copied_project_keys":[], "copied_owner_required":false, "copied_parties":[]
+}`
+
+func TestRowSecurityCopiedMessageProtectionIsFreshAfterParentWait(t *testing.T) {
+	for _, childFirst := range []bool{true, false} {
+		name := "parent_first"
+		if childFirst {
+			name = "child_first"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database := openTestStore(t)
+			seedRowSecurityCopiedSource(t, database)
+			child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			mover, moverPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			wantDelivery := rowSecurityBetaDelivery
+			if childFirst {
+				if _, err := child.Exec(ctx, rowSecurityInsertDelivery, rowSecuritySource, 1); err != nil {
+					t.Fatalf("insert an uncommitted copied delivery: %v", err)
+				}
+				if _, err := child.Exec(ctx, rowSecurityInsertSendKey, rowSecuritySource); err != nil {
+					t.Fatalf("insert an uncommitted live request key: %v", err)
+				}
+				requireRowSecurityFields(t, child.QueryRow(ctx, `select to_jsonb(t) from message_deliveries t where message_id = $1 and attempt = 1`, rowSecuritySource), rowSecurityAlphaDelivery)
+				moved := startRowSecurityStatement(t, ctx, mover, rowSecurityMoveSource, rowSecuritySource, rowSecurityBetaQuote)
+				moveErr, early := awaitBlockedBy(t, database, childPID, moverPID, moved)
+				if early {
+					t.Errorf("the non-key source move answered before the child transaction ended: %v", moveErr)
+				}
+				if err := child.Commit(ctx); err != nil {
+					t.Fatalf("commit the delivery and live request key: %v", err)
+				}
+				if !early {
+					moveErr = testwait.Receive(t, "the source move after the children commit", moved)
+				}
+				if moveErr != nil {
+					t.Fatalf("move the source: %v", moveErr)
+				}
+				if err := mover.Commit(ctx); err != nil {
+					t.Fatalf("commit the source move: %v", err)
+				}
+				wantDelivery = rowSecurityAlphaDelivery
+			} else {
+				if _, err := mover.Exec(ctx, rowSecurityMoveSource, rowSecuritySource, rowSecurityBetaQuote); err != nil {
+					t.Fatalf("move the source without committing: %v", err)
+				}
+				inserted := startRowSecurityStatement(t, ctx, child, rowSecurityInsertDelivery, rowSecuritySource, 1)
+				insertErr, early := awaitBlockedBy(t, database, moverPID, childPID, inserted)
+				if early {
+					t.Errorf("the copied insert answered before the source move committed: %v", insertErr)
+				}
+				if err := mover.Commit(ctx); err != nil {
+					t.Fatalf("commit the source move: %v", err)
+				}
+				if !early {
+					insertErr = testwait.Receive(t, "the copied insert after the source move commits", inserted)
+				}
+				if insertErr != nil {
+					t.Fatalf("insert the late copied delivery: %v", insertErr)
+				}
+				if _, err := child.Exec(ctx, rowSecurityInsertSendKey, rowSecuritySource); err != nil {
+					t.Fatalf("insert the live request key after the source wait: %v", err)
+				}
+				if err := child.Commit(ctx); err != nil {
+					t.Fatalf("commit the late children: %v", err)
+				}
+			}
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, rowSecuritySource), rowSecurityBetaSource)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_deliveries t where message_id = $1 and attempt = 1`, rowSecuritySource), wantDelivery)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from message_send_request_keys t where message_id = $1`, rowSecuritySource), rowSecurityBetaSendKey)
+		})
+	}
+}
+
+func seedRowSecurityCopiedSource(t *testing.T, database *Store) {
+	t.Helper()
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	changeRow(t, database, `insert into messages (id, author, target, body)
+		values ($1, '{"kind":"user","id":"carol"}', 'person:dave', 'alpha owner')`, rowSecurityAlphaOwner)
+	changeRow(t, database, `insert into messages (id, author, target, body)
+		values ($1, '{"kind":"user","id":"carol"}', 'person:erin', 'beta owner')`, rowSecurityBetaOwner)
+	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote)
+		values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'session:recipient', 'alpha quote', $2, 'alpha owner')`, rowSecurityAlphaQuote, rowSecurityAlphaOwner)
+	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote)
+		values ($1, '{"kind":"session","id":"writer","project":"BETA"}', 'session:recipient', 'beta quote', $2, 'beta owner')`, rowSecurityBetaQuote, rowSecurityBetaOwner)
+	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote)
+		values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'session:recipient', 'alpha source', $2, 'alpha quote')`, rowSecuritySource, rowSecurityAlphaQuote)
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, rowSecuritySource), rowSecurityAlphaSource)
+}
+
 func seedRowSecurityFile(t *testing.T, database *Store) {
 	t.Helper()
 	for _, project := range []string{"ALPHA", "BETA"} {

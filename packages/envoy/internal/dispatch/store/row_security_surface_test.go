@@ -119,6 +119,12 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 		before := rowSecurityContentRows(t, database, fixture.Tables)
 		fixture.WriteOld(t, database)
 		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
+		for _, table := range fixture.Tables {
+			metadata := rowSecurityMetadataOf(t, table)
+			if wrong := countRowSecurityRows(t, database, table, "("+metadata.Complete+") and "+rowSecurityExpectedKeyDifferenceSQL(metadata)); wrong != 0 {
+				t.Errorf("before the fill, %d rows of %s hold a complete key other than their parents give them: %s", wrong, table, rowSecurityKeyRows(t, database, []string{table})[table])
+			}
+		}
 		waiting := waitForTheirFill(fixture.Tables)
 		requireRowSecurityExpectedKeys(t, database, slices.DeleteFunc(slices.Clone(fixture.Tables), func(table string) bool { return waiting[table] }))
 		fillRowSecurityKeys(t, database)
@@ -386,6 +392,16 @@ func fillRowSecurityKeys(t *testing.T, database *Store) {
 	ctx := context.Background()
 	if err := database.FillKeys(ctx, discardLog); err != nil {
 		t.Fatalf("fill the keys: %v", err)
+	}
+	open := 0
+	for _, table := range RowSecurityOwedTables() {
+		open += countRowSecurityRows(t, database, table, "true")
+	}
+	if done, err := database.KeyFillsDone(ctx); err != nil || done != (open == 0) {
+		t.Fatalf("KeyFillsDone answers %t (%v) after the fill with %d open key marks, want %t", done, err, open, open == 0)
+	}
+	for _, table := range RowSecurityOwedTables() {
+		changeRow(t, database, "delete from public."+table)
 	}
 	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
 		t.Fatalf("KeyFillsDone answers %t (%v) after the fill, want true", done, err)

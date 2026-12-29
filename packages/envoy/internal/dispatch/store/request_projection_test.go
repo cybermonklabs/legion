@@ -170,7 +170,7 @@ func TestRequestWritesKeepDeliveryRankRevisions(t *testing.T) {
 }
 
 // TestRequestEventsKeepAHiddenSessionTitle catches the upsert losing a title that the writer
-// cannot read, without exposing that title in the event's returned row or the following read.
+// cannot read, and a read that shows a writer more of the session's title than the writer wrote.
 func TestRequestEventsKeepAHiddenSessionTitle(t *testing.T) {
 	t.Parallel()
 	system, request, viewer := openRequestProjectionStore(t)
@@ -201,6 +201,7 @@ func TestRequestEventsKeepAHiddenSessionTitle(t *testing.T) {
 		values ('PRIV-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false)`); !refusedByPolicy(err) {
 		t.Fatalf("an event on the hidden issue answered %v, want SQLSTATE 42501", err)
 	}
+	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(title order by title), '{}') from session_titles`, []string{"Updated title"})
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, []string{"hidden-title-session"})
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(distinct issue_key order by issue_key), '{}') from events`, []string{"PUB-1"})
 }
