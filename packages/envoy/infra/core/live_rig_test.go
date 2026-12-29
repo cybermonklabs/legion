@@ -266,7 +266,7 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 			missing = append(missing, string(kind))
 		}
 	}
-	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
+	require.Equal(t, []string{natsgrant.KindSessionMove}, missing, "the kinds that rigServices holds no entry of, want the one the hub refuses")
 }
 
 func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }

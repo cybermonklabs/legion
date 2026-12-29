@@ -99,6 +99,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
 
+- A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
+  The queue knows no subject.
+  A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
+  Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
+
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
   A mark that an earlier build wrote keeps its agent's id.
@@ -673,6 +678,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Dispatch's existing actor record keeps the subject session as author and the acting daemon in `act`.
   Ownership and reviewer readers credit the subject, not the daemon.
+
+- The secrets broker alone knows by which path a session takes its mail, `legacy` or `native` (`internal/cipher/sessionpath`): it stores the path, tells it to the session's program in the token answer, and gives the session's login at the hub the rights of the stored one.
+  Where it cannot read the path, or a later release stored a word that it does not know, it refuses the login and tells the program to try again, and never takes the session for one on `legacy`.
+  No setting changes a stored path; only the operator's or the move tool's request does, and each change is recorded.
+  A session's login ends at most ten minutes after the hub's own time of its request, and the hub asks before the path is read, so a change can say from when on no login judged by the path before it is left.
+  The end of every login, a service's too, is the hub's time plus the span that the auth service counts, never a time of the auth service's own clock, since the hub's clock ends the login.
+
+- The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
+  They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
+  The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
 
 ## Decisions
 

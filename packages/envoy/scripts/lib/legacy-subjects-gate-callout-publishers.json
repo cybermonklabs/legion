@@ -19,6 +19,7 @@
     "probe": false,
     "proof-frontier": false,
     "role-service": false,
+    "session-move": false,
     "stepdown": false,
     "topology": false,
     "webhook-listener": true

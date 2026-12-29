@@ -193,22 +193,24 @@ const (
 	namedPrincipal = "named:" + project + ":" + person
 )
 
+var tradeAuthorities = map[string]authorityRow{
+	"pod-entry":                     {scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
+	"pod-entry-no-person":           {scope: "named", projects: noProjects, connects: true, onBehalfOf: "service:" + personlessAccount, principal: "service:" + personlessAccount},
+	"workflow-entry":                {scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
+	"google-identity-no-person":     {scope: "person", projects: noProjects, connects: true, onBehalfOf: "service:" + signInFleet, principal: "service:" + signInFleet},
+	"google-identity-with-a-person": {scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
+	"person-sign-in":                {scope: "person", projects: noProjects, connects: true, onBehalfOf: itsPerson, principal: itsPerson},
+	"machine-login":                 {scope: "person", projects: noProjects, connects: true, onBehalfOf: itsPerson, principal: itsPerson},
+	"pane-session":                  {scope: "named", projects: oneProject, owner: legionOwner, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
+	"read-entry":                    {scope: "none", readOnly: true, projects: noProjects, onBehalfOf: "service:" + readService, principal: "read:service:" + readService},
+}
+
 func TestAClientAndTheAuthServiceComputeOneSendSubjectFromEachTrade(t *testing.T) {
 	t.Parallel()
 	t.Run("each kind of trade, ordinary and narrowed to read", func(t *testing.T) {
 		t.Parallel()
 		f := newNarrowingFixture(t, func(*oauth.Config) {})
-		for kind, want := range map[string]authorityRow{
-			"pod-entry":                     {scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
-			"pod-entry-no-person":           {scope: "named", projects: noProjects, connects: true, onBehalfOf: "service:" + personlessAccount, principal: "service:" + personlessAccount},
-			"workflow-entry":                {scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
-			"google-identity-no-person":     {scope: "person", projects: noProjects, connects: true, onBehalfOf: "service:" + signInFleet, principal: "service:" + signInFleet},
-			"google-identity-with-a-person": {scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
-			"person-sign-in":                {scope: "person", projects: noProjects, connects: true, onBehalfOf: itsPerson, principal: itsPerson},
-			"machine-login":                 {scope: "person", projects: noProjects, connects: true, onBehalfOf: itsPerson, principal: itsPerson},
-			"pane-session":                  {scope: "named", projects: oneProject, owner: legionOwner, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
-			"read-entry":                    {scope: "none", readOnly: true, projects: noProjects, onBehalfOf: "service:" + readService, principal: "read:service:" + readService},
-		} {
+		for kind, want := range tradeAuthorities {
 			t.Run(kind, func(t *testing.T) {
 				trade := narrowingRows[kind].trade(t, f)
 				f.requireOneAuthority(t, trade.key, trade.session, f.tradeAnswer(t, trade, ""), want)
