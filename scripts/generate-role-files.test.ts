@@ -1313,11 +1313,8 @@ describe("launch-time activation", () => {
   const ACTIVATE_SCRIPT = join(REPO_ROOT, "scripts", "activate-role.sh");
   const INSTALL_SCRIPT = join(REPO_ROOT, "scripts", "install-role-files.sh");
 
-  // Shared staging for the default SKILL_TABLE, populated once.
-  // Tests that modify only the activation target (symlinks) reuse this.
   let defaultStagedRoot: string;
 
-  // Shared overlay table with reviewer thermonuclear skills.
   const REVIEWER_OVERLAY: Record<string, RoleSkills> = {
     ...SKILL_TABLE,
     reviewer: {
@@ -1328,11 +1325,6 @@ describe("launch-time activation", () => {
   };
   let overlayStagedRoot: string;
 
-  // A private copy of install-role-files.sh with a prebuilt
-  // codex-skill-transform.js beside it, so the shell script
-  // finds the .js and skips per-skill bun transpilation.
-  // Built entirely under the test-owned temp dir; never
-  // touches REPO_ROOT/scripts.
   let proxyInstallScript: string;
 
   beforeAll(async () => {
@@ -1392,13 +1384,6 @@ describe("launch-time activation", () => {
     const tableFile = join(base, "role-skills.json");
     writeFileSync(tableFile, JSON.stringify(useTable));
 
-    // Use the proxy install script (with prebuilt codex transform)
-    // when available, falling back to the production script for
-    // tests that stage after beforeAll without the proxy.
-    const script = proxyInstallScript ?? INSTALL_SCRIPT;
-    const needsSkillsSource = script !== INSTALL_SCRIPT;
-
-    // Limit concurrent spawns to avoid process/memory pressure under full suite.
     const tasks: Array<() => Promise<void>> = [];
     for (const role of Object.keys(useTable)) {
       for (const host of ["omp", "claude", "codex"]) {
@@ -1407,7 +1392,7 @@ describe("launch-time activation", () => {
         tasks.push(async () => {
           const args = [
             "bash",
-            script,
+            proxyInstallScript,
             "--role",
             role,
             "--host",
@@ -1416,6 +1401,8 @@ describe("launch-time activation", () => {
             dest,
             "--skill-table",
             tableFile,
+            "--skills-source",
+            join(REPO_ROOT, "skills"),
             "--roles-source",
             "/nonexistent",
             "--community-root",
@@ -1423,9 +1410,6 @@ describe("launch-time activation", () => {
             "--community-root",
             `compound-engineering=${ceDir}`,
           ];
-          if (needsSkillsSource) {
-            args.push("--skills-source", join(REPO_ROOT, "skills"));
-          }
           const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
           const exitCode = await proc.exited;
           if (exitCode !== 0) {
@@ -1435,7 +1419,6 @@ describe("launch-time activation", () => {
         });
       }
     }
-    // Run in batches of 8 to avoid overwhelming the system.
     for (let i = 0; i < tasks.length; i += 8) {
       await Promise.all(tasks.slice(i, i + 8).map((fn) => fn()));
     }
@@ -1768,8 +1751,6 @@ describe("launch-time activation", () => {
   test("dangling managed links are removed on switch", async () => {
     const base = join(work, "act-dangling");
     mkdirSync(base, { recursive: true });
-    // This test modifies the staged root (removes legion-fast-feedback),
-    // so it needs its own staging instead of the shared fixture.
     const { stagedRoot } = await stageOneRole(base, "tester", "omp");
     await stageOneRole(base, "implementer", "omp");
     const target = join(base, "dangling-disc");
