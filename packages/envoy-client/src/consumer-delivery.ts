@@ -106,7 +106,7 @@ export interface ConsumerFrame extends RelayFrame {
 
 export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
-  gap(notice: ConsumerGapNotice): void;
+  gap(notice: ConsumerGapNotice): void | "stored";
   durableGap?(notice: KeyedGapNotice): Promise<void>;
   log(message: string, error?: unknown): void;
 }
@@ -246,6 +246,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let registeredResume: ResumePoint | undefined;
   let gapTold = false;
   let replacedTold = false;
+  let noticesStored: boolean | undefined;
   let gapFloor: number | undefined;
   const keyedGaps = new Set<string>();
   const confirmedGaps: EnvoyGapKey[] = [];
@@ -279,9 +280,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     );
   const tellGap = (kind: ConsumerGapNotice["kind"], key?: EnvoyGapKey) => {
     if (kind === "stream_recreated") replacedTold = true;
-    safely("gap notice", () =>
-      host.gap({ kind, message: GAP_MESSAGES[kind], ...(key === undefined ? {} : { key }) })
-    );
+    let stored = false;
+    safely("gap notice", () => {
+      stored =
+        host.gap({ kind, message: GAP_MESSAGES[kind], ...(key === undefined ? {} : { key }) }) ===
+        "stored";
+    });
+    noticesStored = stored && noticesStored !== false;
   };
   const tellKeyedGap = async ({ stream_id, sequence }: EnvoyGapKey): Promise<void> => {
     const key: EnvoyGapKey = { stream_id, sequence };
@@ -342,12 +347,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     troubled.clear();
   };
 
-  const tellReplacedResume = (id: string): boolean => {
+  const tellReplacedResume = (id: string) => {
     const asked = resumePoint() ?? registeredResume;
-    if (asked === undefined || asked.stream_id === id) return false;
+    if (asked === undefined || asked.stream_id === id) return;
     registeredResume = undefined;
     tellGap("stream_recreated");
-    return true;
   };
 
   function* spansOf(topics: Iterable<string>): Iterable<Follow> {
@@ -534,6 +538,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   }
 
   const receive = (message: RelayMessage) => {
+    noticesStored = undefined;
+    take(message);
+    if (noticesStored) safely("gap notice save", () => persist());
+  };
+
+  const take = (message: RelayMessage) => {
     if (message.headers?.get(RelayHeader.probe) === "1") {
       if (message.reply !== undefined && message.reply !== "") send(message.reply, "done");
       return;
@@ -556,21 +566,16 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       matchingFirstHandlingReply(frame.reply, frame.firstHandlingReply, options.sessionID);
     if (!firstHandling) send(frame.reply, "received");
 
-    let told = false;
     if (frame.gap) {
       if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
-      else if (!gapTold) {
-        tellGap("retention_gap");
-        told = true;
-      }
+      else if (!gapTold) tellGap("retention_gap");
     }
     gapTold = false;
     if (frame.streamID !== streamID) {
       if (streamID !== undefined && (written !== undefined || held.size > 0)) {
         tellGap("stream_recreated");
-        told = true;
-      } else if (streamID === undefined && tellReplacedResume(frame.streamID)) {
-        told = true;
+      } else if (streamID === undefined) {
+        tellReplacedResume(frame.streamID);
       }
       switchStream(frame.streamID);
     }
@@ -618,7 +623,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       send(frame.reply, "done");
       held.delete(frame.streamSeq);
       written = Math.max(written ?? 0, frame.streamSeq);
-      if (told || ended.size > 0) safely("written frame save", () => persist());
+      if (ended.size > 0) safely("follow drain save", () => persist());
       return;
     }
 
@@ -631,9 +636,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       storedAt: frame.storedAt,
       storedAtMs: frame.storedAtMs,
     });
-    if (told || reachedThrough(ended.keys(), frame)) {
-      safely("held frame save", () => persist());
-    }
+    if (reachedThrough(ended.keys(), frame)) safely("owed frame save", () => persist());
     const entry: Entry = {
       frame,
       receivedAtMonotonicMs,

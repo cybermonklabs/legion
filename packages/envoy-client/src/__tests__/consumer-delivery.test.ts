@@ -130,6 +130,7 @@ function setup(
   const persisted: ConsumerDeliverySnapshot[] = [];
   const state = {
     deliver: (_frame: ConsumerFrame): void | Promise<void> => undefined,
+    gap: (_notice: ConsumerGapNotice): "stored" | undefined => undefined,
   };
   const config: ConsumerDeliveryOptions = {
     sessionID: SESSION,
@@ -140,7 +141,10 @@ function setup(
         if (result instanceof Promise) running.push(result);
         return result;
       },
-      gap: (notice) => gaps.push(notice),
+      gap: (notice) => {
+        gaps.push(notice);
+        return state.gap(notice);
+      },
       log: (message) => {
         if (options.refuseLog?.(message) === true) throw new Error("the host's log refused it");
         logs.push(message);
@@ -2050,16 +2054,17 @@ describe("gaps", () => {
     return saved;
   };
 
-  test("a replacement told by a frame already written is persisted with its answer, and a restart from it tells nothing", () => {
-    const { delivery, gaps, handed, replies, persisted, clock } = setup({
+  test("a replacement whose notice the host stored is saved with a frame already written, and a restart from it tells nothing", () => {
+    const { delivery, gaps, handed, replies, persisted, state, clock } = setup({
       ledger: { delivered: (identity) => identity.event_id === "evt-1" },
     });
+    state.gap = () => "stored";
     delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
     delivery.registration();
 
-    delivery.receive(relay({ seq: 1, streamID: "stream-new", gap: true, reply: "_INBOX.1" }));
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", reply: "_INBOX.1" }));
 
-    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "stream_recreated"]);
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
     expect(handed).toEqual([]);
     expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
     expect(persisted).toEqual([{ resume: { stream_id: "stream-new", seq: 1 }, follows: {} }]);
@@ -2074,8 +2079,9 @@ describe("gaps", () => {
     expect(seqs(restarted.handed)).toEqual([2]);
   });
 
-  test("a replacement told by a frame still held is persisted below that frame, and a restart from it tells nothing", () => {
+  test("a replacement whose notice the host stored is saved below a frame still held, and a restart from it tells nothing", () => {
     const { delivery, gaps, handed, persisted, state, clock } = setup();
+    state.gap = () => "stored";
     state.deliver = () => new Promise<void>(() => undefined);
     delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
     delivery.registration();
@@ -2096,6 +2102,46 @@ describe("gaps", () => {
 
     expect(restarted.gaps).toEqual([]);
     expect(seqs(restarted.handed)).toEqual([3]);
+  });
+
+  test("a gap on the same stream whose notice the host stored is saved with its frame", () => {
+    const { delivery, gaps, persisted, state } = setup({ ledger: { delivered: () => true } });
+    state.gap = () => "stored";
+    delivery.receive(relay({ seq: 1 }));
+    expect(persisted).toEqual([]);
+
+    delivery.receive(relay({ seq: 9, gap: true }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
+    expect(persisted).toEqual([{ resume: { stream_id: STREAM, seq: 9 }, follows: {} }]);
+  });
+
+  test.each([
+    ["does not say that it stored the notice", () => undefined],
+    [
+      "stored only the first of the frame's two notices",
+      (notice: ConsumerGapNotice) => (notice.kind === "retention_gap" ? "stored" : undefined),
+    ],
+    [
+      "stored only the second of the frame's two notices",
+      (notice: ConsumerGapNotice) => (notice.kind === "stream_recreated" ? "stored" : undefined),
+    ],
+    [
+      "threw",
+      () => {
+        throw new Error("the host refused the notice");
+      },
+    ],
+  ] as const)("a host that %s keeps the old place, so a restart tells the loss again", (_, gap) => {
+    const { delivery, gaps, persisted, state } = setup({ ledger: { delivered: () => true } });
+    state.gap = gap;
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 9 }, follows: {} });
+    delivery.registration();
+
+    delivery.receive(relay({ seq: 1, streamID: "stream-new", gap: true }));
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "stream_recreated"]);
+    expect(persisted).toEqual([]);
   });
 });
 
