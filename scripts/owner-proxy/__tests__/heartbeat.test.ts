@@ -58,8 +58,10 @@ test("the CLI pulses during a quiet wake, reports failed intake and stops pulsin
   const comment = join(dir, "comment.txt");
   const calls = join(dir, "downtime.txt");
   const sourceCalls = join(dir, "source-calls.txt");
+  const markers = join(dir, "markers.txt");
   try {
     writeFileSync(sourceCalls, "");
+    writeFileSync(markers, "");
     writeFileSync(
       configPath,
       JSON.stringify({
@@ -92,10 +94,12 @@ globalThis.fetch = async (url, init) => {
   const [row] = JSON.parse(init.body).messages;
   const { owner, nonce } = JSON.parse(Buffer.from(row.data, "base64"));
   assert.equal(row.orderingKey, owner);
-  const marker = readFileSync(process.env.COMMENT_LOG, "utf8").trim().split("\\n").at(-1);
-  assert.ok(marker.startsWith("owner-proxy " + owner + " "));
-  assert.ok(marker.endsWith(" " + nonce));
-  appendFileSync(process.env.DOWNTIME_LOG, marker.split(" ")[2] + "\\n");
+  const marker = readFileSync(process.env.MARKER_LOG, "utf8").trim().split("\\n")
+    .map(line => line.split(" ")).find(words => words[3] === nonce);
+  assert.ok(marker);
+  assert.equal(marker[1], owner);
+  appendFileSync(process.env.DOWNTIME_LOG, marker[2] + "\\n");
+  if (process.env.FIXTURE_PUBLISH_FAIL === "1") return new Response(null, { status: 503 });
   return Response.json({ messageIds: ["demo-publication"] });
 };
 `
@@ -123,20 +127,38 @@ esac
     );
     writeFileSync(
       join(dir, "dispatch"),
-      `#!/bin/sh
-printf '%s\\n' "$@" >> "$COMMENT_LOG"
-if [ "$1" = comment ] && [ "$2" = --issue ]; then
-  test "$3" = ALERTS-92 && test "$DISPATCH_TOKEN_BROKER" = 1 || exit 2
-fi
-cat >> "$COMMENT_LOG"
-printf '\\n' >> "$COMMENT_LOG"
+      `#!${process.execPath}
+import { appendFileSync, readFileSync } from "node:fs";
+const [command, option, issue] = process.argv.slice(2);
+const { COMMENT_LOG, MARKER_LOG, OMP_SESSION_ID, DISPATCH_TOKEN_BROKER } = process.env;
+if (command === "api") {
+  if (DISPATCH_TOKEN_BROKER !== "1" || !issue.startsWith("/api/v1/issues/ALERTS-92/events?")) process.exit(2);
+  const bodies = readFileSync(MARKER_LOG, "utf8").trim().split("\\n").filter(Boolean);
+  console.log(JSON.stringify(bodies.map((body, i) => ({
+    seq: i + 1, type: "comment.created", issue_key: "ALERTS-92",
+    actor: {kind: "session", id: OMP_SESSION_ID, proven: true}, payload: {body},
+  })).reverse()));
+} else if (command === "comment" && option === "--issue") {
+  if (issue !== "ALERTS-92" || DISPATCH_TOKEN_BROKER !== "1") process.exit(2);
+  appendFileSync(MARKER_LOG, (await Bun.stdin.text()) + "\\n");
+} else {
+  appendFileSync(COMMENT_LOG, process.argv.slice(2).join("\\n") + "\\n" + await Bun.stdin.text());
+}
 `,
       { mode: 0o700 }
     );
     writeFileSync(join(dir, "envoy"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    const run = (action: string, status = 0) => {
+    const run = (action: string, status = 0, downtimeIssue = "ALERTS-92", publishFail = false) => {
       const result = Bun.spawnSync(
-        [process.execPath, "--preload", preload, entrypoint.pathname, action, "--config", configPath],
+        [
+          process.execPath,
+          "--preload",
+          preload,
+          entrypoint.pathname,
+          action,
+          "--config",
+          configPath,
+        ],
         {
           env: {
             ...process.env,
@@ -146,12 +168,14 @@ printf '\\n' >> "$COMMENT_LOG"
             AGENT_SESSION_POD_NAME: "fixture-pod",
             AGENT_SESSION_NODE_NAME: "fixture-node",
             DISPATCH_URL: "http://127.0.0.1",
-            OWNER_PROXY_DOWNTIME_ISSUE: "ALERTS-92",
+            OWNER_PROXY_DOWNTIME_ISSUE: downtimeIssue,
             METRIC_LOG: log,
             COMMENT_LOG: comment,
+            MARKER_LOG: markers,
             DOWNTIME_LOG: calls,
             SOURCE_LOG: sourceCalls,
             FIXTURE_INTAKE_STATUS: String(status),
+            FIXTURE_PUBLISH_FAIL: publishFail ? "1" : "0",
           },
         }
       );
@@ -159,7 +183,18 @@ printf '\\n' >> "$COMMENT_LOG"
       if (!stdout) throw new Error(`${action} produced no output: ${result.stderr.toString()}`);
       return { exit: result.exitCode, output: JSON.parse(stdout) };
     };
-    expect(run("start").exit).toBe(0);
+    expect(run("start", 0, "")).toMatchObject({
+      exit: 1,
+      output: { error: expect.stringContaining("OWNER_PROXY_DOWNTIME_ISSUE") },
+    });
+    expect(readFileSync(ledger, "utf8")).toContain("downtime_failed");
+    expect(readFileSync(comment, "utf8")).toContain("OWNER_PROXY_DOWNTIME_ISSUE");
+    writeFileSync(log, "");
+    writeFileSync(calls, "");
+    expect(run("start", 0, "ALERTS-92", true)).toMatchObject({
+      exit: 1,
+      output: { error: expect.stringContaining("publish returned HTTP 503") },
+    });
     expect(readFileSync(calls, "utf8").match(/^(?:heartbeat|start)$/gm)).toEqual([
       "heartbeat",
       "start",
@@ -168,6 +203,14 @@ printf '\\n' >> "$COMMENT_LOG"
       exit: 0,
       output: { sources: { questions: { ok: true, count: 0 } } },
     });
+    const firstMarker = readFileSync(markers, "utf8").trim();
+    expect(firstMarker).toMatch(/^owner-proxy example-owner start [\w-]+ ALERTS-91$/);
+    expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
+      "heartbeat",
+      "start",
+      "heartbeat",
+      "start",
+    ]);
     const points = readFileSync(log, "utf8").trim().split("\n");
     expect(points).toHaveLength(2);
     const point = JSON.parse(points[1] ?? "").series[0];
@@ -177,6 +220,7 @@ printf '\\n' >> "$COMMENT_LOG"
 
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     config.kinds.questions = "off";
+    config.report_to = "dispatch://ALERTS-93";
     writeFileSync(configPath, JSON.stringify(config));
     const beforeAllOff = readFileSync(ledger, "utf8");
     const readsBeforeAllOff = readFileSync(sourceCalls, "utf8");
@@ -185,21 +229,26 @@ printf '\\n' >> "$COMMENT_LOG"
     expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(3);
     expect(readFileSync(ledger, "utf8")).toBe(beforeAllOff);
     expect(readFileSync(sourceCalls, "utf8")).toBe(readsBeforeAllOff);
+    const [unchangedStart, route] = readFileSync(markers, "utf8").trim().split("\n");
+    expect(unchangedStart).toBe(firstMarker);
+    expect(route).toMatch(/^owner-proxy example-owner route [\w-]+ ALERTS-93$/);
 
     expect(run("heartbeat", 1)).toMatchObject({
       exit: 1,
       output: { error: expect.stringContaining("Datadog call exited 1") },
     });
     expect(readFileSync(ledger, "utf8")).toContain("heartbeat_failed");
-    expect(readFileSync(comment, "utf8")).toContain("dispatch://ALERTS-91");
+    expect(readFileSync(comment, "utf8")).toContain("dispatch://ALERTS-93");
     expect(run("stop")).toMatchObject({ exit: 0, output: { stopped: true } });
     expect(run("wake")).toMatchObject({ exit: 0, output: { stopped: true } });
     expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(4);
-    expect(readFileSync(calls, "utf8").match(/^(?:heartbeat|start|stop)$/gm)).toEqual([
+    expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
       "heartbeat",
       "start",
       "heartbeat",
+      "start",
       "heartbeat",
+      "start",
       "heartbeat",
       "stop",
     ]);

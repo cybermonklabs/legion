@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
+const downtimeTransport = new URL("./fixtures/downtime-transport.ts", import.meta.url).pathname;
 const parent = "00000000-0000-0000-0000-000000000001";
 const worker = "00000000-0000-0000-0000-000000000002";
 
@@ -25,6 +26,10 @@ test.each([false, true])(
         writeFileSync(
           join(directory, tool),
           `#!/bin/sh
+if [ "\${1:-}" = comment ] && [ "\${2:-}" = --issue ] && [ "\${3:-}" = ALERTS-92 ]; then
+  cat >/dev/null
+  exit 0
+fi
 log="$PROXY_FIXTURE_${tool}"
 if [ "${tool}" = dispatch ] && [ "$PROXY_FAIL_FIRST_NOTICE" = 1 ] && [ ! -e "$log" ]; then
   printf '%s\\n' "fixture refused first comment" > "$log"
@@ -41,24 +46,26 @@ cat >> "$log"
         `#!/bin/sh
 case "$1" in
   DATADOG_HOST_INTAKE=DD_API_KEY) cat >/dev/null ;;
-  FIXTURE_DOWNTIME=DD_DOWNTIME_TOKEN) ;;
   *) exit 1 ;;
 esac
 `,
         { mode: 0o700 }
       );
       function call(action: string, session: string = parent) {
-        const result = Bun.spawnSync([process.execPath, cli, action, "--config", configPath], {
-          env: {
-            ...process.env,
-            OMP_SESSION_ID: session,
-            PATH: `${directory}:${process.env.PATH}`,
-            OWNER_PROXY_DATADOG_DOWNTIME_SECRET: "FIXTURE_DOWNTIME",
-            PROXY_FIXTURE_dispatch: join(directory, "dispatch.log"),
-            PROXY_FIXTURE_envoy: join(directory, "envoy.log"),
-            PROXY_FAIL_FIRST_NOTICE: failNotice ? "1" : "0",
-          },
-        });
+        const result = Bun.spawnSync(
+          [process.execPath, "--preload", downtimeTransport, cli, action, "--config", configPath],
+          {
+            env: {
+              ...process.env,
+              OMP_SESSION_ID: session,
+              PATH: `${directory}:${process.env.PATH}`,
+              OWNER_PROXY_DOWNTIME_ISSUE: "ALERTS-92",
+              PROXY_FIXTURE_dispatch: join(directory, "dispatch.log"),
+              PROXY_FIXTURE_envoy: join(directory, "envoy.log"),
+              PROXY_FAIL_FIRST_NOTICE: failNotice ? "1" : "0",
+            },
+          }
+        );
         if (result.exitCode !== 0)
           throw new Error(result.stderr.toString() || result.stdout.toString());
         return JSON.parse(result.stdout.toString());

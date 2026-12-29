@@ -6,6 +6,7 @@ import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
+const downtimeTransport = new URL("./fixtures/downtime-transport.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
 const ask = "11111111-1111-4111-8111-111111111111";
 
@@ -37,7 +38,6 @@ case "$1 $2" in
       *) exit 92 ;;
     esac ;;
   'DATADOG_HOST_INTAKE=DD_API_KEY --wait') cat >/dev/null ;;
-  'FIXTURE_DOWNTIME=DD_DOWNTIME_TOKEN --wait') ;;
   *) exit 91 ;;
 esac
 `;
@@ -120,27 +120,38 @@ for (const [loss, project] of [
         ])
       );
       writeFileSync(join(dir, "agent-secrets"), broker, { mode: 0o700 });
-      for (const tool of ["dispatch", "envoy"]) {
-        writeFileSync(join(dir, tool), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o700 });
-      }
+      writeFileSync(
+        join(dir, "dispatch"),
+        `#!/bin/sh
+case "\${3:-}" in
+  /api/v1/issues/EXAMPLE-2/events\\?*) printf '%s\\n' '[]' ;;
+  *) cat >/dev/null ;;
+esac
+`,
+        { mode: 0o700 }
+      );
+      writeFileSync(join(dir, "envoy"), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o700 });
       async function invoke(action: string, phase: string) {
-        const child = Bun.spawn([process.execPath, cli, action, "--config", config], {
-          env: {
-            ...process.env,
-            OMP_SESSION_ID: session,
-            XDG_STATE_HOME: join(dir, "state"),
-            DISPATCH_URL: "http://127.0.0.1:1",
-            PATH: `${dir}:${process.env.PATH}`,
-            OWNER_PROXY_DATADOG_DOWNTIME_SECRET: "FIXTURE_DOWNTIME",
-            FIXTURE_SELF: self,
-            FIXTURE_PHASE: phase,
-            FIXTURE_COMMANDS: commands,
-            FIXTURE_ITEM: item,
-            FIXTURE_LEDGER: ledgerPath,
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        });
+        const child = Bun.spawn(
+          [process.execPath, "--preload", downtimeTransport, cli, action, "--config", config],
+          {
+            env: {
+              ...process.env,
+              OMP_SESSION_ID: session,
+              XDG_STATE_HOME: join(dir, "state"),
+              DISPATCH_URL: "http://127.0.0.1:1",
+              PATH: `${dir}:${process.env.PATH}`,
+              OWNER_PROXY_DOWNTIME_ISSUE: "EXAMPLE-2",
+              FIXTURE_SELF: self,
+              FIXTURE_PHASE: phase,
+              FIXTURE_COMMANDS: commands,
+              FIXTURE_ITEM: item,
+              FIXTURE_LEDGER: ledgerPath,
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          }
+        );
         const [code, out, err] = await Promise.all([
           child.exited,
           new Response(child.stdout).text(),

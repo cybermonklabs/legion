@@ -3,12 +3,12 @@ import { parseArgs } from "node:util";
 import { registerCommand } from "./cli.ts";
 import { captureCommand } from "./commands.ts";
 import { loadConfig, type ProxyConfig } from "./config.ts";
-import { requestDowntime } from "./downtime-request.ts";
+import { refreshDowntime, requestDowntime } from "./downtime-request.ts";
 import { proxySession, report } from "./failure-report.ts";
 import { registerStartHook, registerStopHook } from "./lifecycle-hooks.ts";
 import { registerWakeHooks } from "./wake-hooks.ts";
 
-type MonitoringAction = "heartbeat" | "start" | "stop";
+type MonitoringAction = "heartbeat" | "start" | "stop" | "refresh";
 interface HeartbeatIdentity {
   owner: string;
   pod: string;
@@ -37,6 +37,7 @@ export function heartbeatSeries(identity: HeartbeatIdentity, now: number) {
 
 async function runMonitoring(config: ProxyConfig, action: MonitoringAction, stdin?: string) {
   try {
+    if (action === "refresh") return await refreshDowntime(config, proxySession());
     if (action !== "heartbeat") return await requestDowntime(config, action);
     const result = await captureCommand(
       [
@@ -97,6 +98,7 @@ export function registerHeartbeatCommands(): void {
     async onPeriodicWake({ config, now, session }) {
       try {
         await sendHeartbeat(config, session, now.getTime());
+        await runMonitoring(config, "refresh");
       } catch (error) {
         console.error(String(error));
       }
