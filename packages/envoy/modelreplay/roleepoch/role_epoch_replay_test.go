@@ -247,7 +247,7 @@ func (r *replayer) step(before, after decodedState) error {
 			}
 		}
 		raise, err := r.reg.RaiseHolderEpochs(ctx)
-		if err != nil || raise != (store.HolderEpochRaise{Raised: want}) {
+		if err != nil || !reflect.DeepEqual(raise, store.HolderEpochRaise{Raised: want}) {
 			return fmt.Errorf("raise: %+v, %v; want %d raised", raise, err, want)
 		}
 		r.taken["raise"]++
@@ -271,7 +271,7 @@ func (r *replayer) renew(session, process, role string) (store.RoleRenewal, erro
 	if err != nil {
 		return store.RoleRenewal{}, err
 	}
-	return r.reg.RenewRoleClaims(ctx, storeSession(session), storeProcesses[process], row, 0, func(name string) bool { return name == storeRole(role) }, nil, nil)
+	return r.reg.RenewRoleClaims(ctx, storeSession(session), storeProcesses[process], row, 0, func(name string) (bool, error) { return name == storeRole(role), nil }, store.HolderStatement{})
 }
 
 func (r *replayer) lastMessage(role string) (*natsgo.RawStreamMsg, error) {

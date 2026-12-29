@@ -1,9 +1,16 @@
 package api
 
 import (
+	"encoding/json"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
@@ -22,8 +29,42 @@ func GoingToolsLeftOut() []string {
 // RouteDescription is the description the route's declaration states.
 func RouteDescription(route Route) string { return route.route.Description }
 
+// BodyTypes is the types that route's body can have, one for each arm of a union.
+func BodyTypes(route Route) []reflect.Type { return bodyTypes(route.route.Body) }
+
+// Errorf is a refusal of the server's own, as a body's check gives one.
+func Errorf(code apicode.Code, format string, args ...any) error {
+	return errorf(code, format, args...)
+}
+
+// MadeUpWritesSession is the one session that the caller of MadeUpWrites proves.
+const MadeUpWritesSession = brokerTestSession
+
+// MadeUpWrites serves a made-up /api/v2 write for each name of declared, which takes a body of that
+// value's type, and sends each a body as a caller whose credential proves MadeUpWritesSession.
+func MadeUpWrites(t *testing.T, declared map[string]any) (send func(name, body string) *httptest.ResponseRecorder) {
+	t.Helper()
+	rig, caller := newBrokerTokenRig(t), newBrokerCaller(t)
+	const token = "a-token-for-one-session"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	var rows []routeRow
+	for name, body := range declared {
+		write := madeUpRow()
+		write.Versions, write.Method, write.Pattern, write.Kind = onlyV2, http.MethodPatch, "/widget-"+name+"/{id}", kindItem
+		write.Scope, write.Body = scopeSession, requestBody{Kind: bodyJSON, Type: body}
+		rows = append(rows, write)
+	}
+	handler := mountMadeUpRows(rig.served, new(atomic.Int32), rows...)
+	return func(name, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, caller.presenting(t, http.MethodPatch, "/api/v2/widget-"+name+"/one", token, json.RawMessage(body)))
+		return response
+	}
+}
+
 // CallerAuth is the auth the route indexes print for a caller rule.
-func CallerAuth(rule Caller) string { return rule.auth() }
+func CallerAuth(rule Caller) string { return callerRuleAuth(rule) }
 
 // GoingBoundWrites is each tool whose /api/v1 rows of the going table bind a route of routes,
 // sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no
@@ -80,28 +121,6 @@ func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked [
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends's walk.
 func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []Route) {
 	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composedRoutes(hooked, nil))
-}
-
-// V2RouteTour is TestV2RouteTour's walk.
-func V2RouteTour(t *testing.T, hooked []Route) {
-	v2RouteTour(t, composedRoutes(hooked, nil))
-}
-
-// V2RouteTourRefusalsAreListedOnTheirOperations is
-// TestV2RouteTourRefusalsAreListedOnTheirOperations's walk.
-func V2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, hooked []Route) {
-	v2RouteTourRefusalsAreListedOnTheirOperations(t, composedRoutes(hooked, nil))
-}
-
-// V2Refusals is TestV2Refusals' walk.
-func V2Refusals(t *testing.T, hooked []Route) {
-	v2Refusals(t, composedRoutes(hooked, nil))
-}
-
-// EveryResolvingIDRouteAnswersTheNotFoundItNames is
-// TestEveryResolvingIDRouteAnswersTheNotFoundItNames's walk.
-func EveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, hooked []Route) {
-	everyResolvingIDRouteAnswersTheNotFoundItNames(t, composedRoutes(hooked, nil))
 }
 
 // EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is

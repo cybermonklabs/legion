@@ -167,7 +167,11 @@ function SendToAgentSaid({
   }
   if (state.kind === "refused") {
     return (
-      <p className={barNoteClassName} data-testid="search-send-to-agent-said" role="alert">
+      <p
+        className={`${barNoteClassName} [overflow-wrap:anywhere]`}
+        data-testid="search-send-to-agent-said"
+        role="alert"
+      >
         Could not send it to the agent on {issue}: {state.refusal}
       </p>
     );

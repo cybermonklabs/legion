@@ -26,23 +26,30 @@ type bucket struct {
 	URL string
 	t   *testing.T
 
-	mu        sync.Mutex
-	objects   map[string][]byte
-	uploads   map[string]map[int][]byte
-	deleted   int
-	laterPage *string
+	mu         sync.Mutex
+	objects    map[string][]byte
+	uploads    map[string]map[int][]byte
+	started    int
+	deleted    int
+	laterPages map[string]string
 }
 
-func (b *bucket) setLaterPage(page string) {
+func (b *bucket) setLaterPage(prefix, page string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.laterPage = &page
+	b.laterPages[prefix] = page
 }
 
-func (b *bucket) clearLaterPage() {
+func (b *bucket) clearLaterPages() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.laterPage = nil
+	clear(b.laterPages)
+}
+
+func (b *bucket) copyObject(from, to string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.objects[to] = bytes.Clone(b.objects[from])
 }
 
 const bucketToken = "stand-in-token"
@@ -50,7 +57,7 @@ const bucketToken = "stand-in-token"
 const bucketPage = 2
 
 func newBucket(t *testing.T) *bucket {
-	b := &bucket{t: t, objects: map[string][]byte{}, uploads: map[string]map[int][]byte{}}
+	b := &bucket{t: t, objects: map[string][]byte{}, uploads: map[string]map[int][]byte{}, laterPages: map[string]string{}}
 	server := httptest.NewServer(http.HandlerFunc(b.serve))
 	t.Cleanup(server.Close)
 	b.URL = server.URL
@@ -122,9 +129,9 @@ func (b *bucket) jsonAPI(w http.ResponseWriter, r *http.Request, rest string) {
 		}
 		sort.Strings(names)
 		start, _ := strconv.Atoi(r.URL.Query().Get("pageToken"))
-		if start > 0 && b.laterPage != nil {
+		if page, ok := b.laterPages[prefix]; start > 0 && ok {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, *b.laterPage)
+			_, _ = io.WriteString(w, page)
 			return
 		}
 		end := min(start+bucketPage, len(names))
@@ -162,7 +169,8 @@ func (b *bucket) s3(w http.ResponseWriter, r *http.Request, key string) {
 	defer b.mu.Unlock()
 	switch {
 	case r.Method == http.MethodPost && query.Has("uploads"):
-		id := fmt.Sprintf("upload-%d", len(b.uploads)+1)
+		b.started++
+		id := fmt.Sprintf("upload-%d", b.started)
 		b.uploads[id] = map[int][]byte{}
 		writeXML(w, struct {
 			XMLName  xml.Name `xml:"InitiateMultipartUploadResult"`

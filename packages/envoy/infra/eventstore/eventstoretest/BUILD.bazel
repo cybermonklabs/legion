@@ -28,7 +28,11 @@ go_test(
     ],
     embed = [":eventstoretest"],
     deps = [
-        "//packages/envoy/internal/testwait",
         "@com_github_stretchr_testify//require",
-    ],
+    ] + select({
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testwait",
+        ],
+        "//conditions:default": [],
+    }),
 )

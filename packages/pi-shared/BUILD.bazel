@@ -8,6 +8,7 @@ _LANE_DATA = glob(["**"]) + [
     "//packages/envoy-client:test_support",
     "//packages/test-fixtures:srcs",
     "//scripts:pi-plugin-prepack.sh",
+    "//scripts:plugin-skills.ts",
     "//skills:tree",
 ]
 

@@ -24,7 +24,7 @@ export type ListboxSearchProps = Omit<
 };
 
 const SEARCH =
-  "block min-h-7 w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-text-muted pointer-coarse:min-h-9";
+  "block min-h-7 w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-empty-state pointer-coarse:min-h-9";
 
 export function ListboxSearch({ className, ...props }: ListboxSearchProps) {
   return (

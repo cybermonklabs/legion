@@ -338,35 +338,109 @@ func TestAFillThatLostItsHoldWritesNothing(t *testing.T) {
 	}
 }
 
-func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
+func TestAFillPassesOverACommentWithNoIssueDocumentOrProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedProject(t, database)
 	broker := events.NewBroker()
 	ctx := t.Context()
+	horizon := events.NewHorizon(database.Pool)
 	before := textversionstest.WriteIssue(t, database, broker, 1)
-	key := textversionstest.Project + "-1"
-	var unreadable model.Event
-	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		appended, err := broker.Append(ctx, tx, model.Event{IssueKey: &key, Type: "comment.created",
-			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString(), "issue_key": key}})
-		if err != nil {
-			t.Fatalf("append the unreadable event: %v", err)
-		}
-		unreadable = appended
-	})
+	post, reply := uuid.NewString(), uuid.NewString()
+	ownerless := []int64{
+		insertCommentEvent(t, database, "comment.created", nil, map[string]any{"id": post, "body": "Look at the build."}),
+		insertCommentEvent(t, database, "comment.answered", nil, map[string]any{"id": reply, "body": "It is green.", "reply_to": post}),
+		insertCommentEvent(t, database, "comment.edited", nil, map[string]any{"id": post, "body": "Look at the nightly build."}),
+		insertCommentEvent(t, database, "comment.deleted", nil, map[string]any{"id": post, "body": ""}),
+	}
 	after := textversionstest.WriteIssue(t, database, broker, 2)
 
-	err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm)
-	if !errors.Is(err, errUnreadablePayload) || !strings.Contains(err.Error(), fmt.Sprintf("event %d", unreadable.ID)) {
-		t.Fatalf("the fill answered %v; want the rules' unreadable payload, naming event %d", err, unreadable.ID)
+	for _, read := range []string{"the first read", "the re-read"} {
+		if err := FillToHorizon(ctx, database, horizon, versions.HeadForm); err != nil {
+			t.Fatalf("%s answered %v; want it to pass over the comments with no owner", read, err)
+		}
+		textversionstest.RequireOnlyRowsOf(t, database, append(slices.Clone(before), after...))
+		if rows := textversionstest.RowsOf(t, database, ownerless...); rows != 0 {
+			t.Fatalf("after %s the comments with no owner have %d rows, want none", read, rows)
+		}
+		if got := readCursorRow(t, database); got.eventID != after[len(after)-1].ID || got.rules != RulesVersion {
+			t.Fatalf("after %s the cursor is at event %d with rules %d; want event %d, the second issue's last, and rules %d",
+				read, got.eventID, got.rules, after[len(after)-1].ID, RulesVersion)
+		}
+		if _, err := database.Pool.Exec(ctx, `update search_text_versions_fill set rules = 1 where id = 1`); err != nil {
+			t.Fatalf("lower the cursor row's rules version: %v", err)
+		}
 	}
-	textversionstest.RequireOnlyRowsOf(t, database, before)
-	if got := readCursorRow(t, database).eventID; got != before[len(before)-1].ID {
-		t.Fatalf("the cursor is at event %d; want %d, the event before the unreadable one", got, before[len(before)-1].ID)
+}
+
+func insertCommentEvent(t *testing.T, database *store.Store, eventType string, artifact *string, payload map[string]any) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into events (artifact_id, seq, type, actor, payload, notify)
+		values ($1::uuid, 0, $2, '{"kind":"user","id":"alice"}', $3, false)
+		returning id
+	`, artifact, eventType, payload).Scan(&id); err != nil {
+		t.Fatalf("insert a %s: %v", eventType, err)
 	}
-	if rows := textversionstest.RowsOf(t, database, after[0].ID); rows != 0 {
-		t.Fatalf("an event after the unreadable one has %d rows", rows)
+	return id
+}
+
+func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
+	t.Parallel()
+	key := textversionstest.Project + "-1"
+	for _, unreadable := range []struct {
+		name   string
+		insert func(t *testing.T, database *store.Store, broker *events.Broker) int64
+	}{
+		{"a comment with no body", func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
+			var event int64
+			textversionstest.Commit(t, database, func(tx pgx.Tx) {
+				appended, err := broker.Append(t.Context(), tx, model.Event{IssueKey: &key, Type: "comment.created",
+					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString(), "issue_key": key}})
+				if err != nil {
+					t.Fatalf("append the unreadable event: %v", err)
+				}
+				event = appended.ID
+			})
+			return event
+		}},
+		{"a comment that names an issue and no project", func(t *testing.T, database *store.Store, _ *events.Broker) int64 {
+			return insertCommentEvent(t, database, "comment.created", nil,
+				map[string]any{"id": uuid.NewString(), "issue_key": key, "body": "The keys rotate."})
+		}},
+		{"a comment that names a document and no project", func(t *testing.T, database *store.Store, _ *events.Broker) int64 {
+			var artifact string
+			if err := database.Pool.QueryRow(t.Context(), `
+				insert into artifacts (session_id, slug, name, kind, created_by)
+				values ('s-direct', 'notes', 'notes', 'file', '{"kind":"user","id":"alice"}') returning id::text
+			`).Scan(&artifact); err != nil {
+				t.Fatalf("insert a conversation's file: %v", err)
+			}
+			return insertCommentEvent(t, database, "comment.created", &artifact, map[string]any{"id": uuid.NewString(), "body": "The keys rotate."})
+		}},
+	} {
+		t.Run(unreadable.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			textversionstest.SeedProject(t, database)
+			broker := events.NewBroker()
+			before := textversionstest.WriteIssue(t, database, broker, 1)
+			stop := unreadable.insert(t, database, broker)
+			after := textversionstest.WriteIssue(t, database, broker, 2)
+
+			err := FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm)
+			if !errors.Is(err, errUnreadablePayload) || !strings.Contains(err.Error(), fmt.Sprintf("event %d", stop)) {
+				t.Fatalf("the fill answered %v; want the rules' unreadable payload, naming event %d", err, stop)
+			}
+			textversionstest.RequireOnlyRowsOf(t, database, before)
+			if got := readCursorRow(t, database).eventID; got != before[len(before)-1].ID {
+				t.Fatalf("the cursor is at event %d; want %d, the event before the unreadable one", got, before[len(before)-1].ID)
+			}
+			if rows := textversionstest.RowsOf(t, database, after[0].ID); rows != 0 {
+				t.Fatalf("an event after the unreadable one has %d rows", rows)
+			}
+		})
 	}
 }
 

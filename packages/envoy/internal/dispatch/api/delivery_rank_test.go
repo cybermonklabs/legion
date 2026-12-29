@@ -7,11 +7,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -290,5 +296,290 @@ func assertRankRouteRefusal(t *testing.T, response *httptest.ResponseRecorder, s
 	var refusal struct{ Code string }
 	if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || response.Code != status || refusal.Code != code {
 		t.Fatalf("refusal: %d %s, want %d %s", response.Code, response.Body.String(), status, code)
+	}
+}
+
+type rankOrderPublication struct {
+	Notify  bool
+	Payload struct {
+		Changed      []string               `json:"changed"`
+		RankRevision int64                  `json:"rank_revision"`
+		RankOrder    model.ProjectRankOrder `json:"rank_order"`
+	}
+}
+
+func rankOrderPublications(t *testing.T, database *store.Store, project string) []rankOrderPublication {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select notify, payload from events
+		where project_key = $1 and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object'
+		order by seq`, project)
+	if err != nil {
+		t.Fatalf("read the order publications of %s: %v", project, err)
+	}
+	published, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (rankOrderPublication, error) {
+		var publication rankOrderPublication
+		err := row.Scan(&publication.Notify, &publication.Payload)
+		return publication, err
+	})
+	if err != nil {
+		t.Fatalf("read the order publications of %s: %v", project, err)
+	}
+	return published
+}
+
+func requirePublishedOrder(t *testing.T, handler http.Handler, database *store.Store, what, project string, count int, keys ...string) {
+	t.Helper()
+	published := rankOrderPublications(t, database, project)
+	if len(published) != count {
+		t.Fatalf("after %s, %s holds %d order publications %+v, want %d", what, project, len(published), published, count)
+	}
+	if count == 0 {
+		return
+	}
+	newest := published[count-1]
+	if keys == nil {
+		keys = []string{}
+	}
+	if !slices.Equal(newest.Payload.RankOrder.Keys, keys) {
+		t.Errorf("after %s, %s published the order %v, want %v", what, project, newest.Payload.RankOrder.Keys, keys)
+	}
+	if newest.Notify || !slices.Equal(newest.Payload.Changed, []string{model.ProjectRankOrderField}) || newest.Payload.RankRevision != newest.Payload.RankOrder.Revision {
+		t.Errorf("after %s, %s published %+v, want a quiet project.updated naming rank_order alone, its rank_revision the order's", what, project, newest)
+	}
+	if count > 1 && newest.Payload.RankOrder.Revision <= published[count-2].Payload.RankOrder.Revision {
+		t.Errorf("after %s, %s published revision %d after %d, want it advanced", what, project, newest.Payload.RankOrder.Revision, published[count-2].Payload.RankOrder.Revision)
+	}
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/rank-order", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the rank order of %s: %d %s", project, response.Code, response.Body.String())
+	}
+	read := decodeBody[projectRankOrderAnswer](t, response)
+	if read.Project != project || read.Revision != newest.Payload.RankOrder.Revision || !slices.Equal(read.Keys, keys) {
+		t.Errorf("after %s, the rank-order read of %s answered %+v, want revision %d and keys %v", what, project, read, newest.Payload.RankOrder.Revision, keys)
+	}
+}
+
+func rankOrderIssues(t *testing.T, handler http.Handler, database *store.Store, project string, ranks ...string) []string {
+	t.Helper()
+	keys := createListedIssues(t, handler, project, len(ranks))
+	for index, key := range keys {
+		setBoardRank(t, database, key, ranks[index])
+	}
+	return keys
+}
+
+func patchRankOrderIssue(t *testing.T, handler http.Handler, key string, body map[string]any) {
+	t.Helper()
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("PATCH %s %v: %d %s", key, body, response.Code, response.Body.String())
+	}
+}
+
+func TestABoardMoveOfAnIssueInTheOrderPublishesTheNewOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := rankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
+	a, b, c := keys[0], keys[1], keys[2]
+	seedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
+	patchRankOrderIssue(t, handler, c, map[string]any{"status": "todo"})
+	requirePublishedOrder(t, handler, database, "the move of "+c+" to todo", "CORE", 1, a, b, c)
+	patchRankOrderIssue(t, handler, c, map[string]any{"rank": map[string]string{"before": a}})
+	requirePublishedOrder(t, handler, database, "the board move of "+c+" above "+a, "CORE", 2, c, a, b)
+}
+
+func TestAWriteThatKeepsTheOrderPublishesNothing(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := rankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
+	a, b, c := keys[0], keys[1], keys[2]
+	seedExec(t, database, "a, b and c to do", `update issues set status = 'todo' where key = any($1)`, keys)
+	patchRankOrderIssue(t, handler, b, map[string]any{"status": "in_progress"})
+	requirePublishedOrder(t, handler, database, "the start of "+b+" in a project that never published its order", "CORE", 0)
+	patchRankOrderIssue(t, handler, c, map[string]any{"status": "backlog"})
+	requirePublishedOrder(t, handler, database, "the move of "+c+" to backlog", "CORE", 1, a, b)
+	patchRankOrderIssue(t, handler, b, map[string]any{"status": "testing"})
+	patchRankOrderIssue(t, handler, a, map[string]any{"title": "A retitled issue"})
+	patchRankOrderIssue(t, handler, a, map[string]any{"priority": 1})
+	requirePublishedOrder(t, handler, database, "three writes that keep the order", "CORE", 1, a, b)
+}
+
+func TestABlockerTakesTheRankOfTheIssueItBlocks(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := rankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
+	a, b, c := keys[0], keys[1], keys[2]
+	seedExec(t, database, "a, b and c to do", `update issues set status = 'todo' where key = any($1)`, keys)
+	top := rankOrderIssues(t, handler, database, "SIDE", "a")[0]
+	patchRankOrderIssue(t, handler, top, map[string]any{"needs_add": []string{c}})
+	requirePublishedOrder(t, handler, database, "the link from "+top+" to "+c, "CORE", 1, c, a, b)
+	patchRankOrderIssue(t, handler, top, map[string]any{"needs_remove": []string{c}})
+	requirePublishedOrder(t, handler, database, "the removal of the link from "+top+" to "+c, "CORE", 2, a, b, c)
+}
+
+func TestAClosedIssueLeavesTheOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := rankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
+	a, b, c := keys[0], keys[1], keys[2]
+	empty := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
+	if read := decodeBody[projectRankOrderAnswer](t, empty); empty.Code != http.StatusOK || read.Project != "CORE" || read.Keys == nil || len(read.Keys) != 0 {
+		t.Errorf("the rank-order read of a project with no issue in its order answered %d %s, want keys []", empty.Code, empty.Body.String())
+	}
+	seedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
+	patchRankOrderIssue(t, handler, c, map[string]any{"status": "in_progress"})
+	requirePublishedOrder(t, handler, database, "the start of "+c, "CORE", 1, a, b, c)
+	patchRankOrderIssue(t, handler, b, map[string]any{"status": "done"})
+	requirePublishedOrder(t, handler, database, "the close of "+b, "CORE", 2, a, c)
+}
+
+func TestTheCommittedOrderPlacesAnEligibleActiveIssueBeforeTheTodoOfItsRank(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	enablePlannedBlockerDelivery(t, database)
+	keys := rankOrderIssues(t, handler, database, "CORE", "a", "m", "m")
+	higher, waiting, active := keys[0], keys[1], keys[2]
+	seedExec(t, database, "the higher issue and the older one of the pair to do",
+		`update issues set status = 'todo' where key = any($1)`, []string{higher, waiting})
+	patchRankOrderIssue(t, handler, active, map[string]any{"status": "in_progress"})
+	requirePublishedOrder(t, handler, database, "the start of "+active, "CORE", 1, higher, active, waiting)
+
+	blocker := rankOrderIssues(t, handler, database, "SIDE", "b")[0]
+	patchRankOrderIssue(t, handler, active, map[string]any{"needs_add": []string{blocker}})
+	requirePublishedOrder(t, handler, database, "the blocker "+blocker+" of "+active, "CORE", 2, higher, waiting, active)
+	patchRankOrderIssue(t, handler, blocker, map[string]any{"status": "done"})
+	requirePublishedOrder(t, handler, database, "the ordinary close of "+blocker, "CORE", 2, higher, waiting, active)
+
+	unranked := rankOrderIssues(t, handler, database, "EDGE", "", "")
+	seedExec(t, database, "the older unranked issue to do",
+		`update issues set status = 'todo' where key = $1`, unranked[0])
+	patchRankOrderIssue(t, handler, unranked[1], map[string]any{"status": "in_progress"})
+	requirePublishedOrder(t, handler, database, "the start of the newer unranked issue", "EDGE", 1, unranked[0], unranked[1])
+}
+
+func TestTheCommittedOrderUsesTheBlockersVerifiedClose(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "RORD")
+	enablePlannedBlockerDelivery(t, rig.database)
+	keys := rankOrderIssues(t, rig.handler, rig.database, "CORE", "m", "m")
+	waiting, active := keys[0], keys[1]
+	seedExec(t, rig.database, "the older issue in todo", `update issues set status = 'todo' where key = $1`, waiting)
+	patchRankOrderIssue(t, rig.handler, active, map[string]any{"status": "in_progress", "needs_add": []string{rig.issue}})
+	requirePublishedOrder(t, rig.handler, rig.database, "the blocked start", "CORE", 1, waiting, active)
+
+	rig.patchDone(t, rig.issue)
+	if mark := rig.closedMark(t); mark == nil || mark.Disposition != model.IssueCloseOrdinary {
+		t.Fatalf("the ordinary close left mark %+v", mark)
+	}
+	requirePublishedOrder(t, rig.handler, rig.database, "the ordinary close", "CORE", 1, waiting, active)
+	patchRankOrderIssue(t, rig.handler, rig.issue, map[string]any{"status": "in_progress"})
+	publishGatedSteps(t, rig.handler, rig.project, []string{})
+	rig.verification(t, closeDocumentCheck)
+	rig.record(t, "d1", "pass", mergeCommit)
+	rig.passStands(t, "d1", model.PassStandsYes)
+	requirePublishedOrder(t, rig.handler, rig.database, "the reopened blocker", "CORE", 1, waiting, active)
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	if mark := rig.closedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+		t.Fatalf("the verified close left mark %+v", mark)
+	}
+	requirePublishedOrder(t, rig.handler, rig.database, "the verified close", "CORE", 2, active, waiting)
+}
+
+func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	keys := rankOrderIssues(t, handler, database, "CORE", "m", "n")
+	anchor, moving := keys[0], keys[1]
+	seedExec(t, database, "both to do", `update issues set status = 'todo' where key = any($1)`, keys)
+	gate, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(t.Context())
+	if err := store.LockOwner(t.Context(), gate, store.IssueOwner(moving)); err != nil {
+		t.Fatal(err)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+			"rank": map[string]string{"before": anchor},
+		}, "alice")
+	}()
+	waitForDatabaseLocks(t, gate, 1)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "CORE", "title": "An issue filed beside the board move", "force": true,
+		}, "alice")
+	}()
+	waitForDatabaseLocks(t, gate, 2)
+	if err := gate.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if response := awaitResponse(t, responses); response.Code != http.StatusOK && response.Code != http.StatusCreated {
+			t.Errorf("a create beside a board move of its project: %d %s", response.Code, response.Body.String())
+		}
+	}
+	requirePublishedOrder(t, handler, database, "the board move of "+moving+" above "+anchor, "CORE", 1, moving, anchor)
+}
+
+func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLeave(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	keys := rankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
+	a, b, c := keys[0], keys[1], keys[2]
+	seedExec(t, database, "a, b and c to do", `update issues set status = 'todo' where key = any($1)`, keys)
+	top := rankOrderIssues(t, handler, database, "SIDE", "a")[0]
+	gate, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(t.Context())
+	if _, err := gate.Exec(t.Context(), `select 1 from projects where key = 'CORE' for no key update`); err != nil {
+		t.Fatal(err)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+b, map[string]any{"status": "backlog"}, "alice")
+	}()
+	waitForDatabaseLocks(t, gate, 1)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
+	}()
+	waitForDatabaseLocks(t, gate, 2)
+	if err := gate.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if response := awaitResponse(t, responses); response.Code != http.StatusOK {
+			t.Errorf("a status write and a link write of one project's order side by side: %d %s", response.Code, response.Body.String())
+		}
+	}
+	requirePublishedOrder(t, handler, database, "the move of "+b+" to backlog beside the link from "+top+" to "+c, "CORE", 2, c, a)
+}
+
+func TestAProjectsDaemonReadsItsCommittedOrder(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	caller := newBrokerCaller(t)
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": brokerTestProject}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", brokerTestProject, created.Code, created.Body.String())
+	}
+	issue := createdIssue(t, "file an issue of the order", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": brokerTestProject, "title": "An issue that waits for a slot", "force": true,
+	})).Key
+	seedExec(t, rig.database, "the issue to do", `update issues set status = 'todo' where key = $1`, issue)
+	const daemonToken = "the-daemons-broker-token"
+	rig.broker.Says(daemonToken, liveDaemonTokenOf(caller.jkt, brokerTestProject))
+	path := "/api/v2/projects/" + brokerTestProject + "/rank-order"
+	for name, response := range map[string]*httptest.ResponseRecorder{
+		"the daemon's broker token": rig.serve(caller.presenting(t, http.MethodGet, path, daemonToken, nil)),
+		"the shared agent token":    bearerRequest(t, rig.handler, http.MethodGet, path, nil),
+	} {
+		requireTaken(t, name+"'s read of "+brokerTestProject+"'s committed order", response, http.StatusOK)
+		read := decodeBody[projectRankOrderAnswer](t, response)
+		if read.Project != brokerTestProject || !slices.Equal(read.Keys, []string{issue}) {
+			t.Errorf("%s read %+v, want project %s and keys [%s]", name, read, brokerTestProject, issue)
+		}
 	}
 }

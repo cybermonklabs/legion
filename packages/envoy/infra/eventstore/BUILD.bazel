@@ -18,7 +18,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/reader",
     ],
 )
 
@@ -53,7 +53,6 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
-    package_test_files = False,  # keep
     deps = _EVENTSTORE_TEST_DEPS + select({
         ":clickhouselive": _CLICKHOUSE_LIVE_TEST_DEPS,
         "//conditions:default": [],
@@ -82,7 +81,6 @@ go_tagged_test(
         "EVENTSTORE_STORES_RUNFILE": "$(rlocationpath :backup_stores)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
-    package_test_files = False,
     tag = "clickhouselive",
     deps = _EVENTSTORE_TEST_DEPS + _CLICKHOUSE_LIVE_TEST_DEPS,
 )

@@ -134,7 +134,8 @@ class OutcomeTest(unittest.TestCase):
         server = HTTPServer(("127.0.0.1", 0), SearchHandler)
         self.addCleanup(server.server_close)
         server.requests = []
-        server.answers = [(200, {"results": [{"kind": "issue", "id": "ACME-1"}]}) for _ in MODES]
+        server.answers = [(200, {"results": [{"kind": "issue", "id": "ACME-1"}], "rerank_fallback": "timed_out"})
+                          for _ in MODES]
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
         thread.start()
         self.addCleanup(thread.join)
@@ -177,3 +178,7 @@ class OutcomeTest(unittest.TestCase):
             self.assertEqual(written[name].header["pace_s"], 1.0)
             self.assertIn(f"production-{mode}: ", out)
         self.assertIn("nDCG@10: baseline 1.00 (n=1), later 1.00 (n=1)", out)
+        full, keywords = out.split("Mode: keywords_only")
+        self.assertIn("  baseline: degraded 0, rerank_fallback 0\n", full)
+        self.assertIn("  later: degraded 0, rerank_fallback 1\n", full)
+        self.assertIn("  later: degraded 0, rerank_fallback 0\n", keywords)

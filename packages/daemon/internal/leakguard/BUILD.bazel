@@ -245,7 +245,6 @@ go_test_part(
     ],
 )
 
-# Twelve pushes at once end sooner than the default of one for each CPU, also on a busy machine.
 # keep
 [go_test_part(
     name = name,

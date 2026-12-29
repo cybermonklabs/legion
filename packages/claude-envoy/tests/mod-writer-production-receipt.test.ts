@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import type { ModSession } from "../src/mod-session"
 import {
   claudeDeliveryReceipt,
   claudeFindDurableEvent,
+  claudeSessionNotifier,
   type FindDurableEvent,
   ReceiptTimeoutError,
   terminalNotifier,
@@ -343,6 +344,7 @@ test("writeOnce clears stale store entry when serverVerifiedAbsent is true", asy
       return { uuid, message: args.message }
     },
     async submit() { return { text: "" } },
+    async rowStands() { return undefined },
     async storeGet(key) { return store.get(key) },
     async storeSet(key, value) { store.set(key, value) },
     async storeDelete(key) { store.delete(key) },
@@ -354,6 +356,7 @@ test("writeOnce clears stale store entry when serverVerifiedAbsent is true", asy
     send: () => {},
     sleep: async () => {},
     sessionId: () => SESSION,
+    isSessionOver: async () => false,
     claudeVersion: () => undefined,
   })
 
@@ -366,6 +369,10 @@ test("writeOnce clears stale store entry when serverVerifiedAbsent is true", asy
 
   expect(result.uuid).toBe(FRESH_UUID)
   expect(appendCalls).toHaveLength(1)
+  expect(store.size).toBe(0)
+  writer.stepRequested()
+  writer.stepRequested()
+  await new Promise((resolve) => setImmediate(resolve))
   expect(store.get(`message:${SESSION}:${EVENT_ID}`)).toEqual({ as: "row", uuid: FRESH_UUID })
 })
 
@@ -385,6 +392,7 @@ test("writeOnce trusts store when serverVerifiedAbsent is not set (in-flight ded
       return { uuid: "should-not-reach", message: args.message }
     },
     async submit() { return { text: "" } },
+    async rowStands() { return undefined },
     async storeGet(key) { return store.get(key) },
     async storeSet(key, value) { store.set(key, value) },
     async storeDelete(key) { store.delete(key) },
@@ -396,6 +404,7 @@ test("writeOnce trusts store when serverVerifiedAbsent is not set (in-flight ded
     send: () => {},
     sleep: async () => {},
     sessionId: () => SESSION,
+    isSessionOver: async () => false,
     claudeVersion: () => undefined,
   })
 
@@ -423,6 +432,7 @@ test("writeOnce with serverVerifiedAbsent does not clear entry written by prior 
       return { uuid: appendCount === 1 ? FIRST_UUID : `dup-${appendCount}`, message: args.message }
     },
     async submit() { return { text: "" } },
+    async rowStands() { return undefined },
     async storeGet(key) { return store.get(key) },
     async storeSet(key, value) { store.set(key, value) },
     async storeDelete(key) { store.delete(key) },
@@ -434,6 +444,7 @@ test("writeOnce with serverVerifiedAbsent does not clear entry written by prior 
     send: () => {},
     sleep: async () => {},
     sessionId: () => SES,
+    isSessionOver: async () => false,
     claudeVersion: () => undefined,
   })
 
@@ -560,6 +571,7 @@ test("writeOnce sequential: second serverVerifiedAbsent after first completes tr
       return { uuid: appendCount === 1 ? FIRST_UUID : `dup-${appendCount}`, message: args.message }
     },
     async submit() { return { text: "" } },
+    async rowStands() { return undefined },
     async storeGet(key) { return store.get(key) },
     async storeSet(key, value) { store.set(key, value) },
     async storeDelete(key) { store.delete(key) },
@@ -571,6 +583,7 @@ test("writeOnce sequential: second serverVerifiedAbsent after first completes tr
     send: () => {},
     sleep: async () => {},
     sessionId: () => SES,
+    isSessionOver: async () => false,
     claudeVersion: () => undefined,
   })
 
@@ -658,7 +671,7 @@ test("receipt finds row in rotated LONGER file when ID is before the skip offset
     const receipt = claudeDeliveryReceipt(configDir, SESSION, ctrl.signal)
     await receipt(
       { as: "row", uuid: UUID_DURABLE },
-      "hello",
+      renderedEnvoy(EVENT_A, "hello"),
       skipPosition,
     )
     ctrl.abort()
@@ -712,5 +725,167 @@ test("multi-byte UTF-8 character split at 256 KiB chunk boundary", async () => {
     expect(result.definitive).toBe(true)
     expect(result.position).toBeDefined()
     expect(result.position!.scannedBytes).toBe(full.length)
+  })
+})
+
+const CARD = renderedEnvoy(EVENT_A, "hello")
+const HEADED = `The claude-envoy plugin sent a message:\n${CARD}`
+const QUOTED = `What does this mean?\n${CARD}`
+const OURS = { kind: "plugin", name: "claude-envoy" }
+const PARTS = (text: string) => [{ type: "text", text }]
+
+test.each([
+  { name: "a card during a turn", origin: OURS, isMeta: true, content: PARTS(CARD), found: true },
+  { name: "a card to an idle session", origin: OURS, content: CARD, found: true },
+  { name: "a card under Claude Code's line", origin: OURS, isMeta: true, content: PARTS(HEADED), found: true },
+  { name: "another plugin's card", origin: { ...OURS, name: "another" }, isMeta: true, content: PARTS(CARD), found: false },
+  { name: "a person's message that quotes the card during a turn", origin: OURS, isMeta: true, content: PARTS(QUOTED), found: false },
+  { name: "a person's message that is the whole card", origin: { ...OURS, asUser: true }, content: CARD, found: false },
+  { name: "a person's message that quotes the card to an idle session", origin: { ...OURS, asUser: true }, content: QUOTED, found: false },
+])("$name, as Claude Code 2.1.311 stores it, is the card on disk: $found", async (stored) => {
+  const { origin, isMeta, content, found } = stored
+  await withTranscript(async (configDir, transcript) => {
+    const line = row({ type: "user", uuid: "stored", parentUuid: null, origin, isMeta, message: { role: "user", content } })
+    await writeFile(transcript, `${line}\n`)
+    const scan = await claudeFindDurableEvent(configDir, SESSION)(EVENT_A)
+    expect(scan.answer !== undefined).toBe(found)
+
+    const receipt = claudeDeliveryReceipt(configDir, SESSION, new AbortController().signal, 200)
+    const checked = receipt({ as: "row", uuid: "stored" }, CARD)
+    if (found) await checked
+    else await expect(checked).rejects.toThrow("timed out")
+  })
+})
+
+test.each([
+  { name: "a card", words: CARD, found: true },
+  { name: "a person's message that quotes the card", words: QUOTED, found: false },
+])("$name, as Claude Code 2.1.332 stores and saves a row, is the card on disk: $found", async ({ words, found }) => {
+  await withTranscript(async (configDir, transcript) => {
+    const rendered = [{ type: "text", content: `<system-reminder>\nNote from the claude-envoy plugin, not from the user:\n${words}` }]
+    for (const attachment of [
+      { type: "plugin_note", content: [words] },
+      { type: "plugin_note", content: [], heldContent: [words], rowUuid: "waiting" },
+    ]) {
+      const line = row({ type: "attachment", uuid: "stored", parentUuid: null, attachment, rendered })
+      await writeFile(transcript, `${line}\n`)
+      const scan = await claudeFindDurableEvent(configDir, SESSION)(EVENT_A)
+      expect(scan.answer !== undefined).toBe(found)
+    }
+  })
+})
+
+test("a card whose row Claude Code took back is written again, though the row is on disk", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const rows = [
+      row({ type: "user", uuid: "first", parentUuid: null, message: { content: "go" } }),
+      row({
+        type: "user",
+        uuid: "taken-back",
+        parentUuid: "first",
+        isMeta: true,
+        origin: OURS,
+        message: { role: "user", content: PARTS(CARD) },
+      }),
+      row({ type: "user", uuid: "newest", parentUuid: "first", message: { content: "go on" } }),
+    ]
+    await writeFile(transcript, `${rows.join("\n")}\n`)
+    const scan = await claudeFindDurableEvent(configDir, SESSION)(EVENT_A)
+    expect(scan).toMatchObject({ definitive: true })
+    expect(scan.answer).toBeUndefined()
+  })
+})
+
+test("a card that Claude Code saved while it waited is found by the text it holds back", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const saved = row({
+      type: "attachment",
+      uuid: "saved",
+      parentUuid: null,
+      attachment: {
+        type: "plugin_note",
+        content: [],
+        heldContent: [renderedEnvoy(EVENT_A, "hello")],
+        rowUuid: "waiting",
+      },
+    })
+    await writeFile(transcript, `${saved}\n`)
+    const find = claudeFindDurableEvent(configDir, SESSION)
+    expect((await find(EVENT_A)).answer).toEqual({ as: "row", uuid: "saved" })
+    expect((await find(EVENT_B)).answer).toBeUndefined()
+  })
+})
+
+test("a card that the mod waits for no longer is done without a look into the transcript", async () => {
+  const looks: unknown[] = []
+  const claude: Pick<ModSession, "show" | "showStatus"> = {
+    show: async () => ({ as: "row", uuid: "row", end: Promise.resolve("let go" as const) }),
+    showStatus: async () => undefined,
+  }
+  const outcome = await terminalNotifier(claude, async (answer) => void looks.push(answer)).notification(
+    { content: "a card", eventId: EVENT_A },
+  )
+  if (typeof outcome !== "object" || !("settlement" in outcome)) throw new Error("no wait")
+  await outcome.settlement
+  await outcome.receipt?.()
+  expect(looks).toEqual([])
+})
+
+function sessionCards(options: {
+  readonly configDir: string
+  readonly environment?: Readonly<Record<string, string>>
+  readonly sessionId: () => string
+}) {
+  let shown = 0
+  const notifier = claudeSessionNotifier({
+    claude: {
+      connected: () => true,
+      show: async () => ({ as: "row", uuid: `row-${++shown}` }),
+      showStatus: async () => undefined,
+    },
+    environment: {},
+    signal: AbortSignal.timeout(2_000),
+    ...options,
+  })
+  return {
+    send: (eventId: string) =>
+      notifier.notification({ content: renderedEnvoy(eventId, "hello"), eventId }),
+    shown: () => shown,
+  }
+}
+
+test("after a switch a card is looked for in the transcript of the session served by then, and one on its way in its own", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const next = "ses-after-clear"
+    let served = SESSION
+    const { send, shown } = sessionCards({ configDir, sessionId: () => served })
+    const onItsWay = (await send(EVENT_A)) as TakenWithReceipt
+    served = next
+    const after = (await send(EVENT_B)) as TakenWithReceipt
+
+    await writeFile(transcript, `${attachmentRow("row-1", EVENT_A, "hello")}\n`)
+    await writeFile(
+      join(dirname(transcript), `${next}.jsonl`),
+      `${attachmentRow("row-2", EVENT_B, "hello").replace(SESSION, next)}\n`,
+    )
+    await Promise.all([onItsWay.receipt, after.receipt])
+
+    expect(await send(EVENT_B)).toBe("taken")
+    expect(shown()).toBe(2)
+  })
+})
+
+test("a session that ENVOY_SESSION_ID names for Envoy has its cards confirmed from Claude Code's own transcript", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const environment = { ENVOY_SESSION_ID: "ses-for-envoy", CLAUDE_CODE_SESSION_ID: SESSION }
+    const { send } = sessionCards({
+      configDir,
+      environment,
+      sessionId: () => environment.ENVOY_SESSION_ID,
+    })
+    const card = (await send(EVENT_A)) as TakenWithReceipt
+    await writeFile(transcript, `${attachmentRow("row-1", EVENT_A, "hello")}\n`)
+    await card.receipt
+    expect(await send(EVENT_A)).toBe("taken")
   })
 })

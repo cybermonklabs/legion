@@ -18,8 +18,8 @@ func requireStoredFields(t *testing.T, database *store.Store, issueKey string, r
 	t.Helper()
 	read, err := database.Pool.Query(context.Background(), `
 		select m.priority_id,
-		       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at,
-		       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at
+		       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq, m.newest_event_hour, m.rank, m.created_at,
+		       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq, `+issueNewestEventHour+`, i.rank, i.created_at
 		from priority_members m
 		join issues i on i.key = m.issue_key
 		where m.issue_key = $1
@@ -185,26 +185,32 @@ func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 	seedPriorityProject(t, database, "FLDC")
 	createPriorityNode(t, database, "fldc-alpha")
 	root := insertPriorityIssue(t, database, "FLDC", 1, nil)
+	other := insertPriorityIssue(t, database, "FLDC", 2, nil)
 	writeAdvance(t, database, root, "fldc-alpha", true)
-	requirePriorityMembersEqual(t, database, "after the assert")
+	writeAdvance(t, database, other, "fldc-alpha", true)
+	requirePriorityMembersEqual(t, database, "after the asserts")
 	execIssues(t, database, "write the row's status apart from its issue's",
 		`update priority_members set status = 'done' where issue_key = $1`, root)
+	execIssues(t, database, "write the hour of the other row's newest event apart from its stored time",
+		`update priority_members set newest_event_hour = '2026-01-01 05:00:00+00' where issue_key = $1`, other)
 
-	report, err := CensusPriorityMembers(context.Background(), database)
+	report, err := CensusPriorityMembers(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("census priority_members: %v", err)
 	}
 	var lines bytes.Buffer
 	report.Write(&lines)
-	t.Logf("the census of a row whose status is not its issue's:\n%s", lines.String())
-	if report.Equal() || report.FieldsDiffering != 1 || report.OnlyInTable+report.OnlyInWalk != 0 {
-		t.Fatalf("the census reads %d rows whose fields differ and %d pairs that differ, want 1 and 0:\n%s",
+	t.Logf("the census of a row whose status is not its issue's and one whose hour is not its time's:\n%s", lines.String())
+	if report.Equal() || report.FieldsDiffering != 2 || report.OnlyInTable+report.OnlyInWalk != 0 {
+		t.Fatalf("the census reads %d rows whose fields differ and %d pairs that differ, want 2 and 0:\n%s",
 			report.FieldsDiffering, report.OnlyInTable+report.OnlyInWalk, lines.String())
 	}
 	for _, want := range []string{
 		fmt.Sprintf("census: priority_members fields_differ priority=fldc-alpha issue=%s stored=(project=FLDC status=done closed_at=null claimed=false last_seq=", root),
 		"issue=(project=FLDC status=triage closed_at=null claimed=false last_seq=",
-		"census: priority_members REFUSED (1 difference(s))",
+		fmt.Sprintf("census: priority_members fields_differ priority=fldc-alpha issue=%s stored=(project=FLDC status=triage", other),
+		"newest_event_hour=2026-01-01T05:00:00Z",
+		"census: priority_members REFUSED (2 difference(s))",
 	} {
 		if !strings.Contains(lines.String(), want) {
 			t.Fatalf("the census does not name the row and refuse it with\n%s\nin:\n%s", want, lines.String())

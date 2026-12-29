@@ -27,6 +27,8 @@ keeps the compiled modules of each `dispatch` command a row starts there, in
 place of each row's own HOME, and the directory and its variable go when the
 run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
 makes none.
+When a run loads the built `@legion/contracts`, Playwright loads it as it is,
+without transforming it (`build.external` in `e2e/playwright.config.ts`).
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
@@ -39,7 +41,8 @@ If Playwright has not downloaded a browser the run needs, the hook names
 `bun run e2e:install` and the download size. For a normal local run this check
 precedes stack startup. The Bazel release launchers stop their private stacks
 if the browser check fails.
-`e2e/run-server.sh` builds the server
+`e2e/run-server.sh` builds the server, `dispatchd-test`
+(`go build -tags testhooks`, the build that serves the test hooks),
 with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it, so a
 SIGTERM to the pid it hands its caller stops the server. It pins every server
 setting: cookie identity, the production mode, with `alice` and `bob` signed in through the
@@ -69,6 +72,10 @@ Before starting Dispatch with a caller-supplied bus, provision its notification 
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
 Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
+The psql launcher removes URL passwords from its arguments and supplies them through its child environment.
+It refuses an extraction that changes the URL's authority or makes malformed password syntax valid, an unsupported TLS password, or a URL password combined with a `service` query parameter or any exported `PGSERVICE`, even an empty one.
+A service-file path alone selects no profile.
+The local-instance handover checks `PGSERVICE` again in the shell that executes its printed command.
 
 The Pi Legion scenario rig uses Dispatch and the fake broker through the HTTP API, not a browser.
 
@@ -594,8 +601,9 @@ The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`D
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
 Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
-`DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
-`scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
+`DISPATCH_E2E_SERVER_BIN` runs a prebuilt Dispatch server instead of the `dispatchd-test` that `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
+`boot_server` in `e2e/acceptance/lib-processes.sh` sets `DISPATCH_E2E_SERVER_BIN` to the binary an acceptance driver boots: this head's build or a base build.
+The cross-build spec below uses it to put two builds against one database.
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 `e2e/concurrent-witness.multiprocess.e2e.ts` runs only with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`; the Bazel witness target sets it.
@@ -609,8 +617,6 @@ The proxy sets this test-only header after the upstream answers; neither a proxy
 A row that must read every Dispatch answer whole, also one the browser drops unread, arms the proxy's answer capture (`POST /_proxy/answers/start`), reads it from `GET /_proxy/answers` and disarms it when it ends (`POST /_proxy/answers/stop`): the token scans of `e2e/github-account-link.multiprocess.e2e.ts` do, since the GitHub link's relay page leaves without reading the completion's answer.
 While armed, the proxy answers each request only once its upstream has ended the answer, so an event stream does not stream; each answer it captures carries the same header, and its record the same `id`.
 The proxy accepts a browser's websocket upgrade before it opens the upstream, so an upgrade the upstream refuses reaches the page as a socket that opened and then closed.
-A row that judges a refused upgrade as production's browser meets it sets the passthrough handshake (`POST /_proxy/handshake/passthrough`): the proxy opens the upstream first and answers a refused upgrade with the upstream's own status, `Content-Type` and body, which the browser reports as a failed handshake, and lists it at `GET /_proxy/refused-upgrades`.
-`POST /_proxy/handshake/eager` and the reset before each row put the default back.
 Each `/_proxy/sockets` record also names the close the upstream sent the page (`closed`, its code and reason), where the upstream closed first.
 A row stops, kills and starts one process through its stack's control: `stopProcess`, `killProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`), at `POST /stop/{a|b}`, `/kill/{a|b}`, `/start/{a|b}` and `/restore`.
 The control server closes no idle connection: after a stall of the machine it would find its limit passed, and close the connection before it read the request that waited there.
@@ -640,7 +646,7 @@ The proxy sends every `/_test/` request to both processes and answers with A's, 
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
-For a local comparison, `--previous-release` builds the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
+For a local comparison, `--previous-release` builds the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, and `--commit <sha|tag>` builds any release from `legion-envoy-v56.2.3` on.
 It skips tags with absent releases, drafts and prereleases, so bare reservation tags are never comparison builds.
 It needs `gh` access to this repository and stops on any other failed release read.
 It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
@@ -660,12 +666,9 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 
 | Target | Rows |
 | --- | --- |
-| `e2e_cross_build_previous` | Rollback, saved-edit Pages, and the unknown event type |
-| `e2e_cross_build_previous_compatibility` | Lazy loads, comments, references, and the other saved-edit compatibility rows |
-| `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
-| `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
-| `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
-| `e2e_cross_build_previous_safe_delete` | Deleted on return, count 0, and other callers |
+| `e2e_cross_build_previous` | Rollback and the unknown event type |
+| `e2e_cross_build_previous_compatibility` | Lazy loads, a kept comment edit, a comment's mentions, and references |
+| `e2e_cross_build_previous_safe_delete` | This tree's page and a request with no page build writing to a restored document |
 | `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
 | `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
 | `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
@@ -674,6 +677,11 @@ All take the earlier server and web app from
 `//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
+
+The regular dashboard shards run the two raw store cases with both servers built from this tree.
+The previous-release targets run the cross-build cases, including the two raw store cases with the released server as B.
+`//packages/dispatch:e2e_cross_build_roster` checks that each case has one owner for its server combination.
+
 To supply B yourself outside Bazel:
 
 ```bash
@@ -682,11 +690,20 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
+That build must be `legion-envoy-v56.2.3` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
+It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
+A build from before the Go tag `testhooks` mounts its hooks and takes the `DISPATCH_TEST_*` settings, but for `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, only with `DISPATCH_TEST_HOOKS=1`.
+`run-server.sh` reads each server's `settings` once and gives it `DISPATCH_TEST_HOOKS=1` and each `DISPATCH_TEST_*` setting it lists: such an earlier build and `dispatchd-test` list them, and a release's production build lists none and starts with none.
+The RUM fixture and the fake model are given whole only to a server that lists their own setting (`DISPATCH_TEST_RUM_INTAKE_ORIGIN`, `DISPATCH_TEST_MODEL_URL`), so a production build neither sends RUM batches to Datadog nor fails the model's preflight.
+A production build has no hook that quiets its document rooms, so a reset of its database under it is not safe.
+`acceptance/release-smoke.sh` therefore sets `DISPATCH_E2E_NO_TEST_HOOKS=1`, with which each reset stops the servers, empties the database and starts them again.
+The IAP pair's server is the `cmd/dispatch` test binary, which is not asked and takes every setting.
+`dispatchd-test` takes `DISPATCH_TEST_HOOKS` and ignores it.
+When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
-The Bazel release comparisons preload the compiled Chromium network shim and load
-the built contracts without transforming them again. Playwright loads while the
+The Bazel release comparisons preload the compiled Chromium network shim.
+Playwright loads while the
 launcher starts a private stack, then checks that stack before the first test.
 The launcher stops the stack if startup fails or when Playwright exits.
 After startup, the pool logs unexpected service exits.
@@ -787,7 +804,7 @@ Each person signs in as a verified issuer and subject of their own (`e2e/verifie
 The claims come from `e2e/testdata/identity/`, decoded and verified by the existing issuer and verifiers in a remote build job, never a live provider's answer.
 The fake GitHub (`e2e/fake-github.ts`, `e2e/fake-github-oauth.ts`) serves the OAuth web flow with ONE registered callback, `<DISPATCH_SERVER_URL>/auth/github/callback`, for both trusted Dispatch origins (`127.0.0.1` and `localhost` on the proxy's port), with per-user repository authority, visibility, rate buckets keyed by the numeric GitHub user, and holds; every answer's shape comes from `e2e/testdata/github-provider/`, whose READMEs say which bodies are live captures and which are provider examples.
 It records every repository read as it arrives, before it checks the credential or charges a bucket, so a read with an expired, revoked or unknown token, or one a quota refused, is counted too; each credential is named by its numeric user, token sequence and state, never by its value.
-Rows move authority through time with `ageGithubState` (`e2e/github-account.ts`), the `DISPATCH_TEST_HOOKS` route `POST /api/v1/github/_test/age`, never by sleeping.
+Rows move authority through time with `ageGithubState` (`e2e/github-account.ts`), the test hook `POST /api/v1/github/_test/age` of the `dispatchd-test` that `run-server.sh` starts, never by sleeping.
 
 `DISPATCH_E2E_GITHUB_EVENTS=1` adds the real webhook listener for CACHE's event rows and the Verification CI rows. The pool gives the stack its bus (`e2e/harness-bus.ts`) and a throwaway webhook secret. Before Dispatch A and B start, `e2e/run-github-listener.sh` starts this head's `envoy-listener` with per-message expiry enabled on the fixture stream (`ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true`) and CI copies on (`ENVOY_GITHUB_CI_COPIES=on`).
 The Verification CI rows seed an already-serving CI generation, post signed deliveries to the listener, and wait until Dispatch's CI intake applies them (`waitForCIApplied`, `e2e/github-events.ts`). They check the results reader, not the operator switch or full backfill.
@@ -888,22 +905,15 @@ Without an insertion, `component_sha256` equals the raw response hash.
 The entry chunk always uses its raw response hash.
 
 The recording points cover the following browser sides.
-Every existing compatibility, migration, roll and rollback assertion still runs.
 
 | Row | First served-body measurement |
 | --- | --- |
 | Cross-build main direction, both directions | Initial project-list page on its page/API split, then the opposite build's read-back context on its first spec page. |
 | Kept write, both directions | Initial page and the first reload into the other build in the same tab. |
 | Retired tab | Initial B tab and the notice's reload into A. |
-| Newer-content hook | First spec page on each process when that row is applicable; it still skips with a historical B binary. |
-| Comment edit (a) | A's page against B's API. No B browser is opened by this row. |
-| Comment edits (b), (c) | First B page and first reload into A. Row (b)'s later rollback keeps its original B-body measurement and its existing rollback assertions. |
-| Comment edit (d) | First A page and first rollback into B against A's API. Its final roll back to A keeps the original A-body measurement and its existing save/ETag assertions. |
 | Two-build route walks, both directions | First visit: document from the page process, entry bytes of that document's build from the asset process. |
 | Both focus rows | First page of the focused A or B tab. |
 | Given-pair rolls and applicable retention-pair rolls, both directions | Outgoing tab before the stop, plus a fresh survivor tab after it. The outgoing tab stays in its original document for every lazy-file and route assertion. |
-| Residuals R-1, R-2 | B's page against A's API, the context's first B page. Its entry chunk names B's build, and its document sockets open on A. |
-| Saved edits (c-pages, the root's test) | B's page against A's API, the context's first B page. The later pass against B's API loads B's entry from the context's cache, so it records no measurement. In both passes, before and after the prune's reload, its entry chunk names B's build and its document sockets open on that pass's server. |
 
 Later same-side navigations do not replace a first served measurement with a cached entry.
 The measured same-tab switches already install HTTP routes for their fault scenarios, including the retired tab's held label save before its reload.
@@ -1199,7 +1209,15 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
 Both specs run only in `chromium-layout`.
 `bazel test //packages/dispatch:e2e_layout` runs every layout shard with the declared Chromium,
-PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
+PostgreSQL and contracts in a copy of the test inputs. A shard's copy holds the two specs' import
+closure (`:e2e_layout_closure`, as for the spec groups above) and, beside it, the files the stack
+and the harness open by path (`run-server.sh` and its files, `e2e/shard-weights.json`, the pmdoc
+`fixtures.json` and `schema/blocks.json`), the whole migrations directory, which the reset scans,
+the configs Bun and Playwright read, and the contracts, design, proof-editor and test-fixtures
+packages whole, since the closure does not walk into workspace packages. Opening any other source file
+fails in the copy, and a directory scan sees only the declared files of that directory. Declare a
+new by-path read in `_LAYOUT_DATA` in `BUILD.bazel`, or in `e2e/browser-reads.bzl` if a module of
+the closure opens it. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
 Each shard starts at most five server stacks, and no more stacks than the selected rows need.
 Bazel prepares one PostgreSQL template for all the shards. Each stack runs a private copy of it.

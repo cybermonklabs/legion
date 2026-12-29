@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -272,7 +271,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
+	read, _, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), commentThreadOptions{trees: wantsDisplayTrees(r)})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -345,84 +344,84 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 	return "", nil
 }
 
-func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
-	comment, replies, err := s.readCommentThreadRows(ctx, s.deps.Store.Pool, who, id)
-	if err != nil {
-		return commentRead{}, err
-	}
-	return s.shapeCommentThread(ctx, comment, replies, trees)
+type commentThreadOptions struct {
+	trees         bool
+	v2            bool
+	includeBlocks bool
 }
 
-func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *displaymodel.ItemBlocks, error) {
-	var comment model.Comment
-	var replies []model.Comment
-	var blocks displaymodel.ItemBlocks
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+func commentNotFoundV2(id string) error {
+	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+}
+
+func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *displaymodel.ItemBlocks, error) {
+	var first pgx.Batch
+	comments := make([]model.Comment, 1)
+	first.Queue(commentRowQuery, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
-			return err
+		comments[0], err = scanComment(row)
+		if opts.v2 && errors.Is(err, pgx.ErrNoRows) {
+			return commentNotFoundV2(id)
 		}
-		blocks, err = s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
 		return err
 	})
-	if err != nil {
-		return commentRead{}, nil, err
-	}
-	read, err := s.shapeCommentThread(ctx, comment, replies, trees)
-	if err != nil {
-		return commentRead{}, nil, err
-	}
-	return read, &blocks, nil
-}
-
-func (s *server) readCommentThreadRows(ctx context.Context, q queryer, who model.Actor, id string) (model.Comment, []model.Comment, error) {
-	comment, err := s.loadComment(ctx, q, id)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	comments, err := s.hydrateCommentReads(ctx, q, who, who, []model.Comment{comment})
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	query := focusedReplyChainQuery
-	if comment.ReplyTo == nil && comment.AskID == nil {
-		query = fmt.Sprintf(replyChainQuery, "reply_to")
-	}
-	replies, err := s.readReplyChainFor(ctx, q, who, &who, query, comment.ID)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	return comments[0], replies, nil
-}
-
-func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, replies []model.Comment, trees bool) (commentRead, error) {
-	var undatedBlocks map[string]bool
-	var err error
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		thread := append([]model.Comment{comment}, replies...)
-		reply := elementsOf("/replies")
-		undatedBlocks, err = s.commentsAtTheCut(ctx, thread, func(index int) string {
+	queueCommentThreadReplies(&first, id, &comments)
+	var applySides func()
+	var applyCut func() map[string]bool
+	reply := elementsOf("/replies")
+	stages := func(send func(*pgx.Batch) pgx.BatchResults) error {
+		if err := send(&first).Close(); err != nil {
+			return err
+		}
+		var second pgx.Batch
+		var err error
+		if applySides, err = queueCommentSideTables(ctx, &second, who, &who, comments); err != nil {
+			return err
+		}
+		applyCut = queueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
 			if index == 0 {
 				return "/comment"
 			}
 			return reply(index - 1)
-		}, trees)
+		}, opts.trees)
+		return send(&second).Close()
+	}
+	pool := s.deps.Store.Pool
+	var blocks *displaymodel.ItemBlocks
+	var err error
+	if opts.includeBlocks {
+		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			if err := stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) }); err != nil {
+				return err
+			}
+			read, err := s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
+			blocks = &read
+			return err
+		})
+	} else {
+		err = stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendBatchInOneTrip(ctx, b) })
+	}
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	applySides()
+	undatedBlocks := applyCut()
+	root := &comments[0]
+	if !anchorAtTheCut(ctx, root.Anchor, "/comment", undatedBlocks[root.ID]) {
+		root.AnchorPosition, err = s.anchorBlock(ctx, root.Anchor)
 		if err != nil {
-			return commentRead{}, err
+			return commentRead{}, nil, err
 		}
 	}
-	if !anchorAtTheCut(ctx, comment.Anchor, "/comment", undatedBlocks[comment.ID]) {
-		comment.AnchorPosition, err = s.anchorBlock(ctx, comment.Anchor)
-		if err != nil {
-			return commentRead{}, err
-		}
-	}
-	reader := s.readDisplayTrees(ctx, trees)
-	read := commentRead{Replies: shapedComments(replies, reader)}
-	read.Comment.Comment = comment
+	reader := s.readDisplayTrees(ctx, opts.trees)
+	read := commentRead{Replies: shapedComments(comments[1:], reader)}
+	read.Comment.Comment = *root
 	read.Comment.shape(reader)
+	if blocks != nil {
+		shapeItemBlocks(blocks, reader)
+	}
 	reader.resolve()
-	return read, nil
+	return read, blocks, nil
 }
 
 const replyChainQuery = `
@@ -442,29 +441,60 @@ const replyChainQuery = `
 		from replies
 		order by created_at, id`
 
-const focusedReplyChainQuery = `
-		with recursive replies as (
+const commentThreadRepliesQuery = `
+		with recursive head as (
+			select c.reply_to is null and c.ask_id is null as whole from comments c where c.id = $1
+		), replies as (
 			select ` + inboxsql.CommentThreadColumns + `
-			from comments c where c.answers = $1 or c.reply_to = $1
+			from head h
+			join lateral (
+				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.reply_to = $1 offset 0)
+				union all
+				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.answers = $1 and not h.whole offset 0)
+			) c on true
 			union
 			select ` + inboxsql.CommentThreadColumns + `
-			from comments c join replies r on c.answers = r.id or c.reply_to = r.id
+			from replies r cross join head h
+			join lateral (
+				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.reply_to = r.id offset 0)
+				union all
+				(select ` + inboxsql.CommentThreadColumns + ` from comments c where c.answers = r.id and not h.whole offset 0)
+			) c on true
 		)
 		select ` + inboxsql.CommentColumns + `
 		from replies
 		order by created_at, id`
 
 func (s *server) loadReplyChain(ctx context.Context, q queryer, who model.Actor, seedColumn, seedValue string) ([]model.Comment, error) {
-	return s.readReplyChainFor(ctx, q, who, nil, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
-}
-
-func (s *server) readReplyChainFor(ctx context.Context, q queryer, who model.Actor, scopeFor *model.Actor, query, seedValue string) ([]model.Comment, error) {
-	rows, err := q.Query(ctx, query, seedValue)
+	rows, err := q.Query(ctx, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	replies := []model.Comment{}
+	replies, err := scanReplyChain(rows, []model.Comment{})
+	if err != nil {
+		return nil, err
+	}
+	return s.hydrateCommentSideTables(ctx, q, who, replies)
+}
+
+func queueCommentThreadReplies(b *pgx.Batch, id string, replies *[]model.Comment) {
+	b.Queue(commentThreadRepliesQuery, id).Query(func(rows pgx.Rows) error {
+		var err error
+		*replies, err = scanReplyChain(rows, *replies)
+		return err
+	})
+}
+
+func queueReplyChain(b *pgx.Batch, seedColumn, seedValue string, replies *[]model.Comment) {
+	b.Queue(fmt.Sprintf(replyChainQuery, seedColumn), seedValue).Query(func(rows pgx.Rows) error {
+		var err error
+		*replies, err = scanReplyChain(rows, *replies)
+		return err
+	})
+}
+
+func scanReplyChain(rows pgx.Rows, replies []model.Comment) ([]model.Comment, error) {
 	for rows.Next() {
 		reply, err := scanComment(rows)
 		if err != nil {
@@ -472,11 +502,7 @@ func (s *server) readReplyChainFor(ctx context.Context, q queryer, who model.Act
 		}
 		replies = append(replies, reply)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	replies, _, err = s.hydrateComments(ctx, q, who, scopeFor, replies)
-	return replies, err
+	return replies, rows.Err()
 }
 
 func withReply(replies []model.Comment, reply model.Comment) []model.Comment {
@@ -489,11 +515,13 @@ func withReply(replies []model.Comment, reply model.Comment) []model.Comment {
 	return slices.Insert(replies, index, reply)
 }
 
-func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.Comment, error) {
-	return scanComment(q.QueryRow(ctx, `
-		select `+inboxsql.CommentColumns+`
+const commentRowQuery = `
+		select ` + inboxsql.CommentColumns + `
 		from comments where id = $1
-	`, id))
+	`
+
+func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.Comment, error) {
+	return scanComment(q.QueryRow(ctx, commentRowQuery, id))
 }
 
 func (s *server) loadOwnedComment(
@@ -586,16 +614,17 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 }
 
 func projectStatusComments(ctx context.Context, comments []model.Comment) {
-	if !viewerHidesRows(ctx) {
-		return
-	}
-	sees := projectSeen(ctx)
 	for i := range comments {
-		comment := &comments[i]
-		if contracts.IsDispatchStatusCommentActor(comment.Author.Kind, comment.Author.ID) {
-			comment.Body, _ = contracts.RedactDispatchStatusComment(comment.Body, sees)
-		}
+		comments[i].Body = shownCommentBody(ctx, comments[i].Author, comments[i].Body)
 	}
+}
+
+func shownCommentBody(ctx context.Context, author model.Actor, body string) string {
+	viewer, held := viewerFrom(ctx)
+	if !held {
+		return body
+	}
+	return refs.ShownCommentBody(viewer, author, body)
 }
 
 func (s *server) hydrateCommentDeliveriesAndReplies(
@@ -654,18 +683,8 @@ func mentionCut(ctx context.Context) *time.Time {
 }
 
 func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, comments []model.Comment) (map[string]commentScopes, error) {
-	ids := make([]string, len(comments))
-	for index := range comments {
-		ids[index] = comments[index].ID
-	}
-	cut := mentionCut(ctx)
-	var rows pgx.Rows
-	var err error
-	if scopeFor == nil {
-		rows, err = q.Query(ctx, inboxsql.CommentSideTablesAtCut, ids, cut)
-	} else {
-		rows, err = q.Query(ctx, scopedCommentSideTablesQuery, append([]any{ids, cut, refs.VisibilityArg(*scopeFor)}, refs.CommentScopeArgs(comments)...)...)
-	}
+	statement, arguments := commentSidesQuery(ctx, scopeFor, comments)
+	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -674,8 +693,44 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	var scopes map[string]commentScopes
+	scopes := applyCommentSides(comments, sides, scopeFor != nil)
+	if err := loadCommentAttemptTimes(ctx, q, failedCommentAttempts(comments)); err != nil {
+		return nil, err
+	}
+	return scopes, nil
+}
+
+func commentSidesQuery(ctx context.Context, scopeFor *model.Actor, comments []model.Comment) (string, []any) {
+	ids := make([]string, len(comments))
+	for index := range comments {
+		ids[index] = comments[index].ID
+	}
+	statement := inboxsql.CommentSideTablesAtCut
+	arguments := []any{ids, mentionCut(ctx)}
 	if scopeFor != nil {
+		statement = scopedCommentSideTablesQuery
+		arguments = append(arguments, refs.VisibilityArg(*scopeFor))
+		arguments = append(arguments, refs.CommentScopeArgs(comments)...)
+	}
+	return statement, arguments
+}
+
+func queueCommentSides(ctx context.Context, b *pgx.Batch, scopeFor *model.Actor, comments []model.Comment) func() map[string]commentScopes {
+	statement, arguments := commentSidesQuery(ctx, scopeFor, comments)
+	var sides map[string]commentSideRows
+	b.Queue(statement, arguments...).Query(func(rows pgx.Rows) error {
+		var err error
+		sides, err = scanCommentSideTables(rows)
+		return err
+	})
+	return func() map[string]commentScopes {
+		return applyCommentSides(comments, sides, scopeFor != nil)
+	}
+}
+
+func applyCommentSides(comments []model.Comment, sides map[string]commentSideRows, scoped bool) map[string]commentScopes {
+	var scopes map[string]commentScopes
+	if scoped {
 		scopes = make(map[string]commentScopes, len(comments))
 	}
 	for index := range comments {
@@ -688,16 +743,30 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 		if comment.Deliveries == nil {
 			comment.Deliveries = []model.CommentDelivery{}
 		}
-		if scopeFor == nil {
-			continue
+		if scoped {
+			comment.Scope = side.scopes.body
+			if comment.ReplyBlock != nil {
+				comment.ReplyBlock.Scope = side.scopes.block
+			}
+			scopes[comment.ID] = side.scopes
 		}
-		comment.Scope = side.scopes.body
-		if comment.ReplyBlock != nil {
-			comment.ReplyBlock.Scope = side.scopes.block
-		}
-		scopes[comment.ID] = side.scopes
 	}
-	return scopes, nil
+	return scopes
+}
+
+func queueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, scopeFor *model.Actor, comments []model.Comment) (func(), error) {
+	applySides := queueCommentSides(ctx, b, scopeFor, comments)
+	applyTimes := queueCommentAttemptTimes(ctx, b, comments)
+	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, comments)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		applyBlocks()
+		applySides()
+		applyTimes()
+		projectStatusComments(ctx, comments)
+	}, nil
 }
 
 func (s *server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment) (model.Comment, error) {
@@ -783,6 +852,9 @@ type commentSideRows struct {
 }
 
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the comments' side tables: %w", err)
+	}
 	fields := rows.FieldDescriptions()
 	named := func(name string) int {
 		return slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == name })
