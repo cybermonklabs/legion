@@ -3,6 +3,7 @@
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
+use crate::foreseen::{self, Entry};
 use crate::hidden;
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::place::Search;
@@ -411,9 +412,15 @@ impl Store {
         self.replace(&self.dir.join("stamps"), &file::write_stamps(stamps))
     }
 
-    /// Keeps these layers in place of those before.
+    /// Keeps these layers in place of those before. Somebody can have removed their directory during the run, since they only
+    /// save time, and that ends no run.
     pub fn keep_layers(&self, maker: &Maker, askers: &[Rc<String>], layers: &Map<Key, Layer>) -> Result<()> {
-        self.replace(&self.dir.join(layers_of(maker)), &file::write_layers(&self.facts, maker, askers, layers))
+        let (dir, path) = (self.dir.join("layers"), self.dir.join(layers_of(maker)));
+        let bytes = file::write_layers(&self.facts, maker, askers, layers);
+        self.replace(&path, &bytes).or_else(|_| {
+            fs::create_dir_all(&dir).on(dir.display())?;
+            self.replace(&path, &bytes)
+        })
     }
 
     fn scratch(&self) -> Result<PathBuf> {
@@ -510,6 +517,22 @@ impl Store {
         Some(object)
     }
 
+    /// The output with this name of each good run that has a record here, with its unit and the file of the store that has its
+    /// content. A host whose outputs name things that the store does not know, in a cache of its own say, keeps them by this.
+    /// Fails where a file of records was refused, because nobody knows what it names. An output whose content is lost is left
+    /// out: no run can be given back with it.
+    pub fn outputs_named(&self, name: &str) -> Result<BTreeSet<(String, PathBuf)>> {
+        if let Some(refused) = self.refused.first() {
+            return Err(Error::new(format!("a file cannot be read and may name what is in use: {refused}")));
+        }
+        let good = self.records.values().flatten().filter(|record| record.ended == Ended::Done);
+        let of = |record: &Rc<Record>| match record.outputs.get(name)? {
+            Kept::Path(_, content) => Some((record.unit.clone(), self.file(content)?)),
+            Kept::Text(_) => None,
+        };
+        Ok(good.filter_map(of).collect())
+    }
+
     /// The record with this name, or one that states it anew.
     pub fn record(&self, id: &str) -> Option<&Record> {
         self.records.values().flatten().find(|record| record.id == id || record.first() == id).map(|record| &**record)
@@ -575,19 +598,67 @@ impl Store {
     }
 
     /// Puts this content at a path, in place of what is there. False where the store does not have all of it as it was;
-    /// nothing is changed then.
-    pub fn restore(&self, content: &str, path: &Path) -> Result<bool> {
-        let parent = path.parent().ok_or_else(|| Error::new(format!("{} has no directory", path.display())))?;
-        fs::create_dir_all(parent).on(parent.display())?;
+    /// nothing is changed then. `Refused` where the system refused a step in the project, with the path that it names.
+    pub fn restore(&self, content: &str, path: &Path) -> Result<std::result::Result<bool, Refused>> {
+        let Some(parent) = path.parent() else {
+            let error = io::Error::new(ErrorKind::InvalidInput, "it has no directory");
+            return Ok(Err(Refused { path: path.to_owned(), error }));
+        };
+        if let Err(refused) = make_dirs(parent) {
+            return Ok(Err(refused));
+        }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
-        remove(&beside)?;
+        if let Err(refused) = remove_refused(&beside) {
+            return Ok(Err(refused));
+        }
         // An engine that is killed here leaves a half beside the output. The next one in this project finds it by this note.
         let note = self.dir.join("halves").join(world::digest(beside.as_os_str().as_bytes()));
         fs::write(&note, beside.as_os_str().as_bytes()).on(note.display())?;
         let restored = self.restore_beside(content, path, &beside);
+        // What was built beside goes where the output could not take it: the note stays only where it could not go.
+        if !matches!(restored, Ok(true)) && remove_refused(&beside).is_err() {
+            return Ok(restored);
+        }
         remove(&note)?;
-        restored
+        Ok(restored)
+    }
+
+    /// Whether the store has the object of this content, without a look at what is in it.
+    pub fn has_object(&self, content: &str) -> bool {
+        self.object_of_any(world::kind_of(content).1).exists()
+    }
+
+    /// What lies at the place of an output and below it once this content is put there, each by its path below it, the
+    /// place itself by the empty path: `None` where the store does not have a list of it.
+    pub fn entries(&self, content: &str) -> io::Result<Option<Vec<(PathBuf, Entry)>>> {
+        let mut entries = Vec::new();
+        Ok(self.entries_into(content, PathBuf::new(), &mut entries)?.then_some(entries))
+    }
+
+    fn entries_into(&self, content: &str, at: PathBuf, entries: &mut Vec<(PathBuf, Entry)>) -> io::Result<bool> {
+        let (kind, digest) = world::kind_of(content);
+        if kind != Kind::Tree {
+            entries.push((at, Entry::File(content.to_owned())));
+            return Ok(true);
+        }
+        let object = self.object_of_any(digest);
+        let list = match fs::read(&object) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            list => list?,
+        };
+        let Some(list) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else { return Ok(false) };
+        let kinds = list.iter().map(|(name, content)| (name.clone(), foreseen::kind_in_list(content))).collect();
+        entries.push((at.clone(), Entry::Tree(content.to_owned(), kinds)));
+        for (name, content) in list {
+            let below = at.join(OsString::from_vec(name));
+            if let Some(to) = content.strip_prefix(world::LINK) {
+                entries.push((below, Entry::Link(to.to_vec())));
+            } else if !self.entries_into(&String::from_utf8_lossy(&content), below, entries)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether the store has all of this content as it was, as [`Store::restore`] needs it. It changes nothing.
@@ -686,50 +757,109 @@ impl Store {
         Ok(())
     }
 
-    fn restore_beside(&self, content: &str, path: &Path, beside: &Path) -> Result<bool> {
-        match self.build(content, beside).on(path.display())? {
-            true => {
-                if path.is_dir() || beside.is_dir() {
-                    remove(path)?;
-                }
-                fs::rename(beside, path).on(path.display())?;
-                Ok(true)
-            }
-            false => {
-                remove(beside)?;
-                Ok(false)
-            }
+    fn restore_beside(&self, content: &str, path: &Path, beside: &Path) -> std::result::Result<bool, Refused> {
+        // The system names the half beside the output, which nobody knows of: the output is what it is about.
+        let named = |refused: Refused| match refused.path == beside {
+            true => Refused { path: path.to_owned(), ..refused },
+            false => refused,
+        };
+        if !self.build(content, beside).map_err(named)? {
+            return Ok(false);
         }
+        if fs::symlink_metadata(path).is_ok_and(|there| there.is_dir()) || beside.is_dir() {
+            remove_refused(path)?;
+        }
+        fs::rename(beside, path).map_err(|error| Refused::of(path, error))?;
+        Ok(true)
     }
 
-    fn build(&self, content: &str, path: &Path) -> io::Result<bool> {
+    fn build(&self, content: &str, path: &Path) -> std::result::Result<bool, Refused> {
         let (kind, digest) = world::kind_of(content);
         let object = self.object_of_any(digest);
         if !object.exists() {
             return Ok(false);
         }
+        let at = |error| Refused::of(path, error);
         if kind != Kind::Tree {
-            let same = world::copy(&object, Some(path))? == digest;
+            let same = world::copy(&object, Some(path)).map_err(at)? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
-            fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(at)?;
             return Ok(same);
         }
-        let list = fs::read(&object)?;
+        let list = fs::read(&object).map_err(|error| Refused { path: object.clone(), error })?;
         let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
             return Ok(false);
         };
-        fs::create_dir(path)?;
+        fs::create_dir(path).map_err(at)?;
         for (name, content) in entries {
-            let at = path.join(OsString::from_vec(name));
+            let below = path.join(OsString::from_vec(name));
             if let Some(to) = content.strip_prefix(world::LINK) {
-                std::os::unix::fs::symlink(OsStr::from_bytes(to), &at)?;
-            } else if !self.build(&String::from_utf8_lossy(&content), &at)? {
+                std::os::unix::fs::symlink(OsStr::from_bytes(to), &below)
+                    .map_err(|error| Refused::of(&below, error))?;
+            } else if !self.build(&String::from_utf8_lossy(&content), &below)? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 }
+
+/// Where the system refused a step of a restore in the project, and its error.
+#[derive(Debug)]
+pub struct Refused {
+    /// The path that the error is about: a directory that can not be written in, where it made or removed an entry in it,
+    /// and else what it made or removed.
+    pub path: PathBuf,
+    /// The error of the system.
+    pub error: io::Error,
+}
+
+impl Refused {
+    /// The error of a step that made or removed this entry, named as [`Refused::path`] says.
+    fn of(entry: &Path, error: io::Error) -> Self {
+        let in_dir = error.kind() == ErrorKind::PermissionDenied && entry.parent().is_some();
+        let path = if in_dir { entry.parent().unwrap_or(entry) } else { entry };
+        Self { path: path.to_owned(), error }
+    }
+}
+
+/// Makes a directory and each above it that is not there.
+fn make_dirs(dir: &Path) -> std::result::Result<(), Refused> {
+    let mut missing = Vec::new();
+    for one in dir.ancestors() {
+        match fs::metadata(one) {
+            Ok(there) if there.is_dir() => break,
+            Ok(_) => return Err(Refused { path: one.to_owned(), error: io::Error::from_raw_os_error(libc::ENOTDIR) }),
+            Err(_) => missing.push(one),
+        }
+    }
+    for one in missing.into_iter().rev() {
+        match fs::create_dir(one) {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(Refused::of(one, error)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Removes what is at a path, if something is there, naming where the system refused.
+fn remove_refused(path: &Path) -> std::result::Result<(), Refused> {
+    let there = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        there => there.map_err(|error| Refused::of(path, error))?,
+    };
+    if there.is_dir() {
+        let entries = fs::read_dir(path).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+        for entry in entries.map_err(|error| Refused { path: path.to_owned(), error })? {
+            remove_refused(&entry.path())?;
+        }
+        fs::remove_dir(path).map_err(|error| Refused::of(path, error))
+    } else {
+        fs::remove_file(path).map_err(|error| Refused::of(path, error))
+    }
+}
+
+impl Store {}
 
 /// What [`Store::collect`] removed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -284,10 +284,11 @@ fn say_status(options: &Options) -> Result<()> {
     for (unit, now) in now {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
-            Now::Restores => println!("restores  {unit}"),
+            Now::Restores(by, outputs) => println!("restores  {unit}: {} ({})", outputs.join(", "), seen(by)),
             Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
             Now::Unknown => println!("unknown   {unit}: it rests on the load of the project, which only a run starts"),
+            Now::Unplaced(unplaced) => println!("fails     {unit}: {unplaced}"),
         }
     }
     note_counts(&engine);

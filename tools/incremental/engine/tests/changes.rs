@@ -16,7 +16,7 @@ use incremental::store::{Maker, Record, Withdrawal};
 use incremental::world::{Moment, Since, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -1463,8 +1463,10 @@ fn an_output_that_can_not_be_put_back_fails_its_unit_and_no_other() {
     fs::remove_dir_all(scratch.path("out/bad")).unwrap();
     scratch.write("out/bad", "a file where the directory was");
     let ends = scratch.drive(&mut plugin);
-    let says = |why: &str| why.starts_with("its output text can not be put back: ") && why.contains("out/bad: ");
-    assert!(matches!(&ends["bad"], End::Unplaced(why) if says(why) && why.contains("os error")), "{ends:?}");
+    let Some(End::Unplaced(unplaced)) = ends.get("bad") else { panic!("{ends:?}") };
+    assert_eq!((unplaced.output.as_str(), unplaced.errno), ("text", Some(libc::ENOTDIR)), "{ends:?}");
+    assert!(unplaced.path.ends_with("out/bad"), "the file where the directory was: {ends:?}");
+    assert!(unplaced.to_string().starts_with("its output text can not be put back: "), "{ends:?}");
     assert!(matches!(ends["behind"], End::CannotRun(_)) && ends["good"] == KEPT, "{ends:?}");
     assert_eq!(scratch.read("out/bad"), "a file where the directory was");
 }
@@ -1491,7 +1493,7 @@ fn a_run_in_which_an_output_can_not_be_put_back_says_so_and_ends_with_1() {
     let (said, errors) = (String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
     assert_eq!(done.status.code(), Some(1), "{said}{errors}");
     let line = said.lines().find(|line| line.starts_with("failed    a: its output out can not be put back: "));
-    assert!(line.is_some_and(|line| line.contains("/out: ") && line.contains("os error")), "{said}");
+    assert!(line.is_some_and(|line| line.ends_with("/out: Not a directory")), "{said}");
     assert_eq!(scratch.read("out"), "a file where the directory was");
 }
 
@@ -1669,6 +1671,39 @@ fn collecting_leaves_a_record_that_was_used_and_the_values_of_each_asker() {
     scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
     assert_eq!(names(&scratch.store_dir().join("objects")).len(), 2, "the values of A and of B");
     assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
+}
+
+/// A host can have a cache of its own, with things that the outputs of a run name. What it may remove there is what no run
+/// names that can still be given back, not only the newest one.
+#[test]
+fn a_host_can_ask_for_an_output_of_each_run_that_can_be_given_back() {
+    let scratch = Scratch::new();
+    let out = scratch.path("out");
+    let run = |_: &str| {
+        fs::write(&out, scratch.read("in")).unwrap();
+        with_path(done("u", vec![Asked::Alone(file("in"))]), "lock", "out")
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(_) => value(serde_json::json!({"asks": [file("in")]})),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    for content in ["old", "new"] {
+        scratch.write("in", content);
+        assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)));
+    }
+    let named = |name: &str| {
+        let found = scratch.store().outputs_named(name).unwrap();
+        found.into_iter().map(|(unit, at)| (unit, fs::read_to_string(at).unwrap())).collect::<BTreeSet<_>>()
+    };
+    let both = ["old", "new"].map(|content| ("u".to_owned(), content.to_owned()));
+    assert_eq!(named("lock"), BTreeSet::from(both));
+    assert!(named("other").is_empty());
+    let records = scratch.store_dir().join("records");
+    let one = records.join(&names(&records)[0]);
+    let bytes = fs::read(&one).unwrap();
+    fs::write(&one, &bytes[..bytes.len() / 2]).unwrap();
+    assert!(scratch.store().outputs_named("lock").is_err(), "nobody knows what the broken file names");
 }
 
 #[test]
@@ -2479,6 +2514,6 @@ fn what_the_store_has_under_a_digest_has_it_also_where_the_output_is_written_mea
     }
     // And each of them comes back whole.
     for content in contents {
-        assert!(store.restore(&content, &scratch.path("back")).unwrap(), "{content} does not come back");
+        assert!(store.restore(&content, &scratch.path("back")).unwrap().unwrap(), "{content} does not come back");
     }
 }

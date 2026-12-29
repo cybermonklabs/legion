@@ -139,3 +139,46 @@ def test_what_the_project_no_longer_reads_is_kept_by_nobody(root: pathlib.Path) 
 def test_without_the_library_the_c_code_of_the_load_is_said(root: pathlib.Path) -> None:
     (root / "project.py").write_text("")
     assert load(root)[1] == ["nobody watched the C code of the load"]
+
+
+def test_a_module_that_is_missing_counts_where_python_knows_the_names(root: pathlib.Path) -> None:
+    """Python lists a directory once in a process, and this one before the load began."""
+    (root / "warm.py").write_text("")
+    (root / "project.py").write_text("try:\n    import optional\nexcept ImportError:\n    pass\n")
+    program = """
+        import os, sys, incremental_watch as watch
+        sys.path.insert(0, os.getcwd())
+        import warm
+        watch.load_begins(os.getcwd(), until=__file__)
+        import project
+        watch.load_is_over()
+        print({"dir": "."} in watch.questions()[0])
+    """
+    assert in_a_process(root, program) == "True\n"
+
+
+def test_what_stands_for_a_look_in_the_load_is_said(root: pathlib.Path) -> None:
+    (root / "project.py").write_text("import os\nos.stat = lambda path: None\n")
+    program = """
+        import os, sys, incremental_watch as watch
+        sys.path.insert(0, os.getcwd())
+        watch.load_begins(os.getcwd(), until=__file__)
+        import project
+        watch.load_is_over()
+        print([said for said in watch.load_missed() if "os.stat" in said] != [])
+    """
+    assert in_a_process(root, program) == "True\n"
+
+
+def in_a_process(root: pathlib.Path, program: str) -> str:
+    host = root.parent / "small_host.py"
+    host.write_text(textwrap.dedent(program))
+    done = subprocess.run(
+        [sys.executable, str(host)],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        capture_output=True,
+        text=True,
+    )
+    assert not done.returncode, done.stderr
+    return done.stdout

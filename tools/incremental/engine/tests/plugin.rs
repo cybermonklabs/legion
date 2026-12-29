@@ -733,7 +733,9 @@ fn the_status_says_what_holds_and_changes_nothing() {
     scratch.drive(&mut plugin);
     assert_eq!(now(&mut plugin, &[]), "a: Holds(PlugIn), b: Holds(PlugIn), c: Holds(PlugIn), d: Holds(PlugIn)");
     fs::remove_file(scratch.path("c")).unwrap();
-    assert_eq!(now(&mut plugin, &[]), r#"a: Holds(PlugIn), b: Holds(PlugIn), c: Restores, d: Waits("c")"#);
+    // The run puts `c` back, and `d` is decided by what it puts there.
+    let restores = r#"a: Holds(PlugIn), b: Holds(PlugIn), c: Restores(PlugIn, ["text"]), d: Holds(PlugIn)"#;
+    assert_eq!(now(&mut plugin, &[]), restores);
     assert!(!scratch.path("c").exists());
     scratch.write("in", "2");
     let changed = now(&mut plugin, &["b"]);
@@ -756,7 +758,7 @@ fn the_status_says_a_unit_runs_where_the_store_does_not_have_what_it_would_put_b
     };
     for lost in [true, false] {
         fs::remove_file(scratch.path("c")).unwrap();
-        assert_eq!(now(&mut plugin), r#"c: Restores, d: Waits("c")"#, "the store has it");
+        assert_eq!(now(&mut plugin), r#"c: Restores(PlugIn, ["text"]), d: Holds(PlugIn)"#, "the store has it");
         let objects = fs::read_dir(scratch.store_dir().join("objects")).unwrap().map(|entry| entry.unwrap().path());
         let object = objects.filter(|path| fs::read(path).is_ok_and(|bytes| bytes == b"made")).collect::<Vec<_>>();
         assert_eq!(object.len(), 1, "the object of the output");
@@ -784,7 +786,7 @@ fn the_status_says_a_unit_runs_where_the_store_does_not_have_a_file_of_a_directo
     scratch.drive(&mut plugin);
     let now = |plugin: &mut Closures| format!("{:?}", status(&mut scratch.engine(plugin), &[]).unwrap());
     fs::remove_dir_all(scratch.path("e")).unwrap();
-    assert_eq!(now(&mut plugin), r#"{"e": Restores}"#, "the store has it");
+    assert_eq!(now(&mut plugin), r#"{"e": Restores(PlugIn, ["text"])}"#, "the store has it");
     let objects = fs::read_dir(scratch.store_dir().join("objects")).unwrap().map(|entry| entry.unwrap().path());
     let inner = objects.filter(|path| fs::read(path).is_ok_and(|bytes| bytes == b"inner")).collect::<Vec<_>>();
     assert_eq!(inner.len(), 1, "the object of the file in the directory");
@@ -1727,4 +1729,19 @@ fn an_answer_is_asked_anew_and_compared_where_it_says_that_nothing_changed() {
         let expected = if is_found { vec![(one, two)] } else { Vec::new() };
         assert_eq!(found.iter().map(texts).collect::<Vec<_>>(), expected, "{says}");
     }
+}
+
+/// The layers only save time, so somebody can remove them at any moment, also with their directory.
+#[test]
+fn a_run_during_which_the_layers_are_removed_ends_well() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let layers = scratch.store_dir().join("layers");
+    let run = |name: &str| {
+        fs::remove_dir_all(&layers).unwrap();
+        done(name, vec![Asked::Alone(file("in"))])
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    assert_eq!(names(&layers).len(), 1);
 }

@@ -12,16 +12,18 @@ import builtins
 import functools
 import importlib._bootstrap_external
 import importlib.machinery
+import opcode
 import os
 import pathlib
 import posix
 import sys
+import threading
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from typing import Any, Protocol
 
 import incremental_watch._texts as _texts
-from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, normal, whole
+from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, normal, there, whole
 
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
@@ -29,6 +31,7 @@ IMPORTS = "<frozen importlib"
 # Python's own `importlib.metadata`, and the package that came before it.
 _OF_PACKAGES = ("/importlib/metadata/__init__.py", "/importlib_metadata/__init__.py")
 _SOURCES = (".py", ".pyc", ".so")
+_IMPORT_NAME = opcode.opmap["IMPORT_NAME"]
 _MESSAGES = ("/warnings.py", "/traceback.py")
 _OF_LINES = ("/inspect.py", "/traceback.py")
 _OF_PATHS = (os.path.dirname(pathlib.__file__), "<frozen genericpath>", "<frozen posixpath>")
@@ -61,10 +64,17 @@ class Listener(Protocol):
     """Whether it hears imports and what the host's own code uses too."""
 
     def read(self, path: str) -> None: ...
+    def load(self, path: str) -> None: ...
     def write(self, path: str, *, anew: bool) -> None: ...
     def list(self, path: str) -> None: ...
     def ask(self, path: str) -> None: ...
-    def look_for(self, folder: str, module: str) -> None: ...
+    def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
+        """`names` are those in the directory, where somebody knows them."""
+
+    def found(self, path: str, what: int) -> None:
+        """What a look found at a path of which `read` or `ask` told: `NOTHING`, `SOMETHING`, or the
+        number of its inode."""
+
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -76,6 +86,12 @@ class Listener(Protocol):
     def network(self, address: object) -> None: ...
     def line_number(self) -> None: ...
     def unread(self, program: str, why: str) -> None: ...
+    def failed(self, error: Exception) -> None: ...
+
+
+class _Here(threading.local):
+    is_quiet = False
+    folder: int | None = None  # the open directory from which it opens a path
 
 
 listener: Listener | None = None
@@ -84,12 +100,13 @@ _libraries: tuple[str, ...] = ()
 # The names that `os.environ` gave to somebody who went through all of them.
 _passed: dict[int, str | bytes] = {}
 _is_installed = False
-_asks = False
+_here = _Here()
 _looks: dict[str, Callable[..., Any]] = {}
 _kind_of_environment = type(os.environ)
 _import_system: Any = importlib._bootstrap_external
 _FINDS = importlib.machinery.FileFinder.find_spec.__code__
 _path_time: Callable[[str], os.stat_result] | None = None
+NOTHING, SOMETHING = 0, -1
 
 
 def install(host: tuple[str, ...]) -> None:
@@ -105,8 +122,29 @@ def install(host: tuple[str, ...]) -> None:
     sys.addaudithook(_hear)
     for name in ("stat", "lstat", "access", "readlink"):
         _put_before(name)
+    _put_before_open()
     _put_before_modules()
     _put_before_variables()
+
+
+def listening() -> Listener | None:
+    """Who is told what this thread does now."""
+    return None if _here.is_quiet else listener
+
+
+_PASSED_ON = (*STANDARD_LIBRARY, listening.__code__.co_filename)
+
+
+class quiet:
+    """What this thread does in it is the watch's own. The other threads are heard."""
+
+    _before = False
+
+    def __enter__(self) -> None:
+        self._before, _here.is_quiet = _here.is_quiet, True
+
+    def __exit__(self, *_: object) -> None:
+        _here.is_quiet = self._before
 
 
 def forget() -> None:
@@ -117,17 +155,17 @@ def forget() -> None:
 def caller(depth: int) -> types.FrameType:
     """The frame that is so many calls above the one that asks. Python tells each hook of this
     question too, and here it is not the project that asks it."""
-    global _asks
-    _asks = True
-    frame = sys._getframe(depth + 1)
-    _asks = False
-    return frame
+    before, _here.is_quiet = _here.is_quiet, True
+    try:
+        return sys._getframe(depth + 1)
+    finally:
+        _here.is_quiet = before
 
 
 def _asker(depth: int = 2) -> str:
-    """The file of the code that asks, without Python's own library."""
+    """The file of the code that asks, without Python's own library and what stands before it."""
     frame: types.FrameType | None = caller(depth)
-    while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
+    while frame is not None and frame.f_code.co_filename.startswith(_PASSED_ON):
         frame = frame.f_back
     return "" if frame is None else frame.f_code.co_filename
 
@@ -207,91 +245,182 @@ def _is_import(depth: int = 2) -> bool:
     return caller(depth).f_code.co_filename.startswith(IMPORTS)
 
 
+def _is_import_of_code() -> bool:
+    """Whether a statement in the project's own code imports it: the host looks at that code, and so
+    at the module. It does not know of one that `runpy` runs, that is given to a loader by hand, or
+    that a library or a pickle imports by its name."""
+    frame: types.FrameType | None = caller(2)
+    is_statement = is_by_name = False
+    while frame is not None:
+        name = frame.f_code.co_filename
+        if name.startswith(own):
+            frame = behind(frame)
+            if frame is None:
+                return True
+            continue
+        if name.startswith(IMPORTS):
+            is_statement |= frame.f_code.co_name == "_find_and_load"
+        elif name.startswith(STANDARD_LIBRARY):
+            is_by_name = True
+        elif not is_of_project(name) or is_by_name or not is_statement or not _is_statement(frame):
+            return False
+        elif not _is_imported(frame):
+            return True
+        else:  # who imports that one counts
+            is_statement = False
+        frame = frame.f_back
+    return True
+
+
+def _is_statement(frame: types.FrameType) -> bool:
+    """Whether the code is at an import statement, and not at a call that imports."""
+    return frame.f_code.co_code[frame.f_lasti] == _IMPORT_NAME
+
+
+def _is_imported(frame: types.FrameType) -> bool:
+    """Whether it is the code of a whole module that runs, and not one that the project started."""
+    outer = frame.f_back
+    if outer is None or frame.f_code.co_name != "<module>":
+        return False
+    return not is_of_project(outer.f_code.co_filename)
+
+
+def _source_of(path: str) -> str:
+    try:
+        return _import_system.source_from_cache(path) if path.endswith(".pyc") else path
+    except ValueError:  # there is no source beside it
+        return path
+
+
 def _is_for_packages() -> bool:
     """It lists each place of `sys.path`, and asks for its time before it takes that list again."""
     return caller(2).f_code.co_filename.endswith(_OF_PACKAGES)
 
 
 def _hear(event: str, given: tuple[Any, ...]) -> None:
-    told = listener
-    if told is None or _asks or event not in _HEARD:
+    if event not in _HEARD or (told := listening()) is None:
         return
-    if event == "open":
-        path, _, flags = given
-        if path is None or type(path) is int:
-            return
-        path = whole(path)
-        if not told.hears_all:
-            if path.endswith(_SOURCES) and (_is_import() or _is_for_a_message(told)):
+    try:
+        if event == "open":
+            path, _, flags = given
+            if path is None or type(path) is int:
                 return
-            if _asker().startswith(own):
-                return
-        if not flags & _WRITES:
-            told.read(path)
-        else:
-            goes_on = flags & os.O_RDWR or flags & os.O_APPEND
-            told.write(path, anew=bool(flags & _ANEW or not goes_on))
-    elif event in {"os.listdir", "os.scandir"}:
-        path = given[0]
-        if type(path) is int:
-            return
-        if told.hears_all or not (_is_import() or _asker().startswith(own)):
-            if told.hears_all or not _is_for_packages():
-                told.list(whole(path or "."))
+            path = _whole_from(_here.folder, path)
+            if not told.hears_all:
+                if path.endswith(_SOURCES) and _is_import():
+                    if is_of_project(path) and not _is_import_of_code():
+                        told.load(_source_of(path))
+                    return
+                if path.endswith(_SOURCES) and _is_for_a_message(told):
+                    return
+                if _asker().startswith(own):
+                    return
+            if not flags & _WRITES:
+                told.read(path)
+            elif (reason := _fails_for(path, flags)) is not None:
+                told.ask(reason)
             else:
-                told.look_for(whole(path or "."), PACKAGES)
-    elif event == "os.mkdir":
-        if given[2] == -1:
-            told.make(whole(given[0]))
-    elif event in {"os.rename", "os.link"}:
-        if given[2] == given[3] == -1:
-            told.write(whole(given[1]), anew=True)
-            if event == "os.rename":
-                told.remove(whole(given[0]))
-    elif event in {"os.remove", "os.rmdir"}:
-        if given[1] == -1:
-            told.remove(whole(given[0]))
-    elif event == "os.symlink":
-        if given[2] == -1:
-            told.write(whole(given[1]), anew=True)
-    elif event == "import" or event == "ctypes.dlopen":
-        library = given[event == "import"]  # a shared one: of a module in Python, there is no path
-        if isinstance(library, str | bytes) and os.sep in os.fsdecode(library):
-            told.read(whole(library))
-    elif event == "socket.connect":
-        told.network(given[1])
-    elif event == "sys._getframe":
-        if _is_for_a_line():
-            told.line_number()
-    elif event in _STARTS:
-        program = _program(given[0]) if given else "a process that it forked"
-        if event == "subprocess.Popen" and "/" not in program:
-            told.search(program)
-        if event == "os.system":
-            program = "sh"
-            _hear_text(told, (program, (program, "-c", given[0]), None, None))
-        elif event == "subprocess.Popen":
-            _hear_text(told, given)
-        elif event in {"os.exec", "os.posix_spawn"}:
-            _hear_text(told, (*given[:2], None, given[2]))
-        told.start(program)
+                goes_on = flags & os.O_RDWR or flags & os.O_APPEND
+                told.write(path, anew=bool(flags & _ANEW or not goes_on))
+        elif event in {"os.listdir", "os.scandir"}:
+            path = given[0]
+            if type(path) is int:
+                path = posix.readlink(f"/proc/self/fd/{path}")
+            if told.hears_all or not (_is_import() or _asker().startswith(own)):
+                if told.hears_all or not _is_for_packages():
+                    told.list(whole(path or "."))
+                else:
+                    told.look_for(whole(path or "."), PACKAGES)
+        elif event == "os.mkdir":
+            if given[2] == -1:
+                path = whole(given[0])
+                if there(path, follow=False) is None:
+                    told.make(path)
+                else:
+                    _fails(told, path)
+        elif event in {"os.rename", "os.link"}:
+            if given[2] == given[3] == -1:
+                source = whole(given[0])
+                if there(source, follow=False) is None:
+                    _fails(told, source)
+                    return
+                told.write(whole(given[1]), anew=True)
+                if event == "os.rename":
+                    told.remove(source)
+        elif event in {"os.remove", "os.rmdir"}:
+            if given[1] == -1:
+                path = whole(given[0])
+                if there(path, follow=False) is None:
+                    _fails(told, path)
+                else:
+                    told.remove(path)
+        elif event == "os.symlink":
+            if given[2] == -1:
+                told.write(whole(given[1]), anew=True)
+        elif event == "import" or event == "ctypes.dlopen":
+            library = given[
+                event == "import"
+            ]  # a shared one: of a module in Python, there is no path
+            if isinstance(library, str | bytes) and os.sep in os.fsdecode(library):
+                told.read(whole(library))
+        elif event == "socket.connect":
+            told.network(given[1])
+        elif event == "sys._getframe":
+            if _is_for_a_line():
+                told.line_number()
+        elif event in _STARTS:
+            if event == "subprocess.Popen":
+                given = _with_words(given)
+            program = _program(given[0]) if given else "a process that it forked"
+            if event == "subprocess.Popen" and "/" not in program:
+                told.search(program)
+            if event == "os.system":
+                program = "sh"
+                _hear_text(told, (program, (program, "-c", given[0]), None, None))
+            elif event == "subprocess.Popen":
+                _hear_text(told, given)
+            elif event in {"os.exec", "os.posix_spawn"}:
+                _hear_text(told, (*given[:2], None, given[2]))
+            told.start(program)
+    except Exception as error:  # the program that is watched goes on
+        told.failed(error)
+
+
+def _fails(told: Listener, path: str) -> None:
+    """A change fails for what is at the path, or is not. The host makes each directory of an output
+    whether it is there or not, and that is no look of the stage."""
+    if not _asker(3).startswith(own):
+        told.ask(path)
+        at = there(path, follow=False)
+        told.found(path, NOTHING if at is None else at.st_ino)
+
+
+def _fails_for(path: str, flags: int) -> str | None:
+    """Of an open to write that fails since something is there or is not: what that is."""
+    if there(path, follow=False) is not None:
+        return path if flags & os.O_EXCL else None
+    folder = path.rpartition("/")[0] or "/"
+    if there(folder) is None:
+        return folder
+    return None if flags & os.O_CREAT else path
 
 
 def _hear_text(told: Listener, given: tuple[Any, ...]) -> None:
     """A started program does not say which variables it takes, but its command or script does."""
-    global listener
     program, words, folder, variables = given
-    if isinstance(words, str | bytes | os.PathLike):
+    if isinstance(words, str | bytes):
         words = [words]
-    listener = None
-    try:
-        text = _texts.look(
-            _program(program), [_program(word) for word in words], whole(folder or "."), variables
-        )
-    except Exception as error:  # what is wrong with the command, Python says itself
-        text = _texts.Text(set(), None, repr(error))
-    finally:
-        listener = told
+    with quiet():
+        try:
+            here = "." if folder is None else _text(folder)
+            texts = [_text(word) for word in words]
+            words = [word for word in texts if word is not None]
+            if here is None or _text(program) is None or len(words) < len(texts):
+                text = _texts.Text(set(), None, "a word of its command is an object of the project")
+            else:
+                text = _texts.look(_program(program), words, whole(here), variables)
+        except Exception as error:  # what is wrong with the command, Python says itself
+            text = _texts.Text(set(), None, repr(error))
     if text.file is not None:
         told.read(normal(text.file))
     for name in sorted(text.names):
@@ -300,8 +429,31 @@ def _hear_text(told: Listener, given: tuple[Any, ...]) -> None:
         told.unread(_program(program), text.missed)
 
 
+def _with_words(given: tuple[Any, ...]) -> tuple[Any, ...]:
+    """What `subprocess` starts, with text for each path in the command. It has a list of its own of
+    the words and asks each for its path once, which is done here in its place: a program can see how
+    often its objects are asked."""
+    program, words, *others = given
+    first = words[0] if words else None
+    for at, word in enumerate(words):
+        if isinstance(word, os.PathLike):
+            words[at] = os.fspath(word)
+    return words[0] if program is first else program, words, *others
+
+
+def _text(given: Any) -> str | None:
+    """A path as text. None where only code of the project can say it."""
+    kind = type(given)
+    is_plain = issubclass(kind, str | bytes | os.DirEntry) or (
+        issubclass(kind, pathlib.PurePath)
+        and kind.__fspath__ is pathlib.PurePath.__fspath__
+        and kind.__str__ is pathlib.PurePath.__str__
+    )
+    return os.fsdecode(given) if is_plain else None
+
+
 def _program(given: object) -> str:
-    return os.fsdecode(given) if isinstance(given, str | bytes | os.PathLike) else str(given)
+    return _text(given) or f"what an object of the type {type(given).__name__} names"
 
 
 def _looked_for() -> str | None:
@@ -312,9 +464,13 @@ def _looked_for() -> str | None:
         if frame.f_code.co_name == "get_exec_path":
             return ""
         if frame.f_code.co_name == "which":
-            return os.path.basename(os.fsdecode(frame.f_locals["cmd"]))
+            program = _text(frame.f_locals["cmd"])
+            return None if program is None else os.path.basename(program)
         frame = frame.f_back
     return None
+
+
+REPLACED = "something else stands for {}; what was asked there is unknown"
 
 
 def replaced() -> str | None:
@@ -327,25 +483,72 @@ def replaced() -> str | None:
     return None if type(os.environ) is _kind_of_environment else "os.environ"
 
 
+def _whole_from(folder: int | None, path: str | bytes) -> str:
+    """The path, where it can be one from an open directory."""
+    if folder is None:
+        return whole(path)
+    return whole(os.path.join(posix.readlink(f"/proc/self/fd/{folder}"), os.fsdecode(path)))
+
+
 def _put_before(name: str) -> None:
-    real: Callable[..., Any] = getattr(posix, name)
+    real: Callable[..., Any] = getattr(os, name)
 
     @functools.wraps(real)
     def look(path: Any, *args: Any, **named: Any) -> Any:
-        told = listener
+        told = listening()
         is_path = isinstance(path, str | bytes | os.PathLike)
         if is_path:
             path = os.fspath(path)
-        if told is None or not is_path or args[1:] or named.get("dir_fd") is not None:
+        if told is None or not is_path or args[1:]:
             return real(path, *args, **named)
-        if told.hears_all or not _asker().startswith(own):
-            place = whole(path)
-            if not told.hears_all and _is_for_packages():
-                told.look_for(place, PACKAGES)
-            elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
-                (told.read if _asks_all(name) else told.ask)(place)
-        return real(path, *args, **named)
+        place = None
+        try:
+            if told.hears_all or not _asker().startswith(own):
+                place = _whole_from(named.get("dir_fd"), path)
+                if not told.hears_all and _is_for_packages():
+                    told.look_for(place, PACKAGES)
+                    place = None
+                elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
+                    (told.read if _asks_all(name) else told.ask)(place)
+                else:
+                    place = None
+        except Exception as error:
+            told.failed(error)
+        answer: Any = None
+        try:
+            answer = real(path, *args, **named)
+            return answer
+        finally:
+            if place is not None:
+                try:
+                    told.found(place, _number(place, answer))
+                except Exception as error:
+                    told.failed(error)
 
+    _stand_in(name, real, look)
+
+
+def _put_before_open() -> None:
+    """What Python says of an open leaves out from which open directory the path goes."""
+    real = os.open
+
+    @functools.wraps(real)
+    def look(path: Any, *args: Any, **named: Any) -> int:
+        folder = named.get("dir_fd")
+        if type(folder) is not int:
+            return real(path, *args, **named)
+        if isinstance(path, os.PathLike):
+            path = os.fspath(path)
+        _here.folder = folder
+        try:
+            return real(path, *args, **named)
+        finally:
+            _here.folder = None
+
+    _stand_in("open", real, look)
+
+
+def _stand_in(name: str, real: Callable[..., Any], look: Callable[..., Any]) -> None:
     look.__module__ = "os"  # where pickle finds it
     setattr(os, name, look)
     _looks[name] = look
@@ -354,6 +557,13 @@ def _put_before(name: str) -> None:
             getattr(os, group).add(look)
     if real in os.supports_effective_ids:
         os.supports_effective_ids.add(look)
+
+
+def _number(place: str, answer: object) -> int:
+    """For `Listener.found`, from what a look gave, or None or False where it did not find it."""
+    if isinstance(answer, os.stat_result):
+        return answer.st_ino
+    return NOTHING if not answer and there(place, follow=False) is None else SOMETHING
 
 
 def _put_before_modules() -> None:
@@ -367,15 +577,47 @@ def _put_before_modules() -> None:
 
     @functools.wraps(real)
     def _path_stat(path: str) -> os.stat_result:
-        told = listener
-        if told is not None and not told.hears_all:
+        told = listening()
+        if told is None:
+            return real(path)
+        module, finder, time = None, None, -1.0  # as the finder has it where nothing is there
+        try:
             frame = caller(1)
-            if frame.f_code is _FINDS:
-                if not _is_import_of_host(3):
-                    told.look_for(whole(path), frame.f_locals["fullname"])
-        return real(path)
+            if frame.f_code is _FINDS and (told.hears_all or not _is_import_of_host(3)):
+                module, finder = frame.f_locals["fullname"], frame.f_locals["self"]
+        except Exception as error:
+            told.failed(error)
+        try:
+            found = real(path)
+            time = found.st_mtime
+            return found
+        finally:
+            if module is not None:
+                try:
+                    told.look_for(whole(path), module, _names_for(finder, time))
+                except Exception as error:
+                    told.failed(error)
 
     _import_system._path_stat = _path_time = _path_stat
+
+
+def _names_for(finder: Any, time: float) -> Collection[str] | None:
+    """The names in which the import system looks for the module: it lists the directory again
+    where this is another time than at its last look. That is done for it here, so that nobody can
+    change the directory before it is known what the import system finds."""
+    try:
+        if finder._path_mtime != time:
+            with quiet():
+                finder._fill_cache()
+            finder._path_mtime = time
+        return finder._path_cache
+    except AttributeError:
+        return None
+
+
+def was_nowhere(place: str) -> bool:
+    """Whether the import system found no directory at this place of `sys.path`. It asks once."""
+    return sys.path_importer_cache.get(place, place) is None
 
 
 def _is_passed(key: str | bytes) -> bool:
@@ -390,18 +632,21 @@ def _put_before_variables() -> None:
     get, each, put = kind.__getitem__, kind.__iter__, kind.__setitem__
 
     def __getitem__(self: Any, key: Any) -> Any:
-        told = listener
+        told = listening()
         if told is not None and isinstance(key, str | bytes) and not _is_passed(key):
-            if key in {"PATH", b"PATH"} and (program := _looked_for()) is not None:
-                if program:
-                    told.search(program)
-            elif not _asker().startswith(own):
-                told.variable(os.fsdecode(key), by_project=_is_asked_by_project())
+            try:
+                if key in {"PATH", b"PATH"} and (program := _looked_for()) is not None:
+                    if program:
+                        told.search(program)
+                elif not _asker().startswith(own):
+                    told.variable(os.fsdecode(key), by_project=_is_asked_by_project())
+            except Exception as error:
+                told.failed(error)
         return get(self, key)
 
     def __iter__(self: Any) -> Iterator[Any]:
         """Whoever takes all of them, such as a copy for a program, asks for no one of them."""
-        told = listener
+        told = listening()
         if told is None or _asker().startswith(own):
             yield from each(self)
             return
@@ -412,7 +657,7 @@ def _put_before_variables() -> None:
 
     def __setitem__(self: Any, key: Any, value: Any) -> None:
         put(self, key, value)
-        if listener is not None and _is_asked_by_project():
-            listener.set_variable(os.fsdecode(key))
+        if (told := listening()) is not None and _is_asked_by_project():
+            told.set_variable(os.fsdecode(key))
 
     kind.__getitem__, kind.__iter__, kind.__setitem__ = __getitem__, __iter__, __setitem__

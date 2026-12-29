@@ -85,9 +85,13 @@ def _names(text: bytes, kind: bytes, given: Mapping[Any, Any] | None) -> set[str
     elif _PYTHON.fullmatch(kind):
         found.update(one or other for one, other in _IN_PYTHON.findall(text))
     names = {os.fsdecode(name) for name in found}
-    if given is None or given is os.environ:
+    if type(given) is not dict:  # another mapping can be one of the project, whose code would run
         return names
-    handed = {os.fsencode(name): os.fsencode(value) for name, value in given.items()}
+    handed: dict[bytes, bytes | None] = {}
+    for name, value in given.items():
+        if isinstance(name, str | bytes):
+            key = os.fsencode(name)
+            handed[key] = os.fsencode(value) if isinstance(value, str | bytes) else here.get(key)
     return {name for name in names if handed.get(name.encode()) == here.get(name.encode())}
 
 

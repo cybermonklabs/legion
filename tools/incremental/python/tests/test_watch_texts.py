@@ -178,6 +178,8 @@ def test_an_error_in_a_command_stays_the_one_of_python(stage: Finish) -> None:
     def work() -> None:
         with pytest.raises(TypeError, match="expected str, bytes or os.PathLike object, not int"):
             subprocess.run(["sh", "-c", "true"], env={"LEVEL": 1}, check=True)  # pyright: ignore
+        with pytest.raises(UnicodeEncodeError):
+            subprocess.run(["sh", "-c", "\ud800"], check=True)
 
     assert [said for said in stage(work)["missed"] if said.startswith("nobody looked")]
 

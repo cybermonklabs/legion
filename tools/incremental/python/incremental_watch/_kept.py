@@ -34,6 +34,7 @@ _address: Callable[[object], int] = object.__hash__
 # Of a class, without the code that its own class can put there.
 _module_of: Callable[[type], object] = type.__dict__["__module__"].__get__
 _names_of: Callable[[type], Mapping[str, Any]] = type.__dict__["__dict__"].__get__
+_names_in: Callable[[types.ModuleType], _Space] = vars(types.ModuleType)["__dict__"].__get__
 _CACHED = type(functools.lru_cache(lambda: None))
 _KEEP_NOTHING = (
     *(linecache.__file__, IMPORTS, os.path.join(os.path.dirname(__file__), "")),
@@ -43,6 +44,8 @@ _LEAVES = {
     *(str, bytes, int, float, bool, type(None), re.Pattern, types.CodeType),
     *(types.BuiltinFunctionType, types.GetSetDescriptorType, types.MemberDescriptorType),
 }
+_HOST, _LIBRARY, _OTHER = 1, 2, 3
+_NOBODY = frozenset[int]()
 _LEADS_ON = 1 << 14  # `Py_TPFLAGS_HAVE_GC`
 
 
@@ -55,8 +58,11 @@ class Kept:
         self._imported = 0
         self._before: dict[int, list[int]] | None = {}
         self._seen = set[int]()
-        self._libraries: dict[int, tuple[_Space, list[int]]] = {}
-        self._is_library_new = False
+        # Of each library that looked at something: what it held then, or None while it is imported.
+        self._libraries: dict[int, tuple[_Space, list[int] | None]] = {}
+        self._others: dict[int, bool] = {}
+        self._askers: dict[str, frozenset[int]] = {}
+        self._kinds: dict[int, tuple[int, _Space]] = {}
         self._sent: dict[int, list[int]] = {}
         self._variables: dict[bytes, bytes] = {}
         self._changed: set[bytes] = set()
@@ -66,7 +72,9 @@ class Kept:
         self._variables = dict(_variables())
         self._sent = _of_sent()
         self._libraries.clear()
-        self._is_library_new = False
+        self._others.clear()
+        self._askers.clear()
+        self._kinds.clear()
         spaces = self._spaces()
         if self._before is not None and not spaces.keys() <= self._before.keys():
             new = {at: space for at, space in spaces.items() if at not in self._before}
@@ -78,23 +86,53 @@ class Kept:
         before, now = self._variables, _variables()
         self._changed = {name for name, value in now.items() if before.get(name) != value}
 
-    def asked_by(self, frame: types.FrameType | None, own: tuple[str, ...]) -> None:
+    def asked_by(self, path: str, frame: types.FrameType | None, own: tuple[str, ...]) -> None:
         """A library that looks at a file can keep it too: those on the way to the look count.
         `linecache` does not: who takes a line from there looks first whether the file changed. And
         what the import system gives is in the modules."""
+        kinds, askers = self._kinds, set[int]()
         while frame is not None:
-            name = frame.f_code.co_filename
-            if name.startswith(own):
+            space = frame.f_globals
+            at = _address(space)
+            if at not in kinds:
+                kinds[at] = self._kind_of(frame, own), space
+            kind = kinds[at][0]
+            if kind == _HOST:
                 frame = behind(frame)
                 continue
-            space = frame.f_globals
-            is_known = _address(space) in self._libraries or name.startswith(_KEEP_NOTHING)
-            if not is_known and not self._is_of_project(name):
-                if _is_being_imported(space):
-                    self._is_library_new = True
-                else:
-                    self._libraries[_address(space)] = space, _state(space, set())
+            if kind == _LIBRARY:
+                askers.add(at)
+                if at not in self._libraries:
+                    before = None if _is_being_imported(space) else _state(space, set())
+                    self._libraries[at] = space, before
             frame = frame.f_back
+        self._askers[path] = self._askers.get(path, _NOBODY) | askers
+
+    def _kind_of(self, frame: types.FrameType, own: tuple[str, ...]) -> int:
+        """Of the module, also for code that it made itself (`<string>`). Python tells each hook
+        when somebody takes the code of a frame, so that is asked once for a module."""
+        code = frame.f_code.co_filename
+        file = code if code.startswith(IMPORTS) else frame.f_globals.get("__file__")
+        if not isinstance(file, str):
+            file = code
+        if file.startswith(own):
+            return _HOST
+        return _OTHER if file.startswith(_KEEP_NOTHING) or self._is_of_project(file) else _LIBRARY
+
+    def is_kept_by_library(self, path: str) -> bool | None:
+        """Whether one of the libraries that looked at it holds something else now. None where nobody
+        knows who looked, as for what C code read."""
+        askers = self._askers.get(path)
+        return None if askers is None else any(map(self._is_other, askers))
+
+    def is_library_other(self) -> bool:
+        return any(map(self._is_other, self._libraries))
+
+    def _is_other(self, at: int) -> bool:
+        if at not in self._others:
+            space, before = self._libraries[at]
+            self._others[at] = before is None or _state(space, set()) != before
+        return self._others[at]
 
     def is_something(self, variables: Iterable[str] = ()) -> bool:
         """Whether a module holds something else than when this was asked last, or one of the
@@ -112,10 +150,8 @@ class Kept:
         return (
             is_changed
             or self._before is None
-            or self._is_library_new
             or not self._changed.isdisjoint(map(os.fsencode, variables))
             or any(self._sent.get(at) != state for at, state in _of_sent().items())
-            or any(_state(space, set()) != state for space, state in self._libraries.values())
         )
 
     def _states(self, spaces: Mapping[int, _Space]) -> dict[int, list[int]]:
@@ -130,10 +166,15 @@ class Kept:
         """The names of the project's modules."""
         if self._imported != len(sys.modules):
             self._imported = len(sys.modules)
-            self._modules = {
-                _address(module): vars(module)
+            modules = [
+                (_address(module), _names_in(module))
                 for module in list(sys.modules.values())
-                if (file := getattr(module, "__file__", None)) and self._is_of_project(file)
+                if issubclass(type(module), types.ModuleType)
+            ]
+            self._modules = {
+                at: space
+                for at, space in modules
+                if isinstance(file := space.get("__file__"), str) and self._is_of_project(file)
             }
         return self._modules
 
@@ -181,7 +222,7 @@ def _state(space: _Space, seen: set[int]) -> list[int]:
             elif issubclass(kind, logging.Filterer):
                 pass  # it leads to all others, and changes with each message
             elif kind is _CACHED:
-                found.append(value.cache_info().misses)
+                found.append(_CACHED.cache_info(value).misses)
             elif kind is contextvars.ContextVar:
                 more.append(value.get(None))
             elif kind.__flags__ & _LEADS_ON:
@@ -193,7 +234,8 @@ def _state(space: _Space, seen: set[int]) -> list[int]:
 
 
 def _named(space: _Space) -> list[Any]:
-    return [value for name, value in list(space.items()) if name[:2] != "__"]
+    names = list(space.items())
+    return [value for name, value in names if not (isinstance(name, str) and name[:2] == "__")]
 
 
 def _content(value: Any) -> int:

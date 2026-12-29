@@ -14,10 +14,23 @@ use incremental::world::World;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime};
+
+/// A program that a test starts. It gets the few variables that any program needs, as the test has them, and the test names
+/// each other one itself. So it does the same in every session, and nothing of a session gets into a store: a session can
+/// have a password among its variables.
+pub fn program(path: impl AsRef<OsStr>) -> Command {
+    let mut program = Command::new(path);
+    program.env_clear();
+    program
+        .envs(["PATH", "HOME", "LANG", "TMPDIR"].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
+    program
+}
 
 pub struct Scratch(PathBuf);
 

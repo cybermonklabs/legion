@@ -12,7 +12,7 @@ use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
 use incremental::hidden::Key;
-use incremental::message::{Do, Given, Handed, Kept, Observer, Question, Ran, Why};
+use incremental::message::{Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Why};
 use incremental::plugin::{Event, Plugin, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
@@ -341,6 +341,14 @@ type Told = (String, String, Reason);
 enum Reason {
     Text(String),
     Why(Why),
+    /// The outputs that a run puts back.
+    Restores {
+        restores: Vec<String>,
+    },
+    /// An output that can not be put in its place, or whose place can not be read.
+    Unplaced {
+        unplaced: Unplaced,
+    },
 }
 
 fn whole(
@@ -610,6 +618,31 @@ fn packed<'py>(
     Ok(Some(said))
 }
 
+/// The output with this name of each good run that has a record in the store: its unit, and the file of the store that has its
+/// content ([`Store::outputs_named`]). Empty where there is no store.
+#[pyfunction]
+fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(String, PathBuf)>> {
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(store) => Ok(store.outputs_named(&name)?.into_iter().collect()),
+        None => Ok(Vec::new()),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Removes the records that are not among the newest of their unit, or that nobody wrote or used for so many seconds, and the
+/// objects that nothing names any more ([`Store::collect`]). How many of each it removed.
+#[pyfunction]
+fn collect(py: Python, store: PathBuf, age_s: u64) -> PyResult<(usize, usize)> {
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(mut store) => {
+            let gone = store.collect(Duration::from_secs(age_s))?;
+            Ok((gone.records, gone.objects))
+        }
+        None => Ok((0, 0)),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
 /// What the newest record of each of these units asked of the world, as a list in JSON of its questions without their answers.
 /// Those of the host's own are left out, and so is a unit without a record.
 #[pyfunction]
@@ -789,14 +822,14 @@ fn ended(unit: String, end: End) -> Told {
             format!("{word}; it ran, because {}", because(&why)),
         ),
         End::CannotRun(why) => told("no run", unit, why),
-        End::Unplaced(word) => told("failed", unit, word),
+        End::Unplaced(unplaced) => ("failed".to_owned(), unit, Reason::Unplaced { unplaced }),
     }
 }
 
 fn is(unit: String, now: Now) -> Told {
     match now {
         Now::Holds(by) => told("holds", unit, seen(by).to_owned()),
-        Now::Restores => told("restores", unit, String::new()),
+        Now::Restores(_, restores) => ("restores".to_owned(), unit, Reason::Restores { restores }),
         Now::Runs(why) => ("runs".to_owned(), unit, Reason::Why(why)),
         Now::Waits(need) => told("waits", unit, format!("it needs {need}")),
         Now::Unknown => told(
@@ -804,6 +837,7 @@ fn is(unit: String, now: Now) -> Told {
             unit,
             "it rests on the load of the project".to_owned(),
         ),
+        Now::Unplaced(unplaced) => ("unplaced".to_owned(), unit, Reason::Unplaced { unplaced }),
     }
 }
 
@@ -845,6 +879,8 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(noted, module)?)?;
     module.add_function(wrap_pyfunction!(asked, module)?)?;
     module.add_function(wrap_pyfunction!(packed, module)?)?;
+    module.add_function(wrap_pyfunction!(outputs_named, module)?)?;
+    module.add_function(wrap_pyfunction!(collect, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;

@@ -23,14 +23,24 @@ LOCK = """static void put(char kind, const struct part *parts, int count) {
 # name: (what the source says, what the fault makes of it, the tests that are to see it)
 FAULTS = {
     "no listing is the import system's": (
-        'int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);',
-        "int found = 0;",
+        "unsigned found = text ? asker(text, (size_t)size) : 0;",
+        "unsigned found = 0;",
         "started_python",
     ),
     "every listing is the import system's": (
-        'int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);',
-        "int found = 1;",
+        "unsigned found = text ? asker(text, (size_t)size) : 0;",
+        "unsigned found = LISTS;",
         "started_python",
+    ),
+    "who looks for the installed packages lists the project": (
+        "for (int i = 0; i < 2; i++) {\n        size_t end",
+        "for (int i = 0; i < 0; i++) {\n        size_t end",
+        "started_python or installed_packages",
+    ),
+    "a listing for the installed packages notes no place": (
+        "had & PACKAGES ? 2 : 1;",
+        "had & PACKAGES ? 1 : 1;",
+        "installed_packages",
     ),
     "no library is of the project": (
         "int project = !installed(info->dlpi_name);",
@@ -38,8 +48,8 @@ FAULTS = {
         "of_the_project",
     ),
     "no look is in a scanned directory": (
-        "if (!count || dir != AT_FDCWD",
-        "if (1 || !count || dir != AT_FDCWD",
+        "if (dir != AT_FDCWD || !path || !in_stage",
+        "if (1 || dir != AT_FDCWD || !path || !in_stage",
         "os_scandir",
     ),
     "a look at a directory in a scanned one is a read": (
@@ -180,8 +190,8 @@ FAULTS = {
         "can_not_be_read",
     ),
     "a relative path is kept by its name": (
-        "!seen_before(hash_of(hash, whole, (size_t)size))",
-        "!seen_before(hash_of(hash, path, strlen(path)))",
+        "!seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more)))",
+        "!seen_before(hash_of(hash_of(hash, path, strlen(path)), more, strlen(more)))",
         "relative_name_in_another_directory",
     ),
     "a program that needs the sanitizer's library gets this one": (
@@ -205,14 +215,44 @@ FAULTS = {
         "says_how",
     ),
     "an open that failed to make a file is a write": (
-        "(answer < 0 && KIND(flags) == 'w')) left_out",
-        "0) left_out",
+        "(unnamed || looks || KIND(flags) == 'w')) failed_at",
+        "(unnamed || looks)) failed_at",
         "failed_to_make",
     ),
     "an open that asks for a directory reads the file that is there": (
-        "else if (answer < 0 && (flags & O_DIRECTORY) && ",
-        "else if (0 && ",
+        "int looks = (flags & O_DIRECTORY) && ",
+        "int looks = 0 && (flags & O_DIRECTORY) && ",
         "asks_for_a_directory",
+    ),
+    "a failed call notes s without a look": (
+        "kind = there == -ENOENT || there == -ENOTDIR ? 's' : 'l';",
+        "kind = ((void)there, 's');",
+        "failed_for_the_new_name or asks_for_a_directory",
+    ),
+    "a failed call notes nothing": (
+        "else failed_at(errno, kind == 'g', what, dir, path, from);",
+        "else left_out(what, dir, from);",
+        "cell_of_the_table and mkdir and no",
+    ),
+    "a failed rename notes only its new name": (
+        "} else failed_at(error, 0, 0, od, old, from), failed_at(error, 1, 0, nd, new, from);",
+        "} else failed_at(error, 1, 0, nd, new, from);",
+        "cell_of_the_table and rename and no",
+    ),
+    "a failed link notes only its new name": (
+        "failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);",
+        "(void)old, failed_at(error, 0, 0, nd, new, from);",
+        "cell_of_the_table and link and no",
+    ),
+    "a directory that was not empty is no listing": (
+        "else if (error == ENOTEMPTY) kind = 'd';",
+        "else if (error == ENOTEMPTY) kind = 'l';",
+        "cell_of_the_table and rmdir and error",
+    ),
+    "a name that was there notes nothing": (
+        "} else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 'l';",
+        "} else if (error == ENOTEMPTY && !lists) kind = 'l';",
+        "failed_to_make",
     ),
     "the names from after a change are those from before": (
         "s.st_size >= LARGE || nanoseconds(s.st_mtim) >= old",
@@ -235,9 +275,8 @@ FAULTS = {
         "listing_is_noted",
     ),
     "a listing counts as an import's once one import listed the directory": (
-        "    if (!listening() || !path || !*path || left_out(what, dir, from)) return;",
-        "    if (!listening() || !path || !*path) return;\n"
-        "    if (left_out(what, dir, from)) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));",
+        "    if (out == 1) return;\n",
+        "    if (out == 1) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));\n",
         "counts_beside_an_import or started_python",
     ),
     "a rename leaves its old name there": (
@@ -264,6 +303,42 @@ FAULTS = {
         "    forget_the_other_side(seed, kind, text, size);\n",
         "",
         "notes_a_path_again",
+    ),
+    "the watch's own listing is remembered as the program's": (
+        "    if (own_listing || !in_stage || hooked != 1",
+        "    if (!in_stage || hooked != 1",
+        "watch_lists_itself",
+    ),
+    "what Python announced before the watch's own listing is lost": (
+        "    if (!on && own_listing) announced = announced_before;",
+        "    if (!on && own_listing) (void)announced_before;",
+        "watch_lists_in_an_audit_hook",
+    ),
+    "past what the set of listed directories holds, a look is no read": (
+        "    if (atomic_load_explicit(&scanned_too_many, memory_order_relaxed)) return 1;",
+        "    if (0) return 1;",
+        "scandir_is_a_read_in_each",
+    ),
+    "the listed directories are forgotten at each stage's begin": (
+        "    hook_python(1);\n    in_stage = 1;",
+        "    hook_python(1);\n    for (unsigned i = 0; i < SCANNED; i++) atomic_store(&scanned[i], 0);\n"
+        "    atomic_store(&scans, 0);\n    in_stage = 1;",
+        "later_stage_looks_at",
+    ),
+    "a look that found something notes nothing": (
+        "    if (answer >= 0) note_at('l', LOOKS, dir, path, from);\n    else if",
+        "    if (0) note_at('l', LOOKS, dir, path, from);\n    else if",
+        "cell_of_the_table and yes and (stat or access)",
+    ),
+    "a readlink that found what is no link notes nothing": (
+        "answered(answer >= 0 || errno == EINVAL, AT_FDCWD, p, FROM);",
+        "answered(answer >= 0, AT_FDCWD, p, FROM);",
+        "cell_of_the_table and readlink and error",
+    ),
+    "an unnamed file notes nothing of its directory": (
+        "if (unnamed && answer >= 0) note_at",
+        "if (unnamed && answer >= 0 && 0) note_at",
+        "cell_of_the_table and tmpfile and yes",
     ),
 }
 
