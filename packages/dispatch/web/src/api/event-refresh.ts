@@ -1214,6 +1214,8 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
 
 function conversationTree(key: string): RefreshTarget {
   return { queryKey: ["conversation-tree", key] };
+}
+
 function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }>): boolean {
   const changed = event.payload.changed;
   return changed?.length === 1 && changed[0] === "rank_order";
@@ -1628,7 +1630,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
   return targets;
-  return event satisfies never;
 }
 
 function changedReferences(event: DispatchEvent): readonly ChangedReference[] {

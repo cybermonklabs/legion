@@ -578,6 +578,9 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
     case "component":
       void queryClient.prefetchQuery(architectureQuery(route.project));
       return;
+    case "requirement":
+    case "check":
+      return;
     default: {
       const query = issueQuery(route.key);
       void queryClient

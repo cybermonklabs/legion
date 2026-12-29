@@ -630,14 +630,22 @@ export function appHref(path: string): string | undefined {
 
 const SAME_SITE_PROBE_ORIGIN = "https://same-site.invalid";
 
+/** A person and a row of a conversation tree stand in no page of their own: a reader goes to the
+ *  tree that holds the row, and the tree takes the press. */
+export function pagedRoute(route: DispatchReferenceRoute): PagedReferenceRoute | undefined {
+  return opensPage(route) ? route : undefined;
+}
+
+function opensPage(route: DispatchReferenceRoute): route is PagedReferenceRoute {
+  return route.kind !== "person" && route.kind !== "requirement" && route.kind !== "check";
+}
+
 export function referenceHref(
   route: DispatchReferenceRoute,
   specSlug?: string
 ): string | undefined {
-  if (route.kind === "person" || route.kind === "requirement" || route.kind === "check") {
-    return undefined;
-  }
-  return appHref(buildReferencePath(route, specSlug));
+  const paged = pagedRoute(route);
+  return paged === undefined ? undefined : appHref(buildReferencePath(paged, specSlug));
 }
 
 export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string): string {
