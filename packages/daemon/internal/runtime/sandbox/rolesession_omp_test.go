@@ -118,11 +118,6 @@ func TestPodLaunchedWorkerRoutesPathGhThroughItsGitHubSession(t *testing.T) {
 	probe.Check(t, argv, env, spec.BootToken, "", shimwire.GitHubCipherEnabled)
 }
 
-func TestGitHubLaunchHelper(t *testing.T) {
-	t.Parallel()
-	testbin.GitHubLaunchHelper()
-}
-
 func replaySandboxRole(t *testing.T, start shimwire.LauncherStart, dir, legion, connectTo, script string, mounts ...string) ([]string, []string) {
 	t.Helper()
 	mounted := filepath.Join(dir, "generation")
