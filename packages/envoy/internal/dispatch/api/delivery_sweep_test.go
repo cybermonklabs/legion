@@ -925,7 +925,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 // superseded by the delivery sweep: the attempt that overtook it delivered the comment, so the
 // rule that decides what stands (model.MentionAttemptStandsSQL) leaves nothing to send, and
 // without the sweep's settle pass the attempt would stay pending for good. The sweep settles it
-// failed with mentionSupersededError, gives its claim back and sends nothing. That pass
+// failed with possiblySentSupersededText, gives its claim back and sends nothing. That pass
 // (settleSupersededMentions) is one of the two this issue keeps running in production
 // (server.go, SettleDeliveries).
 //
@@ -963,7 +963,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		func(attempts []model.CommentDelivery) bool {
 			return len(attempts) == 2 && attempts[0].State != "pending" && attempts[1].State != "pending"
 		})
-	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != mentionSupersededError {
+	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != possiblySentSupersededText {
 		t.Fatalf("the attempt the Retry overtook = %#v, want the sweep to have settled it superseded: "+
 			"the attempt that overtook it delivered the comment", settled[0])
 	}

@@ -238,17 +238,6 @@ def oci_bytes(digest):
     return packed("index.json", {"manifests": [{"digest": digest}]})
 
 
-def workflow_run(run_id, sha, status="completed", **changes):
-    return {"id": run_id, "event": "push", "head_branch": "main", "path": ".github/workflows/release.yaml",
-            "head_repository": {"full_name": "example/project"}, "head_sha": sha, "status": status,
-            "created_at": "2026-12-28T20:48:36Z"} | changes
-
-
-def comparison(base, status):
-    return {"status": status, "base_commit": {"sha": base}, "merge_base_commit": {"sha": base if status == "ahead" else "f" * 40},
-            "ahead_by": int(status in ("ahead", "diverged")), "behind_by": int(status in ("behind", "diverged"))}
-
-
 def sparse_match(path, patterns, cone):
     if not patterns or (cone and "/" not in path):
         return True
@@ -384,39 +373,6 @@ case $program in
       *) exit 2 ;;
     esac ;;
   gh)
-    if [ "${1:-} ${2:-} ${3:-}" = 'api --method GET' ]; then
-      endpoint=$4
-      case $endpoint in
-        repos/"$GITHUB_REPOSITORY"/actions/runs/"$GITHUB_RUN_ID")
-          cat "$ADMISSION/own" ;;
-        repos/"$GITHUB_REPOSITORY"/actions/workflows/release.yaml/runs\?*)
-          printf 'list\n' >> "$ADMISSION/calls"
-          [ ! -e "$ADMISSION/list-error" ]
-          if [ -f "$ADMISSION/list-body" ]; then cat "$ADMISSION/list-body"; exit; fi
-          query="&${endpoint#*\?}&"
-          [[ $query == *'&event=push&'* && $query == *'&branch=main&'* && $query == *'&per_page=100&'* ]]
-          [[ $query =~ \&page=([0-9]+)\& ]]
-          page=${BASH_REMATCH[1]} status='' created=''
-          if [[ $query =~ \&status=([a-z_]+)\& ]]; then status=${BASH_REMATCH[1]}; fi
-          if [[ $query == *'&created=%3E%3D'* ]]; then
-            created=${query#*'&created=%3E%3D'}
-            created=${created%%&*}
-          fi
-          runs=$ADMISSION/runs-$(wc -l < "$ADMISSION/calls")
-          [ -f "$runs" ] || runs=$ADMISSION/runs
-          jq --arg status "$status" --arg created "$created" --argjson page "$page" '
-            [.[] | select(($status == "" or .status == $status) and .created_at >= $created)] as $runs |
-            {total_count: ($runs | length), workflow_runs: $runs[(($page - 1) * 100):($page * 100)]}
-          ' "$runs" ;;
-        repos/"$GITHUB_REPOSITORY"/compare/"$GITHUB_SHA"...*)
-          candidate=${endpoint#*...}
-          candidate=${candidate%%\?*}
-          printf '%s\n' "$candidate" >> "$ADMISSION/compared"
-          cat "$ADMISSION/compare-$candidate" ;;
-        *) exit 2 ;;
-      esac
-      exit
-    fi
     case "$1 $2" in
       "api repos/$GITHUB_REPOSITORY/git/refs")
         ref='' sha=''
@@ -452,7 +408,7 @@ case $program in
             fi ;;
         esac ;;
       'attestation verify') exit 1 ;;
-      *) exit 2 ;;
+      *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
     esac ;;
   bazel)
     name=${*: -1}
@@ -549,7 +505,7 @@ class ReleaseFixtures:
         ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
-        for name in ("release-admission.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
+        for name in ("release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
@@ -714,14 +670,13 @@ class WorkflowRun:
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
-                 on_before_job=None, on_after_job=None, newer=(), source_commit="", judge_failure="", unnoted=()):
+                 on_before_job=None, on_after_job=None, source_commit="", judge_failure="", unnoted=()):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
         self.plant = plant or {}
         self.event, self.ref, self.cancel_after, self.cancelled = event, ref, cancel_after, False
         self.on_before_job, self.on_after_job = on_before_job or {}, on_after_job or {}
-        self.newer = tuple(newer)
         self.inputs = {"source_commit": source_commit, "request_id": ""} if event == "workflow_dispatch" else {}
         self.root = world.root / f"run-{name}"
         self.root.mkdir()
@@ -729,14 +684,6 @@ class WorkflowRun:
         self.events.touch()
         self.planned.touch()
         self.artifacts, self.saved_calls, self.job_results = {}, {}, {}
-        self.admission = self.root / "admission-answers"
-        self.admission.mkdir()
-        runs = [workflow_run(run_id, candidate, state) for run_id, candidate, state, _ in self.newer]
-        own = workflow_run(100, self.sha, "in_progress")
-        (self.admission / "own").write_text(json.dumps(own))
-        (self.admission / "runs").write_text(json.dumps([*runs, own]))
-        for _, candidate, _, relation in self.newer:
-            (self.admission / f"compare-{candidate}").write_text(json.dumps(comparison(self.sha, relation)))
         rows = []
         for family, (prefix, version, previous, _, has_npm) in FAMILIES.items():
             if family in unplanned:
@@ -755,20 +702,14 @@ class WorkflowRun:
             "FIXTURE_POSTGRES_INDEX": POSTGRES_INDEX, "FIXTURE_POSTGRES_DIGEST": POSTGRES_DIGEST,
             "FIXTURE_RECORDED": recorded, "FIXTURE_IDENTITY": PROVIDER_IDENTITY,
             "FIXTURE_PROVIDER_NAME": f"aws-v{PROVIDER_VERSION}", "REAL_PLAN": string(real_plan), "REAL_SCRIPTS": str(SCRIPTS),
-            "FIXTURE_JUDGE_FAILURE": judge_failure, "ADMISSION": str(self.admission),
-            "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_RUN_ID": "100",
+            "FIXTURE_JUDGE_FAILURE": judge_failure,
+            "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
             "GITHUB_WORKFLOW_REF": f"example/project/.github/workflows/{workflow_name}@{ref}",
             "GITHUB_WORKFLOW_SHA": self.sha,
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         }
         self.results = self.run_document(workflow_name, self.inputs, "")
-
-    def admission_answers(self):
-        """What the fake gh answers the admission script, which keys the cache of each job that
-        runs it: a test may change those answers between the admission job and planning."""
-        return {path.name: path.read_text() for path in sorted(self.admission.iterdir())
-                if path.name not in ("calls", "compared")}
 
     def ledger(self, *kinds):
         rows = [tuple(line.split("\t")) for line in self.events.read_text().splitlines()]
@@ -783,7 +724,7 @@ class WorkflowRun:
         ctx = {"needs": {name: results[name] for name in ([needs] if isinstance(needs, str) else needs)},
                "steps": {}, "inputs": inputs, "env": {}, "runner": {"temp": str(self.root / scoped.replace("/", "__") / "temp")},
                "github": {"event_name": self.event, "ref": self.ref, "sha": self.sha, "token": "fixture-token",
-                          "repository": "example/project", "actor": "fixture", "run_id": "100",
+                          "repository": "example/project", "actor": "fixture",
                           "workflow_ref": self.base["GITHUB_WORKFLOW_REF"], "workflow_sha": self.sha},
                "matrix": {"arch": "amd64", "target": "linux/amd64", "name": "linux-amd64"},
                "secrets": {"PRIVATE_NAME_TERMS": "fixture-term", "DEPLOY_KEY": "fixture-key"}}
@@ -838,7 +779,7 @@ class WorkflowRun:
                         self.record("exposed", scoped, "write token")
                     if self.event == "workflow_dispatch" and job.get("cache-mode", document.get("cache-mode")) not in ("read", "none"):
                         self.record("exposed", scoped, "writable cache")
-                    kind = "publisher" if writes else "control" if job_id in ("admission", "plan_releases", "targets", "image_source") else "build"
+                    kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source") else "build"
                     matrix = (job.get("strategy") or {}).get("matrix")
                     targets = rendered(matrix["target"], ctx) if isinstance(matrix, dict) and "target" in matrix else [None]
                     outcomes = []
@@ -902,8 +843,7 @@ class WorkflowRun:
         step_keys = [step.get("id", step.get("name", f"#{index}")) for index, step in enumerate(job["steps"])]
         targeted_failure = any(f"{name}:{key}" in self.failures for name in (scoped, job_id) for key in step_keys)
         cacheable = not stateful_plan and not targeted_failure
-        cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values, state,
-                                     self.admission_answers() if job_id in ("admission", "plan_releases") else (), self.world.missing, {
+        cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values, state, self.world.missing, {
             name: {path: hashlib.sha256(data).hexdigest() for path, data in files.items()} for name, files in downloads.items()
         }))
         if cacheable and cache_key in self.world.fixtures.jobs:
@@ -1058,7 +998,7 @@ class WorkflowRun:
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
             r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
-            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory", step["run"]
+            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|\bgh\b", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
                 name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
@@ -1089,6 +1029,8 @@ class WorkflowRun:
         return True, {}
 
     def assert_published(self, *groups):
+        if self.ledger("unanswered"):
+            raise AssertionError(f"{self.name}: a release asks GitHub for more than tags and releases: {self.ledger('unanswered')}")
         wanted = Counter(effect for group in groups for effect in expected_effects(self.sha)[group])
         seen = Counter(row[:3] if row[0] == "npm" else row for row in self.ledger("npm", "release", "image", "index", "pin"))
         if seen != wanted:
@@ -1106,12 +1048,39 @@ def simulate_queue(config, arrivals):
     for run in arrivals:
         if active is None:
             active = run
+        elif truthy(config.get("cancel-in-progress")):
+            cancelled.extend([active, *waiting])
+            active, waiting = run, []
         elif config.get("queue", "single") == "max":
             waiting.append(run)
         else:
             cancelled.extend(waiting)
             waiting = [run]
     return [active, *waiting], cancelled
+
+
+def release_runs(arrivals):
+    """For each concurrency group of release.yaml, the runs GitHub keeps, the running one first, and
+    those it cancels, when every (run id, event) arrives before the first run of its group ends."""
+    config = load_workflow("release.yaml")["concurrency"]
+    groups = {}
+    for run_id, event in arrivals:
+        group = rendered(config["group"], {"github": {"event_name": event, "run_id": run_id}})
+        groups.setdefault(group, []).append(run_id)
+    return {group: simulate_queue(config, runs) for group, runs in groups.items()}
+
+
+def inner_queues():
+    """The concurrency group of planning, of the provider's reservation and of each signer, by the
+    workflow or job that holds it; release.yaml's own group, which a whole run holds, is not one."""
+    return {
+        scope: item["concurrency"]
+        for filename in ("release.yaml", "release-plan-reserve.yaml", "worker-image.yaml", "release-envoy-listener.yaml",
+                         "release-envoy-infra.yaml", "aws-provider.yaml")
+        for scope, item in [(filename, load_workflow(filename)),
+                            *((f"{filename}/{name}", job) for name, job in load_workflow(filename)["jobs"].items())]
+        if scope != "release.yaml" and str((item.get("concurrency") or {}).get("group", "")).startswith("release-")
+    }
 
 
 def check_test_image_tags(workflows, work):
@@ -1193,6 +1162,9 @@ assert url.startswith(base), url
 sha = url.removeprefix(base)
 if sha not in trees or os.environ.get("UNAVAILABLE_TREE") == sha:
     sys.exit(22)
+if os.environ.get("OVERRIDE_TREE") == sha:
+    print(os.environ["TREE_RESPONSE"])
+    sys.exit(0)
 print(json.dumps({{"sha": sha, "truncated": os.environ.get("TRUNCATED_TREE") == sha,
                   "tree": [{{"path": path, "type": kind, "sha": digest}} for path, kind, digest in trees[sha]]}}))
 """)
@@ -1288,6 +1260,21 @@ fi
     assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
     assert recipe_requirements(selected, UNAVAILABLE_TREE=docker) is None
+    valid_postgres = {"path": "postgres", "type": "tree", "sha": postgres_tree}
+    for tree, entries in (
+        (selected, [{}]),
+        (images, [valid_postgres, {}]),
+        (images, [valid_postgres, {"path": "other", "type": "invalid", "sha": blob}]),
+        (images, [valid_postgres, {"path": "other", "type": "blob", "sha": blob + "\n"}]),
+    ):
+        response = json.dumps({"sha": tree, "truncated": False, "tree": entries})
+        actual = recipe_requirements(selected, OVERRIDE_TREE=tree, TREE_RESPONSE=response)
+        assert actual is None, (response, actual)
+    valid_dist = {"path": "legion-dist", "type": "tree", "sha": dist_tree}
+    response = json.dumps({"sha": images, "truncated": False, "tree": [valid_postgres, valid_dist]})
+    assert recipe_requirements(selected, OVERRIDE_TREE=images, TREE_RESPONSE=response) == required
+    actual = recipe_requirements(selected, OVERRIDE_TREE=images, TREE_RESPONSE=f"{response}\n{response}")
+    assert actual is None, actual
 
     def assert_published(images, commit=selected, requirements=required):
         calls.unlink(missing_ok=True)
@@ -1699,6 +1686,8 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("cancelled-before-reservation", dict(cancel_after="plan_and_reserve/plan_releases")),
             ("cancelled-after-reservation", dict(cancel_after="plan_and_reserve")),
             ("wrong-ref", dict(ref="refs/heads/MAIN")),
+            ("other-workflow", dict(on_before_job={"plan_and_reserve": lambda run: run.base.update(
+                GITHUB_WORKFLOW_REF="example/project/.github/workflows/ci.yaml@refs/heads/main")})),
         ):
             with self.subTest(name=name):
                 run = WorkflowRun(name, self.world(name), **options)
@@ -1711,205 +1700,54 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         run.assert_published()
         self.assertEqual(run.ledger("reserve", "consume", "worker-input"), [])
 
-    def test_older_source_ends_before_the_planning_queue_without_side_effects(self):
-        world = self.world("coalesced")
-        newer = world.commit()
-        run = WorkflowRun("active", world, newer=[(101, newer, "queued", "ahead")])
-        self.assertEqual({job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"},
-                         {"admission": "success"})
-        self.assertEqual(run.results["admission"]["outputs"]["admitted"], "false")
-        self.assertNotIn("plan_and_reserve", run.saved_calls)
-        self.assertEqual((run.ledger(), run.planned.read_text(), run.artifacts), ([], "", {}))
-        self.assertEqual({path for path in world.state() if "/refs/tags/" in path}, {f"origin.git/refs/tags/{PROVIDER_TAG}"})
-        self.assertIn(newer, (run.root / "admission.summary").read_text())
-        run = WorkflowRun("completed", world, newer=[(101, newer, "completed", "ahead")])
-        self.assertEqual(run.results["admission"]["outputs"]["admitted"], "true")
-        self.assertEqual(run.results["plan_and_reserve"]["outputs"]["planned"], "true")
-        run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+    def test_only_the_newest_push_waits_and_a_manual_run_shares_no_group(self):
+        self.assertEqual(release_runs([
+            ("100", "push"), ("101", "push"), ("102", "workflow_dispatch"), ("103", "push"),
+            ("104", "workflow_dispatch"), ("105", "push"),
+        ]), {
+            "release-packages-main": (["100", "105"], ["101", "103"]),
+            "release-packages-102": (["102"], []),
+            "release-packages-104": (["104"], []),
+        })
 
-    def test_source_superseded_while_it_waits_in_the_planning_queue_plans_nothing(self):
-        world = self.world("waited")
-        newer = world.commit()
-
-        def arrive(run):
-            self.assertIn("plan_and_reserve", run.saved_calls)
-            runs = json.loads((run.admission / "runs").read_text())
-            (run.admission / "runs").write_text(json.dumps([workflow_run(101, newer, "queued"), *runs]))
-            (run.admission / f"compare-{newer}").write_text(json.dumps(comparison(run.sha, "ahead")))
-
-        run = WorkflowRun("waited", world, on_before_job={"plan_and_reserve/plan_releases": arrive})
-        self.assertEqual({job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"},
-                         {"admission": "success", "plan_and_reserve": "success"})
-        self.assertEqual(run.results["admission"]["outputs"]["admitted"], "true")
-        self.assertEqual(run.results["plan_and_reserve"]["outputs"]["planned"], "false")
-        self.assertEqual((run.ledger(), run.planned.read_text(), run.artifacts), ([], "", {}))
-        self.assertEqual({path for path in world.state() if "/refs/tags/" in path}, {f"origin.git/refs/tags/{PROVIDER_TAG}"})
-        self.assertIn(newer, (run.root / "plan_and_reserve__plan_releases.summary").read_text())
-
-    def run_admission(self, admission, **env):
-        """Run release-admission.sh against the fake gh, which answers from the files in admission:
-        `own` for this run's own read, `runs` (or `runs-<n>` for the n-th list read) or a verbatim
-        `list-body` for the run list, and `compare-<candidate>` for each comparison."""
-        output = admission / "output"
-        output.touch()
-        env = os.environ | {
-            "PATH": f"{self.fixtures.seed / 'bin'}:{os.environ['PATH']}", "ADMISSION": str(admission),
-            "EVENTS": str(admission / "events"), "GH_TOKEN": "fixture-token", "GITHUB_EVENT_NAME": "push",
-            "GITHUB_REF": "refs/heads/main", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(admission / "summary"),
-            "GITHUB_WORKFLOW_REF": f"{env['GITHUB_REPOSITORY']}/.github/workflows/release.yaml@refs/heads/main",
-        } | env
-        result = subprocess.run(["bash", "--noprofile", "--norc", str(SCRIPTS / "release-admission.sh")],
-                                env=env, capture_output=True, text=True)
-        compared = admission / "compared"
-        return result, output.read_text(), compared.read_text().split() if compared.exists() else []
-
-    def test_admission_reads_every_newer_main_run_and_fails_closed(self):
-        source, newer, unrelated = "1" * 40, "2" * 40, "3" * 40
-        own, queued = workflow_run(100, source, "in_progress"), workflow_run(101, newer, "queued")
-        latest = workflow_run(2000, newer, "pending")
-        completed = [workflow_run(1000 - index, newer) for index in range(100)]
-        ahead = json.dumps(comparison(source, "ahead"))
-        expected_compares = {"diverged-before-descendant": [unrelated, newer], "status-changes-between-reads": []}
-        for name, states, compared, files, admitted in (
-            ("own-only", [[own]], None, {}, "true"),
-            ("active-descendant", [[queued, own]], ahead, {}, "false"),
-            ("active-descendant-after-own", [[own, queued]], ahead, {}, "false"),
-            ("descendant-with-lower-id", [[workflow_run(99, newer, "queued"), own]], ahead, {}, "false"),
-            ("completed-descendant", [[queued | {"status": "completed"}, own]], None, {}, "true"),
-            ("same-source", [[workflow_run(101, source, "queued"), own]], None, {}, "true"),
-            *((relation, [[queued, own]], json.dumps(comparison(source, relation)), {}, "true")
-              for relation in ("behind", "diverged", "identical")),
-            ("diverged-before-descendant", [[workflow_run(102, unrelated, "queued"), queued, own]], ahead,
-             {f"compare-{unrelated}": json.dumps(comparison(source, "diverged"))}, "false"),
-            ("own-on-later-page", [[*completed, own]], None, {}, "true"),
-            ("descendant-on-later-page", [[*completed, queued, own]], ahead, {}, "false"),
-            ("status-changes-between-reads", [[*completed, queued, own], [*completed, queued | {"status": "completed"}, own]],
-             None, {}, "true"),
-            ("arrival-shifts-pages", [[*completed, own], [latest, *completed, own]], ahead, {}, None),
-            ("duplicate-boundary-with-stable-count", [[*completed, own], [latest, *completed]], ahead, {}, None),
-            ("deletion-shifts-pages", [[*completed, queued, own], [*completed[1:], queued, own]], ahead, {}, None),
-            ("other-workflow", [[queued | {"path": ".github/workflows/ci.yaml"}, own]], ahead, {}, None),
-            ("older-before-own", [[workflow_run(99, source), own]], None, {}, "true"),
-            ("old-active-outside-window", [[workflow_run(99, newer, "queued", created_at="2026-12-28T20:44:13Z"), own]], ahead, {}, "true"),
-            ("unlisted-own", [[]], None, {}, "true"),
-            ("wrong-own-source", [[own]], None, {"own": json.dumps(own | {"head_sha": newer})}, None),
-            ("empty-own-read", [[own]], None, {"own": ""}, None),
-            ("multiple-own-answers", [[own]], None,
-             {"own": json.dumps(own | {"head_sha": newer}) + "\n" + json.dumps(own)}, None),
-            ("truncated-list", [[own]], None, {"list-body": json.dumps({"total_count": 101, "workflow_runs": [own]})}, None),
-            ("fractional-count", [[own]], None, {"list-body": f'{{"total_count": 101.0, "workflow_runs": {json.dumps(completed)}}}'}, None),
-            ("list-error", [[own]], None, {"list-error": ""}, None),
-            ("list-malformed", [[own]], None, {"list-body": "{"}, None),
-            ("empty-list-read", [[own]], None, {"list-body": ""}, None),
-            ("multiple-list-answers", [[own]], None,
-             {"list-body": ('{"total_count":0,"workflow_runs":[]}\n' * 2)}, None),
-            ("compare-error", [[queued, own]], None, {}, None),
-            ("compare-malformed", [[queued, own]], '{"status":"ahead"}', {}, None),
-            ("empty-compare-read", [[queued, own]], "", {}, None),
-            ("multiple-compare-answers", [[queued, own]], ahead + "\n" + json.dumps(comparison(source, "behind")), {}, None),
-            ("invalid-compare-then-ahead", [[queued, own]], '{"status":"ahead"}\n' + ahead, {}, None),
-            ("ahead-with-another-merge-base", [[queued, own]], json.dumps(comparison(source, "ahead") | {"merge_base_commit": {"sha": "4" * 40}}), {}, None),
-            ("ahead-and-behind", [[queued, own]], json.dumps(comparison(source, "ahead") | {"behind_by": 1}), {}, None),
+    def test_a_release_finishes_while_pushes_arrive_and_the_next_one_carries_them_all(self):
+        world = self.world("arrivals")
+        world.tag("pi-envoy-v1.0.0", world.base_sha)
+        world.set_release("pi-envoy-v1.0.0")
+        skip = [family for family in FAMILIES if family != "pi_envoy"]
+        stages = ("plan_and_reserve/plan_releases", "plan_and_reserve/reserve_releases", "publish")
+        shas = self.fixtures.shas
+        waiting = [shas[1]]
+        for version, previous, arrivals, released in (
+            ("1.0.1", "1.0.0", 3, shas[1:2]),
+            ("1.0.2", "1.0.1", 3, shas[2:5]),
+            ("1.0.3", "1.0.2", 0, shas[5:8]),
         ):
-            with self.subTest(name=name):
-                admission = self.work / name
-                admission.mkdir()
-                for index, state in enumerate(states, 1):
-                    (admission / f"runs-{index}").write_text(json.dumps(state))
-                (admission / "runs").write_text(json.dumps(states[-1]))
-                (admission / "own").write_text(json.dumps(own))
-                if compared is not None:
-                    (admission / f"compare-{newer}").write_text(compared)
-                for filename, content in files.items():
-                    (admission / filename).write_text(content)
-                result, output, compared_sources = self.run_admission(admission, GITHUB_REPOSITORY="example/project",
-                                                                      GITHUB_SHA=source, GITHUB_RUN_ID="100")
-                self.assertEqual(result.returncode == 0, admitted is not None, result.stderr)
-                self.assertEqual(output, f"admitted={admitted}\n" if admitted else "")
-                if name in expected_compares:
-                    self.assertEqual(compared_sources, expected_compares[name])
-        for name, override in (("other-event", {"GITHUB_EVENT_NAME": "workflow_dispatch"}), ("other-ref", {"GITHUB_REF": "refs/heads/other"}),
-                               ("other-workflow-ref", {"GITHUB_WORKFLOW_REF": "example/project/.github/workflows/ci.yaml@refs/heads/main"}),
-                               ("malformed-run-id", {"GITHUB_RUN_ID": "0100"})):
-            with self.subTest(name=name):
-                admission = self.work / name
-                admission.mkdir()
-                (admission / "runs").write_text(json.dumps([own]))
-                (admission / "own").write_text(json.dumps(own))
-                result, output, _ = self.run_admission(
-                    admission, **{"GITHUB_REPOSITORY": "example/project", "GITHUB_SHA": source, "GITHUB_RUN_ID": "100"} | override)
-                self.assertEqual((result.returncode == 0, output), (False, ""), result.stderr)
-
-    def test_admission_with_recorded_github_answers(self):
-        """release-admission.sh against GitHub's answers for cybermonklabs/legion, recorded on
-        2026-12-29 from 01:58Z to 02:06Z while main-push runs waited for release-production, and
-        trimmed to the fields the script reads (testdata/release-admission). Run 52428702560 at
-        16fd2352 was queued behind four newer runs; run 52430323073 at 62fc43cb was the newest.
-        GitHub lists a main push on a commit that is not a descendant only after a push of an older
-        commit, in the same second, or a force push, so the behind and diverged cases point the
-        recorded newest entry at a commit whose recorded comparison with 16fd2352 is behind
-        (8f54b716, its parent) or diverged (f4bed909, the head of pull request 15805). The
-        completed-descendants case sets the status of the recorded newer runs to completed, and the
-        queued-descendant case sets the status of the newest entry to queued."""
-        data = SCRIPTS / "testdata/release-admission"
-        source, run_id = "16fd2352ac81ba426f290076beaba3250f70c896", "52428702560"
-        newest, newest_id = "62fc43cb7447df5345b3295379562a5a8e6acf7f", "52430323073"
-        descendant, behind, diverged = ("9228d65c4e6862449de336d9791ea8e99aef43f7", "8f54b7168c0b0dad0080bdd284555a3cdc1cf891",
-                                        "f4bed909d5e5b9635e7bd8dcc097173de5a5415a")
-        recorded = (data / "runs-created-from-2026-12-29T015328Z.json").read_text()
-        window = json.loads(recorded)["workflow_runs"]
-        first, own = window[0], window[-1]
-        self.assertEqual((first["head_sha"], first["status"], str(own["id"])), (descendant, "pending", run_id))
-
-        def listed(*runs):
-            return json.dumps({"total_count": len(runs), "workflow_runs": list(runs)})
-
-        ended = listed(*({**run, "status": "completed"} if run is not own else run for run in window))
-        for name, sha, run, listing, answers, admitted, compares in (
-            ("newest-run", newest, newest_id, (data / "runs-created-from-2026-12-29T020536Z.json").read_text(), (), "true", []),
-            ("pending-descendant", source, run_id, recorded, (descendant,), "false", [descendant]),
-            ("queued-descendant", source, run_id, listed({**first, "status": "queued"}, *window[1:]), (descendant,), "false", [descendant]),
-            ("completed-descendants", source, run_id, ended, (), "true", []),
-            ("behind-candidate", source, run_id, listed({**first, "head_sha": behind}, own), (behind,), "true", [behind]),
-            ("diverged-candidate", source, run_id, listed({**first, "head_sha": diverged}, own), (diverged,), "true", [diverged]),
-            ("failed-compare", source, run_id, recorded, (), None, [descendant]),
-            ("own-read-names-another-commit", newest, run_id, listed(), (), None, []),
-        ):
-            with self.subTest(name=name):
-                admission = self.work / f"recorded-{name}"
-                admission.mkdir()
-                shutil.copy(data / f"run-{run}.json", admission / "own")
-                (admission / "list-body").write_text(listing)
-                for candidate in answers:
-                    shutil.copy(data / f"compare-{source}...{candidate}.json", admission / f"compare-{candidate}")
-                result, output, compared = self.run_admission(admission, GITHUB_REPOSITORY="cybermonklabs/legion",
-                                                              GITHUB_SHA=sha, GITHUB_RUN_ID=run)
-                self.assertEqual((result.returncode == 0, output), (admitted is not None, f"admitted={admitted}\n" if admitted else ""),
-                                 result.stderr)
-                self.assertEqual(compared, compares)
-                if admitted == "false":
-                    self.assertIn(descendant, (admission / "summary").read_text())
-                if name == "own-read-names-another-commit":
-                    self.assertFalse((admission / "calls").exists())
+            source, pushed = waiting[0], []
+            run = WorkflowRun(version, world, sha=source, real_plan=True, skipped=skip, on_before_job={
+                stage: lambda _run: pushed.append(world.commit()) for stage in stages[:arrivals]})
+            self.assertEqual(run.ledger("unanswered"), [], version)
+            self.assertEqual(run.ledger("release"), [("release", f"pi-envoy-v{version}")], run.ledger("failure"))
+            self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])["pi_envoy"]["previous"], previous)
+            before, after = (world.tag_commit(f"pi-envoy-v{name}") for name in (previous, version))
+            self.assertEqual(self.fixtures.git("rev-list", "--reverse", f"{before}..{after}").split(), released, version)
+            (running, *waiting), _ = release_runs([(sha, "push") for sha in (source, *pushed)])["release-packages-main"]
+            self.assertEqual(running, source, version)
+        self.assertEqual(waiting, [])
 
 
 class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
     def test_locks_hold_only_reservation_and_shared_pointer_writes(self):
         # Planning and reservation share one queue. Each signer queues its own versioned writes
         # (npm latest, Listener latest, the release pin, the exact-tag guard before a release) in a
-        # queue of its own, and pushes content-addressed images outside every queue.
-        groups = {}
-        for filename in ("release.yaml", "release-plan-reserve.yaml", "worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml", "aws-provider.yaml"):
-            document = load_workflow(filename)
-            for scope, item in [(filename, document), *((f"{filename}/{name}", job) for name, job in document["jobs"].items())]:
-                config = item.get("concurrency") or {}
-                if str(config.get("group", "")).startswith("release-"):
-                    groups[scope] = config["group"]
-                    self.assertEqual(config, {"group": config["group"], "cancel-in-progress": False, "queue": "max"}, scope)
-        self.assertEqual(groups, {
-            "release-plan-reserve.yaml": "release-production", "aws-provider.yaml/reserve": "release-production",
-            "worker-image.yaml/publish": "release-publish-worker", "release-envoy-listener.yaml/publish": "release-publish-listener",
-            "release-envoy-infra.yaml/publish": "release-publish-infra",
+        # queue of its own, and pushes content-addressed images outside those queues.
+        queued = {"cancel-in-progress": False, "queue": "max"}
+        self.assertEqual(inner_queues(), {
+            "release-plan-reserve.yaml": {"group": "release-production", **queued},
+            "aws-provider.yaml/reserve": {"group": "release-production", **queued},
+            "worker-image.yaml/publish": {"group": "release-publish-worker", **queued},
+            "release-envoy-listener.yaml/publish": {"group": "release-publish-listener", **queued},
+            "release-envoy-infra.yaml/publish": {"group": "release-publish-infra", **queued},
         })
         placed = {
             "worker-image.yaml": {
@@ -1992,20 +1830,11 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 self.assertNotIn(("attest", WORKER_IMAGE), run.ledger("attest"))
 
     def test_atomic_queue_distinct_versions_newer_finishes_first_and_failed_reservation_recovery(self):
-        sites = []
-        for filename in ("release.yaml", "release-plan-reserve.yaml", "worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml", "aws-provider.yaml"):
-            document = load_workflow(filename)
-            for scope, item in [(filename, document), *((f"{filename}/{name}", job) for name, job in document["jobs"].items())]:
-                config = item.get("concurrency", {})
-                if str(config.get("group", "")).startswith("release-"):
-                    if config["group"] == "release-production":
-                        sites.append(scope)
-                    self.assertFalse(config["cancel-in-progress"])
-                    self.assertEqual(config["queue"], "max")
-                    self.assertEqual(simulate_queue(config, ["active", "wait-1", "wait-2", "wait-3"]), (["active", "wait-1", "wait-2", "wait-3"], []))
-                    for control in ({"group": config["group"]}, config | {"queue": "single"}):
-                        self.assertEqual(simulate_queue(control, ["active", "wait-1", "wait-2", "wait-3"]), (["active", "wait-3"], ["wait-1", "wait-2"]))
-        self.assertEqual(set(sites), {"release-plan-reserve.yaml", "aws-provider.yaml/reserve"})
+        arrivals = ["active", "wait-1", "wait-2", "wait-3"]
+        for scope, config in inner_queues().items():
+            self.assertEqual(simulate_queue(config, arrivals), (arrivals, []), scope)
+            for control in ({"group": config["group"]}, config | {"queue": "single"}):
+                self.assertEqual(simulate_queue(control, arrivals), (["active", "wait-3"], ["wait-1", "wait-2"]), scope)
         world = self.world("race")
         world.tag("pi-envoy-v1.0.0", world.base_sha)
         world.set_release("pi-envoy-v1.0.0")
