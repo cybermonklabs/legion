@@ -191,7 +191,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	}
 	rows, err := r.pool.Query(ctx, `
 		select delivery_guid, payload, attempts, received_at, owed_since from delivery_owed_envelopes
-		where ((owed_since >= $1 or kind = any($6)) and next_attempt_at <= $2 and ($4 or kind = 'pr' or kind = any($6))) or delivery_guid = any($5)
+		where (owed_since >= $1 and next_attempt_at <= $2 and ($4 or kind = 'pr' or kind = any($6))) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
 		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil, keptGUIDs, owedAuthorityKinds)
 	if err != nil {

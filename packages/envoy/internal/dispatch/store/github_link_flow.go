@@ -86,7 +86,7 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 	statement := `update github_connections set state = 'connected', github_user_id = $3, github_login = $4,
 		access_token = $5, refresh_token = $6, access_expires_at = $7, refresh_expires_at = $8,
 		connection_generation = connection_generation + 1, token_generation = token_generation + 1,
-		refresh_claimant = null, refresh_claim_until = null, linked_at = clock_timestamp(), updated_at = clock_timestamp()
+		refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
 		where issuer = $1 and subject = $2 and connection_generation = $9`
 	if claim.ConnectionGeneration == 0 {
 		statement = `insert into github_connections (issuer, subject, state, github_user_id, github_login,

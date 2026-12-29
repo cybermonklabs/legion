@@ -339,7 +339,7 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("%w: commit its hand-off: %w", errPushNotHandedOver, err)
+		in.tuning.log.Warn("dispatch delivery: a push's hand-off did not commit", "error", err)
 	}
 	if left > 0 {
 		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
