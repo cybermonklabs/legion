@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A `CALLER_SHAPE_REFUSED` refusal of a CI-results push run names the check that holds
+  `ci-results-push.yaml` to its one shape, rule 19 (p) of `check-workflow-files.sh`, in place of
+  `check-ci-filters.sh`, which no longer exists.
+time: 2026-12-04T13:32:08Z
+custom:
+  Issue: pr6877

@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Document writes classify queued browser updates in batches from their stored read point without retaining another document copy. Prefix reads use the captured history generation, reuse the caller's transaction and restore its timeout after a bounded read. A cold socket retains its admission's decoded source while an earlier unload is still counted. A later operation's intentional deletion of its own earlier text is not reported as text lost to a concurrent writer. Block ID repairs copy repaired nodes without changing the edit's shared before tree.
+custom:
+  Issue: INFRA-7430

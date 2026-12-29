@@ -1,0 +1,10 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "envoyjsontest",
+    srcs = ["envoyjsontest.go"],
+    data = ["//packages/contracts:envoy_json_fixtures"],  # keep
+    importpath = "github.com/sjawhar/envoy/envoyjsontest",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/testcheckout"],
+)

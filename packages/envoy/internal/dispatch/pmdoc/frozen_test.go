@@ -338,7 +338,9 @@ func BenchmarkUpdateYText(b *testing.B) {
 			name   string
 			update func(*crdt.Transaction, *crdt.YXmlText, []*Node) error
 		}{
-			{name: "live", update: updateYText},
+			{name: "live", update: func(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error {
+				return updateYText(txn, text, want, newStrictTexts())
+			}},
 			{name: "frozen", update: frozenUpdateYText},
 		} {
 			b.Run(fmt.Sprintf("%d/%s", runs, variant.name), func(b *testing.B) {

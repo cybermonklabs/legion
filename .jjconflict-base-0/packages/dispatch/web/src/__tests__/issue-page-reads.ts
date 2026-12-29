@@ -1,0 +1,68 @@
+import { http } from "msw";
+
+import type {
+  Artifact,
+  ArtifactText,
+  ArtifactVersionText,
+  GraphReferences,
+  IssueCoverage,
+  IssueReferences,
+} from "../api/types";
+import { type GraphNode, graphNode } from "./graph-fixture";
+import { answerRequests } from "./network";
+import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
+
+export function answerIssuePageReads(
+  recordOf: (id: string) => Artifact | undefined,
+  resolve?: (reference: string) => GraphNode | undefined
+): void {
+  answerRequests(
+    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([])),
+    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
+      Response.json({
+        gaps: [],
+        has_plan: false,
+        issue: String(params.key),
+        requirements: [],
+        spec_artifact_id: "",
+      } satisfies IssueCoverage)
+    ),
+    http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
+    http.get("/api/v1/issues/:key/references", () =>
+      Response.json({
+        linked_from: [],
+        links: [],
+        members: [],
+        truncated: false,
+      } satisfies IssueReferences)
+    ),
+    http.get("/api/v1/references", ({ request }) => {
+      const to = new URL(request.url).searchParams.get("to") ?? "";
+      return Response.json({
+        edges: [],
+        node: resolve?.(to) ?? graphNode({ id: to, kind: "artifact" }),
+      } satisfies GraphReferences);
+    }),
+    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    http.get("/api/v1/artifacts/:id/text", () =>
+      Response.json({
+        markdown: "",
+        token: "sha256:empty",
+        version: null,
+        unsettled: true,
+      } satisfies ArtifactText)
+    ),
+    http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
+      Response.json({
+        authors: [],
+        created_at: "2026-09-09T00:00:00Z",
+        markdown: "",
+        named: false,
+        number: Number(params.version),
+        summary: null,
+      } satisfies ArtifactVersionText)
+    ),
+    artifactRecordHandler(recordOf),
+    ...decisionsAndReadMarkHandlers()
+  );
+}

@@ -960,5 +960,36 @@ func layoutSize(l *Layout) int {
 	if len(keys.byHash) > 0 {
 		size += 64 + len(keys.byHash)*(int(unsafe.Sizeof(footnoteKeyHash{}))+int(unsafe.Sizeof(0)))*16/7
 	}
+	if l.records != nil && len(l.records.stamped) > 0 {
+		size += 64 + len(l.records.stamped)*(int(unsafe.Sizeof(0))+int(unsafe.Sizeof(blockStored{})))*16/7
+		for _, stored := range l.records.stamped {
+			size += blockStoredPayloadSize(stored)
+		}
+	}
+	return size
+}
+
+func blockStoredPayloadSize(stored blockStored) int {
+	size := cap(stored.found) * int(unsafe.Sizeof(misread{}))
+	for _, found := range stored.found {
+		size += len(found.id) + len(found.differs) + len(found.kind) + len(found.reason)
+	}
+	size += cap(stored.spreads) * int(unsafe.Sizeof(""))
+	for _, spread := range stored.spreads {
+		size += len(spread)
+	}
+	size += cap(stored.read) * int(unsafe.Sizeof(storedFingerprint{}))
+	spreads := func(entries []storedSpread) int {
+		payload := cap(entries) * int(unsafe.Sizeof(storedSpread{}))
+		for _, entry := range entries {
+			payload += len(entry.id)
+		}
+		return payload
+	}
+	size += spreads(stored.writtenSpreads)
+	size += cap(stored.readSpreads) * int(unsafe.Sizeof([]storedSpread(nil)))
+	for _, reading := range stored.readSpreads {
+		size += spreads(reading)
+	}
 	return size
 }

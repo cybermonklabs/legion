@@ -2534,7 +2534,7 @@ func TestABrowserThatJoinsDuringARebuildNeverHoldsTheReplacedHistory(t *testing.
 			return err
 		}
 		defer op.abandon()
-		valid, err := service.readForkTree(op.fork)
+		valid, err := service.readForkTree(ctx, op.write)
 		if err != nil {
 			return err
 		}

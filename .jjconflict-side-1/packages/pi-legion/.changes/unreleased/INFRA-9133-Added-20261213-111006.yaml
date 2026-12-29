@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The daemon retains the review assignment route for existing clients.
+  An architect can record an exact pull request head for a reviewer on its issue tree.
+  Recording an assignment does not start or retry a reviewer.
+time: 2026-12-13T11:10:06.879587630Z
+custom:
+    Issue: INFRA-9133

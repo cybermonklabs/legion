@@ -1,0 +1,53 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+)
+
+var routeWriterRows = []struct {
+	name    string
+	prepare func(t *testing.T) (*store.Pool, func(context.Context) error)
+}{
+	{name: "API route: POST of a handoff completion that reports a production check's look", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
+		h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+		seedIssueAt(t, h, "LEGION-208", phase.Done)
+		seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+		tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
+		request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass",
+			CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}
+		return h.store.Pool(), func(context.Context) error {
+			h.requestUnsettled(http.MethodPost, "/legion/v1/handoff/complete", request, nil)
+			return nil
+		}
+	}},
+}
+
+func TestEveryRouteWriterTakesTheSharedBarrier(t *testing.T) {
+	t.Parallel()
+	for _, row := range routeWriterRows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("with the barrier held", func(t *testing.T) {
+				t.Parallel()
+				pool, write := row.prepare(t)
+				if !testpg.WaitsBehindTheBarrier(t, pool, write) {
+					t.Errorf("%s did not wait behind the exclusive barrier", row.name)
+				}
+			})
+			t.Run("control: with no barrier held", func(t *testing.T) {
+				t.Parallel()
+				_, control := row.prepare(t)
+				if !testpg.ReturnsUnheld(t, control) {
+					t.Errorf("%s did not return with no barrier held", row.name)
+				}
+			})
+		})
+	}
+}

@@ -1,0 +1,287 @@
+---
+title: Search
+---
+## Search
+
+Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
+Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR`, except on PostgreSQL 17 after a non-ASCII space, so that a prose question does not become an operator query.
+A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator, unless the word directly follows a closing quote or, for the colon, ends in `(` or `()`.
+PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes outside a phrase before one word, standing apart from it, is refused.
+A condition that no text meets can leave an operator query with no match, although pasted bullets and flags often write one by accident, so a search of the present that finds nothing visible retries its ranking words, where it has any, without the conditions.
+Do not rely on broadening to search a single-dash flag: the retry ranks by the excluded word only where the query also writes its stem without the dash.
+The separate `/api/v1/search/results` path makes a build older than that route refuse a search narrowed by more than `project` rather than silently return unnarrowed results during a rolling release; a build that serves the route but predates the `kind` filter still drops `kind`.
+
+Use `dispatch search: broadened read ended at its bound` warnings to count broadened reads that reach their bound or that an administrator cancels.
+Their search records do not distinguish that timed-out retry from a retry that found nothing.
+
+Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
+In the joined meaning statement, a project-label test on an ask window can make the planner reread windows for each candidate.
+Each arm that walks windows and joins their owner tests access on the joined row, not on the owner's scan, so that the statement reads little more, for a reader who may read most rows, than it does without the tests.
+In a search of the present, unjoined ask and message arms check a row's project label, where it has one, before fetching the owner so a restricted reader does not read an unreadable owner again.
+Keep the issue-owner access check after `meaning_issue_nearest`: a vector's project label alone must not authorize an issue.
+In a search of the present, the owner rule for projectless ask candidates stays outside the vector walk because its own reads can prevent use of `embeddings_cosine_ask_part`.
+An unreadable projectless ask can therefore use a candidate place there without being returned.
+The meaning ask arm of a search at a past time reads the present document, which names the same session, because no write moves a document between a project and a session.
+Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project.
+Use a post's own write time for `updated_since`: its issue's `updated_at` advances on events elsewhere on the issue.
+The BM25 indexes share statistics across readable and unreadable projects, so filtering access does not isolate ranking from unreadable text.
+Each kind's own index scores on that kind's statistics alone, so scores that must compare across kinds come from the indexes over every kind once those are built.
+A row that the reader may not read never counts toward a kind's cut-off (`SearchKindDepth`).
+It does count toward `searchBM25ConditionCandidateLimit`, which bounds the cost of the read.
+On production, with that limit nine searches of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than by the ordered scans, and two whose words about 200,000 rows held 0.23 and 0.24 s slower.
+In a search of the present that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
+The capped count does so too, except for status comments where the reader may not read every project: eight counts at 4 MB took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
+
+PostgreSQL holds at most 1,048,575 bytes of lexemes and positions in one vector.
+Text with distinct words can reach that bound before it reaches the document-size limit.
+`public.issues` reserves heap space with `fillfactor` so an update can keep its new row version on the old version's page.
+The target guarantees no page's free space and does not repack existing pages.
+A first update on a packed page can move the row and add GIN entries even when its search vector is unchanged.
+With `fastupdate = off`, those entries go directly into the index.
+A HOT update needs room on the old page and must not change a column used by a non-summarizing index, including an index expression or predicate.
+Summarizing indexes such as BRIN are exempt from that indexed-column restriction, and a HOT update adds no GIN entry.
+
+A comment or document meaning arm would have to scan its kind's vectors because no vector index that an arm may read holds either kind.
+At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
+
+**Rebuilding the search table.**
+
+Keep a Dispatch server with the `worker` role running while the queue worker rebuilds the rows.
+Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
+The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
+It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
+The worker reads current source rows when it drains each batch; do not truncate `search_items`.
+
+```sql
+set statement_timeout = 0;
+
+insert into search_items_queue (kind, item_id)
+select 'issue', key from issues
+union
+select 'document', id::text from artifacts where kind = 'doc' and project_key is not null
+union
+select 'comment', id::text from comments
+union
+select 'ask', id::text from asks
+union
+select 'message', id::text from messages where issue_key is not null
+union
+select kind, id from search_items;
+```
+
+The rebuild runs in the worker's ordinary batches while searches remain available.
+Search can omit an item whose row is missing until its batch finishes.
+The new text of an edit can wait behind the rows queued before it.
+Repeat `select count(*) from search_items_queue;` until the queue is empty, then search for the item again.
+On a database receiving writes, new queue entries can arrive during that wait.
+The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
+
+A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
+with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.
+Do not replace a missing search index with an unrestricted scan: reading a kind's newest rows can exceed the search bound at production scale, and took 60.4 s on a copy of that scale with 701,617 items.
+The search indexes of `search_items` build outside migrations because a production-sized build would hold readiness for many minutes.
+Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
+pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so a cancel or a terminate takes effect only after the scan and the segment writing and compaction that follow it.
+A pod stopped during that scan can leave its backend finishing the index build.
+
+pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
+Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold more than a small share of the rows (`searchBM25WideShare`).
+On production the wide index lost at a share of 4.4% and won at shares of 9.2% to 22.4%.
+A search with a condition took 4.8 s at the median over the wide index there, against 1.9 s over the kinds' own, so the first ranked text read of a search with a condition never takes the wide one.
+Nor does one with a status, author or time filter: those were not measured apart, but hold back rows that the scan hands back.
+Neither does a restricted member's search of every project, whose label names every project while the owner tests keep few rows, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
+Keep the rescore (`searchBM25RescoreDepth`) below pg_textsearch 1.7.0: a repack of `search_items` removes the HOT-chain defect that can corrupt multi-word index scores only until the next `bm25` build over rows that have such chains.
+Measure from 1.7.0 on whether it is still needed.
+Rescoring cannot recover a candidate that an incorrect index score leaves outside the scan's limit.
+On production, a rescore of the first 20 answered the reference top 10 in 516 of 519 lists, as a rescore of 50 did, and took 0.64 s at the median against 1.00 s; with no rescore, 513 lists were right.
+
+Keep operator-condition candidates in one shared CTE: reading the condition separately for each kind repeats a phrase's heap recheck over the same candidates.
+The condition-word scan has `searchConditionWordsBudget` because cold heap reads can take much longer than warm counts (for 11 searches, 9 to 148 ms warm and, calculated at 0.687 ms a page, at most 3.3 to 36.8 s cold); an incomplete count must fall back to ordered scans.
+PostgreSQL 18 estimates 64 bytes per heap page for an exact bitmap, so 16 MB covers about 262,000 pages rather than an arbitrarily large table; `search_items` had 155,902.
+The materialized candidate CTE can spill under `work_mem`, and each kind reads those candidates again.
+Keep the kind's ctid lookup written as `(s.kind = 'X') is true` so a btree on kind does not turn it into another kind-wide scan.
+`search_condition_words` needs its own settings because the surrounding BM25 read disables bitmap scans, the access path PostgreSQL uses for GIN.
+PostgreSQL does not inline a function with a `SET` clause, and restores the settings when the function returns.
+The BM25 expression indexes on `text || ''` and `name || ''` keep ordered scans of bare `text` and `name` from choosing the all-kind indexes.
+The Boolean name scan avoids walking many partial name matches to find the few names that contain every ranking word.
+Its operand bound is `searchBM25BooleanOperands`, which reflects pg_textsearch 1.5.1's Boolean-scan limit.
+Stored word counts can spare a long candidate the parse of its whole text when it is scored.
+Keep the ranked BM25 read at the query's top level or in a `FROM` subquery: pg_textsearch 1.5.1 does not take its ranked top-k path inside a CTE.
+The literal query and scan settings also avoid pg_textsearch plans that return nonmatches at score zero or sort on one constant score.
+Boolean scans require `default_text_search_config = english`, because the left side of `@@` is parsed with that setting.
+Every server that loads pg_textsearch below 1.6.0 must set `pg_textsearch.compress_segments` off, as the `gcp:Dispatch` component does on the instance that it creates.
+Version 1.5.1 can read beyond the end of a compressed posting segment and fail searches and vacuum with `XX000 Invalid logical page` ([the upstream defect](https://github.com/timescale/pg_textsearch/issues/584)).
+Turning the setting off does not mend an index that already holds compressed segments: `REINDEX` it with the setting off and `statement_timeout` at 0, or move to 1.6.0, which reads them.
+Below 1.7.0 a `REINDEX` by hand can leave `search_items` in need of a repack, and no log line says so.
+Cloud SQL's extension list gives no version of pg_textsearch, so read the one that the server has loaded with `SHOW pg_textsearch.library_version`; before the boot creates the extension, read `default_version` from `pg_available_extensions`.
+Dispatch's tests of BM25 run against 1.5.1.
+Do not stem operator-query lexemes twice: the English stemmer can turn `univers` into `univ`.
+Deleted comments and messages need their own delete-mark check because the keyword worker runs after the delete commits, and an empty vector can still match a query of exclusions.
+On a database that ranks with BM25, the newest-items read of a conditions-only search of the present goes through the btree index, where it can stop at its limit before it has tested every matching row for visibility.
+The BM25 read, capped count and page statement share a repeatable-read snapshot so a concurrent write cannot give them different views of the corpus.
+
+The embedding queue spaces its calls even when none is throttled, because back-to-back calls can trip a provider's rate limit even within its quota.
+Claim and settle a blank row under the same row lock so a concurrent text change cannot be settled as blank.
+PostgreSQL rereads a row that a write changed and committed after the claim's statement began; a later writer waits for the claim's lock and then queues its new text.
+Azure AI Foundry can answer `500` to an empty embedding input, which needs no vector.
+pgvector refuses NaN and infinite values, so a non-finite response must not be stored as a successful vector.
+The block-index tick, not the write, writes the windows of the blocks a write records, so such a write holds its owner's lock for its own rows alone, and the windows appear after the write rather than within it.
+In the server, only the block index adds windows.
+A repair that invented a window could embed text no reader can reach.
+Block windows give a passage late in a long document its own vector rather than relying on one vector for the whole text.
+Before the active identity's repair drops another identity's vectors of text that is not blank, or retries its dead rows of such text that has not changed, the configured embedder must answer successfully, through the queue or a canary.
+Otherwise a bad deployment name or credential could remove the only available vectors.
+Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
+It also keeps recording issues' inputs, because until a run records an issue's new ones, later changes of its embeddings row can build and hash its text.
+Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
+A migration that changes `issue_embedding_text` or `issue_embedding_spec` must empty `embedding_issue_sources` in that migration, and then refresh every row of `search_coverage_issues` in the same release.
+Both record the inputs of that text, not the functions that make it, so a refresh before the emptying counts old vectors as current.
+An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process with an embedder starts, and again after a failed one.
+Coverage repair runs separately from queue draining so a large repair does not stop the queue embedding rows already added.
+The queue's two loops each take a connection mark of their own (`poolguard.ForConcurrentRead`), because the pool refuses a second connection to a caller whose mark says that it holds one, and loops that shared a mark would refuse each other while either had a cursor open.
+
+Counts run even without an embedder because counted writes do not depend on embedding being configured.
+Coverage deltas avoid making every write contend on the same counter row.
+The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
+After such writes, the report can count too many or too few items until the next recount ends.
+A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
+A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings`, which repeats both.
+Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
+The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
+Keep the window-kind regex without a common fixed prefix so a btree on kind cannot select the recount's rows.
+Do not choose that plan from table statistics: hash equality within a row and stale visibility estimates can select far slower scans.
+The coverage report and the window recount disable sort, parallel workers and JIT so estimates do not introduce a sorted aggregate, a slower parallel plan or compilation work absent from their measurements.
+Index scans remain enabled because oldest-wait probes need the first matching index entry.
+
+A queue must start after its process registers so processes starting with different embedders agree on one active identity rather than dropping each other's vectors.
+A process with a different identity can return keyword-only results without a degradation mark because search compares only vectors of its own identity.
+After an identity change, meaning search finds only text embedded under the new identity until the queue catches up, and a search at a past time never finds by meaning what was embedded again after that time; the absence of a degradation mark does not prove complete coverage.
+During such a change, with the roles in processes of their own, no queued item is embedded from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
+An `api` process still embeds search queries with its own embedder.
+
+A model change on Azure takes a new deployment name or endpoint host, since the embedder's identity names the host and the deployment, not the model behind them.
+Background embedding shares one token bucket across processes because a provider's quota belongs to the account or deployment, not one process; a call whose reservation fails goes out without it.
+With different ceilings, the shared bucket refills no faster than the larger ceiling; this does not turn a token bucket's burst allowance into a strict per-minute cap.
+
+The keyword-history fill runs under a renewable duty hold, so that one process fills at a time.
+After a batch that read events and succeeded, it rests as long as the batch ran, to keep to at most half of one backend's time.
+The fill rereads a held event horizon because a transaction that rolls back sends no notification.
+A missed hold-release notification costs a process that waits for the fill's hold the time until its next try; a holder that died is replaced only when its hold expires.
+The keyword-history fill's lease-pool reservations keep a batch from waiting behind requests and its hold renewal from waiting behind a batch.
+
+Coverage fold and recount take one transaction-scoped lock, so a fold cannot add deltas to a base that the recount is replacing, and two processes take turns without a lease.
+Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
+Coverage repair takes no pass lease because the two configurations in a rolling release must each run their own repair rather than let the older process stand in for the newer one.
+
+### Ranking and paging
+
+A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
+Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
+A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.
+Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
+Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
+Keep the page's project in `number_project`, not `project`, so a bare issue number can prefer that project without narrowing the search to it.
+Past-time search divides the fused scores of hits not promoted by key by `searchFusionK + 1` to retain the published `rank` scale.
+Without a status, author or `updated_since` filter, and with words to rank by, it leaves out deleted posts by an anti-join on the partial index of deleted ids, so that it reads far fewer posts' rows before it ranks the matches: 38,588 matched comments took 1.7 s of a first run to read.
+
+The scoped count and the condition-word function set `work_mem` to 16 MB because a lossy bitmap must recheck query words on heap rows: 0.72 s at 4 MB against 86 ms at 16 MB to count 50,001 rows, and 1.56 to 2.36 s against 0.17 to 0.31 s for eight scoped counts.
+The measured scoped counts do not improve at 32 or 64 MB over 16 MB; 8 MB is unmeasured.
+Measurements of the meaning statements of 16 searches that name a project, at 4 and 16 MB, return the same pages, in the same order and time, so they do not justify raising the meaning statements' budget.
+Measure an all-project count that is filtered, or whose reader sees few projects, before extending the 16 MB to it.
+An unfiltered count for a reader of most projects reaches its cap early when its words are common and no condition narrows it, so it needs no higher budget.
+The count runs after the BM25 read ends, so that one read transaction holds one of the two large bitmaps at a time.
+A bitmap can take more memory than PostgreSQL's estimate, because its page table doubles as it grows: at most about 36 MiB where the estimate meets 16 MB.
+For a reader who cannot see every project, the count tests the visible text of a generated status comment and not its stored text, which can name what the reader may not see.
+
+[`work_mem`](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-WORK-MEM) is a per-operation memory budget, not a hard allocation limit or a limit on a statement's total memory.
+Hash operations use `work_mem` times `hash_mem_multiplier` (2 by default); pgvector's iterative HNSW scans use `work_mem` times `hnsw.scan_mem_multiplier` (1 by default), and `hnsw.max_scan_tuples` (20,000 by default) can end one first.
+The count's matching-row cap does not bound the work of building its bitmap.
+
+Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
+The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
+In a search of the present, a walk of a vector index that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
+Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
+Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
+On a copy of a production export `search_items` is empty, so the keyword half measures nothing there.
+The API test's synthetic corpus does not measure production scale.
+
+### Ranking without pg_textsearch
+
+A PostgreSQL that does not offer the extension `pg_textsearch`, as Aurora PostgreSQL does not, ranks the keyword half of a search with PostgreSQL's built-in text search.
+[Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says why the database alone decides the ranking, with no setting for it.
+Dispatch refuses to start on a database that holds the extension while its server does not load the library, because every read and write of a table with a `bm25` index would fail there.
+The built-in read ranks every match of the query's words with no cap, so a search with many matches can pass the statement's bound and answer `503 SEARCH_TIMEOUT`.
+Keep the access rule inside the built-in read, before its limit, so that a row the reader may not read changes nothing in the answer.
+PostgreSQL limits one vector to 1 MiB, so a document whose name and body together come near that limit is scored by its body alone.
+
+### Moving a database to BM25
+
+A database that ranks with the built-in text search moves to BM25 once its server loads `pg_textsearch`:
+
+1. Install `pg_textsearch` on the server and add it to `shared_preload_libraries`.
+   Below version 1.6.0, also set `pg_textsearch.compress_segments` to off.
+   On Cloud SQL, which offers the extension on PostgreSQL 17 and 18, set the database flag `cloudsql.enable_pg_textsearch` to `on`.
+   `gcloud sql instances patch --database-flags` replaces the whole list, so name every flag that the instance keeps.
+
+2. Restart the server, then restart every process of Dispatch.
+   The boot creates the extension.
+   Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of every process.
+   Where the server refuses the extension for another reason, such as a lock timeout, the boot's line `dispatch: keyword search ranks with PostgreSQL's built-in text search` gives the refusal as its `reason`: mend that, then restart Dispatch again.
+
+3. The boot logs `dispatch: keyword search ranks with BM25`, and Dispatch builds the BM25 indexes.
+   A BM25 index that no boot or migrate run built is built only by a process whose roles include `worker`, and whose boot found the extension or created it.
+   Until every search index is built, an answer to a question that holds a word to search by carries `degraded: indexes_building`, unless its meaning half already marked it, and can miss the items of a kind whose index is missing, as in every other index build.
+   Once every process from before the restart has stopped, search with `keywords_only` for a word that an item holds, not a stop word such as `the`, and wait until the answer carries no `degraded`.
+
+With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one [repack of `search_items`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build) once its indexes are built.
+
+Before you stop using BM25, agree it with the owner of every other database of the server that holds the extension, because these steps delete that application's BM25 indexes too.
+To stop using BM25, stop Dispatch and run `DROP EXTENSION pg_textsearch CASCADE` in every database of the server that holds the extension, while the server still loads the library; where it no longer does, load it again first.
+Then take the library out of `shared_preload_libraries`, or on Cloud SQL set `cloudsql.enable_pg_textsearch` to `off`, restart the server and start Dispatch.
+On an instance that `gcp:Dispatch` made, that lasts only until the component's next apply of the instance, which sets the flag to `on` again.
+
+### Search records
+
+Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
+Records whose `pipeline_version` differs come from another build, embedder or embedded-text version.
+In a record that a build from before the BM25 ranking stored, `broadened` marks a second search over the question's rarest words, whose steps are `rarest_words` and `broadened_statement`.
+The `fallback_reason` `embed_timeout` also marks a search that ended its embedding to keep `searchEmbedWaitReserve` for the page statement.
+`embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.
+An interactive search whose wait for a meaning slot ran out has no `fallback_reason`; its `shape` is `keyword-busy`.
+Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
+Keep result text out of the record and bound its query text so a record stays within its storage budget.
+When paging search records to a window's end, keep that end at least the search's duration plus `searchRecordStoreTimeout` before the read, because records are inserted after answers.
+Keep `searchRecordsWindowMax` small, because each page tests every record of its window.
+Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
+
+### Snippets
+
+`ts_headline` leaves out a token longer than 2,047 bytes on PostgreSQL 18.7 and one of 2,047 bytes or more on 18.6, so a tag of exactly 2,047 bytes is a space on 18.7 and left out on 18.6, and Dispatch reads both.
+PostgreSQL can treat dotted names and paths as whole tokens and leave their parts unmarked.
+The second-headline gate checks a stem's final `i` as `y` too because English stemming can write a final `y` as `i`.
+Select the parts headline over the finished page row, not in a lateral beside the first headline, which would add join-planning work to every search.
+A database locale that reads tag characters differently, or a cut across another token that `ts_headline` leaves out, can prevent source placement, so a snippet can retain `ts_headline`'s representation of those tags.
+
+### The near-copy check
+
+Titles filed from one template, one for each issue they concern, would score as copies of each other, so the scored query's `duplicateNamesAnotherIssue` leaves a candidate out where both titles name issue keys in capitals and the new one names neither the candidate nor a key of its title.
+The check compares a text of few terms by equality (`duplicateMinTerms`) because sharing one or two picked terms can otherwise score 1.0.
+The check's read has one bound, `duplicateGateTimeout`, because with two, a read that ends between them would refuse an unforced create while a forced one records that the check did not answer.
+Forced creates and unforced creates share one near-copy read so the recorded override cannot disagree with the refusal an unforced create would meet.
+Keep a nudge out of `title_matches`: released clients describe that member as a near copy the filer forced past.
+A forced create whose check does not answer records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
+A create that goes in because its refusal could not be recorded writes its row under the refusal's id, because that refusal's row can have committed unseen.
+Changes to the words that `pickRelatedTerms` picks for the near-copy check, to their weights, or to the scoring statement, require recalibrating `duplicateRefuseScore` and `duplicateNudgeScore`: both came from a replay of the history that `packages/envoy/scripts/near-copy-replay.sh` exports, and no test repeats it.
+The lexemes of the project's own issue keys are left out of the scored terms so a spec is not refused for citing an issue it ruled out.
+
+### The related-item check
+
+The related-item check prefers open-issue owners in its own project's list because a filer can act on them; otherwise keyword search can rank an issue closed as a duplicate above the open issue it was closed into.
+
+Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
+The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
+A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.
+Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check takes each older item of its own issue or document as counted and subtracts it.
+The `missing` message remains beside `outcome` so older clients can still distinguish a check not made from a search that found nothing.
+The check waits for the cross-project search only within the meaning stage's deadline, so that the wait costs no caller who still waits the own-project meaning result.
+
