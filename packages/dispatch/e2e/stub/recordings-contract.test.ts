@@ -12,7 +12,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import { TREE_HOLDERS, TREE_PAIR_KINDS, TREE_PAIRS } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
@@ -29,6 +28,142 @@ import {
   recordingsDirectory,
   recordingsUnder,
 } from "../stub/recordings";
+
+const SHARED_TREE_PAIRS: readonly string[] = [
+  "AcceptSuggestionResponse.body",
+  "AgentConversationMessage.body",
+  "ArchitectureComponentRead.prose",
+  "ArchitectureTreeNoneRead.reason",
+  "ArtifactApprovalWithTrees.reason",
+  "ArtifactReviewRead.reason",
+  "ArtifactVersionText.markdown",
+  "AskAnswerWithTrees.selected",
+  "AskAnswerWithTrees.text",
+  "AskEditPreviousWithTrees.question",
+  "AskOptionWithTrees.description",
+  "AskOptionWithTrees.label",
+  "AskResolutionWithTrees.reason",
+  "BlockPinRead.text",
+  "BroadcastCreated.body",
+  "BroadcastRead.body",
+  "BroadcastSummary.body",
+  "Candidate.first_line",
+  "CheckResult.observed",
+  "CommentWithTrees.body",
+  "CommentWriteResponse.body",
+  "Decision.text",
+  "GraphExcerptWithTrees.text",
+  "GraphNodeRead.text",
+  "IssueMessageResponse.body",
+  "ItemBlock.text",
+  "LensFinding.text",
+  "LensFindingRead.text",
+  "LensInvoked.verdict",
+  "LensKindRead.words",
+  "LensKindSourceRead.reference",
+  "LensKindSourceRead.standard",
+  "LensRead.verdict",
+  "LensReadKind.words",
+  "MessageReplyResult.body",
+  "MessageWithTrees.body",
+  "MyAnswerReply.body",
+  "MyAnswerRow.question",
+  "MyReplyReply.first_line",
+  "MyReplyRow.subject",
+  "PersonNode.title",
+  "Priority.description",
+  "PriorityAct.value",
+  "PriorityRow.description",
+  "ReferenceTarget.name",
+  "ReferenceTargetPin.text",
+  "ReplyBlockWithTrees.text",
+  "RequirementCoverage.text",
+  "RiskRead.early_warning",
+  "RiskRead.heading",
+  "RiskRead.prevention",
+  "SearchResult.snippet",
+  "SessionAnswer.selected",
+  "SessionAnswer.text",
+  "SessionAnswerAsk.question",
+  "TextAsk.answer",
+  "TextAsk.selected",
+  "TextWordingWithTrees.body",
+  "WriteSuggestion.snippet",
+];
+
+const V1_ONLY_TREE_PAIRS: readonly string[] = [
+  "ArtifactText.markdown",
+  "AskMentionResponse.question",
+  "AskThreadRow.question",
+  "AskWithTrees.question",
+  "CheckBlock.text",
+  "ConstraintRead.measurement",
+  "ConstraintRead.reference",
+  "ConstraintRead.standard",
+  "ConstraintRead.taken_where",
+  "ConstraintRead.value",
+  "DecisionEntry.answer",
+  "DecisionEntry.text",
+  "GraphExcerpt.text",
+  "InboxRow.question",
+  "IssueAskRow.question",
+  "IssueOpenAsk.question",
+  "MyReviewRow.reason",
+  "OpenAsk.question",
+  "PostHistoryEntry.body",
+  "PremortemLens.verdict",
+  "PremortemRisk.early_warning",
+  "PremortemRisk.heading",
+  "PremortemRisk.prevention",
+  "ReferenceLink.name",
+  "ReferencedBy.excerpt",
+  "RiskWritten.early_warning",
+  "RiskWritten.heading",
+  "RiskWritten.prevention",
+];
+
+const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentMessageV2.body",
+  "ArtifactReferenceV2.excerpt",
+  "ArtifactV2.markdown",
+  "AskV2.question",
+  "AskWriteV2.question",
+  "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "CheckV2.text",
+  "CommentReadV2.body",
+  "CommentWriteResponseWithWriteAdvice.body",
+  "GoingRequest.words",
+  "IssueMessageResponseWithWriteAdvice.body",
+  "IssueTreeNode.text",
+  "MeInboxAsk.question",
+  "MessageReadV2.body",
+  "MessageThreadV2.body",
+  "PostCorrectionV2.body",
+  "ReferenceRowV2.name",
+  "WorkflowAskRead.question",
+  "WorkflowIssueAskRead.question",
+];
+
+const TREE_PAIRS = {
+  dispatch: [...SHARED_TREE_PAIRS, ...V1_ONLY_TREE_PAIRS].sort(),
+  "dispatch-v2": [...SHARED_TREE_PAIRS, ...V2_ONLY_TREE_PAIRS].sort(),
+};
+
+const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
+  "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
+};
+
+const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
+  answer: ["asks", "entries"],
+  description: ["options", "priorities"],
+  label: ["options"],
+  name: ["description_references", "linked_from", "links", "targets"],
+  reference: ["constraints", "sources"],
+  title: ["rows"],
+  value: ["constraints"],
+  verdict: ["lens", "lenses"],
+  words: ["kind", "lens_kinds"],
+};
 
 interface OpenApiDocument {
   components?: { schemas?: Record<string, unknown> };
