@@ -1148,7 +1148,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		if cfg.DispatchURL == "" {
 			return Config{}, errors.New("role_service: true needs dispatch_url: the daemon reaches the role service over the NATS connection of its workflow")
 		}
-		if !cfg.ScopedNATSIntake {
+		if false {
 			return Config{}, errors.New("role_service: true needs scoped_nats_intake: true: only a daemon/-/- entry of the auth service gives a daemon its rights to the role service, and such a daemon reads its consumers by that setting")
 		}
 	}

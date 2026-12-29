@@ -275,7 +275,7 @@ const controllerNotRegistered = "controller not registered; run legion controlle
 func controllerProber(cfg config.Config, p plan, pool *store.Pool, log *slog.Logger) *controller.Prober {
 	options := controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log}
 	if p.roleService != nil {
-		options.RoleHolder = p.roleHolder(cfg.EnvoyURL, pool, log)
+		options.RoleHolder = p.roleService.RoleHolder
 	}
 	return controller.NewProber(options)
 }

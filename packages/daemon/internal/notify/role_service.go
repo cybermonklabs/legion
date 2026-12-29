@@ -167,7 +167,7 @@ func (c *RoleServiceClient) ask(ctx context.Context, subject string, header nats
 		return fmt.Errorf("%w on %s (%w): no role service answers there, or the auth service gives this daemon no right to it", ErrNoAnswer, subject, why)
 	}
 	cut := func(why error) error {
-		return fmt.Errorf("%w on %s: the fault is in the daemon's own NATS connection: %w", ErrNoAnswer, subject, why)
+		return fmt.Errorf("%w on %s: no role service answers there: %w", ErrNoAnswer, subject, why)
 	}
 	conn := c.connection()
 	if conn == nil || !conn.IsConnected() {
