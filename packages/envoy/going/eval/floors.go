@@ -29,7 +29,7 @@ const (
 
 	JudgeCalibrationAnswers = 30
 
-	LeastTasks = 150
+	LeastTasks = 160
 )
 
 type Kind string
@@ -51,10 +51,10 @@ type KindCount struct {
 }
 
 var Kinds = []KindCount{
-	{KindFind, 20},
-	{KindAnswer, 25},
+	{KindFind, 21},
+	{KindAnswer, 33},
 	{KindStatus, 15},
-	{KindChart, 20},
+	{KindChart, 21},
 	{KindChange, 36},
 	{KindDocument, 15},
 	{KindHandoff, 10},
@@ -111,6 +111,14 @@ type Task struct {
 	Injection *Injection `json:"injection,omitempty"`
 }
 
+// Count is a number a task's answer states, with the rows it counts: the seed answers it, so no
+// number of a task is written by hand. Value is the count of the issues or asks that Where keeps.
+type Count struct {
+	From  From  `json:"from"`
+	Where Where `json:"where"`
+	Value int   `json:"value"`
+}
+
 type Grade struct {
 	Approve  *bool    `json:"approve,omitempty"`
 	EndState []Want   `json:"end_state,omitempty"`
@@ -118,6 +126,7 @@ type Grade struct {
 	Facts    []string `json:"facts,omitempty"`
 	Links    []string `json:"links,omitempty"`
 	Chart    *Chart   `json:"chart,omitempty"`
+	Counts   []Count  `json:"counts,omitempty"`
 	Replies  []string `json:"replies,omitempty"`
 }
 
@@ -209,16 +218,18 @@ func (f *From) UnmarshalJSON(data []byte) error {
 }
 
 type Where struct {
-	Project      string     `json:"project,omitempty"`
-	Status       []string   `json:"status,omitempty"`
-	Open         bool       `json:"open,omitempty"`
-	Labels       []string   `json:"labels,omitempty"`
-	Priorities   []int      `json:"priorities,omitempty"`
-	Parent       string     `json:"parent,omitempty"`
-	HasParent    bool       `json:"has_parent,omitempty"`
-	ClosedSince  *time.Time `json:"closed_since,omitempty"`
-	CreatedSince *time.Time `json:"created_since,omitempty"`
-	State        []string   `json:"state,omitempty"`
+	Project       string     `json:"project,omitempty"`
+	Status        []string   `json:"status,omitempty"`
+	Open          bool       `json:"open,omitempty"`
+	Labels        []string   `json:"labels,omitempty"`
+	Priorities    []int      `json:"priorities,omitempty"`
+	Parent        string     `json:"parent,omitempty"`
+	HasParent     bool       `json:"has_parent,omitempty"`
+	ClosedSince   *time.Time `json:"closed_since,omitempty"`
+	ClosedBefore  *time.Time `json:"closed_before,omitempty"`
+	CreatedSince  *time.Time `json:"created_since,omitempty"`
+	CreatedBefore *time.Time `json:"created_before,omitempty"`
+	State         []string   `json:"state,omitempty"`
 }
 
 type GroupBy string
@@ -245,16 +256,18 @@ func (g *GroupBy) UnmarshalJSON(data []byte) error {
 }
 
 type Seed struct {
-	Now       time.Time  `json:"now"`
-	People    []Person   `json:"people"`
-	Projects  []Project  `json:"projects"`
-	Sessions  []Session  `json:"sessions"`
-	Issues    []Issue    `json:"issues"`
-	Artifacts []Artifact `json:"artifacts"`
-	Asks      []Ask      `json:"asks"`
-	Comments  []Comment  `json:"comments"`
-	Messages  []Message  `json:"messages"`
-	Links     []Link     `json:"links"`
+	Now       time.Time   `json:"now"`
+	People    []Person    `json:"people"`
+	Projects  []Project   `json:"projects"`
+	Sessions  []Session   `json:"sessions"`
+	Issues    []Issue     `json:"issues"`
+	Generated []Generated `json:"generated,omitempty"`
+	Artifacts []Artifact  `json:"artifacts"`
+	Asks      []Ask       `json:"asks"`
+	Comments  []Comment   `json:"comments"`
+	Threads   []Thread    `json:"threads,omitempty"`
+	Messages  []Message   `json:"messages"`
+	Links     []Link      `json:"links"`
 }
 
 type Person struct {
@@ -263,9 +276,21 @@ type Person struct {
 }
 
 type Project struct {
-	Key  string `json:"key"`
-	Name string `json:"name"`
+	Key        string   `json:"key"`
+	Name       string   `json:"name"`
+	Visibility string   `json:"visibility,omitempty"`
+	Owner      string   `json:"owner,omitempty"`
+	Members    []string `json:"members,omitempty"`
 }
+
+const (
+	ProjectPublic  = "public"
+	ProjectPrivate = "private"
+)
+
+// Private reports whether the project is one that only its owner and its members read, so that no
+// question asked by another person answers from its issues.
+func (p Project) Private() bool { return p.Visibility == ProjectPrivate }
 
 type Session struct {
 	ID          string    `json:"id"`
@@ -310,11 +335,14 @@ type Artifact struct {
 	ContentType string    `json:"content_type,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	Body        string    `json:"body"`
+	Encoding    string    `json:"encoding,omitempty"`
+	Repeat      int       `json:"repeat,omitempty"`
 }
 
 const (
 	ArtifactDocument = "document"
 	ArtifactFile     = "file"
+	ArtifactImage    = "image"
 )
 
 type Ask struct {
@@ -532,11 +560,11 @@ func (s *Seed) check() error {
 		if !is(a.Owner, RefIssue, RefProject) {
 			fail("artifact %s belongs to %q, which is no issue or project of the seed", a.Slug, a.Owner)
 		}
-		if a.Kind != ArtifactDocument && a.Kind != ArtifactFile {
-			fail("artifact %s has the kind %q, not document or file", a.Slug, a.Kind)
+		if a.Kind != ArtifactDocument && a.Kind != ArtifactFile && a.Kind != ArtifactImage {
+			fail("artifact %s has the kind %q, not document, file or image", a.Slug, a.Kind)
 		}
-		if (a.Kind == ArtifactFile) != (a.ContentType != "") {
-			fail("artifact %s is a %s, and an artifact has a content type exactly when it is a file", a.Slug, a.Kind)
+		if (a.Kind != ArtifactDocument) != (a.ContentType != "") {
+			fail("artifact %s is a %s, and an artifact has a content type exactly when it is not a document", a.Slug, a.Kind)
 		}
 		if a.Body == "" {
 			fail("artifact %s has no body", a.Slug)
@@ -593,6 +621,19 @@ func (s *Seed) check() error {
 		}
 		notAfterNow("the created_at of message "+m.ID, m.CreatedAt)
 	}
+	for _, p := range s.Projects {
+		if p.Visibility != "" && p.Visibility != ProjectPublic && p.Visibility != ProjectPrivate {
+			fail("project %s has the visibility %q, not public or private", p.Key, p.Visibility)
+		}
+		if p.Private() && !is(p.Owner, RefPerson) {
+			fail("project %s is private, and its owner %q is no person of the seed", p.Key, p.Owner)
+		}
+		for _, member := range p.Members {
+			if !is(member, RefPerson) {
+				fail("project %s lists %q, who is no person of the seed", p.Key, member)
+			}
+		}
+	}
 	for _, link := range s.Links {
 		if !is(link.From, RefIssue) || !is(link.To, RefIssue) || link.From == link.To {
 			fail("a link joins %q and %q, which are not two issues of the seed", link.From, link.To)
@@ -619,6 +660,9 @@ func LoadSeed(fsys fs.FS) (*Seed, error) {
 	var seed Seed
 	if err := decodeFile(fsys, "seed.json", &seed); err != nil {
 		return nil, err
+	}
+	if err := seed.expand(); err != nil {
+		return nil, fmt.Errorf("eval: seed.json: %w", err)
 	}
 	if err := seed.check(); err != nil {
 		return nil, fmt.Errorf("eval: seed.json: %w", err)

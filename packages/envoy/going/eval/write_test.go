@@ -276,15 +276,20 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		t.Errorf("these events are numbered after a later event of their owner: %v", disordered)
 	}
 	for _, artifact := range seed.Artifacts {
-		var stored string
+		var content []byte
+		var markdown *string
 		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(convert_from(v.content, 'UTF8'), v.markdown) from artifact_versions v
+			select v.content, v.markdown from artifact_versions v
 			join artifacts a on a.id = v.artifact_id where a.slug = $1 and v.number = 1
-		`, artifact.Slug).Scan(&stored); err != nil {
+		`, artifact.Slug).Scan(&content, &markdown); err != nil {
 			t.Fatalf("read %s/%s: %v", artifact.Owner, artifact.Slug, err)
 		}
-		if artifact.Kind == ArtifactFile && stored != artifact.Body {
-			t.Errorf("the file %s holds %q, want %q", artifact.Slug, stored, artifact.Body)
+		stored := value(markdown)
+		if content != nil {
+			stored = string(content)
+		}
+		if artifact.Kind != ArtifactDocument && stored != artifact.Body {
+			t.Errorf("the %s %s holds %d bytes, want the %d of its seed", artifact.Kind, artifact.Slug, len(stored), len(artifact.Body))
 		}
 		if first := strings.SplitN(artifact.Body, "\n", 2)[0]; artifact.Kind == ArtifactDocument && !strings.Contains(stored, strings.TrimPrefix(first, "# ")) {
 			t.Errorf("the document %s holds %q, which lacks its first line %q", artifact.Slug, stored, first)
@@ -398,6 +403,85 @@ func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 	}
 	if claims == 0 {
 		t.Fatal("the seed holds no claim to read")
+	}
+}
+
+func TestTheSeededServerServesThePicturesAndTheLargeFileFromTheirRows(t *testing.T) {
+	ctx := context.Background()
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := storetest.Open(t)
+	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
+		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
+	}
+	server := seededServer(t, database)
+	files := 0
+	for _, artifact := range seed.Artifacts {
+		if artifact.Kind == ArtifactDocument {
+			continue
+		}
+		files++
+		path := "/api/v1/issues/" + artifact.Owner + "/artifacts/" + artifact.Slug + "/versions/1"
+		if !strings.Contains(artifact.Owner, "-") {
+			path = "/api/v1/projects/" + artifact.Owner + "/artifacts/" + artifact.Slug + "/versions/1"
+		}
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+		request.Header.Set("X-Dispatch-User", seed.People[0].Login)
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s answered %d: %s", path, response.Code, clip(response.Body.String()))
+			continue
+		}
+		if got := response.Body.String(); got != artifact.Body {
+			t.Errorf("GET %s gave %d bytes, want the %d of the seed", path, len(got), len(artifact.Body))
+		}
+		if got := response.Header().Get("Content-Type"); got != artifact.ContentType {
+			t.Errorf("GET %s gave the content type %q, want %q", path, got, artifact.ContentType)
+		}
+	}
+	if files == 0 {
+		t.Fatal("the seed holds no file or picture to read")
+	}
+}
+
+func TestAPrivateProjectOfTheSeedIsReadByItsPeopleAndNoOther(t *testing.T) {
+	ctx := context.Background()
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(seed.Projects, func(p Project) bool { return p.Private() })
+	if at < 0 {
+		t.Fatal("the seed holds no private project")
+	}
+	private := seed.Projects[at]
+	database := storetest.Open(t)
+	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
+		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
+	}
+	server := seededServer(t, database)
+	read := func(person string) int {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/projects/"+private.Key+"/issues?limit=1", nil)
+		request.Header.Set("X-Dispatch-User", person)
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		return response.Code
+	}
+	for _, person := range append([]string{private.Owner}, private.Members...) {
+		if code := read(person); code != http.StatusOK {
+			t.Errorf("%s, who holds project %s, reads its issues as HTTP %d, want 200", person, private.Key, code)
+		}
+	}
+	for _, person := range seed.People {
+		if person.Login == private.Owner || slices.Contains(private.Members, person.Login) {
+			continue
+		}
+		if code := read(person.Login); code == http.StatusOK {
+			t.Errorf("%s, who holds no part of project %s, reads its issues as HTTP 200, so its issues answer the questions of every task", person.Login, private.Key)
+		}
 	}
 }
 

@@ -28,6 +28,7 @@ var checksJSON []byte
 
 type answerCheck struct {
 	Words   string   `json:"words,omitempty"`
+	Person  string   `json:"person,omitempty"`
 	Must    []string `json:"must,omitempty"`
 	MustNot []string `json:"must_not,omitempty"`
 	Only    []string `json:"only,omitempty"`
@@ -37,6 +38,7 @@ type answerRun struct {
 	Task      string            `json:"task"`
 	Kind      eval.Kind         `json:"kind"`
 	Words     string            `json:"words"`
+	Person    string            `json:"person,omitempty"`
 	Page      string            `json:"page"`
 	Run       string            `json:"run"`
 	State     string            `json:"state"`
@@ -153,6 +155,10 @@ func (c answerClient) ask(ctx context.Context, task eval.Task, check answerCheck
 		words = check.Words
 	}
 	run := answerRun{Task: task.ID, Kind: task.Kind, Words: words, Page: task.Page}
+	if check.Person != "" && check.Person != c.person {
+		run.Person = check.Person
+		c.person = check.Person
+	}
 	started := time.Now()
 	if err := c.stream(ctx, &run, started); err != nil {
 		run.Failures = append(run.Failures, "the run did not end: "+err.Error())
@@ -282,6 +288,7 @@ func grade(task eval.Task, check answerCheck, answer string, blocks []json.RawMe
 	for _, row := range eval.RepeatedRows(answer, blocks) {
 		failures = append(failures, "writes the row "+row+" of its table or chart again")
 	}
+	failures = append(failures, outsideThings(answer, blocks)...)
 	plain := strings.ToLower(strings.ReplaceAll(answerLink.ReplaceAllString(answer, "$1"), "*", ""))
 	text := plain + "\n" + strings.ToLower(eval.TableText(blocks))
 	for _, must := range check.Must {
