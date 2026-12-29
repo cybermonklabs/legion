@@ -539,11 +539,11 @@ test.each([
       </QueryClientProvider>
     );
     try {
-      expect(githubRest.mock.calls).toEqual([[pullPath]]);
+      expect(githubRest.mock.calls).toEqual([[pullPath, { headers: { "Cache-Control": "no-cache" } }]]);
       const { socket, sub } = openFeed();
       receive(socket, eventFrame(sub, checkChanged(1, "acme/widgets", NEXT_PULL_HEAD, 7)));
       if (flushedBeforeReply) await advance(1_200);
-      expect(githubRest.mock.calls).toEqual([[pullPath]]);
+      expect(githubRest.mock.calls).toEqual([[pullPath, { headers: { "Cache-Control": "no-cache" } }]]);
 
       await act(async () => {
         heldPull.resolve(Response.json(pull));
@@ -814,7 +814,7 @@ for (const event of pullRequestEvents) {
       await cards.findByText("Unrelated pull request link");
       await cards.findByText("Unrelated pull request unfurl");
       expect(githubRest).toHaveBeenCalledTimes(4);
-      expect(githubRest.mock.calls.every(([, init]) => !init?.headers?.["Cache-Control"])).toBe(true);
+      expect(githubRest.mock.calls.every(([, init]) => !init?.headers?.["X-Dispatch-Source"])).toBe(true);
       githubRest.mockClear();
       const { socket, sub } = openFeed();
 

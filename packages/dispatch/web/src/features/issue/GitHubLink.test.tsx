@@ -302,7 +302,7 @@ test("a settled GitHub pull waits for focus when no event arrives", () =>
       expect(reads).toBe(6);
       const pullReads = githubRest.mock.calls.filter(([path]) => path.endsWith("/pulls/7"));
       expect(pullReads.map(([, init]) => init?.headers)).toEqual([
-        undefined,
+        { "Cache-Control": "no-cache" },
         { "Cache-Control": "no-cache", "X-Dispatch-Source": "github" },
       ]);
     } finally {

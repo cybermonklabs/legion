@@ -254,7 +254,7 @@ function watchRecovery(client: QueryClient, query: Query): () => void {
     if (retryNotBefore(query) > now) return;
     const age = now - query.state.dataUpdatedAt;
     if (pullAnswerNeedsRevalidation(client, query.queryKey) ||
-      (query.queryKey[0] !== "github-link-checks" && query.state.dataUpdatedAt > 0 && age >= FIRST_WAIT_MS)) {
+      (query.state.dataUpdatedAt > 0 && age >= FIRST_WAIT_MS)) {
       void client.refetchQueries({ queryKey: query.queryKey, exact: true, type: "active" }, { cancelRefetch: false });
     }
   };
