@@ -345,6 +345,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
