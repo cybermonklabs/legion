@@ -1416,11 +1416,11 @@ build's answer of no route.
 So Dispatch makes the write at most once however many attempts of one login reach it within 24
 hours and answers a repeat without making it again
 ([Keyed writes](../../docs/site/src/content/docs/dispatch/server/keyed-writes.md#keyed-writes) says with what).
-A `GET`, any other `PUT`, `DELETE` or the read-only `deliveryRank` and `deliveryRankAcross` POSTs carry none, the `DELETE` of
-`deleteComment` and `deleteMessage` included, and each is sent
-again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
-runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
-answer's `Retry-After` passes, three sends at most.
+A `GET`, an ordinary `PUT` or `DELETE`, and the read-only `deliveryRank` and `deliveryRankAcross` POSTs carry no key.
+Reads retry `429 OVERLOADED` and `429 EDIT_QUEUE_FULL`.
+A `GET` also retries `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`.
+These retries wait for `Retry-After` and send at most three times.
+An unkeyed write without a whole-document precondition reports a 429 as uncertain and directs the caller to read back the result.
 Each request to Dispatch, a read's or a write's, has a connection of its own (`keepalive: false`): on a
 kept connection that breaks, Bun sends a `GET`, a `PUT` or a `DELETE` again by itself, with the same
 single-use proof. Dispatch answers that copy with 401, also where it has already made the write, so
@@ -1694,16 +1694,13 @@ that may have reached Dispatch ("had no definitive answer when its deadline ende
 throws a transport failure as a `DispatchUnreachableError`, naming the configured URL and the
 failure's class, never the runtime's message, and the advice for a moved URL ("Dispatch at <url>
 is unreachable: …"): a read prints it as it stands, and an unsettled write quotes it whole as its
-failure. An unkeyed PUT or a DELETE, and `dispatch api`'s write through `sendRoute` (any method but GET, a
-POST or a PATCH among them), carry no key, and each is sent again only where Dispatch ran none of
-it: after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
-runs, each time once the answer's `Retry-After` passes, three sends at most; once more after
-`401 BROKER_TOKEN_NOT_ACTIVE`; and, for an unkeyed PUT or a DELETE, after an old build's answer of no
-route. Unlike a GET, none is sent again after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, which
-can follow an earlier commit of the write. Each is unsettled the same way, with one attempt and no
-`key`, when
-its transport fails after it went out, its answer's body breaks off after the status came, the
-call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
+failure.
+Unkeyed PUT, DELETE and `dispatch api` writes carry no key.
+An ordinary 429 leaves their write outcome uncertain.
+The raw document edit route can retry after `Retry-After` when the request carries a whole-document precondition.
+The client can still refresh a credential once after `401 BROKER_TOKEN_NOT_ACTIVE`.
+An unkeyed PUT or DELETE can also retry an old build's no-route response.
+These writes also end as uncertain when transport fails after sending, the response body breaks off after the status arrives, the deadline ends an in-flight request, or Dispatch answers with its own 5xx (`#send` reads the
 write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE` and
 `503 PROOF_STORE_UNAVAILABLE`, which it answers before any handler runs (`tokenNotChecked`),
 its `503 CHECK_STATES_UNSETTLED`, a test
@@ -2591,15 +2588,16 @@ query after `?`. The spec refuses, before anything is sent, a path other than `/
 (a URL among them), one that holds a space, a backslash, a `#` or a character outside printable
 ASCII, one that holds `"`, `<`, `>`, `^`, `` ` ``, `{` or `}` before its query, which a URL parser
 would send percent-encoded, and one with a `.` or `..` segment, plain or percent-encoded, since a
-URL parser would resolve any of those out of `/api/v1`; each refusal names the path, so the
-credential goes to no other server and no other route. Except for a session move, it sends the request again after
-`429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
-GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
-`Retry-After` passes (1 s where it names none), at most three sends and no wait past the
-command's deadline; once more after Dispatch answers that the token it presented is not live
-(Dispatch authenticated nothing, so nothing ran); and a GET once more after 10 s without progress,
-beside the first request, or at once when its connection breaks. It follows no redirect and sends no
-`Idempotency-Key`. A write may or may
+URL parser would resolve any of those out of `/api/v1`.
+Each refusal identifies the path before sending a credential.
+A GET retries `429 OVERLOADED`, `429 EDIT_QUEUE_FULL`, `503 DATABASE_BUSY` and `503 REQUEST_TIMEOUT`.
+A raw document edit with a whole-document precondition can retry a 429.
+Both kinds of retries use `Retry-After`, default to one second, and make at most three sends within the deadline.
+An unconditional write that receives a 429 exits with uncertainty and tells the caller to check the result before retrying.
+The command can refresh an inactive credential once.
+A GET can also resend after ten seconds without progress or after its connection breaks.
+The command follows no redirects and sends no `Idempotency-Key`.
+A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
 other than its `503 BROKER_UNAVAILABLE`, its `503 PROOF_STORE_UNAVAILABLE` and its

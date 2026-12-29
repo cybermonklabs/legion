@@ -210,7 +210,10 @@ A project access change can remove the caller's visibility, so `404 PROJECT_NOT_
 A no-route response leaves a possible resend unsettled because a newer replica could apply the first copy during a rolling release and an older replica could refuse the next one.
 That holds for a 404, a 409, a 410 or a 412 with any other code, since an earlier copy's change can cause each.
 A `404 ARTIFACT_NOT_FOUND` or `404 NOT_FOUND` to an artifact's removal is one: a removal leaves no row, so the second copy of a removal that landed finds none.
-It holds for a 429 too, the end of the waits after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` among them, and for every 5xx, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT` among them.
+An ordinary 429 leaves the write uncertain even when its JSON names a refusal code.
+The client keeps the HTTP status and code for the diagnostic.
+Only a keyed write or a raw document edit with a whole-document precondition can retry that 429.
+A 5xx can also leave the write uncertain, including `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT` after a possible earlier copy.
 It holds for a non-2xx answer that did not come from Dispatch: a page in Dispatch's place, a redirect, or an answer of the airlock proxy.
 The write ends as a `DispatchWriteUnsettledError` with that answer as `last`.
 Its message says that Bun may have sent an earlier copy on a kept-alive connection that then closed, that the copy may have reached Dispatch, and to check whether the write took effect before you send it again.

@@ -324,9 +324,10 @@ export class DispatchGatewayError extends DispatchServiceError {
     readonly answer: string,
     readonly advice: string,
     message = `${answer}, so ${advice}.`,
-    readonly mayHaveReachedDispatch = mayHaveReachedServer(status)
+    readonly mayHaveReachedDispatch = mayHaveReachedServer(status),
+    code = `HTTP_${status}`
   ) {
-    super(`HTTP_${status}`, status, message);
+    super(code, status, message);
     this.transient = gatewayClears(status);
   }
 }
@@ -1282,9 +1283,10 @@ function storedNothing(status: number, code: string | undefined): boolean {
   );
 }
 
-function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
+function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean, writes: boolean): WriteEvent {
   const { status } = answer.response;
   if (answer.proxy !== undefined) return proxyEvent(status, answer.proxy.left);
+  if (writes && status === 429) return "may-have-run";
   if (status >= 200 && status < 300) {
     if (answer.notJson) return "foreign-2xx";
     if (answer.malformed) return "body-malformed";
@@ -1307,9 +1309,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     answer.error !== undefined && answer.response.headers.has(TEXT_REFUSAL_HEADER);
   if (!textRefusal && retriesUnderKey(status, answer.code)) {
     if (status === 409) return "in-flight";
-    return answer.error === undefined ||
-      isUnrecognizedWriteRateLimit(status, answer.code) ||
-      mayHaveReachedServer(status)
+    return answer.error === undefined || mayHaveReachedServer(status)
       ? "may-have-run"
       : "try-later";
   }
@@ -1410,13 +1410,29 @@ function gatewayClears(status: number): boolean {
   return outage(status) || (status >= 200 && status < 300);
 }
 
-function isUnrecognizedWriteRateLimit(status: number, code: string | undefined): boolean {
-  return (
-    status === 429 &&
-    !writeQueueRefusal(code) &&
-    !tokenNotCheckedAnswer(status, code) &&
-    code !== "GOING_RUN_QUEUE_FULL"
-  );
+const RAW_DOCUMENT_EDIT_ROUTE =
+  /^\/api\/v1(?:\/(?:issues|projects)\/[^/]+)?\/artifacts\/[^/]+\/edits$/;
+
+function rawEditChecksDocument(method: string, path: string, body: string | undefined): boolean {
+  if (method !== "POST" || !RAW_DOCUMENT_EDIT_ROUTE.test(path) || body === undefined) return false;
+  try {
+    const input = JSON.parse(body) as { precondition?: { document?: unknown } } | null;
+    const precondition = input?.precondition;
+    return (
+      input !== null &&
+      precondition !== undefined &&
+      typeof precondition?.document === "string" &&
+      precondition.document !== "" &&
+      Object.keys(input).every(
+        (key) => key === "precondition" || key.toLowerCase() !== "precondition"
+      ) &&
+      Object.keys(precondition).every(
+        (key) => key === "document" || key.toLowerCase() !== "document"
+      )
+    );
+  } catch {
+    return false;
+  }
 }
 
 interface UnkeyedRequest {
@@ -3829,14 +3845,58 @@ export class DispatchClient {
         : refusal;
     let toldStale = false;
     let current: SentRequest;
+    let received429: SentRequest | undefined;
     for (let attempt = 1; ; attempt++) {
-      let sent = await once();
-      if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
-        toldStale = true;
-        this.#credential.stale(undefined, sent.presented);
+      let sent: OneSend;
+      try {
         sent = await once();
+        if (
+          !toldStale &&
+          this.#credential.stale !== undefined &&
+          (await tokenNotLive(sent.answer))
+        ) {
+          toldStale = true;
+          this.#credential.stale(undefined, sent.presented);
+          sent = await once();
+        }
+      } catch (error) {
+        if (received429 !== undefined) return received429;
+        throw error;
       }
       const { answer } = sent;
+      if (writes && answer.status === 429) {
+        received429 = { answer, presentations };
+        if (attempt > WAIT_OUT_RETRIES) return received429;
+        const key = new Headers(headers).get(IDEMPOTENCY_KEY_HEADER);
+        const basePath = new URL(`${this.#baseUrl}/`).pathname;
+        const path = new URL(url).pathname.slice(basePath.length - 1);
+        if (
+          !key?.trim() &&
+          !rawEditChecksDocument(
+            method,
+            path,
+            typeof body?.content === "string" ? body.content : undefined
+          )
+        ) {
+          return received429;
+        }
+        const wait =
+          (retryAfterMs(answer.headers) || WAIT_OUT_DEFAULT_MS) +
+          Math.random() * WAIT_OUT_JITTER_MS;
+        if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
+          return received429;
+        }
+        try {
+          await (this.writeRetry.pause ?? pauseFor)(
+            wait,
+            signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal])
+          );
+        } catch {
+          return received429;
+        }
+        continue;
+      }
+      if (!answer.ok && received429 !== undefined) return received429;
       const refusal = await refusalToWaitOut(method, answer);
       if (refusal === undefined) {
         current = { answer, presentations };
@@ -4170,7 +4230,7 @@ export class DispatchClient {
         };
       }
       return {
-        event: answerEvent(answer, credential.stale !== undefined && !deadTokenTold),
+        event: answerEvent(answer, credential.stale !== undefined && !deadTokenTold, stores),
         answer,
         presented,
         sent,
@@ -4282,7 +4342,7 @@ export class DispatchClient {
           } else if (inFlight) {
             scheduled = inFlightPace;
             latest = lastAsk;
-          } else if (last.answer?.code === "EDIT_QUEUE_FULL") {
+          } else if (write.row === WRITE_ROWS.docEdit && last.answer?.response.status === 429) {
             scheduled = pausesMs[paced - 1] ?? pausesMs.at(-1);
             latest = Math.min(this.#madeAt + queueFullWithinMs, lastAsk);
           } else {
@@ -4607,13 +4667,14 @@ export class DispatchClient {
     const { response, text, json } = answer;
     const payload: unknown = json === undefined ? text : json.value;
     if (!response.ok) {
+      if (writes && response.status === 429) {
+        const { code } = asErrorShape(json?.value);
+        throw this.#gatewayError(method, url, response, text, "a conclusive write answer", writes, {
+          code: typeof code === "string" ? code : undefined,
+        });
+      }
       const refusal = refusalIn(json);
-      const redirect = response.status >= 300 && response.status < 400;
-      if (
-        !redirect &&
-        refusal !== undefined &&
-        !(writes && isUnrecognizedWriteRateLimit(response.status, refusal.code))
-      ) {
+      if (!(response.status >= 300 && response.status < 400) && refusal !== undefined) {
         if (response.status === 409 && refusal.code === IDEMPOTENCY_KEY_COMMITTED) {
           throw new DispatchWriteLandedError(
             IDEMPOTENCY_KEY_COMMITTED,
@@ -4656,7 +4717,11 @@ export class DispatchClient {
     text: string,
     notWhat: string,
     writes: boolean,
-    caller: { readonly advice?: string; readonly also?: string } = {}
+    caller: {
+      readonly advice?: string;
+      readonly also?: string;
+      readonly code?: string | undefined;
+    } = {}
   ): DispatchGatewayError {
     const tokens = this.#sent.with(this.token);
     const body = bodyForText(text, tokens, notWhat);
@@ -4672,7 +4737,8 @@ export class DispatchClient {
       `${request} answered ${response.status}${reason}${redirected} with ${body}, ${caller.also ?? ""}${GATEWAY_PAGE}`,
       caller.advice ?? gatewayAdvice(writes, response.status),
       undefined,
-      mayHaveReachedDispatch
+      mayHaveReachedDispatch,
+      caller.code === undefined ? undefined : excerpt(caller.code, tokens) || undefined
     );
   }
 }

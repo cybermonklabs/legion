@@ -2230,15 +2230,12 @@ for (const [name, noRoute, answered, take, resendable] of [
 
   // If this test fails because it is brittle, delete it.
   if (!resendable) {
-    test(`${name} checks its recipient again after a wait, so a session that closed meanwhile takes nothing`, async () => {
-      for (const first of [
-        () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404),
-        overloaded,
-      ]) {
-        const { taking, sent } = closing(first);
-        await expect(taking).rejects.toThrow("the session closed");
-        expect(sent()).toBe(1);
-      }
+    test(`${name} checks its recipient again after a no-route wait`, async () => {
+      const { taking, sent } = closing(() =>
+        jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404)
+      );
+      await expect(taking).rejects.toThrow("the session closed");
+      expect(sent()).toBe(1);
     });
   }
 
@@ -2248,9 +2245,8 @@ for (const [name, noRoute, answered, take, resendable] of [
       () => {
         throw new TypeError("The socket connection was closed unexpectedly");
       },
-      ...(resendable
-        ? [overloaded, () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404)]
-        : []),
+      overloaded,
+      ...(resendable ? [() => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404)] : []),
     ]) {
       const { taking, sent } = closing(first);
       expect((await taking) as unknown).toEqual(answered);
@@ -2520,24 +2516,29 @@ describe("DispatchClient waits out Retry-After", () => {
     ["PUT", "EDIT_QUEUE_FULL"],
     ["DELETE", "OVERLOADED"],
     ["DELETE", "EDIT_QUEUE_FULL"],
-  ] as const)("a %s answered 429 %s is sent again after its Retry-After", async (method, code) => {
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(429, code, "2"),
-      new Response(null, { status: 204 }),
-    ]);
-    const { state, writeRetry } = fakeClock();
-    const client = retryClient(fetchImpl, writeRetry);
+  ] as const)(
+    "an unkeyed %s reports uncertainty on 429 %s without retrying",
+    async (method, code) => {
+      const { fetchImpl, requests } = fakeFetch([
+        refusal(429, code, "2"),
+        new Response(null, { status: 204 }),
+      ]);
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
 
-    await (method === "PUT"
-      ? client.followAsk("ask-1", "session-1", actor)
-      : client.unfollowAsk("ask-1", "session-1", actor));
+      const error = await (method === "PUT"
+        ? client.followAsk("ask-1", "session-1", actor)
+        : client.unfollowAsk("ask-1", "session-1", actor)
+      ).catch((caught: unknown) => caught);
 
-    expect(requests.map((request) => request.init.method)).toEqual([method, method]);
-    expect(keysOf(requests)).toEqual([undefined, undefined]);
-    expect(state.waits).toHaveLength(1);
-    expect(state.waits[0]).toBeGreaterThanOrEqual(2_000);
-    expect(state.waits[0]).toBeLessThanOrEqual(2_250);
-  });
+      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect(error).toMatchObject({ status: 429, code, mayHaveReachedDispatch: true });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+      expect(requests.map((request) => request.init.method)).toEqual([method]);
+      expect(keysOf(requests)).toEqual([undefined]);
+      expect(state.waits).toEqual([]);
+    }
+  );
 
   test.each([
     ["PUT", "DATABASE_BUSY"],
@@ -2852,7 +2853,7 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(stopped.requests).toHaveLength(1);
   });
 
-  test("a write starts no retry past its own bound, and ends with Dispatch's refusal", async () => {
+  test("a keyed write starts no retry past its own bound and preserves 429 uncertainty", async () => {
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, "OVERLOADED", "30"),
       refusal(429, "OVERLOADED", "30"),
@@ -2861,9 +2862,8 @@ describe("DispatchClient waits out Retry-After", () => {
     const client = retryClient(fetchImpl, writeRetry);
 
     await expect(client.message("DSP-1", { body: "Shipped.", actor })).rejects.toMatchObject({
-      name: "DispatchServiceError",
-      code: "OVERLOADED",
-      status: 429,
+      name: "DispatchWriteUnsettledError",
+      last: { code: "OVERLOADED", status: 429 },
     });
     expect(requests).toHaveLength(2);
     expect(state.waits).toEqual([30_000]);
@@ -2892,11 +2892,11 @@ describe("DispatchClient waits out Retry-After", () => {
   });
 
   test.each([
-    ["OVERLOADED", [1_000, 2_000, 4_000, 8_000]],
-    ["EDIT_QUEUE_FULL", [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000, 8_000]],
+    ["comment", "OVERLOADED", [1_000, 2_000, 4_000, 8_000]],
+    ["document edit", "EDIT_QUEUE_FULL", [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000, 8_000]],
   ] as const)(
-    "a write refused %s on every attempt with no Retry-After it can read waits %j under one key, then ends with the refusal",
-    async (code, waits) => {
+    "a %s given %s with no usable Retry-After waits %j under one key and stays uncertain",
+    async (operation, code, waits) => {
       const { fetchImpl, requests } = fakeFetch(
         Array.from({ length: waits.length + 1 }, (_, attempt) =>
           refusal(429, code, attempt % 2 === 0 ? undefined : "soon")
@@ -2905,13 +2905,16 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
       const client = retryClient(fetchImpl, writeRetry);
 
-      await expect(
-        client.docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
-      ).rejects.toMatchObject({
-        name: "DispatchServiceError",
-        code,
-        status: 429,
-      });
+      const call =
+        operation === "comment"
+          ? client.comment("DSP-1", { body: "Shipped.", actor })
+          : client.docEdit("artifact-1", {
+              ops: [{ op: "delete", find: "same" }],
+              precondition: { document: "sha256:base" },
+              actor,
+            });
+      const error = await unsettled(call);
+      expect(error.last).toMatchObject({ code, status: 429 });
       const keys = keysOf(requests);
       expect(keys).toHaveLength(waits.length + 1);
       expect(keys[0]).toBeString();
@@ -2983,7 +2986,7 @@ describe("DispatchClient waits out Retry-After", () => {
     ["PATCH", "OVERLOADED"],
     ["PATCH", "EDIT_QUEUE_FULL"],
   ] as const)(
-    "sendRoute's %s answered 429 %s is sent again with its body and no key",
+    "sendRoute's unkeyed %s reports 429 %s as uncertain without resending the body",
     async (method, code) => {
       const written = { id: "comment-1", body: "Shipped." };
       const body = JSON.stringify({ body: "Shipped.", actor });
@@ -2994,17 +2997,16 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
       const client = retryClient(fetchImpl, writeRetry);
 
-      await expect(client.sendRoute(method, "/api/v1/comments/comment-1", body)).resolves.toEqual({
-        status: 201,
-        payload: written,
-      });
-
-      expect(requests.map((request) => request.init.method)).toEqual([method, method]);
-      expect(requests.map((request) => request.init.body)).toEqual([body, body]);
-      expect(keysOf(requests)).toEqual([undefined, undefined]);
-      expect(state.waits).toHaveLength(1);
-      expect(state.waits[0]).toBeGreaterThanOrEqual(2_000);
-      expect(state.waits[0]).toBeLessThanOrEqual(2_250);
+      const error = await client
+        .sendRoute(method, "/api/v1/comments/comment-1", body)
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect(error).toMatchObject({ status: 429, code, mayHaveReachedDispatch: true });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+      expect(requests.map((request) => request.init.method)).toEqual([method]);
+      expect(requests.map((request) => request.init.body)).toEqual([body]);
+      expect(keysOf(requests)).toEqual([undefined]);
+      expect(state.waits).toEqual([]);
     }
   );
 
@@ -3126,25 +3128,21 @@ describe("DispatchClient waits out Retry-After", () => {
       (client: DispatchClient) =>
         client.sendRoute("POST", "/api/v1/comments/comment-1", JSON.stringify({ actor })),
     ],
-  ] as const)(
-    "%s answered 429 OVERLOADED, then 503 DATABASE_BUSY, ends unsettled after one wait",
-    async (_, call) => {
-      const { fetchImpl, requests } = fakeFetch([
-        refusal(429, "OVERLOADED", "1"),
-        refusal(503, "DATABASE_BUSY", "1"),
-      ]);
-      const { state, writeRetry } = fakeClock();
+  ] as const)("%s reports the first 429 without waiting for a second response", async (_, call) => {
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", "1"),
+      refusal(503, "DATABASE_BUSY", "1"),
+    ]);
+    const { state, writeRetry } = fakeClock();
 
-      const error = await unsettled(call(retryClient(fetchImpl, writeRetry)));
-      expect(error.attempts).toBe(1);
-      expect(error.key).toBeUndefined();
-      expect(error.last).toBeInstanceOf(DispatchServiceError);
-      expect(error.last).toMatchObject({ code: "DATABASE_BUSY", status: 503 });
-      expect(requests).toHaveLength(2);
-      expect(keysOf(requests)).toEqual([undefined, undefined]);
-      expect(state.waits).toHaveLength(1);
-    }
-  );
+    const error = await call(retryClient(fetchImpl, writeRetry)).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(DispatchGatewayError);
+    expect(error).toMatchObject({ code: "OVERLOADED", status: 429 });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(keysOf(requests)).toEqual([undefined]);
+    expect(state.waits).toEqual([]);
+  });
 
   test.each([
     ["a future HTTP date", 429, "OVERLOADED", "Thu, 01 Jan 1970 00:00:05 GMT", 4_500],
@@ -3526,7 +3524,11 @@ describe("a broker token Dispatch says is not live", () => {
       new DispatchClient("http://dispatch.test", dead.credential, refused.fetchImpl, {
         writeRetry,
       }).message("DSP-1", { body: "Shipped.", actor })
-    ).rejects.toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
+    ).rejects.toMatchObject({
+      name: "DispatchWriteUnsettledError",
+      attempts: 3,
+      last: { status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" },
+    });
     expect(dead.stales).toHaveLength(1);
     expect(presented(refused.requests)).toEqual(["DPoP dead", "DPoP dead", "DPoP also-dead"]);
     const refusedKeys = keysOf(refused.requests);

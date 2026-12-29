@@ -609,7 +609,7 @@ const KINDS: readonly Kind[] = [
     role: "repeatable",
     at: "attempt",
     keyEcho: "exact",
-    own: { as: "refusal", status: 429 },
+    followsCommit: true,
     respond: (key) => refused(429, "OVERLOADED", "too many requests", key),
   },
   {
@@ -623,7 +623,7 @@ const KINDS: readonly Kind[] = [
     name: "429 un-echoed",
     role: "repeatable",
     at: "attempt",
-    own: { as: "refusal", status: 429 },
+    followsCommit: true,
     respond: () => refused(429, "OVERLOADED", "too many requests"),
   },
   {

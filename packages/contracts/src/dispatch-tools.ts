@@ -100,9 +100,9 @@ const DOC_EDIT_ANCHOR_PLACEMENT_RULE =
   "Move does not accept into.";
 
 const WRITE_REFUSAL_RETRY =
-  "When an outcome is uncertain, including DATABASE_BUSY or COMMIT_OUTCOME_UNKNOWN, check what was saved before retrying. " +
+  "When an outcome is uncertain, including after HTTP 429, DATABASE_BUSY or COMMIT_OUTCOME_UNKNOWN, check what was saved before retrying. " +
   "Automatic CLI retries use the same key for the request. A new CLI call uses a new key and can repeat the write. " +
-  "On OVERLOADED or EDIT_QUEUE_FULL with no uncertain outcome, wait for Retry-After before resending. Check any separate picture uploads before resending the whole command.";
+  "Check any separate picture uploads before resending the whole command.";
 
 const PRIORITY_SCHEDULING =
   "Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
@@ -3484,11 +3484,11 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
       "Claude Code may write a JSON response above its output limit to the file it names. Raw bodies print in full. " +
-      "\n\nThe command retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
-      "For GET, it also retries DATABASE_BUSY and REQUEST_TIMEOUT. " +
-      "It uses Retry-After and makes at most three sends for these refusals, within the command deadline. " +
+      "\n\nFor GET, the command retries OVERLOADED, EDIT_QUEUE_FULL, DATABASE_BUSY and REQUEST_TIMEOUT. " +
+      "After a 429, it retries a document edit that carries a whole-document precondition. " +
+      "These retries follow Retry-After and make at most three sends within the command deadline. " +
       "If Dispatch says the token is no longer live, nothing ran. The command retries once if it can refresh the credential. " +
-      "\n\nA sent write may have taken effect after an in-flight timeout, a lost or partial response, or a Dispatch server error. " +
+      "\n\nA sent write may have taken effect after HTTP 429, an in-flight timeout, a lost or partial response, or a Dispatch server error. " +
       "Read the affected record before retrying, even if you received a status. " +
       "CREDENTIAL_ECHOED suppresses a response containing the request token or proof. Check the record before retrying a write. " +
       "A request failure exits 1 and reports the Dispatch code and any hint, or just the HTTP status for other responses. " +

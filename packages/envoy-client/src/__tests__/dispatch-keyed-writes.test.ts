@@ -579,27 +579,27 @@ describe("DispatchClient's writes", () => {
     }
   );
 
-  test.each([
-    ["OVERLOADED", "OVERLOADED"],
-    ["RATE_LIMITED", "HTTP_429"],
-  ])("honor Retry-After on a 429 %s without starting past 30 s", async (code, outcomeCode) => {
-    const { fetchImpl, sent } = scripted([
-      refusal(429, code, "slow down", { "Retry-After": "5" }),
-      page(503, "Service Unavailable"),
-      refusal(429, code, "slow down", { "Retry-After": "40" }),
-    ]);
-    const { retry, pauses } = pacing();
+  test.each(["OVERLOADED", "RATE_LIMITED"])(
+    "honor Retry-After on a 429 %s without starting past 30 s",
+    async (code) => {
+      const { fetchImpl, sent } = scripted([
+        refusal(429, code, "slow down", { "Retry-After": "5" }),
+        page(503, "Service Unavailable"),
+        refusal(429, code, "slow down", { "Retry-After": "40" }),
+      ]);
+      const { retry, pauses } = pacing();
 
-    const error = await failure(client(fetchImpl, retry).comment("DSP-1", comment));
+      const error = await failure(client(fetchImpl, retry).comment("DSP-1", comment));
 
-    expect(pauses).toEqual([5_000, 2_000]);
-    expect(sent).toHaveLength(3);
-    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((error as DispatchWriteUnsettledError).last).toMatchObject({
-      code: outcomeCode,
-      status: 429,
-    });
-  });
+      expect(pauses).toEqual([5_000, 2_000]);
+      expect(sent).toHaveLength(3);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+        code,
+        status: 429,
+      });
+    }
+  );
 
   test("stop at the 30 s bound however few attempts that leaves", async () => {
     const { fetchImpl, sent } = scripted(Array.from({ length: 5 }, () => page(503, "Unavailable")));
@@ -664,7 +664,7 @@ describe("DispatchClient's writes", () => {
     });
   });
 
-  test("a broker refusal of every token check keeps the last refusal", async () => {
+  test("a broker rate-limit code keeps its diagnostic and leaves the write uncertain", async () => {
     const { fetchImpl, sent } = scripted(
       Array.from({ length: 5 }, () =>
         refusal(429, "BROKER_TOKEN_RATE_LIMITED", "the broker limited the token check")
@@ -674,9 +674,9 @@ describe("DispatchClient's writes", () => {
     const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
     expect(sent).toHaveLength(5);
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(error).toMatchObject({ code: "BROKER_TOKEN_RATE_LIMITED", status: 429 });
-    expect(writeOutcomeUnknown(error)).toBe(false);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ last: { code: "BROKER_TOKEN_RATE_LIMITED", status: 429 } });
+    expect(writeOutcomeUnknown(error)).toBe(true);
   });
 
   test("the deadline or the caller's cancellation ends a write's attempts", async () => {
@@ -2194,10 +2194,17 @@ describe("DispatchClient's writes", () => {
   });
 });
 
-describe("DispatchClient's writes to an issue another write holds", () => {
-  const nothingStored = "another write holds this issue, and nothing of this one was stored";
+describe("DispatchClient's writes under contention", () => {
+  const queueError = "the document edit queue is full";
   const BUSY = "EDIT_QUEUE_FULL";
   const START_BOUND_MS = 48_000;
+  const edited = routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 });
+  const edit = (dispatch: DispatchClient) =>
+    dispatch.docEdit("artifact-1", {
+      ops: [{ op: "delete", find: "same" }],
+      precondition: { document: "sha256:base" },
+      actor,
+    });
 
   function heldIssue(options: {
     readonly heldMs: number;
@@ -2222,11 +2229,15 @@ describe("DispatchClient's writes to an issue another write holds", () => {
       if (freeAfterMs <= waitMs) {
         advance(freeAfterMs);
         stored.push(key);
-        return json(String(input).endsWith("/artifacts") ? uploaded : posted, 201);
+        const path = new URL(String(input)).pathname;
+        return json(
+          path.endsWith("/edits") ? edited : path.endsWith("/artifacts") ? uploaded : posted,
+          201
+        );
       }
       advance(waitMs);
       const code = codes[Math.min(attempt, codes.length - 1)] ?? BUSY;
-      return refusal(code === BUSY ? 429 : 503, code, nothingStored, {
+      return refusal(code === BUSY ? 429 : 503, code, queueError, {
         "Retry-After": String((attempt % 3) + 1),
       });
     };
@@ -2234,19 +2245,19 @@ describe("DispatchClient's writes to an issue another write holds", () => {
     return { dispatch, pauses, clock, startedAt, keys, stored };
   }
 
-  function expectRefused(error: Error): void {
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(error).toMatchObject({ code: BUSY, status: 429, message: nothingStored });
-    expect(writeOutcomeUnknown(error)).toBe(false);
+  function expectUncertain(error: Error): void {
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ last: { code: BUSY, status: 429 } });
+    expect(writeOutcomeUnknown(error)).toBe(true);
   }
 
-  test("a write that waits 10 s an attempt is stored once when a hold of 45 s ends", async () => {
+  test("a conditional document edit that waits 10 s per attempt is stored once when a hold of 45 s ends", async () => {
     const { dispatch, clock, startedAt, keys, stored } = heldIssue({
       heldMs: 45_000,
       waitMs: 10_000,
     });
 
-    await expect(dispatch.comment("DSP-1", comment)).resolves.toEqual(posted);
+    await expect(edit(dispatch)).resolves.toMatchObject({ applied: 1 });
 
     expect(startedAt).toEqual([0, 11_000, 23_000, 37_000]);
     expect(clock()).toBe(45_000);
@@ -2261,7 +2272,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
     { answered: "after 10 s", waitMs: 10_000, readMs: 20_000, starts: [20, 31, 43] },
     { answered: "at once", waitMs: 0, readMs: 20_000, starts: [20, 21, 23, 27, 35, 43] },
   ])(
-    "a hold that never ends, refused $answered, after $readMs ms of an earlier request, ends as a refusal",
+    "a document edit's hold that never ends, answered $answered, after $readMs ms of an earlier request, stays uncertain",
     async ({ waitMs, readMs, starts }) => {
       const { dispatch, clock, startedAt, keys, stored } = heldIssue({
         heldMs: Number.POSITIVE_INFINITY,
@@ -2270,19 +2281,19 @@ describe("DispatchClient's writes to an issue another write holds", () => {
       });
       if (readMs > 0) await dispatch.getIssue("DSP-1");
 
-      const error = await failure(dispatch.comment("DSP-1", comment));
+      const error = await failure(edit(dispatch));
 
       expect(startedAt).toEqual(starts.map((seconds) => seconds * 1_000));
       expect(startedAt.at(-1)).toBeLessThanOrEqual(START_BOUND_MS);
       expect(clock()).toBeLessThan(DISPATCH_TOOL_DEADLINE_MS);
       expect(new Set(keys).size).toBe(1);
       expect(stored).toEqual([]);
-      expectRefused(error);
+      expectUncertain(error);
     }
   );
 
-  test("an upload of a megabyte is sent past its fifth attempt too", async () => {
-    const { dispatch, startedAt, keys, stored } = heldIssue({ heldMs: 45_000, waitMs: 0 });
+  test("an upload of a megabyte retries on the ordinary schedule", async () => {
+    const { dispatch, startedAt, keys, stored } = heldIssue({ heldMs: 15_000, waitMs: 0 });
 
     await expect(
       dispatch.artifact("DSP-1", {
@@ -2292,7 +2303,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
       })
     ).resolves.toMatchObject(uploaded);
 
-    expect(startedAt).toEqual([0, 1, 3, 7, 15, 23, 31, 39, 47].map((seconds) => seconds * 1_000));
+    expect(startedAt).toEqual([0, 1_000, 3_000, 7_000, 15_000]);
     expect(new Set(keys).size).toBe(1);
     expect(stored).toHaveLength(1);
   });
@@ -2321,7 +2332,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
   );
 
   test("a dry run's one ask is not repeated", async () => {
-    const { fetchImpl, sent } = scripted([refusal(429, BUSY, nothingStored)]);
+    const { fetchImpl, sent } = scripted([refusal(429, BUSY, queueError)]);
 
     const error = await failure(
       new DispatchClient(
@@ -2333,7 +2344,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
     );
 
     expect(sent).toHaveLength(1);
-    expectRefused(error);
+    expectUncertain(error);
   });
 });
 
@@ -2476,7 +2487,7 @@ describe("a DispatchClient write as one call", () => {
     });
   });
 
-  test("an attempt the deadline ends before it is sent sends nothing and reaches nothing", async () => {
+  test("a deadline before the retry sends no second request and preserves uncertainty", async () => {
     const deadline = new AbortController();
     const { fetchImpl, sent } = scripted([
       refusal(429, "OVERLOADED", "too many writes", { "Retry-After": "1" }),
@@ -2491,10 +2502,10 @@ describe("a DispatchClient write as one call", () => {
       make(fetchImpl, retry, { deadline: deadline.signal }).recordSpecCheckResult("ACME", result)
     );
     expect({
-      timeout: error.name === "TimeoutError",
+      unknown: writeOutcomeUnknown(error),
       unsettled: error instanceof DispatchWriteUnsettledError,
       posts: sent.length,
-    }).toEqual({ timeout: true, unsettled: false, posts: 1 });
+    }).toEqual({ unknown: true, unsettled: true, posts: 1 });
   });
 
   test("a pause the deadline ends after the token check's 503 ends with that 503", async () => {
@@ -2520,7 +2531,7 @@ describe("a DispatchClient write as one call", () => {
     }).toEqual({ code: "BROKER_UNAVAILABLE", unknown: false, posts: 1 });
   });
 
-  test("a credential that fails inside the write loop reaches nothing", async () => {
+  test("a credential failure before retry keeps the preceding 429 uncertain", async () => {
     const { fetchImpl, sent } = scripted([
       refusal(429, "OVERLOADED", "too many writes", { "Retry-After": "1" }),
     ]);
@@ -2531,7 +2542,7 @@ describe("a DispatchClient write as one call", () => {
     expect({
       unknown: writeOutcomeUnknown(error),
       posts: sent.length,
-    }).toEqual({ unknown: false, posts: 1 });
+    }).toEqual({ unknown: true, posts: 1 });
   });
 });
 

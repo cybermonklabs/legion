@@ -6985,7 +6985,7 @@ describe("executeDispatchTool", () => {
         () => gatewayPage(502, "Bad Gateway"),
         () => gatewayPage(429, "Too Many Requests"),
         "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 429 Too Many Requests with " +
-          'a body that is not Dispatch\'s error JSON ("429 Too Many Requests"), which looks like ' +
+          'a body that is not a conclusive write answer ("429 Too Many Requests"), which looks like ' +
           `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
         (patches: number) => expect(patches).toBe(5),
       ],

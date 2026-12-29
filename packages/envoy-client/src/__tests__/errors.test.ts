@@ -252,17 +252,23 @@ async function runRawPost(origin: string, path: string, body: string) {
 }
 
 test.each([
-  ["plain-text", "forwarded", true, false],
-  ["plain-text", "blocked without proof", false, false],
-  ["plain-text", "blocked with an unverified forwarding header", false, true],
-  ["plain-text", "forwarded with a false forwarding header", true, true],
-  ["JSON", "forwarded", true, false],
-  ["JSON", "blocked without proof", false, false],
-  ["coded JSON", "forwarded", true, false],
-  ["coded JSON", "blocked with an unverified forwarding header", false, true],
+  ["plain-text", "forwarded", true, false, false],
+  ["plain-text", "blocked without proof", false, false, false],
+  ["plain-text", "blocked with an unverified forwarding header", false, true, false],
+  ["plain-text", "forwarded with a false forwarding header", true, true, false],
+  ["JSON", "forwarded", true, false, false],
+  ["JSON", "blocked without proof", false, false, false],
+  ["UPSTREAM_QUOTA", "forwarded", true, false, false],
+  ["UPSTREAM_QUOTA", "blocked with an unverified forwarding header", false, true, false],
+  ["UPSTREAM_QUOTA", "forwarded with a code-only JSON body", true, false, true],
+  ["GOING_RUN_QUEUE_FULL", "forwarded", true, false, false],
+  ["GOING_RUN_QUEUE_FULL", "forwarded with a false forwarding header", true, true, false],
+  ["EDIT_QUEUE_FULL", "forwarded", true, false, false],
+  ["OVERLOADED", "forwarded", true, false, false],
+  ["BROKER_TOKEN_RATE_LIMITED", "forwarded", true, false, false],
 ] as const)(
   "a %s gateway 429 after an unkeyed POST that was %s",
-  async (format, _, forward, marked) => {
+  async (format, _, forward, marked, codeOnly) => {
     const path = "/api/v1/issues";
     const saved: string[] = [];
     const originStatuses: number[] = [];
@@ -299,12 +305,12 @@ test.each([
         const headers: HeadersInit = marked
           ? { "Cipher-Proxy-Forwarded": "false", "Cipher-Proxy-Code": "GRANT_NOT_LIVE" }
           : {};
-        if (format === "JSON")
-          return Response.json({ error: "slow down" }, { status: 429, headers });
-        if (format === "coded JSON") {
+        if (format !== "plain-text") {
           return Response.json(
-            { code: "UPSTREAM_QUOTA", error: "slow down" },
-            { status: 429, headers }
+            codeOnly
+              ? { code: format }
+              : { ...(format === "JSON" ? {} : { code: format }), error: "slow down" },
+            { status: 429, headers: { ...headers, "Retry-After": "0" } }
           );
         }
         return new Response("slow down", {
@@ -341,6 +347,10 @@ test.each([
       }
       expect(error).toBeInstanceOf(DispatchGatewayError);
       expect((error as DispatchGatewayError).status).toBe(429);
+      if (format !== "plain-text" && format !== "JSON") {
+        expect((error as DispatchGatewayError).code).toBe(format);
+        expect(stdout).toContain(`${format}:`);
+      }
       expect(writeOutcomeUnknown(error)).toBe(true);
     } finally {
       gateway.stop(true);
@@ -348,6 +358,79 @@ test.each([
     }
   }
 );
+
+test.each([
+  { name: "protected before storage", guarded: true, forwardFirst: false, sends: 2, status: 201 },
+  { name: "protected after storage", guarded: true, forwardFirst: true, sends: 2, status: 429 },
+  {
+    name: "unconditional after storage",
+    guarded: false,
+    forwardFirst: true,
+    sends: 1,
+    status: 429,
+  },
+])("raw document edit retries an ordinary 429 only when $name", async (row) => {
+  const path = "/api/v1/artifacts/example-doc/edits";
+  const body = JSON.stringify({
+    ops: [{ op: "insert", into: "last", markdown: "A fixture paragraph." }],
+    ...(row.guarded ? { precondition: { document: "initial-document-token" } } : {}),
+  });
+  const sent: string[] = [];
+  const saved: string[] = [];
+  const replies: number[] = [];
+  const origin = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.method === "GET") return Response.json(saved);
+      const bytes = await request.text();
+      const hasBase = JSON.parse(bytes).precondition?.document === "initial-document-token";
+      if (saved.length !== 0 && hasBase) {
+        return Response.json(
+          { code: "PRECONDITION_FAILED", error: "document changed" },
+          { status: 409 }
+        );
+      }
+      saved.push(bytes);
+      return Response.json({ changed: true }, { status: 201 });
+    },
+  });
+  const gateway = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      sent.push(await request.text());
+      if (sent.length === 1 && !row.forwardFirst) return new Response("slow down", { status: 429 });
+      const response = await fetch(new URL(path, origin.url), {
+        method: "POST",
+        body: sent.at(-1),
+      });
+      replies.push(response.status);
+      if (sent.length !== 1) return response;
+      await response.body?.cancel();
+      return new Response("slow down", { status: 429 });
+    },
+  });
+  try {
+    const result = await runRawPost(gateway.url.origin, path, body);
+    const readBack = await fetch(new URL(path, origin.url));
+    expect(readBack.status).toBe(200);
+    expect(await readBack.json()).toEqual([body]);
+    expect(sent).toEqual(Array(row.sends).fill(body));
+    expect(replies).toEqual(row.guarded && row.forwardFirst ? [201, 409] : [201]);
+    if (row.status === 201) {
+      expect(result.exit).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ changed: true });
+    } else {
+      expect(result.exit).toBe(1);
+      expect(result.stderr.trim().split("\n")).toContain("dispatch: status: 429");
+      expect(result.stdout).toMatch(/may .*have reached Dispatch.*before retrying/i);
+    }
+  } finally {
+    gateway.stop(true);
+    origin.stop(true);
+  }
+});
 
 test.each([
   [429, "forwarding", true, false],
@@ -452,13 +535,19 @@ test.each([
 );
 
 test.each([
-  ["uncoded JSON alone", false, undefined],
-  ["uncoded JSON and false forwarding headers", true, undefined],
-  ["coded JSON alone", false, "UPSTREAM_QUOTA"],
-  ["coded JSON and false forwarding headers", true, "UPSTREAM_QUOTA"],
+  ["uncoded JSON alone", false, undefined, false],
+  ["uncoded JSON and false forwarding headers", true, undefined, false],
+  ["coded JSON alone", false, "UPSTREAM_QUOTA", false],
+  ["coded JSON and false forwarding headers", true, "UPSTREAM_QUOTA", false],
+  ["code-only JSON", false, "UPSTREAM_QUOTA", true],
+  ["a going-run queue code", false, "GOING_RUN_QUEUE_FULL", false],
+  ["a going-run queue code and false forwarding headers", true, "GOING_RUN_QUEUE_FULL", false],
+  ["a document edit queue code", false, "EDIT_QUEUE_FULL", false],
+  ["an overload code", false, "OVERLOADED", false],
+  ["a broker token limit code", false, "BROKER_TOKEN_RATE_LIMITED", false],
 ] as const)(
   "a keyed default write stays uncertain after a gateway 429 with %s",
-  async (_, marked, code) => {
+  async (_, marked, code, codeOnly) => {
     const path = "/api/v1/issues/EXAMPLE-1/comments";
     const requests: { key: string | null; body: string }[] = [];
     const stored: typeof requests = [];
@@ -496,7 +585,10 @@ test.each([
         const headers: HeadersInit = marked
           ? { "Cipher-Proxy-Forwarded": "false", "Cipher-Proxy-Code": "GRANT_NOT_LIVE" }
           : {};
-        return Response.json({ code, error: "slow down" }, { status: 429, headers });
+        return Response.json(codeOnly ? { code } : { code, error: "slow down" }, {
+          status: 429,
+          headers,
+        });
       },
     });
     try {
@@ -524,7 +616,7 @@ test.each([
       const unsettled = error as DispatchWriteUnsettledError;
       expect(unsettled.key).toBe(first.key);
       expect(unsettled.last).toBeInstanceOf(DispatchGatewayError);
-      expect(unsettled.last).toMatchObject({ status: 429, code: "HTTP_429" });
+      expect(unsettled.last).toMatchObject({ status: 429, code: code ?? "HTTP_429" });
       expect(unsettled.message).toMatch(/\bread the write back before you send it again\b/i);
       expect(writeOutcomeUnknown(error)).toBe(true);
     } finally {
