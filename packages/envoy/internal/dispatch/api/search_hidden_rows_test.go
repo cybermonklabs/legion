@@ -858,16 +858,16 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 	t.Helper()
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	w.takeRead()
-	hits, err := w.served.goingSearch(searchorigin.ForAnswerRun(asking), project, model.Actor{Kind: "user", ID: login}, model.BrowserActor(login))(t.Context(), hiddenTwinQuery)
+	found, err := w.served.goingSearch(searchorigin.ForAnswerRun(asking), project, model.Actor{Kind: "user", ID: login}, model.BrowserActor(login))(t.Context(), hiddenTwinQuery)
 	if err != nil {
 		t.Fatalf("%s: the answerer's search as %s: %v", w.side, login, err)
 	}
 	w.requireRead(t, "the answerer's search as "+login, "issue of HOME", "ask of HOME", "message of HOME", "document of HOME", "comment of HOME")
-	var answer hiddenTwinAnswer
-	for _, hit := range hits {
+	answer := hiddenTwinAnswer{exact: fmt.Sprintf("incomplete=%t", found.Incomplete)}
+	for _, hit := range found.Hits {
 		answer.named = append(answer.named, hit.Kind+" "+hit.ID)
 	}
-	if len(hits) < searchDefaultLimit {
+	if len(found.Hits) < searchDefaultLimit {
 		answer.set = slices.Sorted(slices.Values(answer.named))
 	}
 	return answer

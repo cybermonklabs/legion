@@ -183,7 +183,8 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
-	counted := counter.take()
+	trips, batched := counter.takeBatched()
+	counted := append(trips, batched...)
 	var reads, writes int
 	for _, statement := range counted {
 		switch {
@@ -269,6 +270,10 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("drop the stored trees: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(),
+		`update broadcasts set created_at = now() - interval '31 days' where id = $1`, unstored); err != nil {
+		t.Fatalf("age the broadcast past the display tree fill's 30 days: %v", err)
 	}
 	builds = pmdoc.DisplayTreeBuilds()
 	answered := treesRequest(t, handler, "/api/v1/broadcasts/"+unstored, true)

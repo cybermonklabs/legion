@@ -453,21 +453,24 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
- * request, once the first has finished, is answered with the first's stored status and body (less
- * the items its caller may no longer read, below) and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
- * nothing again; the same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same
- * key while the first is still running (within `IDEMPOTENCY_LEASE_MS`) is
- * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. A 5xx,
- * 401, 408 or 429 is not stored, so the next attempt runs the request again - unless the first
- * attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
- * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,
- * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
+ * route (`PUT` and `DELETE` are idempotent already, except the `/api/v1` `DELETE` of a subscriber:
+ * each call stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2`
+ * and a key): a repeat with the same key and the same request, once the first has finished, is
+ * answered with the first's stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
+ * nothing again; the same key with a different request is
+ * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
+ * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
+ * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
+ * again - unless the first attempt's write committed before its answer was lost, which a repeat
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A repeat of a `POST /api/v1/definitions` that
+ * committed its definition is answered that definition instead, without another model call.
+ * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
  * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
  * states. A repeat under that key receives the refusal again and never writes the handoff after a
  * later settle.
  * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * A repeat of a failed sync of a project's architecture sources imports what the first attempt did
+ * not, and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -487,16 +490,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of the five routes above
  * answers a repeat of an answer a delete so ended from what it made, that replay keeps none of the
  * first answer's other members, such as its `advice`. A post named only in a text, a citation,
- * holds no part of it and ends nothing. A replay leaves out each item its kept answer names that
- * its caller may no longer read, as a read now would: an offer of a related-item check, wherever
- * the check's result rides (a create's `advice`, a document edit's decision-block checks, the
- * answer of a `POST` related route), and a near copy that a create's `title_matches` or
- * `likely_duplicate` or a `409 POSSIBLE_DUPLICATE`'s candidates name, whose message then names the
- * first near copy it keeps, or none, or that the `near_copy_check` note of a create let in
- * unchecked names, which then names no issue. It leaves them out before it looks for a delete, so
- * the delete of an item its caller may no longer read ends nothing. Every other byte, a stored
- * refusal's included, is replayed as it was kept. A write without the header is run as it always
- * was, with no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
+ * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A write
+ * without the header is run as it always was, with no replay (the IETF `Idempotency-Key` draft;
+ * Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
@@ -567,8 +563,8 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * `403 ISSUE_CREATE_SCOPE_REQUIRED`: Dispatch does not store it, since it wrote nothing and the
  * grant it lacked can be turned on, so a repeat under the same key runs the create again; this rule
  * still does not retry it. The page and the `dispatch` command both retry by this rule. The page
- * first classifies a Define's stored 5xx after its model call as Dispatch's refusal, before
- * consulting this rule.
+ * first takes a Define's 5xx that names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`) as
+ * Dispatch's refusal, before consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;

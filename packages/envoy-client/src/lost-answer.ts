@@ -36,7 +36,8 @@ const OUTCOME: LostWords = {
 function lostWords(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
-  error: unknown
+  error: unknown,
+  commandStart: RegExp
 ): LostWords | undefined {
   if (result.body === undefined) {
     return delivery.mode === "btw" && !(error instanceof DispatchWriteLandedError)
@@ -44,7 +45,7 @@ function lostWords(
       : undefined;
   }
   if (delivery.mode === "btw") return ANSWER;
-  return result.command_outcome !== undefined || delivery.body.startsWith("/")
+  return result.command_outcome !== undefined || commandStart.test(delivery.body)
     ? OUTCOME
     : undefined;
 }
@@ -72,24 +73,85 @@ function commandsOf(delivery: DispatchDelivery): PostCommands | undefined {
   };
 }
 
+function commandsOfEach(delivery: DispatchDelivery): PostCommands {
+  const known = commandsOf(delivery);
+  if (known !== undefined) return known;
+  const { id, issueKey, resource } = delivery;
+  const post = {
+    name: `${resource} ${id}`,
+    read: commandLine("dispatch_read", { [resource]: id }),
+  };
+  if (resource === "message") return { ...post, send: messageReplyCommand(id, issueKey) };
+  return {
+    ...post,
+    send:
+      issueKey === null
+        ? "reply in the thread of that comment"
+        : commandLine("dispatch_comment", { issue: issueKey, reply_to: id, body: "..." }),
+  };
+}
+
+function postNamed({ name }: PostCommands, delivery: DispatchDelivery): string {
+  return `(${name}): ${textHead(delivery.body, QUESTION_HEAD)}`;
+}
+
+function quotedAnswer(held: string, result: DeliveryReplyArgs): string {
+  const quoted = result.body ?? result.error ?? "";
+  const fence = fenceFor(quoted);
+  return `${held}:\n${fence}\n${quoted}\n${fence}`;
+}
+
+function noticeOf(
+  commands: PostCommands,
+  words: LostWords,
+  delivery: DispatchDelivery,
+  result: DeliveryReplyArgs,
+  error: unknown
+): string {
+  const { read, send } = commands;
+  const { what, held, again } = words;
+  const post = postNamed(commands, delivery);
+  const text = quotedAnswer(held, result);
+  if (!(error instanceof DispatchWriteLandedError || writeOutcomeUnknown(error))) {
+    return `Dispatch did not store ${what} ${post}\n${text}\nTo ${again}: ${send}`;
+  }
+  return `Dispatch may have stored ${what} ${post}\n${text}\nRead the conversation first: ${read}\nIf it is not there, ${again}: ${send}`;
+}
+
 export function lostAnswerNotice(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
   error: unknown
 ): string | undefined {
   const commands = commandsOf(delivery);
-  const words = lostWords(delivery, result, error);
+  const words = lostWords(delivery, result, error, /^\//);
   if (commands === undefined || words === undefined) return undefined;
-  const { name, read, send } = commands;
-  const { what, held, again } = words;
-  const post = `(${name}): ${textHead(delivery.body, QUESTION_HEAD)}`;
-  const quoted = result.body ?? result.error ?? "";
-  const fence = fenceFor(quoted);
-  const text = `${held}:\n${fence}\n${quoted}\n${fence}`;
-  if (!(error instanceof DispatchWriteLandedError || writeOutcomeUnknown(error))) {
-    return `Dispatch did not store ${what} ${post}\n${text}\nTo ${again}: ${send}`;
-  }
-  return `Dispatch may have stored ${what} ${post}\n${text}\nRead the conversation first: ${read}\nIf it is not there, ${again}: ${send}`;
+  return noticeOf(commands, words, delivery, result, error);
+}
+
+export function unstoredAnswerNotice(
+  delivery: DispatchDelivery,
+  result: DeliveryReplyArgs,
+  error: unknown
+): string | undefined {
+  const words = lostWords(delivery, result, error, /^[/!]/);
+  if (words === undefined) return undefined;
+  return noticeOf(commandsOfEach(delivery), words, delivery, result, error);
+}
+
+export function waitingAnswerNotice(
+  delivery: DispatchDelivery,
+  result: DeliveryReplyArgs,
+  reason: string
+): string | undefined {
+  const words = lostWords(delivery, result, undefined, /^[/!]/);
+  if (words === undefined) return undefined;
+  return [
+    `The sign-in of this session is not accepted, so Dispatch did not store ${words.what} yet ${postNamed(commandsOfEach(delivery), delivery)}`,
+    `The error is: ${reason}`,
+    quotedAnswer(words.held, result),
+    "This session sends the same text again until Dispatch stores it. Do not send it yourself.",
+  ].join("\n");
 }
 
 export interface LostAnswers {
