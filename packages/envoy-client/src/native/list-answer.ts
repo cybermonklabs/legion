@@ -1,4 +1,8 @@
-import type { SessionList, SessionListBase, SessionListResult } from "@legion/contracts/envoy-native";
+import type {
+  SessionList,
+  SessionListBase,
+  SessionListResult,
+} from "@legion/contracts/envoy-native";
 import {
   chain,
   type Follows,
@@ -279,8 +283,9 @@ function differences(
   ]);
   const told = new Set(state.news.flatMap(({ news }) => news.takenOn.map(({ topic }) => topic)));
   const again = [...(addsBack ? state.changes : [])]
-    .filter(([topic, word]) =>
-      word.kind === "follow" && !now.has(topic) && !told.has(topic) && !removedNow.has(topic)
+    .filter(
+      ([topic, word]) =>
+        word.kind === "follow" && !now.has(topic) && !told.has(topic) && !removedNow.has(topic)
     )
     .filter(([topic, word]) => before.has(topic) || chain(word).some((one) => one.wasFollowed))
     .map(([topic]) => topic);

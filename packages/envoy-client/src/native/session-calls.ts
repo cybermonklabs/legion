@@ -27,10 +27,7 @@ export function callList(turn: Turn): void {
   const end = turn.state.end;
   if (
     end !== undefined &&
-    (end.sent ||
-      turn.now >= end.sendAt ||
-      !isSignInOwed(turn.state.follows) ||
-      !owed(turn.state))
+    (end.sent || turn.now >= end.sendAt || !isSignInOwed(turn.state.follows) || !owed(turn.state))
   )
     return;
   if (!can(turn, turn.state.lanes.list)) return;
@@ -113,7 +110,7 @@ function receiptOf(state: Session) {
 function hasReceipt(state: Session): boolean {
   return state.mailbox.reading === "none"
     ? [...state.mailbox.identities.values()].some(({ completed }) => completed !== undefined) ||
-      state.mailbox.savedGaps.length > 0
+        state.mailbox.savedGaps.length > 0
     : receiptOf(state) !== undefined;
 }
 

@@ -192,8 +192,7 @@ function hear(
   const identities = new Map(state.identities);
   for (const { message_id: id, seq } of copies) {
     const known = identities.get(id);
-    if (known === undefined || seq > known.highest)
-      identities.set(id, { ...known, highest: seq });
+    if (known === undefined || seq > known.highest) identities.set(id, { ...known, highest: seq });
   }
   return { identities };
 }
@@ -285,9 +284,7 @@ export function takePage(
     place !== undefined &&
     (from !== undefined || through.seq >= place.seq) &&
     page.copies.every(({ seq, message_id }) => seq > place.seq || isComplete(current, message_id));
-  const isBack =
-    from === undefined &&
-    page.copies.some(({ seq }) => seq <= (answered?.seq ?? 0n));
+  const isBack = from === undefined && page.copies.some(({ seq }) => seq <= (answered?.seq ?? 0n));
   current = {
     ...unplaced,
     ...(stands(answered) && !isBack ? { answered } : {}),
@@ -503,8 +500,7 @@ function retire(state: Mailbox): Mailbox {
     passed: state.passed.filter(({ seq }) => isLeft(seq)),
     identities: new Map(
       [...state.identities].filter(
-        ([, { highest, completed }]) =>
-          completed === undefined || highest === 0n || isLeft(highest)
+        ([, { highest, completed }]) => completed === undefined || highest === 0n || isLeft(highest)
       )
     ),
     ...(lastHandled === null ? {} : { lastHandled }),

@@ -36,14 +36,17 @@ test("rule 10: a topic that another program ends is told as gone, though an end 
 test.each([
   { what: "the host's", state: () => forgotten(newFollows({ changes: [], isNew: false })) },
   { what: "the remembered one", state: () => forgotten(remembered(hostList(["T"]))) },
-])("rule 7: no_list to the whole list itself, $what, sends the same list again and asks nobody anew", ({ state }) => {
-  const lost = saved(wholeListAfterMark(state(), [follow("t", "T")]));
-  const first = send(lost).call;
-  const again = answer(lost, { status: "no_list" });
-  expect(again.news).toEqual([]);
-  expect(isHostAsked(again)).toBe(false);
-  expect(nextList(again, 0)).toEqual({ ...first, call: first.call + 1 });
-});
+])(
+  "rule 7: no_list to the whole list itself, $what, sends the same list again and asks nobody anew",
+  ({ state }) => {
+    const lost = saved(wholeListAfterMark(state(), [follow("t", "T")]));
+    const first = send(lost).call;
+    const again = answer(lost, { status: "no_list" });
+    expect(again.news).toEqual([]);
+    expect(isHostAsked(again)).toBe(false);
+    expect(nextList(again, 0)).toEqual({ ...first, call: first.call + 1 });
+  }
+);
 
 test("rule 7: replaces_wanted while the host is asked after a lower list owes a start once it has answered", () => {
   let state = saved(answer(remembered(), stored(list(11, ["T"]))));
@@ -61,13 +64,13 @@ test.each([
   { what: "one between the base and that list", named: 11n, isAskedAgain: false },
   { what: "a newer one", named: 13n, isAskedAgain: true },
   { what: "one below the base, so a loss", named: 9n, isAskedAgain: true },
-])("rule 13: a heartbeat that overtakes the answer to a list and names $what asks again: $isAskedAgain", ({
-  named,
-  isAskedAgain,
-}) => {
-  const sent = send(remembered());
-  const word = knownMail({ log_id: "l1", list_seq: named });
-  const beaten = heartbeat(sent.state, sent.state.listAnswers, word);
-  const state = saved(takeAnswer(beaten, sent.call, stored(list(12, ["T"])), 0, () => 0));
-  expect(nextList(state, 0) !== undefined).toBe(isAskedAgain);
-});
+])(
+  "rule 13: a heartbeat that overtakes the answer to a list and names $what asks again: $isAskedAgain",
+  ({ named, isAskedAgain }) => {
+    const sent = send(remembered());
+    const word = knownMail({ log_id: "l1", list_seq: named });
+    const beaten = heartbeat(sent.state, sent.state.listAnswers, word);
+    const state = saved(takeAnswer(beaten, sent.call, stored(list(12, ["T"])), 0, () => 0));
+    expect(nextList(state, 0) !== undefined).toBe(isAskedAgain);
+  }
+);
