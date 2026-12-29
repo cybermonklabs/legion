@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -117,35 +118,25 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 // first other run decides the fact. Its latest completed attempt and ci job must agree.
 //
 // A failed job ci is a stop at the limit only where every fact holds, each read from that run's
-// own records:
+// own bazel-bep artifact of attempt 1, whose files are event.json, bep.json and the record
+// ci.yaml wrote beside it, ci-failed-targets.json:
 //
-//   - the jobs of the attempt (GET .../runs/<run>/attempts/<attempt>/jobs) hold one job ci of that
-//     attempt at head, which concluded failure. Every step completed, Build and test failed
-//     and all other steps succeeded or were skipped;
-//   - its check run's annotations (GET .../check-runs/<check run>/annotations) hold exactly one
-//     failure: GitHub's report that Build and test timed out at the limit of its step, naming the
-//     number of minutes the deployment's setting states (OwnCIDefaultLimitMinutes where it states
-//     none);
-//   - the run has one attempt: a rerun's artifact cannot be tied to one attempt, so a timeout of a
-//     run with more than one attempt is unread;
-//   - one artifact bazel-bep, which GitHub's listing ties to that run at head and made after the
-//     attempt started, holds ownCIEventFile, which names this pull request and baseRef, and
-//     GitHub still answers the run's attempt 1 once the artifact is read;
-//   - its Bazel streams, read each to its last whole line: test-build.json, go-work-sum-bep.json,
-//     build.json and bep.json, each of one invocation of ci.yaml's job (its Collect test reports
-//     renames build.json to bep.json where the test invocation never started). The invocation that
-//     started last is the one the limit stopped. A test invocation with no build invocation, and a
-//     build.json with no bep.json, are unread. Every invocation before the stopped one ends with
-//     success, the stopped one has no finished event or ends INTERRUPTED, and no stream shows a
-//     failed target, a failed action or a failed test. Only the stopped stream may hold Bazel's own
-//     USER_INTERRUPTED and INCOMPLETE aborts;
-//   - the first stream's optionsParsed holds the comparison kind pull-request and a base that is
-//     the merge base of head with the base commit the event's record names, the base at the
-//     event, not at the read.
+//   - the job ci failed at this head, in attempt 1, with Build and test as its one failed step,
+//     and the check run holds one failure annotation, GitHub's report that the step reached the
+//     limit the deployment sets;
+//   - the artifact holds no stream and no record of another Bazel command, and the build phase's
+//     ci-failed-targets-build.json, which ci-build-and-test.sh writes beside them, states
+//     not_started;
+//   - the record names this run and attempt, states version 1, an empty failed_targets list,
+//     termination timed_out or interrupted, events_read true, the command the stream started,
+//     a stopped_at bound the stream reaches, and no exit code but one a stop leaves;
+//   - bep.json holds one invocation of build or test, with no failure, no abort of another reason
+//     than USER_INTERRUPTED or INCOMPLETE, and no finish but INTERRUPTED code 8;
+//   - the stream states LEGION_BASE_KIND pull-request and the LEGION_BASE_SHA that event.json
+//     names in base, which is the base ci.yaml gave Bazel.
 //
-// A read that fails, and a timeout these records do not tie to this pull request, is
-// mergebot.OwnCIUnread. Each read is the bot's call to GitHub (botRepo), and a complete read of a
-// finished run's attempt is kept (ownCIKept).
+// A record that is missing, that states what the stream denies, or that counts to no bound leaves
+// the run unread, so the bot takes nothing from it.
 func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef string) mergebot.OwnCI {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -344,7 +335,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if why := records.unreadEvent(number, baseRef); why != "" {
 		return fact(mergebot.OwnCIUnread, why), nil
 	}
-	state, why := records.judge()
+	state, why := records.judge(fmt.Sprintf("%s/%s/%d/%d/", owner, name, run.RunID, attempt))
 	if state != mergebot.OwnCIStoppedAtLimit {
 		return fact(state, why), nil
 	}
@@ -366,6 +357,8 @@ type ownCIRecords struct {
 }
 
 type ownCIEndingRecord struct {
+	Version       int                `json:"version"`
+	RunID         string             `json:"run_id"`
 	Command       string             `json:"command"`
 	Termination   string             `json:"termination"`
 	ExitCode      *int               `json:"exit_code"`
@@ -476,7 +469,7 @@ func (o *ownCIRecords) unreadEvent(number int, baseRef string) string {
 	return ""
 }
 
-func (o *ownCIRecords) judge() (mergebot.OwnCIState, string) {
+func (o *ownCIRecords) judge(runPrefix string) (mergebot.OwnCIState, string) {
 	if o.otherFiles || o.buildRan || o.unreadStream || len(o.invocations) != 1 {
 		return mergebot.OwnCIUnread, "streams"
 	}
@@ -501,10 +494,9 @@ func (o *ownCIRecords) judge() (mergebot.OwnCIState, string) {
 		return mergebot.OwnCIUnread, "record"
 	case !o.record.EventsRead || o.record.Command != stream.command:
 		return mergebot.OwnCIUnread, "record"
-	case o.record.ExitCode != nil && *o.record.ExitCode == 0:
+	case o.record.ExitCode != nil && !slices.Contains(OwnCIStopExitCodes, *o.record.ExitCode):
 		return mergebot.OwnCIUnread, "record"
-	case o.record.Termination == "interrupted" && o.record.ExitCode != nil &&
-		!slices.Contains(OwnCIStopExitCodes, *o.record.ExitCode):
+	case o.record.Version != 1 || !strings.HasPrefix(o.record.RunID, runPrefix):
 		return mergebot.OwnCIUnread, "record"
 	case o.record.StoppedAt == nil || *o.record.StoppedAt < 0:
 		return mergebot.OwnCIUnread, "record"

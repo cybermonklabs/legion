@@ -104,17 +104,20 @@
   5. From that artifact, read `event.json` first, then `ci-failed-targets.json`, the record of how the Bazel command ended that `ci.yaml` writes beside the stream, then `bep.json`, that command’s stream of build events, in that order.
      `event.json` must name this pull request in `pull_request`, its base branch in `base_ref`, and full commits in `base_sha` and `base`; an `event.json` that is missing or names another pull request leaves the stop unread, and nothing below is read for it.
      The artifact must hold `event.json`, `ci-failed-targets.json` and `bep.json`, and none of `build.json`, `test-build.json`, `go-work-sum-bep.json`, `ci-failed-targets-test-build.json` or `ci-failed-targets-guard.json`.
-     It also holds `ci-failed-targets-build.json`, which `ci-build-and-test.sh` writes for the build phase whatever ran: its `termination` must be `not_started`, and a record that states any other ending says another command ran, so the stop is unread.
+     It also holds `ci-failed-targets-build.json` where the job ran a test phase, which `ci-build-and-test.sh` writes for the build phase beside it: its `termination` must be `not_started`, and a record that states any other ending says another command ran, so the stop is unread.
+     After a lone `build` that let no test start, `ci.yaml` renames that stream to `bep.json` and writes its one record as `ci-failed-targets.json`, so no build record stands beside it.
      Since #16245 the `ci` of a pull request runs one `bazel test`, so an artifact that holds a stream or a record of another command came from a job of another shape, and its stop is unread.
+     Read `bep.json` as step 6 says before the record decides anything: a stream that does not read as one invocation leaves the stop unread, whatever the record names.
+     The record must name this run and attempt in `run_id`, as `<owner>/<repository>/<run>/<attempt>/<job>`, and state `version` 1.
      The record must be there and must parse. A record that is missing or unreadable, or that states anything the stream denies, is unread: post no note, declare the timed wait below, and read the artifact again on the next wake.
      `failed_targets` must be there and empty; a record that names a failed target is an ordinary failure, so go to step 8, and a record that states no `failed_targets` list at all is unread.
      `termination` must be `timed_out`, which the step’s own budget leaves, or `interrupted`, which a deadline that ends the phase before `ci.yaml` writes the exit leaves.
      `exited` with an `exit_code` other than 0 is an ordinary failure, so go to step 8; `exited` with 0, and every other `termination`, is unread.
      `events_read` must be `true`, and `command` must be the command of the stream’s `started` event, which is `build` or `test`.
      A stopped command does not exit of itself, so a record that states `exit_code` 0 beside `timed_out` or `interrupted` is unread.
-     An `interrupted` record states either no `exit_code` or one a stop leaves — 8, 124, 137 or 143 — and one that states any other code, such as 139 for a crash, is unread.
+     A record of a stop states either no `exit_code` or one a stop leaves — 8, 124, 137 or 143 — and one that states any other code, 0, 1 or 139 for a crash among them, is unread.
   6. Read `bep.json` from the same artifact.
-     It must hold exactly one invocation: one `started` event, whose command is `build` or `test` and whose start time must parse, and no more than one `finished` event.
+     It must hold exactly one invocation: one `started` event, whose command is `build` or `test` and whose start time, where it states one, must parse, and no more than one `finished` event.
      One `bazel test` builds what it runs, so a stream of one `test` command is the stop a pull request’s `ci` leaves, and it needs no build stream of its own.
      Read the stream only to the `stopped_at` bytes the record counts to, and the stream must reach that bound: `ci.yaml` snapshots the stream before its cleanup, because Bazel can outlive the step and the cleanup can make the stream report failures the command did not have, and a stream shorter than the bound is unread.
      The record must state that bound: `ci.yaml` writes `stopped_at` only where it saved the length the stream had at the stop, so a record whose `stopped_at` is null counted no event of this stream, and its stop is unread.

@@ -33,6 +33,7 @@ const (
 	ownCIHead        = "efa08b8ad04c4e0198b6272d7aa0661c1e44a7bc"
 	ownCIBase        = "525291ceabac97d6b71b123098119f4ad7dea733"
 	ownCIRun         = 51692048607
+	ownCIRunID       = ownCIRepo + "/51692048607/1/ci"
 	ownCICheckRun    = 159792594854
 	ownCIArtifact    = 17813145958
 	ownCINumber      = 6800
@@ -266,8 +267,8 @@ func ownCIWithRecord(files map[string][]byte) map[string][]byte {
 }
 
 func ownCIPlacedRecord() []byte {
-	return []byte(`{"version":1,"producer":"github-actions","command":null,"termination":"not_started",` +
-		`"exit_code":null,"events_read":false,"failed_targets":[],"stopped_at":null}`)
+	return []byte(`{"version":1,"producer":"github-actions","run_id":"` + ownCIRunID + `","command":null,` +
+		`"termination":"not_started","exit_code":null,"events_read":false,"failed_targets":[],"stopped_at":null}`)
 }
 
 func ownCIStoppedRecord(command string, stoppedAt int) []byte {
@@ -275,9 +276,9 @@ func ownCIStoppedRecord(command string, stoppedAt int) []byte {
 	if stoppedAt >= 0 {
 		bound = strconv.Itoa(stoppedAt)
 	}
-	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
+	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","run_id":%q,"command":%q,"termination":"timed_out",`+
 		`"exit_code":124,"event_file":"incomplete","events_read":true,"failed_targets":[],"stopped_at":%s}`,
-		command, bound)
+		ownCIRunID, command, bound)
 }
 
 func ownCILongRecord(command string, size, stoppedAt int) []byte {
@@ -286,15 +287,16 @@ func ownCILongRecord(command string, size, stoppedAt int) []byte {
 		rows = append(rows, fmt.Sprintf(`{"label":"//packages/envoy/internal/dispatch/mergebot:case_%d",`+
 			`"configuration":"k8-fastbuild","status":"PASSED"}`, i))
 	}
-	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
+	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","run_id":%q,"command":%q,"termination":"timed_out",`+
 		`"exit_code":124,"event_file":"incomplete","events_read":true,"failed_targets":[],"stopped_at":%d,`+
-		`"test_summaries":[%s]}`, command, stoppedAt, strings.Join(rows, ","))
+		`"test_summaries":[%s]}`, ownCIRunID, command, stoppedAt, strings.Join(rows, ","))
 }
 
 func ownCIFailedRecord(command string) []byte {
-	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
+	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","run_id":%q,"command":%q,"termination":"timed_out",`+
 		`"exit_code":124,"event_file":"incomplete","events_read":true,"stopped_at":null,`+
-		`"failed_targets":[{"label":"//packages/envoy/cmd/dispatch:dispatch","kind":"build_failure"}]}`, command)
+		`"failed_targets":[{"label":"//packages/envoy/cmd/dispatch:dispatch","kind":"build_failure"}]}`,
+		ownCIRunID, command)
 }
 
 func ownCIGuardRecord(exit int, termination string, failed ...string) []byte {
@@ -774,21 +776,42 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "record_without_a_failed_targets_list", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"ci-failed-targets.json": fmt.Appendf(nil, `{"command":"build","termination":"timed_out","exit_code":124,`+
+				"ci-failed-targets.json": fmt.Appendf(nil, `{"version":1,"run_id":"`+ownCIRunID+`","command":"build","termination":"timed_out","exit_code":124,`+
 					`"events_read":true,"stopped_at":%d}`, len(stopped)),
 				"bep.json": stopped})
 		}},
 		{name: "interrupted_record_of_a_crash", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"ci-failed-targets.json": fmt.Appendf(nil, `{"command":"build","termination":"interrupted","exit_code":139,`+
+				"ci-failed-targets.json": fmt.Appendf(nil, `{"version":1,"run_id":"`+ownCIRunID+`","command":"build","termination":"interrupted","exit_code":139,`+
 					`"events_read":true,"failed_targets":[],"stopped_at":%d}`, len(stopped)),
+				"bep.json": stopped})
+		}},
+		{name: "record_of_another_run", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json": fmt.Appendf(nil, `{"version":1,"run_id":"cybermonklabs/legion/99999999999/1/ci","command":"build",`+
+					`"termination":"timed_out","exit_code":124,"events_read":true,"failed_targets":[],"stopped_at":%d}`, len(stopped)),
+				"bep.json": stopped})
+		}},
+		{name: "record_of_an_unknown_version", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json": fmt.Appendf(nil, `{"version":2,"run_id":"`+ownCIRunID+`","command":"build",`+
+					`"termination":"timed_out","exit_code":124,"events_read":true,"failed_targets":[],"stopped_at":%d}`, len(stopped)),
+				"bep.json": stopped})
+		}},
+		{name: "stopped_record_that_exited_one", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json": fmt.Appendf(nil, `{"version":1,"run_id":"`+ownCIRunID+`","command":"build",`+
+					`"termination":"timed_out","exit_code":1,"events_read":true,"failed_targets":[],"stopped_at":%d}`, len(stopped)),
 				"bep.json": stopped})
 		}},
 		{name: "stopped_record_that_exited_zero", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
 			fixture(t, w, map[string][]byte{"event.json": event.file(),
-				"ci-failed-targets.json": fmt.Appendf(nil, `{"command":"build","termination":"timed_out","exit_code":0,`+
+				"ci-failed-targets.json": fmt.Appendf(nil, `{"version":1,"run_id":"`+ownCIRunID+`","command":"build","termination":"timed_out","exit_code":0,`+
 					`"events_read":true,"failed_targets":[],"stopped_at":%d}`, len(stopped)),
 				"bep.json": stopped})
 		}},

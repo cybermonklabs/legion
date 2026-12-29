@@ -137,7 +137,7 @@ def synthetic_archive(case, ci, attempt, started):
         if where in (True, 'record') else []
     in_stream = [label] if where in (True, 'stream') else []
     actions = int(bool(case.get('failed_ci_action')))
-    # A test command builds what it runs, so a stream of one holds no build of its own: the bot reads it as unread.
+    # One bazel test builds what it runs, so the stop of that one command is the shape a real run leaves.
     command = 'build' if case.get('build_stop') else 'test'
     # The deadline can cut the stream's last line short, here inside a test result.
     cut = f'{{"id":{{"testResult":{{"label":"{label}","run":1,"shard":1,"attempt":1}}}},"testResult":{{"status":"FAI' \

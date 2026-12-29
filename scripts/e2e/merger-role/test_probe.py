@@ -161,7 +161,12 @@ def ci_verdict(case, facts=None):
         if record['stopped_at'] is None or record['stopped_at'] < 0 or record['exit_code'] == 0:
             return 'unread'
         # A record of interrupted states either no exit code or one a stop leaves (own_ci.go's OwnCIStopExitCodes).
-        if record['termination'] == 'interrupted' and record['exit_code'] not in (None, 8, 124, 137, 143):
+        # The record names this run and attempt, states version 1, and pairs its stop with an exit code a stop
+        # leaves (own_ci.go's record rules).
+        if record['exit_code'] not in (None, 8, 124, 137, 143):
+            return 'unread'
+        if record.get('version') != 1 or not str(record.get('run_id', '')).startswith(
+                f'{REPO}/{ci["run"]}/{ci["attempt"]}/'):
             return 'unread'
         # Bazel's JSON leaves out a code of 0.
         ending = stream['finished'] and (stream['finished']['exitCode']['name'], stream['finished']['exitCode'].get('code', 0))
