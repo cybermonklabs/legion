@@ -101,7 +101,7 @@ const recordRunSchema = z.strictObject({
 const recordSchema = z.strictObject({
   /** The metrics the record holds, in the order the page shows them. */
   metrics: z.array(z.enum(recordMetrics)),
-  /** One entry for each selected experiment. */
+  /** One entry for each record the selected experiments keep; two that keep one show it once. */
   runs: z.array(recordRunSchema),
   /** Why the whole record is unknown; null when a run of it has a reading in the window. */
   reason: z.string().min(1).nullable(),

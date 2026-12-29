@@ -104,7 +104,9 @@ interface Asked {
   record: string;
   /** The read model's experiments whose record that is. */
   experiments: string[];
-  /** The oldest read of their stored records, null when one of them has none. */
+  /** The oldest of their last read attempts, good or failed; null when one was never tried. */
+  lastTried: number | null;
+  /** The oldest of their last good reads; null when one has none. */
   lastRead: number | null;
 }
 type Result = (Asked & { answer: RunRecord }) | (Asked & { answer: null; reason: string });
@@ -114,7 +116,6 @@ async function readOne(
   asked: Asked,
   signals: { read: AbortSignal; refresh: AbortSignal; budget: AbortSignal }
 ): Promise<Result> {
-  if (signals.budget.aborted) return { ...asked, answer: null, reason: budgetReason };
   try {
     return { ...asked, answer: await reader.readRecord(asked.record, signals.read) };
   } catch (error) {
@@ -125,39 +126,60 @@ async function readOne(
 }
 
 /**
- * One entry for each ID a record is kept under, in the order the refresh reads them: an ID that
- * a stored record does not hold yet first, then the ID whose stored record is oldest, and by ID
- * between equals. A refresh can end before it reads every record, and this order starts the next
- * where it ended, so each record is read in turn.
+ * One entry for each ID a record is kept under, in the order the refresh reads them: an ID never
+ * tried first, then the ID whose last attempt, good or failed, is oldest; between equal attempts,
+ * the one whose last good read is oldest, or that has none, and then by ID. A refresh can end
+ * before it reads every record, and this order starts the next where it ended, so each record is
+ * read in turn; a read that fails or never finishes goes to the back too, so it cannot keep the
+ * others waiting.
  */
 function readQueue(db: Database): Asked[] {
-  const lastRead = db.query<{ observedAt: number | null }, [string]>(
-    "SELECT observed_at AS observedAt FROM experiment_record_status WHERE experiment = ?"
+  const lastOf = db.query<{ tried: number | null; read: number | null }, [string]>(
+    `SELECT max(coalesce(observed_at, failed_at), coalesce(failed_at, observed_at)) AS tried,
+       observed_at AS read
+     FROM experiment_record_status WHERE experiment = ?`
   );
+  const oldest = (a: number | null, b: number | null) =>
+    a === null || b === null ? null : Math.min(a, b);
   const byRecord = new Map<string, Asked>();
   for (const { id } of db
     .query<{ id: string }, []>("SELECT DISTINCT experiment_id AS id FROM experiment_memberships")
     .all()) {
     const { record } = recordExperimentOf(db, id);
     if (record === null) continue;
-    const observedAt = lastRead.get(id)?.observedAt ?? null;
+    const last = lastOf.get(id);
+    const tried = last?.tried ?? null;
+    const read = last?.read ?? null;
     const asked = byRecord.get(record);
-    if (!asked) byRecord.set(record, { record, experiments: [id], lastRead: observedAt });
+    if (!asked)
+      byRecord.set(record, { record, experiments: [id], lastTried: tried, lastRead: read });
     else {
       asked.experiments.push(id);
-      asked.lastRead =
-        asked.lastRead === null || observedAt === null
-          ? null
-          : Math.min(asked.lastRead, observedAt);
+      asked.lastTried = oldest(asked.lastTried, tried);
+      asked.lastRead = oldest(asked.lastRead, read);
     }
   }
-  // A read time is a time after 1970, so -1 puts a record never read before every read one.
+  // A read time is a time after 1970, so -1 puts a record never tried or read before the rest.
   return [...byRecord.values()].sort(
-    (a, b) => (a.lastRead ?? -1) - (b.lastRead ?? -1) || (a.record < b.record ? -1 : 1)
+    (a, b) =>
+      (a.lastTried ?? -1) - (b.lastTried ?? -1) ||
+      (a.lastRead ?? -1) - (b.lastRead ?? -1) ||
+      (a.record < b.record ? -1 : 1)
   );
 }
 
+const recordTables = [
+  "experiment_record_runs",
+  "experiment_record_readings",
+  "experiment_record_status",
+] as const;
+
 function writeRecords(db: Database, results: readonly Result[], observedAt: number) {
+  for (const table of recordTables)
+    db.run(
+      `DELETE FROM ${table}
+       WHERE experiment NOT IN (SELECT experiment_id FROM experiment_memberships)`
+    );
   const putRun = db.query(
     `INSERT INTO experiment_record_runs VALUES (?1, ?2, ?3, ?4, ?5)
      ON CONFLICT (experiment) DO UPDATE
@@ -295,8 +317,13 @@ const metrics: ReadonlySet<string> = new Set(recordMetrics);
  * The stored record of each selected experiment over `[from, to)`, with the source that feeds it
  * and nothing else. A reading at `to` is outside the window. The readings are as stored: nothing
  * here adds, scales or compares them, and an experiment with no reading in the window reads
- * unknown with its reason, never 0. The source's reason holds each failed read of a selected
- * experiment and a failure of the record's whole refresh step.
+ * unknown with its reason, never 0. Two selected experiments that keep one record show it once.
+ *
+ * A stored record holds what MLflow held when the refresh read it, and nothing after. Where the
+ * window ends after that read, each reason says what the read found and when, and the source's
+ * reason names the read's time, so no reason states an absence in time the tool did not read.
+ * The source's reason also holds each failed read of a selected experiment and a failure of the
+ * record's whole refresh step.
  */
 export function readExperimentRecord(
   db: Database,
@@ -312,14 +339,18 @@ export function readExperimentRecord(
     `SELECT observed_at AS observedAt, reason, failure, answer_reason AS answerReason
      FROM experiment_record_status WHERE experiment = ?`
   );
+  // The window's readings and the newest one before it, which the reason names.
   const readingsOf = db.query<
     { at: number; step: number; metric: string; value: number },
-    [string]
+    [string, number, number]
   >(
     `SELECT at, step, metric, value FROM experiment_record_readings
-     WHERE experiment = ? ORDER BY at, step, metric`
+     WHERE experiment = ?1 AND at < ?3 AND at >= coalesce(
+       (SELECT max(at) FROM experiment_record_readings WHERE experiment = ?1 AND at < ?2), ?2)
+     ORDER BY at, step, metric`
   );
   const runs: RecordRun[] = [];
+  const shownRecords = new Set<string>();
   const stepFailure = surfacePreparation(db, recordSurface)?.reason ?? null;
   const notCurrent: string[] = stepFailure === null ? [] : [stepFailure];
   let observedAt: number | null = null;
@@ -328,11 +359,14 @@ export function readExperimentRecord(
     const status = statusOf.get(experiment);
     const run = runOf.get(experiment);
     const resolved = recordExperimentOf(db, experiment);
+    const recordExperiment = run?.recordExperiment ?? resolved.record ?? experiment;
+    if (shownRecords.has(recordExperiment)) continue;
+    shownRecords.add(recordExperiment);
     if (!status) {
       const reason = resolved.reason ?? neverRead;
       notCurrent.push(reason);
       runs.push({
-        experiment: resolved.record ?? experiment,
+        experiment: recordExperiment,
         runId: null,
         runName: null,
         repository: null,
@@ -351,7 +385,7 @@ export function readExperimentRecord(
       runName: run?.runName ?? null,
       repository: run?.repository ?? null,
     };
-    const recordExperiment = run?.recordExperiment ?? resolved.record ?? experiment;
+    const readAt = status.observedAt;
     const answered = status.answerReason;
     const kept: RunRecord =
       run != null && status.observedAt !== null && answered === null
@@ -361,7 +395,7 @@ export function readExperimentRecord(
             runId: named.runId ?? "",
             runName: named.runName ?? "",
             repository: named.repository,
-            readings: storedReadings(readingsOf.all(experiment)),
+            readings: storedReadings(readingsOf.all(experiment, from, to)),
           }
         : {
             experiment: recordExperiment,
@@ -373,6 +407,8 @@ export function readExperimentRecord(
     const shown = recordInWindow(kept, from, to);
     if (shown.version !== null && (version === null || shown.version > version))
       version = shown.version;
+    const pastRead = readAt !== null && to > readAt;
+    if (pastRead) notCurrent.push(`${recordExperiment}'s record was last read at ${iso(readAt)}`);
     runs.push({
       experiment: recordExperiment,
       ...named,
@@ -381,7 +417,12 @@ export function readExperimentRecord(
         step: reading.step,
         values: reading.values,
       })),
-      reason: shown.reason,
+      reason:
+        shown.reason === null || !pastRead
+          ? shown.reason
+          : from >= readAt
+            ? `its record was last read at ${iso(readAt)}, before the window starts, so the window is not read yet`
+            : `as of the last read of its record, at ${iso(readAt)}: ${shown.reason}`,
       version: shown.version === null ? null : iso(shown.version),
     });
   }

@@ -52,7 +52,7 @@ function RecordRun({
   run: ExperimentRecord["runs"][number];
   metrics: ExperimentRecord["metrics"];
 }) {
-  const reason = run.reason ?? "the record holds no reading of this run";
+  const reason = run.reason ?? "the answer gives no reason";
   const unknown = `Unknown: ${reason}${reason.endsWith(".") ? "" : "."}`;
   return (
     <section className="mt-3 min-w-0 overflow-x-auto" aria-label={`Record of ${run.experiment}`}>

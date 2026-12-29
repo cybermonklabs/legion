@@ -587,6 +587,34 @@ test("each reader gets a credential of its own", async () => {
   ]);
 });
 
+test("a reader asks for the MLflow experiment's ID once, and a reader that cannot keeps asking", async () => {
+  const fake = fakeMlflow();
+  const readers = createMlflowReaders(metadataEnv, fake.request);
+  const reader = readers();
+  for (const id of sixExperiments)
+    expect(await reader.readRecord(id, never)).toMatchObject({ state: "read" });
+  const byName = (sent: Sent[]) => sent.filter(({ url }) => url.pathname === byNamePath).length;
+
+  expect(byName(fake.sent)).toBe(1);
+  expect(byName(fake.sent.slice(0, 3))).toBe(1);
+  // A reader of the next refresh asks again, so a renamed or moved experiment is seen.
+  expect(await readers().readRecord(experiment, never)).toMatchObject({ state: "read" });
+  expect(byName(fake.sent)).toBe(2);
+
+  let refuse = true;
+  const refusing = fakeMlflow({
+    answer: (address) =>
+      refuse && address.pathname === byNamePath
+        ? new Response("Service Unavailable", { status: 503 })
+        : undefined,
+  });
+  const failing = createMlflowReaders(metadataEnv, refusing.request)();
+  expect(await failing.readRecord(experiment, never)).toMatchObject({ state: "unknown" });
+  refuse = false;
+  expect(await failing.readRecord(experiment, never)).toMatchObject({ state: "read" });
+  expect(byName(refusing.sent)).toBe(2);
+});
+
 test("a reader that gets no credential gives each of its reads the reason, and a later reader asks again", async () => {
   let refuse = true;
   const fake = fakeMlflow({

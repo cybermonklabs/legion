@@ -1969,7 +1969,7 @@ function recordPanel(experiment: Experiment) {
   const headers = [...(panel?.querySelectorAll("thead th") ?? [])];
   const shown = {
     headers: headers.map((th) => th.textContent ?? ""),
-    breaks: headers.map((th) => th.querySelectorAll("wbr").length),
+    markup: headers.map((th) => th.innerHTML),
     rows: [...(panel?.querySelectorAll("tbody tr") ?? [])].map((tr) =>
       [...tr.children].map((cell) => cell.textContent ?? "")
     ),
@@ -1994,8 +1994,9 @@ test("the record shows each reading as recorded, a 0 as 0 and a value it does no
 });
 
 test("a metric's column header can break after each dot of its name, so a narrow table wraps it", () => {
-  const { headers, breaks } = recordPanel(fixture());
-  expect(breaks.slice(2)).toEqual(headers.slice(2).map((name) => name.split(".").length - 1));
+  const { markup } = recordPanel(fixture());
+  // Each shared case key, with a break opportunity right after each of its dots and nowhere else.
+  expect(markup.slice(2)).toEqual(recordMetricKeys.map((key) => key.replaceAll(".", ".<wbr>")));
 });
 
 test("an unknown record that names its run shows its reason and the run, and no reading value", () => {
@@ -2003,7 +2004,7 @@ test("an unknown record that names its run shows its reason and the run, and no 
   expect(rows).toEqual([]);
   expect(text).toContain(recordNoReading);
   expect(text).toContain(recordRunId);
-  expect(text.replaceAll(recordRunId, "")).not.toMatch(/\d/);
+  expect(text.replaceAll(recordRunId, "").replaceAll(recordRunName, "")).not.toMatch(/\d/);
 });
 
 test("a run that names no run, such as one not read yet, shows only its experiment and its reason", () => {

@@ -230,6 +230,33 @@ test("a selection whose every run is unknown gives each run's own reason for the
   for (const reason of reasons) expect(record.reason).toContain(reason ?? "no run reason");
 });
 
+test("a window that ends after the last read says what that read found and when, never more", async () => {
+  using opened = model([wren]);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+  const readAt = new Date(firstRead).toISOString();
+  const afterReadings = Date.parse("2033-05-02T07:31:00Z");
+  const before = readExperimentRecord(opened.db, [wren], afterReadings, span.to);
+
+  const across = readExperimentRecord(opened.db, [wren], afterReadings, firstRead + 3_600_000);
+  const after = readExperimentRecord(opened.db, [wren], firstRead, firstRead + 3_600_000);
+  const shown = readExperimentRecord(opened.db, [wren], span.from, firstRead + 3_600_000);
+
+  // Inside the read, the reason is the read's own finding, and the source has no note.
+  expect(before.record.runs[0]?.reason).not.toContain(readAt);
+  expect(before.source.reason).toBeNull();
+  // Past the read, each reason and the source name the read's time; the readings stay as read.
+  expect(across.record.runs[0]?.reason).toContain(readAt);
+  expect(across.record.runs[0]?.reason).toContain(before.record.runs[0]?.reason ?? "no reason");
+  expect(after.record.runs[0]?.reason).toEqual(
+    expect.stringMatching(new RegExp(`${readAt}.*not read yet`))
+  );
+  expect(shown.record.runs[0]?.readings).toHaveLength(wrenRecord.readings.length);
+  for (const { record, source } of [across, after, shown]) {
+    expect(source.reason).toContain(readAt);
+    expect(record.reason ?? source.reason).toContain(readAt);
+  }
+});
+
 test("reads an ID once when two experiments of the read model take it, and stores the record for both", async () => {
   using opened = model(["wren-one", wren]);
   const { asked, reader } = fakeReader({ "wren-one": wrenRecord });
@@ -254,14 +281,56 @@ test("reads an ID once when two experiments of the read model take it, and store
   ]);
 });
 
-test("reads the experiments never read first, then the one read longest ago, and the ID breaks a tie", async () => {
-  using opened = model(["ab-one", "cd-two", "ef-three", "gh-four", "ij-five"]);
+test("two selected experiments that keep one record show it once", async () => {
+  using opened = model(["wren-one", wren]);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+
+  const { record } = readExperimentRecord(opened.db, ["wren-one", wren], span.from, span.to);
+
+  expect(record.runs.map((run) => run.experiment)).toEqual(["wren-one"]);
+});
+
+test("the next refresh drops the stored record of an experiment that left the read model", async () => {
+  using opened = model([wren, heron]);
+  const records = {
+    "wren-one": wrenRecord,
+    "heron-two": { ...wrenRecord, experiment: "heron-two" },
+  };
+  await refresh(opened, fakeReader(records).reader);
+  const tables = [
+    "experiment_record_runs",
+    "experiment_record_readings",
+    "experiment_record_status",
+  ];
+  const stored = () =>
+    tables.map(
+      (table) =>
+        opened.db
+          .query<{ rows: number }, [string]>(
+            `SELECT count(*) AS rows FROM ${table} WHERE experiment = ?`
+          )
+          .get(heron)?.rows
+    );
+  const before = stored();
+  opened.db.run("DELETE FROM experiment_memberships WHERE experiment_id = ?", [heron]);
+
+  await refresh(opened, fakeReader(records).reader, { observedAt: secondRead });
+
+  expect(before.every((rows) => (rows ?? 0) > 0)).toBe(true);
+  expect(stored()).toEqual([0, 0, 0]);
+  expect(rows(opened).status).toEqual([expect.objectContaining({ experiment: wren })]);
+});
+
+test("reads the experiments never tried first, then the one tried longest ago, then the one read longest ago", async () => {
+  using opened = model(["ab-one", "cd-two", "ef-three", "gh-four", "ij-five", "kl-six"]);
   for (const [experiment, observedAt, failedAt] of [
     ["ab-one", secondRead, null],
     ["ef-three", firstRead, null],
+    // A failed read is an attempt: it goes behind the read longest ago, and ahead of a good read
+    // made at the same time.
     ["gh-four", firstRead, secondRead],
-    // A read that failed before any read worked is still never read.
     ["ij-five", null, secondRead],
+    ["kl-six", secondRead, null],
   ] as const)
     opened.db.run(
       "INSERT INTO experiment_record_status (experiment, observed_at, failed_at) VALUES (?, ?, ?)",
@@ -277,7 +346,27 @@ test("reads the experiments never read first, then the one read longest ago, and
 
   await refresh(opened, reader, { observedAt: secondRead + 600_000 });
 
-  expect(asked).toEqual(["cd-two", "ij-five", "ef-three", "gh-four", "ab-one"]);
+  expect(asked).toEqual(["cd-two", "ef-three", "ij-five", "gh-four", "ab-one", "kl-six"]);
+});
+
+test("reads that never finish do not keep the other experiments waiting", async () => {
+  const stuck = ["ab-one", "cd-two", "ef-three", "gh-four"];
+  using opened = model([...stuck, "ij-five"]);
+  const asked: string[] = [];
+  const reader: MlflowReader = {
+    async readRecord(experiment, signal) {
+      asked.push(experiment);
+      if (!stuck.includes(experiment)) return noRun(experiment);
+      const { promise, reject } = Promise.withResolvers<RunRecord>();
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+
+  await refresh(opened, reader, { budgetMs: 400 });
+  await refresh(opened, reader, { observedAt: secondRead, budgetMs: 400 });
+
+  expect(asked).toContain("ij-five");
 });
 
 test("after a refresh whose time ran out, the next reads first the experiments it did not reach", async () => {

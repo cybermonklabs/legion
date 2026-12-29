@@ -109,7 +109,8 @@ class Unknown extends Error {
  * unknown with that reason. A read that starts while the credential request runs waits for it,
  * under the signal of the read that sent it. A read stopped during the request leaves the next
  * read to ask again. The record refresh takes a new reader for each refresh, so a credential, or
- * the failure to get one, lasts one refresh, well inside a token's hour.
+ * the failure to get one, lasts one refresh, well inside a token's hour. A reader keeps the MLflow
+ * experiment's ID the same way, but only once MLflow gave it: a failed request is asked again.
  */
 export function createMlflowReaders(
   env: NodeJS.ProcessEnv = process.env,
@@ -130,6 +131,18 @@ export function createMlflowReaders(
       });
       return getting;
     };
+    let found: Promise<string> | undefined;
+    const experimentIdFor = (mlflow: Mlflow) => {
+      if (found) return found;
+      const asking = call(mlflow, "experiments/get-by-name", experimentAnswer, {
+        experiment_name: mlflow.experiment,
+      }).then((answer) => answer.experiment.experiment_id);
+      found = asking;
+      asking.catch(() => {
+        if (found === asking) found = undefined;
+      });
+      return asking;
+    };
     return {
       async readRecord(experiment, signal) {
         try {
@@ -146,13 +159,17 @@ export function createMlflowReaders(
               `${JSON.stringify(experiment)} is not an experiment ID: 2 to 30 lower-case letters, digits and hyphens, a letter first`,
               "answer"
             );
-          return await readRun(experiment, {
-            base,
-            experiment: mlflowExperiment,
-            bearer: await bearerFor(identity, signal),
-            request,
-            signal,
-          });
+          return await readRun(
+            experiment,
+            {
+              base,
+              experiment: mlflowExperiment,
+              bearer: await bearerFor(identity, signal),
+              request,
+              signal,
+            },
+            experimentIdFor
+          );
         } catch (error) {
           if (error instanceof Unknown)
             return {
@@ -179,17 +196,18 @@ export function createMlflowReader(
   return createMlflowReaders(env, request)();
 }
 
-async function readRun(experiment: string, mlflow: Mlflow): Promise<RunRecord> {
-  const found = await call(mlflow, "experiments/get-by-name", experimentAnswer, {
-    experiment_name: mlflow.experiment,
-  });
+async function readRun(
+  experiment: string,
+  mlflow: Mlflow,
+  experimentIdFor: (mlflow: Mlflow) => Promise<string>
+): Promise<RunRecord> {
   const { runs = [] } = await call(
     mlflow,
     "runs/search",
     searchAnswer,
     {},
     {
-      experiment_ids: [found.experiment.experiment_id],
+      experiment_ids: [await experimentIdFor(mlflow)],
       filter: `tags.\`experiment.id\` = '${experiment}'`,
       run_view_type: "ACTIVE_ONLY",
       max_results: 2,
