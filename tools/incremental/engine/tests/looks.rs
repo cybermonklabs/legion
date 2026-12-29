@@ -82,6 +82,42 @@ fn while_a_unit_runs_a_path_is_looked_at_once_until_a_unit_ends() {
     assert!(again <= FILES, "{again} looks at {FILES} files that were looked at before");
 }
 
+/// Every file that a result names is looked at before the first decision. A unit that runs after that can write any of them,
+/// also one of which it says nothing.
+#[test]
+fn a_file_that_a_unit_writes_after_all_files_were_looked_at() {
+    for written in ["out/b", "shared"] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        scratch.write("shared", "old");
+        let writes = Cell::new(false);
+        let run = |name: &str| {
+            if name == "b" {
+                scratch.write("out/b", "text");
+                return with_path(done(name, vec![Asked::Alone(file("shared"))]), "text", "out/b");
+            }
+            if writes.get() {
+                scratch.write(written, "another text");
+            }
+            done(name, vec![Asked::Alone(file("in"))])
+        };
+        let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), run);
+        scratch.drive(&mut plugin);
+        later();
+        assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
+        writes.set(true);
+        scratch.write("in", "2");
+        later();
+        let ends = scratch.drive(&mut plugin);
+        assert!(ran_for(&ends["a"], &file("in")), "{ends:?}");
+        match written {
+            "shared" => assert!(ran_for(&ends["b"], &file("shared")), "{ends:?}"),
+            _ => assert!(matches!(ends["b"], End::Restored(_)), "{ends:?}"),
+        }
+        assert_eq!(scratch.read("out/b"), "text");
+    }
+}
+
 /// Which units a unit makes can be a layer over a file. `m` is decided after `in` was looked at for `a`, and `in` is edited
 /// between the two. The plug-in then lists the units by the new file. That list must not be kept with the old content: once
 /// `in` has its old content again, the units are those of the old one.

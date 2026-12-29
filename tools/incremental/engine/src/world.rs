@@ -3,6 +3,7 @@
 //! The content of a file is the digest of its bytes, and `… x` where it may be executed. The content of a directory is
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
+use crate::facts::{Map, Mix, Set};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
 use crate::profile::{self, Class, Span};
@@ -10,10 +11,11 @@ use crate::start::{ACCEPTED, accepts, arguments, environment, host, variables};
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, Ref, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
+use std::hash::{BuildHasher as _, BuildHasherDefault};
 use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -47,8 +49,8 @@ pub struct World {
     next: Cell<u64>,
     /// Whether looks may be kept at all: only where the engine starts every unit itself, and so knows when one may write.
     shares: Cell<bool>,
-    /// Each path that was looked at, and how many looks were at one of them once more.
-    looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
+    /// A number for each path that was looked at, and how many looks were at one of them once more. This only counts.
+    looked: RefCell<(Set<u64>, usize)>,
     /// How many questions were asked of which the answer of the same looks was there already.
     answered_again: Cell<usize>,
     /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
@@ -66,11 +68,11 @@ struct Looks {
     /// The moment before all of them: what is decided with them counts from there, so that a later change shows next time.
     at: Moment,
     /// What `lstat` gave, and what `stat` gave, each with the time right before it looked.
-    there: [HashMap<PathBuf, Look>; 2],
+    there: [Map<PathBuf, Look>; 2],
     /// Where each link leads.
-    links: HashMap<PathBuf, Option<PathBuf>>,
+    links: Map<PathBuf, Option<PathBuf>>,
     /// The answers.
-    answers: HashMap<Question, Option<Answer>>,
+    answers: Map<Question, Option<Answer>>,
 }
 
 /// What one look at a path found, with the time right before it.
@@ -92,7 +94,7 @@ pub struct Stamp {
 }
 
 /// The content of files, each with the stamp that it had.
-pub type Stamps = HashMap<PathBuf, (Stamp, String)>;
+pub type Stamps = Map<PathBuf, (Stamp, String)>;
 
 impl Stamp {
     fn of(there: &Metadata) -> Self {
@@ -320,8 +322,8 @@ impl World {
     /// [`World::moved`]: an edit that someone else makes in the meantime counts in the next run.
     pub fn begin_looks(&self, at: Moment) -> Moment {
         if self.shares.get() {
-            let (number, there) = (self.next(), [HashMap::new(), HashMap::new()]);
-            let (links, answers) = (HashMap::new(), HashMap::new());
+            let (number, there) = (self.next(), [Map::default(), Map::default()]);
+            let (links, answers) = (Map::default(), Map::default());
             *self.looks.borrow_mut() = Some(Looks { number, at, there, links, answers });
         }
         at
@@ -377,7 +379,7 @@ impl World {
             is_kept = true;
         }
         let (once, again) = &mut *self.looked.borrow_mut();
-        if !once.insert((path.to_owned(), follow)) {
+        if !once.insert(number_of(path, follow)) {
             *again += 1;
         }
         let at = SystemTime::now();
@@ -692,6 +694,11 @@ impl World {
         }
         Err(ErrorKind::NotFound.into())
     }
+}
+
+/// A number for a path, to count which were looked at.
+fn number_of(path: &Path, follow: bool) -> u64 {
+    BuildHasherDefault::<Mix>::default().hash_one((path, follow))
 }
 
 /// The digest of these bytes, as the engine writes it.
