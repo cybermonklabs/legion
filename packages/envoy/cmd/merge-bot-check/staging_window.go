@@ -48,6 +48,8 @@ type windowRun struct {
 	Jobs      []job         `json:"jobs"`
 	JobsTotal *int          `json:"jobs_total_count"`
 	BazelBEP  *stagingCache `json:"bazel_bep"`
+	// Why a cancelled job of this run has no annotations read, where GitHub refused to give them.
+	AnnotationsUnread string `json:"annotations_unread,omitempty"`
 }
 
 const windowBuildFile = "build.json"
@@ -166,9 +168,9 @@ func (c *apiClient) windowRuns(ctx context.Context, repo string, actions mergebo
 		if out[i].JobsTotal == nil || *out[i].JobsTotal != len(out[i].Jobs) || !mergebot.SingleJobRun(actions, out[i].Jobs, jobName) {
 			continue
 		}
-		if err := c.windowAnnotations(ctx, repo, out[i].Jobs); err != nil {
-			return nil, nil, err
-		}
+		// A refused annotation read leaves that job's annotations unread, which the verdict check
+		// reads as the question it is, and ends no other run of the window.
+		out[i].AnnotationsUnread = c.windowAnnotations(ctx, repo, out[i].Jobs)
 		artifacts, err := c.artifacts(ctx, repo, run.ID)
 		if err != nil {
 			return nil, nil, err
@@ -206,7 +208,8 @@ func (c *apiClient) windowJobs(ctx context.Context, repo string, run int64) ([]j
 // windowAnnotations reads the check-run annotation messages of each cancelled job, which the bot
 // reads to tell a timeout from another cancellation (mergebotgithub.JobTimedOut). A job whose
 // check-run URL names no check run gets none, as the bot reads none.
-func (c *apiClient) windowAnnotations(ctx context.Context, repo string, jobs []job) error {
+func (c *apiClient) windowAnnotations(ctx context.Context, repo string, jobs []job) string {
+	unread := ""
 	for i := range jobs {
 		if cievidence.Conclusion(jobs[i].Conclusion).Class() != cievidence.ClassCancelled {
 			continue
@@ -222,17 +225,22 @@ func (c *apiClient) windowAnnotations(ctx context.Context, repo string, jobs []j
 		}
 		read, err := c.readListPages(ctx, listRead{source: fmt.Sprintf("job %s's check-run annotations", jobs[i].Name)},
 			fmt.Sprintf("/repos/%s/check-runs/%d/annotations", repo, id))
-		if err != nil {
-			return err
+		if err == nil {
+			if incomplete := read.complete(); len(incomplete) > 0 {
+				err = fmt.Errorf("%s: %s %s", incomplete[0].source, incomplete[0].path, incomplete[0].reason)
+			}
 		}
-		if incomplete := read.complete(); len(incomplete) > 0 {
-			return fmt.Errorf("%s: %s %s", incomplete[0].source, incomplete[0].path, incomplete[0].reason)
-		}
-		rows, err := listDecode[struct {
+		var rows []struct {
 			Message string `json:"message"`
-		}](read)
+		}
+		if err == nil {
+			rows, err = listDecode[struct {
+				Message string `json:"message"`
+			}](read)
+		}
 		if err != nil {
-			return err
+			unread = cmp.Or(unread, err.Error())
+			continue
 		}
 		messages := make([]string, len(rows))
 		for k, row := range rows {
@@ -240,7 +248,7 @@ func (c *apiClient) windowAnnotations(ctx context.Context, repo string, jobs []j
 		}
 		jobs[i].Annotations = &messages
 	}
-	return nil
+	return unread
 }
 
 func (c *apiClient) windowBEP(ctx context.Context, repo string, a artifact) (stagingCache, error) {
@@ -600,7 +608,11 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		if unannotated >= 0 {
 			asTimeout, _ := windowVerdict(r, ci, s, actions, ended, func(j *job) bool { return j.Annotations == nil || timedOut(j) })
 			if (asTimeout == "") != (finding == "") {
-				out.unread("the journal records staging %s's verdict %s, and it depends on whether run %d's cancelled job %s reached its time limit; the record holds no check-run annotations of that job to show it", s.ID, s.Verdict, id, r.Jobs[unannotated].Name)
+				why := ""
+				if r.AnnotationsUnread != "" {
+					why = ": " + r.AnnotationsUnread
+				}
+				out.unread("the journal records staging %s's verdict %s, and it depends on whether run %d's cancelled job %s reached its time limit; the record holds no check-run annotations of that job to show it%s", s.ID, s.Verdict, id, r.Jobs[unannotated].Name, why)
 				return
 			}
 		}
@@ -612,6 +624,40 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 			out.fail("%s", finding)
 		}
 	}
+}
+
+// windowFailedInSetup reports whether the one-job run's job failed in a setup step, the way the
+// bot reads one (mergebotgithub.RunFailuresOf): the first failed step is a setup step, and no step
+// failed after the work step ran. A job that failed after its work step ran failed its test work,
+// and the bot runs the group again for neither.
+func windowFailedInSetup(j job, actions mergebot.StagingConfig) bool {
+	if j.Status != "completed" || !cievidence.Conclusion(j.Conclusion).IsExactFailure() {
+		return false
+	}
+	first, workRan, laterFailed := "", false, false
+	for _, step := range j.Steps {
+		if step.Status != "completed" || step.Conclusion == nil {
+			return false
+		}
+		switch class := cievidence.Conclusion(*step.Conclusion).Class(); class {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
+			if first == "" && class == cievidence.ClassPass && !actions.IsSetupStep(step.Name, true) {
+				workRan = true
+			}
+		case cievidence.ClassFail:
+			if !cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
+				return false
+			}
+			if first == "" {
+				first = step.Name
+			} else {
+				laterFailed = true
+			}
+		default:
+			return false
+		}
+	}
+	return first != "" && actions.IsSetupStep(first, true) && !(workRan && laterFailed)
 }
 
 // windowVerdict returns the finding against the verdict of staging s on its one-job run r, or ""
@@ -634,7 +680,7 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 		}
 		return c
 	}
-	var besideRed, cancelled, timeout, exemptTimeout *job
+	var besideRed, cancelled, timeout, exemptTimeout, anyTimeout *job
 	// The report job publishes the run's results and runs no test of the group, so a run that
 	// failed in that job alone lands the staging (mergebot.StagingConfig.failedOnlyInReport), and
 	// neither its cancellation nor its time limit asks for a new push.
@@ -670,6 +716,12 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 				reportUnread = cmp.Or(reportUnread, j)
 			}
 		}
+		if c.IsExactTimeout() {
+			// Whichever job reached its time limit, the bot records the run's cause as unknown and
+			// the staging splits (mergebot.Bot.tryStagingTransition), unless the publisher is the
+			// run's only job that did not pass, which lands it.
+			anyTimeout = cmp.Or(anyTimeout, j)
+		}
 		switch {
 		case c.IsExactTimeout() && exempt:
 			exemptTimeout = cmp.Or(exemptTimeout, j)
@@ -694,11 +746,13 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 	runClass := cievidence.Conclusion(r.Run.Conclusion).Class()
 	// The bot runs the group again for a cancelled job that is not the report job, and for a
 	// failure of ci before its work step: a failed setup step, or a failure with no failed step,
-	// the lost runner (mergebot.StagingConfig.recoveryOf).
-	setupFailure := conclusion(ci).IsExactFailure() && len(ci.Steps) > 0
+	// the lost runner (mergebot.StagingConfig.recoveryOf). It reads the restart before it judges
+	// the run (mergebot.Bot.tryStagingTransition), and passes over the report job and the exempt
+	// job before it reads a time limit, so the time limit of either stops no restart.
+	setupFailure := windowFailedInSetup(*ci, actions)
 	restart := (cancelled != nil || setupFailure) && timeout == nil && !windowWorkStepFailure(*ci, actions)
 	judged := ci.Conclusion != "" && class != cievidence.ClassNoResult
-	red := judged && (class != cievidence.ClassPass || besideRed != nil) || ended && runClass == cievidence.ClassFail || timeout != nil || exemptTimeout != nil
+	red := judged && (class != cievidence.ClassPass || besideRed != nil) || ended && runClass == cievidence.ClassFail || anyTimeout != nil
 	if mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed {
 		switch {
 		case class != cievidence.ClassPass:
@@ -717,11 +771,8 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 	reportAlone := reportRed != nil && otherRed == nil && reportUnread == nil &&
 		ended && class == cievidence.ClassPass
 	lands := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingLands
+	leaves := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingLeaves
 	switch {
-	case lands && timeout != nil:
-		// A job that reached its time limit makes the bot's cause unknown, so the staging ends
-		// unknown, not lands (mergebot.Bot.tryStagingTransition).
-		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s reached its time limit, which gives the bot no landing", s.ID, s.Verdict, id, timeout.Name), false
 	case lands && class == cievidence.ClassNoResult:
 		// A run whose ci gave no result gave no verdict either: the bot leaves it incomplete and
 		// lands nothing. A failed ci can still land on a cause that names no member.
@@ -733,6 +784,12 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 			s.ID, s.Verdict, id, reportRed.Name, ci.Name), false
 	case reportAlone:
 		return "", false
+	case anyTimeout != nil && (lands || leaves):
+		// A job that reached its time limit makes the bot's cause unknown, whichever job it is, so
+		// the staging splits and no member leaves on its own failure
+		// (mergebot.Bot.tryStagingTransition). A run that did not pass in the publisher alone
+		// lands before this, since its cause is complete and names no member.
+		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s reached its time limit, which makes the bot's cause unknown", s.ID, s.Verdict, id, anyTimeout.Name), false
 	case restart && cancelled != nil:
 		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s %s, and the bot restarts such a run", s.ID, s.Verdict, id, cancelled.Name,
 			map[bool]string{true: "lost its runner", false: "was cancelled before its time limit"}[lost(cancelled)]), false

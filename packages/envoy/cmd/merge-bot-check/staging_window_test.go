@@ -259,6 +259,16 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.JobsTotal = new(2)
 			windowStagingOf(t, w, windowS2).Verdict = "lands"
 		}, 0, "lands 1"},
+		// A name two jobs carry names no publisher, and the job-set rule refuses such a run first.
+		{"lands-run-with-ci-passed-beside-two-failed-report-jobs", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "success"
+			r.Jobs = append(r.Jobs,
+				job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"},
+				job{ID: 79302, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(3)
+			windowStagingOf(t, w, windowS2).Verdict = "lands"
+		}, 1, "the journal records staging " + windowS2 + "'s verdict lands, but run 9003's job report lost its runner, and the bot restarts such a run"},
 		{"lands-run-with-ci-passed-beside-a-failed-report-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
@@ -333,6 +343,26 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "cancelled", Annotations: new([]string{})})
 			r.JobsTotal = new(2)
 		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's ci job failed before its work step, and the bot runs the group again"},
+		// Whichever job reached its time limit, the bot's cause is unknown and the staging splits,
+		// and the publisher's own time limit stops no restart (mergebot.StagingConfig.recoveryOf).
+		{"split-run-with-ci-skipped-beside-a-timed-out-report-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "skipped", "cancelled"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "timed_out"})
+			r.JobsTotal = new(2)
+		}, 0, "splits 1"},
+		{"lands-run-with-ci-failed-in-its-work-step-beside-a-timed-out-report-job", func(t *testing.T, w *stagingWindowRecord) {
+			windowStagingOf(t, w, windowS2).Verdict = "lands"
+			r := windowRunOf(t, w, 9003)
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "timed_out"})
+			r.JobsTotal = new(2)
+		}, 1, "the journal records staging " + windowS2 + "'s verdict lands, but run 9003's job report reached its time limit, which makes the bot's cause unknown"},
+		// A job that failed after its work step ran failed its test work, not its setup, and the
+		// bot runs the group again for neither.
+		{"split-run-with-ci-failed-after-its-work-step", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			setSteps(r, "failure", map[string]string{"Build and test": "success", "Run actions/upload-artifact": "failure"})
+		}, 0, "splits 1"},
 		{"split-run-with-ci-passed-beside-a-job-that-lost-its-runner", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
@@ -472,7 +502,8 @@ func TestStagingWindowFromFile(t *testing.T) {
 	}
 }
 
-var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-push", "a-ref-prefix-that-matches-no-recorded-push"}
+var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-push", "a-ref-prefix-that-matches-no-recorded-push",
+	"lands-run-with-ci-passed-beside-two-failed-report-jobs"}
 
 func TestStagingWindowArguments(t *testing.T) {
 	t.Parallel()
@@ -809,12 +840,15 @@ func TestStagingWindowLiveReadsTimeoutAnnotations(t *testing.T) {
 		name           string
 		minutes, limit int
 		noCheckRun     bool
+		refused        bool
 		code           int
 		fault          string
 	}{
-		{"ci-reached-its-time-limit", 100, 100, false, 0, "splits 1"},
-		{"ci-was-cancelled-before-its-time-limit", 30, 100, false, 1, "run 9003's job ci was cancelled before its time limit, and the bot restarts such a run"},
-		{"ci-names-no-check-run", 100, 100, true, 1, "run 9003's job ci was cancelled before its time limit, and the bot restarts such a run"},
+		{"ci-reached-its-time-limit", 100, 100, false, false, 0, "splits 1"},
+		{"ci-was-cancelled-before-its-time-limit", 30, 100, false, false, 1, "run 9003's job ci was cancelled before its time limit, and the bot restarts such a run"},
+		{"ci-names-no-check-run", 100, 100, true, false, 1, "run 9003's job ci was cancelled before its time limit, and the bot restarts such a run"},
+		// A refused annotation read leaves the verdict unread, and ends no other run of the window.
+		{"annotations-refused", 100, 100, false, true, 3, "the record holds no check-run annotations of that job to show it: GitHub GET /repos/acme/widgets/check-runs/89003/annotations: HTTP 403"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
@@ -826,7 +860,11 @@ func TestStagingWindowLiveReadsTimeoutAnnotations(t *testing.T) {
 				// The bot reads no annotations of a job with no check run, and treats it as cancelled.
 				r.Jobs[0].CheckRunURL, want = "", []string{}
 			}
-			server := httptest.NewServer((&windowStandIn{}).handler(t, fixture))
+			standIn := &windowStandIn{}
+			if tc.refused {
+				standIn.fail = "/repos/acme/widgets/check-runs/"
+			}
+			server := httptest.NewServer(standIn.handler(t, fixture))
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "window.json")
@@ -847,6 +885,12 @@ func TestStagingWindowLiveReadsTimeoutAnnotations(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := windowRunOf(t, &recorded, 9003).Jobs[0]
+			if tc.refused {
+				if got.Annotations != nil {
+					t.Fatalf("recorded annotations %v for a job whose check run GitHub refused", *got.Annotations)
+				}
+				return
+			}
 			if got.Annotations == nil || !slices.Equal(*got.Annotations, want) || got.StartedAt == nil || got.CompletedAt == nil ||
 				!got.StartedAt.Equal(*r.Jobs[0].StartedAt) || !got.CompletedAt.Equal(*r.Jobs[0].CompletedAt) {
 				t.Fatalf("recorded job %+v; want the annotations and run times GitHub served", got)
