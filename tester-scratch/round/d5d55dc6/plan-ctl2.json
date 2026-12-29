@@ -1,7 +1,21 @@
 {
  "head": "d5d55dc6cd7553d7527267e7a57ffa0dc0cbb4e9",
  "tree": "f598059b1f91103a047b77bd9dc1cf311de4ab88",
- "positive": [],
+ "positive": [
+  {
+   "label": "fanout",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAnOwnerWhoseEventsWakeManyIssuesSendsEachWakeOnceInOrder"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "600s"
+   ],
+   "laid": "fanout"
+  }
+ ],
  "controls": [
   {
    "label": "c02",

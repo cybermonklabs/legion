@@ -264,8 +264,8 @@
    ]
   },
   {
-   "label": "w1",
-   "mutant": "w1",
+   "label": "tw1",
+   "mutant": "tw1",
    "pkg": "internal/dispatch/outbox",
    "roots": [
     "TestATaskWakeGoesOutAsItsOwnEnvelope"

@@ -25,6 +25,19 @@
     "-timeout",
     "900s"
    ]
+  },
+  {
+   "label": "fanout",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZAnOwnerWhoseEventsWakeManyIssuesSendsEachWakeOnceInOrder"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "600s"
+   ],
+   "laid": "fanout"
   }
  ],
  "controls": [
@@ -42,8 +55,8 @@
    ]
   },
   {
-   "label": "w2",
-   "mutant": "w2",
+   "label": "tw2",
+   "mutant": "tw2",
    "pkg": "internal/dispatch/outbox",
    "roots": [
     "TestATaskWakeGoesOutAsItsOwnEnvelope"
@@ -175,8 +188,8 @@
    ]
   },
   {
-   "label": "w1",
-   "mutant": "w1",
+   "label": "tw1",
+   "mutant": "tw1",
    "pkg": "internal/dispatch/outbox",
    "roots": [
     "TestATaskWakeGoesOutAsItsOwnEnvelope"
