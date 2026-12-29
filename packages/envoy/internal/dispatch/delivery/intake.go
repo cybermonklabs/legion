@@ -586,6 +586,12 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 		return fmt.Errorf("checks envelope: malformed number %q: %w", payload["number"], err)
 	}
 	repo := payload["repo"]
+	if sha := payload["sha"]; commitid.Valid(sha) && !commitid.Zero(sha) {
+		if _, err := in.pool.Exec(ctx, `update pull_request_heads set head_sha = $3
+			where repo = $1 and number = $2 and state = 'merged' and head_sha = ''`, repo, number, sha); err != nil {
+			return err
+		}
+	}
 	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
