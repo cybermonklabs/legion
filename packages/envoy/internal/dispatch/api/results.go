@@ -1143,7 +1143,12 @@ func lineWordsFor(keys []string, origins text.Origins) lineWords {
 }
 
 func (w lineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+	if !plainWord(word, w.punctuation) || w.holds(word) {
+		return true
+	}
+	// NFKC answers a word already in its normal form with the word itself, which holds has judged.
+	normal := norm.NFKC.String(word)
+	return normal != word && w.holds(normal)
 }
 
 func (w lineWords) holds(word string) bool {

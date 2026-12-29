@@ -502,8 +502,9 @@ func keptKeyFormingWords(rule, control lineWords, first, last rune) (ruleKept, c
 const unicodePlanes = (unicode.MaxRune + 1) >> 16
 
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it runs before the parallel cases: its subtests ask for a slot only after its body returns, so as a parallel case they wait behind every other case of the binary and its time counts that wait.
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
-	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
 	widened := words
 	widened.punctuation += "\u200b"
@@ -633,8 +634,9 @@ const earlyStopBodies = 50000
 const earlyStopShards = 250
 
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it runs before the parallel cases: its subtests ask for a slot only after its body returns, so as a parallel case they wait behind every other case of the binary and its time counts that wait.
 func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
-	t.Parallel()
 	words := lineWordsFor([]string{"ACME", "RESK"}, testOrigins)
 	for _, separator := range earlyStopSeparators {
 		if separator == "" || strings.ContainsFunc(separator, func(r rune) bool { return !unicode.IsSpace(r) }) {
@@ -741,6 +743,8 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 		{"literal marks join a dropped run", "Read … dispatch-* … paths", "Read … paths"},
 		{"only dropped words", "dispatch-* depends_on", ""},
 		{"only literal marks", "… …", ""},
+		{"a host in full-width letters drops for its normal form", "Opened \uff44ispatch.example/runs/7 again.", "Opened … again."},
+		{"a word whose normal form differs stays as written", "The \ufb01le passed.", "The \ufb01le passed."},
 		{
 			"a cut immediately after a mark",
 			strings.Repeat("a", 70) + " title, dispatch-* paths",

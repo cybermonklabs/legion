@@ -105,7 +105,6 @@
 ["TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument"]	300
 ["TestEveryIDRouteIsNamed"]	300
 ["TestEveryMutatingRouteIsClassed"]	300
-["TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord"]	300
 ["TestEveryStatusFallsInOneGroup"]	300
 ["TestFirstTermSkipsOperators"]	300
 ["TestHistoricalTreeFieldInventory"]	300
@@ -163,7 +162,6 @@
 ["TestTheCatalogueIsTheDispatchToolsThatWrite"]	300
 ["TestTheClientLiveFixturesAreFramesTheSocketReads"]	300
 ["TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest"]	300
-["TestTheEarlyStopPrintsWhatWholeTextJudgingPrints"]	300
 ["TestTheInboxCountRulesMatchTheSharedTable"]	300
 ["TestTheIssueBodiesDescribeTheDueDateAsANullableDay"]	300
 ["TestTheKeywordFallbacksOutcomeReadsTheContexts"]	300
