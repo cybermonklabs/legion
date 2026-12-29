@@ -198,7 +198,6 @@ describe("a known row read again", () => {
   });
 });
 
-
 describe("a row outside a message", () => {
   function eventTurn(
     texts: readonly string[],
