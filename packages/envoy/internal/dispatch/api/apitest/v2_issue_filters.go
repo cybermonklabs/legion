@@ -223,15 +223,3 @@ func BuiltV2IssueListTexts(served any) map[string]string {
 	}
 	return map[string]string{}
 }
-
-func ListedV2Issue(t *testing.T, handler http.Handler, target, key string) V2IssueListTestItem {
-	t.Helper()
-	page := DecodeV2IssueListPage(t, WantStatus(t, "read "+target, DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
-	for _, item := range page.Items {
-		if item.Key == key {
-			return item
-		}
-	}
-	t.Fatalf("GET %s answers no %s among its %d issues", target, key, len(page.Items))
-	return V2IssueListTestItem{}
-}

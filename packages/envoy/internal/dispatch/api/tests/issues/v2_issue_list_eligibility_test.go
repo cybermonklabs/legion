@@ -22,14 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees files an issue of SEEN blocked by an open
-// issue of HIDDEN, an open issue of SEEN and a closed issue of SEEN, beside the fixture's issue of
-// SEEN blocked by HIDDEN's alone. It reads both through the v2 project list, key= and
-// changed_after=, the v1 and v2 issue reads, a status change's dry run, a title patch's reply and
-// the v2 events. eligible is the rule admission reads (store.IssueUnmetBlockersOf) over every
-// blocker, whoever reads it, so HIDDEN's open issue holds both issues for every reader.
-// unmet_blockers names the unmet blockers its reader sees: a member who sees HIDDEN gets every
-// one, and a member who does not gets none of HIDDEN's, in an answer or in an event's payload.
 func requireNoIssueEligibility(t *testing.T, what string, issue map[string]json.RawMessage) {
 	t.Helper()
 	if issue["key"] == nil {
@@ -42,6 +34,14 @@ func requireNoIssueEligibility(t *testing.T, what string, issue map[string]json.
 	}
 }
 
+// TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees files an issue of SEEN blocked by an open
+// issue of HIDDEN, an open issue of SEEN and a closed issue of SEEN, beside the fixture's issue of
+// SEEN blocked by HIDDEN's alone. It reads both through the v2 project list, key= and
+// changed_after=, the v2 issue read, a v2 status change's dry run, a v2 title patch's reply and
+// the v2 events. eligible is the rule admission reads (store.IssueUnmetBlockersOf) over every
+// blocker, whoever reads it, so HIDDEN's open issue holds both issues for every reader.
+// unmet_blockers names the unmet blockers its reader sees: a member who sees HIDDEN gets every
+// one, and a member who does not gets none of HIDDEN's, in an answer or in an event's payload.
 func TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees(t *testing.T) {
 	t.Parallel()
 	var waiting, openBlocker, closedBlocker string

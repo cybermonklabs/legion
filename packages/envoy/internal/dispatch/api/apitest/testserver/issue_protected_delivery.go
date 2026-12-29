@@ -30,11 +30,23 @@ func RequireListedEligibility(t *testing.T, handler http.Handler, what, dependen
 		"issue": apitest.DecodeBody[model.IssueEligibility](t, apitest.WantStatus(t, "read "+issuePath,
 			apitest.DispatchRequest(t, handler, http.MethodGet, issuePath, nil, "alice"), http.StatusOK)),
 		"list": items[0].IssueEligibility,
-		"/api/v2 list": apitest.ListedV2Issue(t, handler,
+		"/api/v2 list": listedV2Issue(t, handler,
 			"/api/v2/issues?limit=250&project="+core.LegionProjectOfForTest(dependent), dependent).IssueEligibility,
 	} {
 		if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
 			t.Errorf("%s: %s eligibility of %s is %+v, want eligible %t and unmet_blockers %#v", what, read, dependent, got, eligible, unmet)
 		}
 	}
+}
+
+func listedV2Issue(t *testing.T, handler http.Handler, target, key string) apitest.V2IssueListTestItem {
+	t.Helper()
+	page := apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, "read "+target, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
+	for _, item := range page.Items {
+		if item.Key == key {
+			return item
+		}
+	}
+	t.Fatalf("GET %s answers no %s among its %d issues", target, key, len(page.Items))
+	return apitest.V2IssueListTestItem{}
 }

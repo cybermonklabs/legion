@@ -269,7 +269,8 @@ func TestACancelledChildSuppliesNoDelivery(t *testing.T) {
 }
 
 // A delegated result waits for the actual child close: where the blocker is the dependent's own
-// child, its protected merges do not meet the wait, and only its done does.
+// child, its protected merges do not meet the wait, and only its done does. Another dependent of
+// the same blocker, on the same list page, is met by those merges.
 //
 // No sequence of writes reaches that shape through the API. Dispatch refuses a blocked_by link
 // that makes a parent wait on its descendant (TestIssueBlockedByRefusesDependencyCycles), and it

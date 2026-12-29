@@ -276,7 +276,6 @@ func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing
 	}
 }
 
-//go:embed testdata/listing-main-8d354c25-unpaged.sql
 func TestTheListAnswersACloseSequenceOnlyWhereTheLastCloseCancelled(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -328,6 +327,7 @@ func TestTheListAnswersACloseSequenceOnlyWhereTheLastCloseCancelled(t *testing.T
 	check("a page", readPriorityPageAnswer(t, handler, path+"&limit=10").Issues)
 }
 
+//go:embed testdata/listing-main-8d354c25-unpaged.sql
 var main8d354c25Listing string
 
 //go:embed testdata/listing-main-8d354c25-paged.sql

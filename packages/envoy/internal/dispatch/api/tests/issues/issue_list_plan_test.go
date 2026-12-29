@@ -111,6 +111,7 @@ func TestABlockReadsCancelledClosesThroughTheirIndex(t *testing.T) {
 	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan, "events_cancelled_close", "a run", explaintest.CondOptional)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
