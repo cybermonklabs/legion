@@ -106,7 +106,14 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 	return entries, nil
 }
 
+type StoredKeyReads interface {
+	StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error)
+}
+
 func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error) {
+	if reads, ok := kv.legacy.(StoredKeyReads); ok {
+		return reads.StoredKeys(ctx, keys, through)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())

@@ -95,9 +95,9 @@ func newReadinessGate(metrics http.Handler) *readinessGate {
 		registeredHandler: make(chan http.Handler), pollDone: make(chan struct{}),
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /livez", livez)
-	mux.HandleFunc("GET /readyz", g.startingReadyz)
-	mux.Handle("GET /metrics", metrics)
+	livezPath.HandleFunc(mux, livez)
+	readyzPath.HandleFunc(mux, g.startingReadyz)
+	metricsPath.Handle(mux, metrics)
 	mux.HandleFunc("/", routes.RefuseWhileStarting)
 	g.starting = refuseContentSniffing(mux)
 	return g
