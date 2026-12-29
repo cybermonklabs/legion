@@ -5,14 +5,49 @@
 mod common;
 
 use common::*;
-use incremental::drive::End;
-use incremental::message::{Asked, Ran, Unit};
+use incremental::drive::{End, drive};
+use incremental::message::{Answer, Asked, Question, Ran, Unit};
+use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
+
+/// The load of the host read a file by a path that leads to what a unit makes and does not say so. `link` leads to
+/// `out/p/m`, which `m` makes in a run from nothing, and `u` is made from what the load read of it. The run must not end
+/// well with the old value, as it must not where the load read the path that says where it leads (the control).
+#[test]
+fn a_load_that_read_through_a_link_what_a_unit_makes_does_not_end_well() {
+    let run_with = |read: &str| {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("")).unwrap();
+        symlink("out/p/m", scratch.path("link")).unwrap();
+        scratch.write("in", "1");
+        let since = (Instant::now(), SystemTime::now());
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(name) if name == "u" => value(json!({"asks": [{"own": ["seen", ""]}]})),
+            Question::Asks(_) => value(json!({"asks": [file("in")]})),
+            Question::Own(..) => found("nothing"),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            if name == "m" {
+                scratch.write("out/p/m", &scratch.read("in"));
+                return with_path(done("m", vec![Asked::Alone(file("in"))]), "text", "out/p/m");
+            }
+            scratch.write("u.out", "nothing");
+            let own = Asked::Got(Question::Own("seen".to_owned(), String::new()), Answer::Found("nothing".to_owned()));
+            with_path(done("u", vec![own]), "text", "u.out")
+        };
+        let mut plugin = Closures::new(vec![unit("m"), unit("u")], answer, run);
+        plugin.loaded = Some((since.0, since.1, vec![file(read)]));
+        drive(&mut scratch.engine(&mut plugin), &[], 1).map(|_| ())
+    };
+    run_with("out/p/m").expect_err("the load read what `m` makes, and the run ended well");
+    run_with("link").expect_err("the load read through a link what `m` makes, and the run ended well");
+}
 
 /// `m` makes `out/d0/m`, and `r` reads it by this path. `links/d1` leads to `out/d1`, and `..` after it leads up out of that
 /// directory: while `out/d1` is not there, the path leads nowhere, and a unit that puts its output into `out/d1` makes it

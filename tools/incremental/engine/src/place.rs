@@ -224,7 +224,7 @@ fn is_below(place: &Path, path: &str) -> bool {
 }
 
 /// A path with no link in it, as far as it is there: the rest of it stays as it is.
-fn real_path(path: &Path) -> Option<PathBuf> {
+pub fn real_path(path: &Path) -> Option<PathBuf> {
     path.ancestors().find_map(|at| Some(fs::canonicalize(at).ok()?.join(path.strip_prefix(at).ok()?)))
 }
 
