@@ -406,7 +406,9 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 // post the later release wrote (model.LaterReleasePostSQL), this build records the forward, settles
 // no attempt and appends no receipt, and the record outlives the retention by which the prune
 // deletes every other post's, so the release that wrote the post reads it and settles its own
-// attempts (internal/dispatch/api, keptDeliveryEnded).
+// attempts (internal/dispatch/api, keptDeliveryEnded). The settle reads the flag before it asks
+// for the post's owner lock, which a direct post of that release has none to give, and every
+// role's forward notices share one cursor: a notice that cannot be settled would hold all of them.
 func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	t.Parallel()
 	const laterRole, ownRole = "kept-forward-later-release", "kept-forward-this-release"
@@ -428,8 +430,12 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	forward(t, rig.client, laterRole, holder, laterKept)
 	forward(t, rig.client, ownRole, holder, ownKept)
+	last := lastNotice(t, rig, bus.KeptForwardedSubject(ownRole))
 	passExpiries(t, outbox)
 
+	if cursor := forwardCursor(t, rig.database); cursor != int64(last) {
+		t.Fatalf("the forward notices' cursor is %d, want it past every notice, to %d", cursor, last)
+	}
 	if got := roleAttempts(t, rig.database, later); !slices.Equal(got, []roleAttempt{laterQueued}) {
 		t.Errorf("the later release's post has the attempts %+v after its forward notice, want its queued one as it stood, %+v", got, laterQueued)
 	}
@@ -443,7 +449,7 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	}
 	records := map[string]string{envelopeOf(t, laterKept).EventID: holder, envelopeOf(t, ownKept).EventID: holder}
 	if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, records) {
-		t.Fatalf("the forward records are %v, want both copies recorded reaching %s: %v", got, holder, records)
+		t.Fatalf("the forward records are %v, want each copy recorded reaching %s: %v", got, holder, records)
 	}
 
 	laterExec(t, rig.database, "the 74 hours since each forward was recorded",
@@ -451,8 +457,9 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	if _, err := deleteKeptDeliveryForwards(context.Background(), rig.database.Pool, outbox.instance); err != nil {
 		t.Fatalf("prune the records of forwarded kept deliveries: %v", err)
 	}
-	if got, want := forwardRecords(t, rig.database), (map[string]string{envelopeOf(t, laterKept).EventID: holder}); !reflect.DeepEqual(got, want) {
-		t.Errorf("the forward records past their retention are %v, want only the later release's post's, %v", got, want)
+	want := map[string]string{envelopeOf(t, laterKept).EventID: holder}
+	if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, want) {
+		t.Errorf("the forward records past their retention are %v, want the later release's post's alone, %v", got, want)
 	}
 }
 

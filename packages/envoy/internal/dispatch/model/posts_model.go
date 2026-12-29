@@ -308,7 +308,7 @@ func MentionAbandonedSQL(row string) string {
 // applies it to a comment only: the expiry pass never tells apart a kept-expiry notice that names a
 // message (internal/dispatch/outbox, settleKeptDelivery), and the prune deletes a
 // kept_delivery_expiries row of post kind message at the bound whatever its post
-// (internal/dispatch/outbox, pruneKeptDeliveryExpiries).
+// (internal/dispatch/outbox, pruneKeptDeliveryRecords).
 //
 // The prune keeps a kept_delivery_expiries or kept_delivery_forwards row of post kind comment
 // whose post this is true of past the row's retention: the expiry and forward passes record there,

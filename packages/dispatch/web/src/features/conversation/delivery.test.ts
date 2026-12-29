@@ -153,13 +153,14 @@ test("the guidance is separated from a cause that has no trailing punctuation", 
   );
 });
 
+const forwardUnconfirmed = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
+const earlierReleaseForwardUnconfirmed =
+  "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
+const hourEnded =
+  "The listener deferred the message for one hour, and no live session was the holder of role:legion-acme-acme-1-reviewer in that time.";
+
 test("the mode-change clause is offered only for a send that may have landed", () => {
   const modeChange = "sending in a different mode delivers it again";
-  const forwardUnconfirmed = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
-  const earlierReleaseForwardUnconfirmed =
-    "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
-  const hourEnded =
-    "The listener deferred the message for one hour, and no live session was the holder of role:legion-acme-acme-1-reviewer in that time.";
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", forwardUnconfirmed)).toContain(modeChange);
@@ -180,12 +181,15 @@ test("a mention's Retry promises no single delivery, and warns of a second where
     RECEIPT_TIMEOUT_CAUSE,
     STORE_UNCONFIRMED_CAUSE,
     KEPT_FORWARD_UNCONFIRMED_CAUSE,
+    forwardUnconfirmed,
+    earlierReleaseForwardUnconfirmed,
   ]) {
     expect(safeRetryGuidance("mention", cause)).toContain(second);
   }
-  for (const cause of [`${NO_LIVE_SESSION} s1`, null, RECEIPT_TIMEOUT_CAUSE]) {
+  for (const cause of [`${NO_LIVE_SESSION} s1`, hourEnded, null, RECEIPT_TIMEOUT_CAUSE]) {
     expect(safeRetryGuidance("mention", cause)).not.toContain("won't deliver it twice");
   }
+  expect(safeRetryGuidance("mention", hourEnded)).not.toContain(second);
   expect(safeRetryGuidance("mention", null)).not.toContain(second);
 });
 

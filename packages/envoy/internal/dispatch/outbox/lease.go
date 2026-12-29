@@ -189,7 +189,7 @@ type Outbox struct {
 	keptStream keptStreamRead
 	unsent     *oldestUnsent
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
-	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
+	// (pruneKeptDeliveryRecords), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
 	keptDeliveriesPrunedAt time.Time
 }
