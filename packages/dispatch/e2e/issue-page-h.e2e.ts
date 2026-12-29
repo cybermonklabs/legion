@@ -844,6 +844,33 @@ for (const width of [1440, 1024]) {
   });
 }
 
+test("with a mouse in a low window Add's menu keeps its entries 34 px high and scrolls to the last", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await page.setViewportSize({ height: 500, width: 1440 });
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).click();
+    const menu = openMenu(page);
+    const entries = menu.getByRole("menuitem");
+    await expect(entries.first()).toBeVisible();
+    const heights = await entries.evaluateAll((all) =>
+      all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
+    );
+    expect(heights).toEqual(heights.map(() => 34));
+    expect(
+      await menu.evaluate((list) => list.scrollHeight > list.clientHeight),
+      "the menu does not scroll"
+    ).toBe(true);
+    await expect(menu, "Add's menu is out of view").toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("End");
+    await expect(entries.last(), "End does not scroll to the last entry").toBeInViewport({
+      ratio: 1,
+    });
+  });
+});
+
 test("a press in the composer while Add's menu is open shuts the menu and leaves the focus in the composer", async ({
   browser,
 }) => {
