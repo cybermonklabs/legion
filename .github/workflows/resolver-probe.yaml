@@ -3,9 +3,16 @@ name: Resolver probe
 # Runs one sealed browser target twice on a hosted runner under `linux-sandbox`: once with the
 # runner's own `/etc/resolv.conf`, and once with a resolver file that names an unreachable server and
 # a search domain that cannot exist. The five sealed browser targets read the machine's
-# `/etc/resolv.conf`, whose bytes are in no cache key (`packages/dispatch/e2e/README.md`, "The alone
-# and embedder targets"). A pass in both runs is evidence that the target's result does not turn on
-# those bytes; a difference between the two runs reverses the exception recorded there.
+# `/etc/resolv.conf`, whose bytes are in no cache key on the sandbox routes
+# (`packages/dispatch/e2e/README.md`, "The alone and embedder targets"). A pass in both runs is
+# evidence that the target's result does not turn on those bytes; a difference between the two runs
+# reverses the exception recorded there.
+#
+# Both runs happen in one step, so a failure of the first cannot leave the second unrun and the pair
+# missing. Each run first executes a sandboxed test that prints the digest of `/etc/resolv.conf` as
+# the sandbox sees it, not as the host sees it: a difference in the two runs means nothing unless the
+# bytes inside the sandbox differed. The summary names what ran, and a failure of a Bazel command is
+# reported as a failure of that command, which may be a build or a runner fault rather than a result.
 #
 # This runs only when a person asks for it. It is not a check of any pull request: a pull request's
 # own run takes its sandbox options from the comparison base, so an experiment on the sandbox has to
@@ -35,7 +42,7 @@ jobs:
   probe:
     name: Resolver probe
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -45,31 +52,63 @@ jobs:
         run: |
           set -euo pipefail
           # The build fetches modules and archives over the network, so it happens before the
-          # resolver is replaced. The two test runs below build nothing.
+          # resolver is replaced. The runs below build nothing.
           bazel build --config=ci -- "$TARGET"
         env:
           TARGET: ${{ inputs.target }}
 
-      - name: Run with the runner's own resolver
+      - name: Write the sandbox-side digest test
         run: |
           set -euo pipefail
-          sha256sum /etc/resolv.conf
-          bazel test --config=ci --nocache_test_results --test_output=summary -- "$TARGET"
-        env:
-          TARGET: ${{ inputs.target }}
-
-      - name: Run with a resolver that answers nothing
-        run: |
+          mkdir -p tools/testservices/resolverprobe
+          cat > tools/testservices/resolverprobe/digest.sh <<'SH'
+          #!/bin/bash
           set -euo pipefail
-          sudo cp -- /etc/resolv.conf /tmp/resolv.conf.probe-original
-          printf '%s' "$RESOLVER" | sudo tee /etc/resolv.conf > /dev/null
+          echo "resolver-probe: /etc/resolv.conf as the sandbox sees it"
           sha256sum /etc/resolv.conf
           cat /etc/resolv.conf
-          status=0
-          bazel test --config=ci --nocache_test_results --test_output=summary -- "$TARGET" || status=$?
-          sudo cp -- /tmp/resolv.conf.probe-original /etc/resolv.conf
-          sha256sum /etc/resolv.conf
-          exit "$status"
+          SH
+          chmod +x tools/testservices/resolverprobe/digest.sh
+          cat > tools/testservices/resolverprobe/BUILD.bazel <<'BUILD'
+          sh_test(
+              name = "resolver_digest_test",
+              size = "small",
+              srcs = ["digest.sh"],
+              tags = ["manual"],
+          )
+          BUILD
+
+      - name: Run the target with each resolver, and report both
+        run: |
+          set -uo pipefail
+          digest_test=//tools/testservices/resolverprobe:resolver_digest_test
+          sudo cp -- /etc/resolv.conf /tmp/resolv.conf.probe-original
+          restore() { sudo cp -- /tmp/resolv.conf.probe-original /etc/resolv.conf; }
+          trap restore EXIT
+
+          run_phase() {
+            local name=$1 digest_status=0 target_status=0
+            echo "::group::$name: the resolver inside the sandbox"
+            bazel test --config=ci --nocache_test_results --test_output=all -- "$digest_test" || digest_status=$?
+            echo "::endgroup::"
+            echo "::group::$name: $TARGET"
+            bazel test --config=ci --nocache_test_results --test_output=summary -- "$TARGET" || target_status=$?
+            echo "::endgroup::"
+            echo "$name digest_test=$digest_status target=$target_status" >> /tmp/resolver-probe-summary
+          }
+
+          run_phase "runner-resolver"
+          printf '%s' "$RESOLVER" | sudo tee /etc/resolv.conf > /dev/null
+          run_phase "probe-resolver"
+          restore
+
+          echo "## Resolver probe" >> "$GITHUB_STEP_SUMMARY"
+          echo "Target: \`$TARGET\`" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/- /' /tmp/resolver-probe-summary >> "$GITHUB_STEP_SUMMARY"
+          echo "A pair of passes is evidence for this target and these two resolver files, and for nothing wider." >> "$GITHUB_STEP_SUMMARY"
+          echo "Read the two sandbox-side digests above: where they are equal, the runs did not differ in what this probe varies, and the pair says nothing." >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/resolver-probe-summary
+          ! grep -q '=[1-9]' /tmp/resolver-probe-summary
         env:
           TARGET: ${{ inputs.target }}
           RESOLVER: ${{ inputs.resolver }}
