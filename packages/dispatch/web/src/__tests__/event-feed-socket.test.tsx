@@ -152,67 +152,97 @@ function signIn(queryClient: QueryClient, eventHead = "0"): void {
   queryClient.setQueryData(["whoami"], user);
 }
 
-test("a drop resumes from the cursor and a missed gap refreshes Dispatch, not GitHub", async () => {
-  jest.useFakeTimers();
-  const random = spyOn(Math, "random").mockReturnValue(0);
-  const queryClient = newClient();
-  const wholeCache = countWholeCacheRefreshes(queryClient);
-  const fetches = { checks: 0, issues: 0 };
+test.each([
+  { replayComplete: true, reads: 1 },
+  { replayComplete: false, reads: 2 },
+])(
+  "a socket resume with replay_complete=$replayComplete reads each GitHub card $reads times",
+  async ({ replayComplete, reads }) => {
+    jest.useFakeTimers();
+    const random = spyOn(Math, "random").mockReturnValue(0);
+    const queryClient = newClient({ staleTime: Infinity });
+    const wholeCache = countWholeCacheRefreshes(queryClient);
+    let issueReads = 0;
+    const pullPath = "repos/Acme/Widgets/pulls/7";
+    const checksPath = `repos/Acme/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`;
+    const runsPath = `repos/Acme/Widgets/actions/runs?head_sha=${PULL_HEAD}&per_page=100&page=1`;
+    const unfurlPath = "/repos/Acme/Widgets/issues/7";
+    const answers = {
+      [pullPath]: { head: { sha: PULL_HEAD }, state: "open", title: "Ship the header" },
+      [checksPath]: { check_runs: [] },
+      [runsPath]: { total_count: 0, workflow_runs: [] },
+      [unfurlPath]: { title: "Pull request unfurl" },
+    };
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+      if (!Object.hasOwn(answers, path)) throw new Error(`Unexpected GitHub read: ${path}`);
+      return Response.json(answers[path]);
+    });
+    const pathsRead = () => githubRest.mock.calls.map(([path]) => path).sort();
 
-  function Probe(): ReactNode {
-    useEventFeed();
-    useQuery({
-      meta: GITHUB.meta,
-      queryFn: async () => ++fetches.checks,
-      queryKey: ["github-link-checks", "https://github.com/acme/widgets/pull/1", "c0ffee"],
-      staleTime: Number.POSITIVE_INFINITY,
-    });
-    useQuery({
-      queryFn: async () => ++fetches.issues,
-      queryKey: ["issues", "project", "CORE"],
-      staleTime: Number.POSITIVE_INFINITY,
-    });
-    return null;
+    function Probe(): ReactNode {
+      useEventFeed();
+      useQuery({
+        queryFn: async () => ++issueReads,
+        queryKey: ["issues", "project", "CORE"],
+      });
+      return (
+        <>
+          <GitHubLink link={{ kind: "github_pr", url: PULL_URL }} />
+          <Unfurl body={PULL_URL} />
+        </>
+      );
+    }
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <Probe />
+      </QueryClientProvider>
+    );
+    try {
+      const cards = within(view.container);
+      await cards.findByText("checks: success");
+      await cards.findByText("Pull request unfurl");
+      const initialPaths = [pullPath, checksPath, runsPath, unfurlPath].sort();
+      expect(pathsRead()).toEqual(initialPaths);
+      expect(issueReads).toBe(1);
+      const { socket, sub } = openFeed("6");
+      receive(socket, eventFrame(sub, quietEvent(7)));
+      await advance(150);
+      expect(wholeCache.count()).toBe(0);
+      expect(pathsRead()).toEqual(initialPaths);
+
+      act(() => socket.drop(1006));
+      await waitFor(() => expect(sockets.sockets).toHaveLength(2));
+      const again = sockets.latest();
+      act(() => again.open());
+      expect(again.subscribed("events")).toEqual({
+        type: "subscribe",
+        sub,
+        view: { kind: "events" },
+        resume: { since: "7" },
+      });
+      receive(again, {
+        type: "events_start",
+        sub,
+        since: replayComplete ? "7" : "3",
+        replay_complete: replayComplete,
+      });
+      await advance(1_200);
+      expect(wholeCache.count()).toBe(reads - 1);
+      expect(issueReads).toBe(reads);
+      const expectedPaths = replayComplete ? initialPaths : [...initialPaths, ...initialPaths].sort();
+      expect(pathsRead()).toEqual(expectedPaths);
+      await advance(WHOLE_CACHE_REFRESH_MS);
+      expect(pathsRead()).toEqual(expectedPaths);
+    } finally {
+      view.unmount();
+      random.mockRestore();
+      githubRest.mockRestore();
+      wholeCache.restore();
+      realClock();
+    }
   }
-
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <Probe />
-    </QueryClientProvider>
-  );
-  try {
-    await waitFor(() => expect(fetches).toEqual({ checks: 1, issues: 1 }));
-    const { socket, sub } = openFeed("6");
-    expect(socket.subscribed("events")).toEqual({
-      type: "subscribe",
-      sub,
-      view: { kind: "events" },
-    });
-    receive(socket, eventFrame(sub, quietEvent(7)));
-    await advance(150);
-    expect(fetches).toEqual({ checks: 1, issues: 1 });
-    expect(wholeCache.count()).toBe(0);
-
-    act(() => socket.drop(1006));
-    await waitFor(() => expect(sockets.sockets).toHaveLength(2));
-    const again = sockets.latest();
-    act(() => again.open());
-    expect(again.subscribed("events")).toEqual({
-      type: "subscribe",
-      sub,
-      view: { kind: "events" },
-      resume: { since: "7" },
-    });
-    receive(again, { type: "events_start", sub, since: "3", replay_complete: false });
-    await waitFor(() => expect(fetches).toEqual({ checks: 1, issues: 2 }));
-    expect(wholeCache.count()).toBe(1);
-  } finally {
-    view.unmount();
-    random.mockRestore();
-    wholeCache.restore();
-    realClock();
-  }
-});
+);
 
 test.each([
   { replayComplete: true, reads: 0 },
@@ -706,8 +736,20 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
   const wholeCache = countWholeCacheRefreshes(queryClient);
-  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+  let githubReads = 0;
+  const hook = renderHook(
+    () => {
+      useEventFeed();
+      useQuery({
+        meta: GITHUB.meta,
+        queryFn: async () => ++githubReads,
+        queryKey: ["github-link", PULL_URL],
+      });
+    },
+    { wrapper: wrapperFor(queryClient) }
+  );
   try {
+    await waitFor(() => expect(githubReads).toBe(1));
     openFeed();
     for (let index = 0; index < 6; index += 1) {
       act(() => sockets.latest().restart());
@@ -716,13 +758,15 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
       await advance(100 - RESTART_RECONNECT_MS);
     }
     expect(sockets.sockets).toHaveLength(7);
-    await advance(500);
+    await advance(MIN_REFETCH_INTERVAL_MS);
     expect(wholeCache.count()).toBe(1);
+    expect(githubReads).toBe(2);
 
     await advance(WHOLE_CACHE_REFRESH_MS);
     expect(wholeCache.count()).toBe(2);
     await advance(500);
     expect(wholeCache.count()).toBe(2);
+    expect(githubReads).toBe(3);
   } finally {
     hook.unmount();
     wholeCache.restore();
