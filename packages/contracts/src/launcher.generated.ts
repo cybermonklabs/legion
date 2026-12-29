@@ -66,9 +66,10 @@ export type LauncherRequest = z.infer<typeof LauncherRequestSchema>;
  * answers stopped, and the plugin keeps the message for the next turn. A program can end a turn
  * that is stopped very early without ever showing its message. Then only the answer stopped tells
  * the plugin that the turn was for this message. The launcher saves that a person stopped the turn,
- * and for which messages it answered busy before that stop, so the answer is the same after a
- * restart. A message that comes only after the stop gets a turn as always, also when the stopped
- * turn has not ended yet.
+ * and for which messages it answered busy or stopped before that stop. So the answer is the same
+ * after a restart, and also when a person stops the next turn too before the plugin asked for the
+ * message again. A message that comes only after the stop gets a turn as always, also when the
+ * stopped turn has not ended yet.
  */
 export const LauncherTurnRequestSchema = /* @__PURE__ */ lazySchema("LauncherTurnRequestSchema", () =>
   z.object({
@@ -159,7 +160,9 @@ export type LauncherAgentRequest = z.infer<typeof LauncherAgentRequestSchema>;
 
 /**
  * Asks whether the agent may start the task that waits for it. A repeat by the same launch of the
- * agent gives the same task.
+ * agent gives the same task. While a saved report has no final answer, the launcher first tries to
+ * send it, and answers wait when it still has none. Otherwise the agent would get the same task
+ * again and repeat its work.
  */
 export const LauncherStartTaskRequestSchema = /* @__PURE__ */ lazySchema("LauncherStartTaskRequestSchema", () =>
   z.object({
@@ -208,8 +211,9 @@ export const LauncherTurnAnswerSchema = /* @__PURE__ */ lazySchema("LauncherTurn
 export type LauncherTurnAnswer = z.infer<typeof LauncherTurnAnswerSchema>;
 
 /**
- * The conversation shows the message, and the launcher has a proof that a model gets it. The plugin
- * confirms the message to Envoy.
+ * The conversation shows the message, and the launcher has a proof that a model gets it. A repeat
+ * gets this answer too, also after a person stopped the turn that was started for the message. The
+ * plugin confirms the message to Envoy.
  */
 export const LauncherTurnStartedSchema = /* @__PURE__ */ lazySchema("LauncherTurnStartedSchema", () =>
   z.object({
@@ -425,8 +429,8 @@ export type LauncherStartTaskAnswer = z.infer<typeof LauncherStartTaskAnswerSche
  * until Dispatch has the read, the daemon sends its message again. The record does not prove that
  * the text arrived. When the answer to the read is lost, the command reads again and gets the same
  * text. When the command is gone too, the turn ends without a report, the daemon asks for it, and
- * the agent asks for start-task again. Dispatch has no route for this read yet. Until it has one,
- * the command stops after may-start with an error that says so.
+ * the agent asks for start-task again. The read is POST
+ * /api/v2/issues/{task_issue}/runs/{attempt}/launches/{launch}/task-text, with no body.
  */
 export const LauncherMayStartSchema = /* @__PURE__ */ lazySchema("LauncherMayStartSchema", () =>
   z.object({
@@ -554,7 +558,10 @@ export const LauncherSavedReportSchema = /* @__PURE__ */ lazySchema("LauncherSav
     kind: z.literal("report"),
     /** The HTTP method of the request to Dispatch. */
     method: z.string(),
-    /** The path of the request to Dispatch. It has the same issue and attempt as this file. */
+    /**
+     * The path of the request to Dispatch: /api/v2/issues/{issue}/runs/{attempt}/reports, with the
+     * issue and the attempt of this file.
+     */
     path: z.string(),
     /** The exact text of the request's body, so a repeat has the same bytes. */
     body: z.string(),
