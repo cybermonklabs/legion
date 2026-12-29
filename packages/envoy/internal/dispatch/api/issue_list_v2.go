@@ -920,16 +920,7 @@ var listingValuesSeenV2 = listingValues{
 }
 
 var issueKeyedSummaryJoins = `left join (
-		with page_links as materialized (
-			select l.issue_key, l.target_key
-			from issue_links l
-			where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
-		), page_targets as materialized (
-			select b.key, b.status, b.parent_key, ` + issueSeenV2("$19")("b") + ` as seen,
-			       b_delivery.integrations, b_delivery.qualified, b_delivery.owed, b_delivery.close_disposition
-			from issues b` + store.IssueBlockerDecisionJoin("b") + `
-			where b.key = any(array(select target_key from page_links))
-		), unmet_links as materialized (
+		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
 			select u.link
 			from unnest(issue_unmet_blockers((
 				select jsonb_object_agg(pl.issue_key || ' ' || pl.target_key, ` + store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)
@@ -940,7 +931,7 @@ var issueKeyedSummaryJoins = `left join (
 		select pl.issue_key,
 		       array_agg(pl.target_key order by pl.target_key) filter (where pt.seen) as keys,
 		       coalesce(array_agg(pl.target_key order by pl.target_key) filter (where pt.seen and u.link is not null), '{}')
-		         || case when bool_or(not pt.seen and u.link is not null) then array[null::text] else '{}' end as unmet
+		         || case when bool_or(pt.seen is not true and u.link is not null) then array[null::text] else '{}' end as unmet
 		from page_links pl
 		join page_targets pt on pt.key = pl.target_key
 		left join unmet_links u on u.link = pl.issue_key || ' ' || pl.target_key
