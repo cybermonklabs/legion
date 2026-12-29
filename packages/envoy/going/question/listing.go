@@ -379,7 +379,7 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	if l.asks {
 		noun = "asks"
 	}
-	a.facts = append(a.facts, fmt.Sprintf("Counted by the server: %d %s match (%s), of the %d %s read.", len(matched), noun, l.described[0], len(l.rows), noun))
+	a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", l.described[0], len(matched)))
 	a.citeRows(matched, l.asks)
 	switch {
 	case grouped && l.shape != shapeList:
@@ -407,14 +407,14 @@ func (l listing) filters() going.Chain {
 func (a *answer) citeRows(rows []map[string]any, asks bool) {
 	for at, row := range rows {
 		if at == listedMax {
-			a.facts = append(a.facts, fmt.Sprintf("Only the first %d matching items are given here.", listedMax))
+			a.facts = append(a.facts, fmt.Sprintf("Only the first %d of them are among the items below.", listedMax))
 			return
 		}
 		if asks {
 			var ask askRead
 			if remarshal(row, &ask) == nil && ask.IssueKey != nil {
 				a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + *ask.IssueKey, Href: "dispatch://" + *ask.IssueKey + "/ask/" + ask.ID},
-					cut(ask.whole(*ask.IssueKey), itemChars))
+					cut(ask.whole(*ask.IssueKey, a.request.Now), itemChars))
 			}
 			continue
 		}
@@ -425,7 +425,7 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 				line += " · claim held by " + issue.Claim.Actor.named()
 			}
 			if issue.ClosedAt != nil {
-				line += " · closed " + *issue.ClosedAt
+				line += " · closed " + when(*issue.ClosedAt, a.request.Now)
 			}
 			a.citeIssue(issue, line)
 		}
@@ -437,7 +437,7 @@ func (a *answer) draw(ctx context.Context, block going.RunBlock) error {
 	if err != nil {
 		var refused BlockRefusal
 		if asRefusal(err, &refused) {
-			a.facts = append(a.facts, "The server could not draw the "+block.Kind+": "+refused.Reason)
+			a.facts = append(a.facts, "Dispatch could not draw the "+blockWords(block.Kind)+", so give the answer in words.")
 			return nil
 		}
 		return err
@@ -447,12 +447,23 @@ func (a *answer) draw(ctx context.Context, block going.RunBlock) error {
 	return nil
 }
 
-func rowsText(rows []map[string]any) string {
+func blockWords(kind string) string {
+	if kind == going.BlockMetric {
+		return "number"
+	}
+	return kind
+}
+
+func rowsText(rows []map[string]any, now time.Time) string {
 	lines := make([]string, 0, len(rows))
 	for _, row := range rows {
 		parts := make([]string, 0, len(row))
 		for _, name := range slices.Sorted(maps.Keys(row)) {
-			parts = append(parts, fmt.Sprintf("%s %v", name, row[name]))
+			value := fmt.Sprint(row[name])
+			if text, isText := row[name].(string); isText {
+				value = when(text, now)
+			}
+			parts = append(parts, name+" "+value)
 		}
 		lines = append(lines, strings.Join(parts, ", "))
 	}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -182,13 +183,13 @@ func (i issueRead) line() string {
 		optional(i.Assignee, "none"), i.Title)
 }
 
-func (i issueRead) whole() string {
+func (i issueRead) whole(now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "issue %s: %s\n", i.Key, i.Title)
 	fmt.Fprintf(&b, "status %s; %s; assignee %s; labels %s; parent %s\n", statusWords(i.Status), priorityText(i),
 		optional(i.Assignee, "none"), joinedOr(i.Labels, "none"), optional(i.Parent, "none"))
 	if i.Claim != nil {
-		fmt.Fprintf(&b, "claim held by %s since %s\n", i.Claim.Actor.named(), i.Claim.At)
+		fmt.Fprintf(&b, "claim held by %s since %s\n", i.Claim.Actor.named(), when(i.Claim.At, now))
 	} else {
 		b.WriteString("claim: nobody holds it\n")
 	}
@@ -199,11 +200,11 @@ func (i issueRead) whole() string {
 		fmt.Fprintf(&b, "blocked by %s\n", strings.Join(i.BlockedBy, ", "))
 	}
 	if i.DueDate != nil {
-		fmt.Fprintf(&b, "due %s\n", *i.DueDate)
+		fmt.Fprintf(&b, "due %s\n", when(*i.DueDate, now))
 	}
-	fmt.Fprintf(&b, "created %s", i.CreatedAt)
+	fmt.Fprintf(&b, "created %s", when(i.CreatedAt, now))
 	if i.ClosedAt != nil {
-		fmt.Fprintf(&b, "; closed %s", *i.ClosedAt)
+		fmt.Fprintf(&b, "; closed %s", when(*i.ClosedAt, now))
 	}
 	b.WriteString("\n")
 	return b.String()
@@ -228,17 +229,17 @@ func statusWords(status string) string {
 	return status
 }
 
-func (c commentRead) whole(issue string) string {
-	return fmt.Sprintf("comment on %s by %s at %s:\n%s\n", issue, c.Author.named(), c.CreatedAt, c.Body)
+func (c commentRead) whole(issue string, now time.Time) string {
+	return fmt.Sprintf("comment on %s by %s at %s:\n%s\n", issue, c.Author.named(), when(c.CreatedAt, now), c.Body)
 }
 
-func (m messageRead) whole(issue string) string {
-	return fmt.Sprintf("message on %s from %s at %s:\n%s\n", issue, m.Author.named(), m.CreatedAt, m.Body)
+func (m messageRead) whole(issue string, now time.Time) string {
+	return fmt.Sprintf("message on %s from %s at %s:\n%s\n", issue, m.Author.named(), when(m.CreatedAt, now), m.Body)
 }
 
-func (k askRead) whole(issue string) string {
+func (k askRead) whole(issue string, now time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "ask on %s by %s at %s, %s", issue, k.Author.named(), k.CreatedAt, k.State)
+	fmt.Fprintf(&b, "ask on %s by %s at %s, %s", issue, k.Author.named(), when(k.CreatedAt, now), k.State)
 	if k.WaitingOnPerson != nil && k.State == "open" {
 		fmt.Fprintf(&b, ", waiting on %s", *k.WaitingOnPerson)
 	}
@@ -251,7 +252,7 @@ func (k askRead) whole(issue string) string {
 		fmt.Fprintf(&b, "options: %s\n", strings.Join(labels, "; "))
 	}
 	if k.Answer != nil {
-		fmt.Fprintf(&b, "answered by %s at %s", k.Answer.User, k.Answer.At)
+		fmt.Fprintf(&b, "answered by %s at %s", k.Answer.User, when(k.Answer.At, now))
 		if len(k.Answer.Selected) > 0 {
 			fmt.Fprintf(&b, ", choosing %s", strings.Join(k.Answer.Selected, "; "))
 		}
@@ -263,7 +264,7 @@ func (k askRead) whole(issue string) string {
 	return b.String()
 }
 
-func (e eventRead) whole() string {
+func (e eventRead) whole(now time.Time) string {
 	var payload struct {
 		Changed  []string `json:"changed"`
 		Status   string   `json:"status"`
@@ -271,11 +272,28 @@ func (e eventRead) whole() string {
 		Priority *int     `json:"priority"`
 	}
 	_ = json.Unmarshal(e.Payload, &payload)
-	line := fmt.Sprintf("%s %s by %s", e.CreatedAt, e.Type, e.Actor.named())
+	line := fmt.Sprintf("%s %s by %s", when(e.CreatedAt, now), e.Type, e.Actor.named())
 	if slices.Contains(payload.Changed, "status") && payload.Status != "" {
 		line += ", status " + statusWords(payload.Status)
 	}
 	return line
+}
+
+func when(text string, now time.Time) string {
+	thisYear := now.UTC().Year()
+	if at, err := time.Parse(time.RFC3339Nano, text); err == nil {
+		if at = at.UTC(); at.Year() == thisYear {
+			return at.Format("2 January, 15:04 UTC")
+		}
+		return at.Format("2 January 2006, 15:04 UTC")
+	}
+	if day, err := time.Parse(time.DateOnly, text); err == nil {
+		if day.Year() == thisYear {
+			return day.Format("2 January")
+		}
+		return day.Format("2 January 2006")
+	}
+	return text
 }
 
 func cut(text string, limit int) string {
