@@ -263,6 +263,10 @@ alone, answering every other caller `403` naming `source`. A Dispatch whose own 
 route. A message to a session that no store of the listener knows still goes, since Dispatch
 publishes it on the session's subject itself, with its own NATS user (`queueForUnknownSession`).
 
+A send from Dispatch that names its event's `project` is stored on Dispatch's lane, on `notifications.dispatch.agent.<project>.<session>`, so the listener that Dispatch sends through needs Dispatch's user.
+A webhook listener with `ENVOY_GITHUB_MERGE_STATE_FORM=on` stores each merge-state copy on GitHub's lane, on `notifications.github._._.merge_state.<session>.<owner>.<repo>.<number>`, so it needs the webhook listener's user.
+Where the deny refuses either copy, the listener stores it on no other subject: it answers the send `403`, and it logs `merge state publish pass failed` and tries the merge-state copy again.
+
 The deny alone does not stop a user that may create or update a stream from putting a message on a
 lane. Either call carries the stream's whole configuration, and the server acts on it with no
 client, so no publish permission refuses what follows: a subject transform, or a `Sources` entry

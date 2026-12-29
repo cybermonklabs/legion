@@ -61,6 +61,12 @@ func PerSessionFormOf(subject string) (PerSessionForm, bool) {
 	return PerSessionForm{}, false
 }
 
+// DispatchFormFor reports whether subject is Dispatch's form for session, under any project.
+func DispatchFormFor(subject, session string) bool {
+	form, ok := PerSessionFormOf(subject)
+	return ok && form.Kind == PerSessionFormDispatch && form.Session == session
+}
+
 // PerSessionFormPrefixes is the prefix of each per-session form. A subject under one can still be
 // malformed: PerSessionFormOf decides.
 func PerSessionFormPrefixes() []string {

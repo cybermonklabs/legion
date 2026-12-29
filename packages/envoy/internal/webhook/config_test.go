@@ -330,6 +330,46 @@ func TestLoadWebhookConfigReadsTheBodiesSwitch(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (clearEnvoyEnvironment, t.Setenv).
+func TestLoadWebhookConfigReadsTheMergeStateFormSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		value, err string
+		unset, on  bool
+	}{
+		{unset: true},
+		{value: ""},
+		{value: "on", on: true},
+		{value: "true", err: `ENVOY_GITHUB_MERGE_STATE_FORM "true" is neither on nor unset`},
+	} {
+		name := fmt.Sprintf("%q", tc.value)
+		if tc.unset {
+			name = "unset"
+		}
+		t.Run(name, func(t *testing.T) {
+			clearEnvoyEnvironment(t)
+			t.Setenv("ENVOY_WEBHOOKS", "github")
+			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
+			t.Setenv("ENVOY_VERDICT_APP_ID", "5341240")
+			if !tc.unset {
+				t.Setenv(MergeStateFormEnvVar, tc.value)
+			}
+			cfg, err := LoadWebhookConfig()
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("LoadWebhookConfig() error = %v, want one holding %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
+			}
+			if cfg.GitHub.MergeStateForm != tc.on {
+				t.Fatalf("GitHub.MergeStateForm = %t, want %t", cfg.GitHub.MergeStateForm, tc.on)
+			}
+		})
+	}
+}
+
 func TestLoadWebhookConfigRepositoryRenames(t *testing.T) {
 	cases := []struct {
 		name    string

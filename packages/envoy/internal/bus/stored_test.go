@@ -244,6 +244,32 @@ func TestAReadOfOneSequenceTellsAMessageThatLeftFromAServerThatLags(t *testing.T
 	}
 }
 
+func TestAReadOfOneSequenceAsksAgainPastAServerThatLags(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	reads := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+Stream)
+	client, err := ConnectOwningStream([]string{reads.URL()}, WithKeepInterval(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const form = "notifications.dispatch.agent.INFRA.ses_behind_a_lag"
+	stored := publishStored(t, client, form, "held")
+	behind, answers := testnats.Connect(t, url), "test.one-sequence-behind"
+	t.Cleanup(behind.Close)
+	testnats.RespondOn(t, behind, answers, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`)
+	reads.Misdirect(0, 1, answers)
+
+	held, err := client.StoredMessageAt(testwait.Context(t), stored)
+
+	if err != nil || held.Sequence != stored || held.Subject != form || string(held.Data) != "held" {
+		t.Errorf("the message that the first server did not hold yet was read as %+v, %v; want the message at %d of %s", held, err, stored, form)
+	}
+	if sent := reads.Sent(); sent < 2 {
+		t.Errorf("the client asked for the message %d times, want again after the server that lagged", sent)
+	}
+}
+
 var probeHeader = nats.Header{"Envoy-Probe": []string{"1"}}
 
 func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {

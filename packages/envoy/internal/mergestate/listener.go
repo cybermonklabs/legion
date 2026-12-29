@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type Subscribers interface {
@@ -33,10 +34,20 @@ type Publisher interface {
 	Publish(contracts.Envelope) error
 }
 
+// FormPublisher stores a copy on a subject that its envelope's topic does not name (bus.Client).
+type FormPublisher interface {
+	PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
+}
+
+// Listener records what each subscribed pull request's merge state owes and publishes one copy of
+// each confirmed conflict to each subscribed session. With Forms, it stores each copy on the
+// merge-state form for its session (native.MergeStateSubject). Without it, Publisher publishes the
+// copy on the session's agent subject.
 type Listener struct {
 	Bucket      Bucket
 	Subscribers Subscribers
 	Publisher   Publisher
+	Forms       FormPublisher
 	Log         *slog.Logger
 	Now         func() time.Time
 	scanned     map[PullRequest]bool
@@ -399,7 +410,7 @@ func (l *Listener) queueCopies(p PullRequest, event Event, sessions []string) (R
 func (l *Listener) publishQueued(r Record) error {
 	for _, delivery := range r.Queued {
 		event, session := delivery.Event, delivery.Session
-		if err := l.Publisher.Publish(Copy(r.PullRequest, event, session)); err != nil {
+		if err := l.publishCopy(r.PullRequest, event, session); err != nil {
 			return fmt.Errorf("copy the merge state of %s/%s#%s to %s: %w", r.Owner, r.Repo, r.Number, session, err)
 		}
 		if _, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
@@ -410,6 +421,23 @@ func (l *Listener) publishQueued(r Record) error {
 		}
 	}
 	return nil
+}
+
+func (l *Listener) publishCopy(p PullRequest, event Event, session string) error {
+	item := Copy(p, event, session)
+	if l.Forms == nil {
+		return l.Publisher.Publish(item)
+	}
+	subject, err := native.MergeStateSubject(p.Owner, p.Repo, p.Number, session)
+	if err != nil {
+		l.log().Error("merge state copy not stored: its session's merge-state form cannot name it",
+			slog.String("pull_request", p.Owner+"/"+p.Repo+"#"+p.Number), slog.String("session_id", session),
+			slog.String("head", event.Head), slog.String("error", err.Error()))
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bus.PublishBound)
+	defer cancel()
+	return l.Forms.PublishStoredAs(ctx, subject, item, bus.StoredMsgID(item))
 }
 
 func (l *Listener) Run(ctx context.Context) {
