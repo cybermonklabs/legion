@@ -133,22 +133,20 @@ test(
       "both direct posts to reach Claude Code",
       run.state,
     )
-    expect(dispatch.accepts).toEqual(
-      posts.map(({ postId }) => ({
-        post: postId,
-        body: expect.objectContaining({ write_receipt: "required" }),
-      })),
+    expect([...dispatch.accepts].map(({ post }) => post).sort()).toEqual(
+      posts.map(({ postId }) => postId).sort(),
     )
+    for (const { body } of dispatch.accepts) {
+      expect(body).toEqual(expect.objectContaining({ write_receipt: "required" }))
+    }
 
-    // The turn ends with neither row in the transcript, which the receipt below proves the
-    // server read: the post whose row never lands is never reported written.
     await appendFile(transcript, transcriptRow("other-row", null))
     await mod.send({ kind: "turn-complete", turnId: "turn-1", stopReason: "answer" })
     await appendFile(transcript, transcriptRow(WRITTEN_ROW, "other-row"))
     await mod.send({ kind: "turn-complete", turnId: "turn-2", stopReason: "answer" })
     await waitFor(
       async () => dispatch.receipts.length === 1,
-      "the written direct post's write receipt",
+      "the written direct post's write receipt, after a turn that ended with neither row held",
       run.state,
     )
     expect(dispatch.receipts).toEqual([

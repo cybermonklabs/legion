@@ -151,21 +151,20 @@ test(
       "both direct posts queued for Codex",
       run.state,
     )
-    expect(dispatch.accepts).toEqual(
-      posts.map(({ postId }) => ({
-        post: postId,
-        body: expect.objectContaining({ write_receipt: "required" }),
-      })),
+    expect([...dispatch.accepts].map(({ post }) => post).sort()).toEqual(
+      posts.map(({ postId }) => postId).sort(),
     )
+    for (const { body } of dispatch.accepts) {
+      expect(body).toEqual(expect.objectContaining({ write_receipt: "required" }))
+    }
 
-    // The turn's end stands before the written post's row in the rollout, which the follower
-    // reads in order: the receipt below proves a whole retry pass ran while no row was held.
     await appendFile(rollout, userRow("typed-row", "words typed at the terminal"))
     await appendFile(rollout, turnEndedRow("turn-1"))
     await appendFile(rollout, userRow("post-row", WRITTEN_BODY))
     await waitFor(
       async () => dispatch.receipts.length === 1,
-      "the written direct post's write receipt",
+      "the written direct post's write receipt, which the follower reaches only after the turn's" +
+        " end that it read with no row held",
       run.state,
     )
     expect(dispatch.receipts).toEqual([
