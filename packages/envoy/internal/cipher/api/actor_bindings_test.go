@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -138,4 +140,81 @@ func TestThePilotTokensIntrospectionOmitsOtherCredentialKinds(t *testing.T) {
 			t.Errorf("introspection of the pilot's token carries %s = %v; want it absent", field, value)
 		}
 	}
+}
+
+func TestTesterPilotHoldHTTP(t *testing.T) {
+	r := newPilotRig(t)
+	if status, body := r.register(t, testPilot.Person); status != http.StatusOK {
+		t.Fatalf("register the pilot on the configured broker = %d %s, want 200", status, body)
+	}
+	token := r.machineToken(t, ciphertest.DaemonExchangeAccount, "mixed-settings-daemon")
+	thumbprint := thumbprintOf(t, newSigningKey(t))
+	status, body := r.registerPane(t, token, testPilot.Session, thumbprint, 1)
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "SESSION_INVALID" {
+		t.Fatalf("configured broker's pane registration = %d %s, want 400 SESSION_INVALID", status, body)
+	}
+
+	deps := r.deps
+	deps.OAuth = ciphertest.NewOAuthProvider(t, r.Store, r.podIssuer,
+		ciphertest.WithPaneRegistrar(otherPersonPaneAccount, otherPerson, otherPersonSession))
+	mux := http.NewServeMux()
+	api.Register(mux, deps)
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	replica := &testServer{URL: server.URL}
+	otherToken := r.machineToken(t, otherPersonPaneAccount, "mixed-settings-other-person")
+	status, body = replica.registerPane(t, otherToken, testPilot.Session, thumbprint, 1)
+	if status != http.StatusConflict || decode[wireError](t, body).Code != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" {
+		t.Errorf("unconfigured replica's pane registration = %d %s, want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", status, body)
+	} else {
+		t.Logf("unconfigured replica's pane registration = %d %s", status, body)
+	}
+	const paneCount = `select (select count(*) from oauth_pane_sessions where session = $1) + (select count(*) from pane_session_registrars where session_name = $1)`
+	var rows int
+	if err := r.Store.Pool.QueryRow(t.Context(), paneCount, testPilot.Session).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("unconfigured replica's registration left %d pane rows (%v), want 0", rows, err)
+	} else {
+		t.Logf("unconfigured replica's registration left %d pane rows", rows)
+	}
+
+	const finite = "tester-ordinary-unresolved-hold"
+	if _, err := r.Store.Pool.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() + interval '1 hour')`, finite, kubernetes.Principal(unlistedAccount)); err != nil {
+		t.Fatalf("set up an ordinary hold from an unknown pod: %v", err)
+	}
+	machine := kubernetes.Principal(otherPersonPaneAccount)
+	for _, session := range []string{finite, "tester-no-hold"} {
+		replica.registersPane(t, "pane registration of "+session, otherToken, session, thumbprint, 1,
+			wirePaneSession{Machine: machine, Session: session, Thumbprint: thumbprint, Generation: 1})
+		if err := r.Store.Pool.QueryRow(t.Context(), paneCount, session).Scan(&rows); err != nil || rows != 2 {
+			t.Errorf("successful registration of %s wrote %d pane rows (%v), want 2", session, rows, err)
+		}
+	}
+}
+
+func TestTesterReservationReleasesEndedPilotHold(t *testing.T) {
+	r := newPilotRig(t)
+	if status, body := r.register(t, testPilot.Person); status != http.StatusOK {
+		t.Fatalf("register the pilot = %d %s, want 200", status, body)
+	}
+	binding, err := r.sessions.ActorBindingForSession(t.Context(), testPilot.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sessions.EndActorBinding(t.Context(), binding); err != nil {
+		t.Fatal(err)
+	}
+	const expiry = `select expires_at = 'infinity'::timestamptz,
+		expires_at between now() + interval '89 days' and now() + interval '91 days'
+		from oauth_session_bindings where session = $1`
+	var infinite, near90Days bool
+	if err := r.Store.Pool.QueryRow(t.Context(), expiry, testPilot.Session).Scan(&infinite, &near90Days); err != nil || !infinite {
+		t.Fatalf("ended pilot name before the pass: no expiry=%t, %v; want no expiry", infinite, err)
+	}
+	if _, err := r.sessions.ReserveSessions(t.Context(), map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.Pool.QueryRow(t.Context(), expiry, testPilot.Session).Scan(&infinite, &near90Days); err != nil || infinite || !near90Days {
+		t.Fatalf("ended pilot name after the pass: no expiry=%t, about 90 days=%t, %v; want 90-day expiry", infinite, near90Days, err)
+	}
+	t.Logf("ended pilot name went from no expiry to about 90 days")
 }

@@ -354,7 +354,7 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 	}
 	rows, err = tx.Query(ctx, `with released as (
 			update oauth_session_bindings set expires_at = $3
-			where session = any($4)
+			where session = any($4) and false
 				and not exists (select 1 from oauth_actor_bindings actor
 					where actor.session = oauth_session_bindings.session and actor.ended_at is null)
 		), held as (
