@@ -2,6 +2,7 @@ package envoybus
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -41,8 +42,26 @@ type PrivateProjectsSync struct {
 	Unexplained  []UnexplainedProject
 }
 
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
-	return connectPrivateProjects(name, urls, environment)
+// PrivateProjectsOption changes what ConnectPrivateProjects opens.
+type PrivateProjectsOption func(*privateProjectsOptions)
+
+type privateProjectsOptions struct {
+	connectTimeout time.Duration
+}
+
+// WithPrivateProjectsConnectTimeout bounds each dial and handshake of the writer's connection by d
+// in place of the five seconds it allows otherwise. It only shortens that bound: zero, or a d
+// longer than five seconds, keeps five.
+func WithPrivateProjectsConnectTimeout(d time.Duration) PrivateProjectsOption {
+	return func(o *privateProjectsOptions) { o.connectTimeout = d }
+}
+
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), options ...PrivateProjectsOption) (*PrivateProjects, error) {
+	var opts privateProjectsOptions
+	for _, option := range options {
+		option(&opts)
+	}
+	return connectPrivateProjects(name, urls, environment, bus.WithConnectTimeout(opts.connectTimeout))
 }
 
 func connectPrivateProjects(name string, urls []string, environment func(string) (string, bool), options ...bus.ConnectOption) (*PrivateProjects, error) {

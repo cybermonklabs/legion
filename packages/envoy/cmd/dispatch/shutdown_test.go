@@ -106,10 +106,17 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	const grace = 20 * time.Second
+	began := time.Now()
 	deadline, err := serveUntilStopped(ctx, stop, server, startServing(t.Context(), stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, stopGrace, shutdownProbes(0), nil)
+		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, grace, shutdownProbes(0), nil)
+	ended := time.Now()
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
+	}
+	if earliest, latest := began.Add(grace-shutdownExitReserve), ended.Add(grace-shutdownExitReserve); armed.Before(earliest) || armed.After(latest) {
+		t.Fatalf("the NATS exit deadline was armed %s after shutdown began, want the grace %s less the exit reserve %s (between %v and %v)",
+			armed.Sub(began), grace, shutdownExitReserve, earliest, latest)
 	}
 }
 
@@ -171,14 +178,26 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	waitForRenameBehind(t, database, holder)
 
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
+	if drained, limit := time.Since(signalled), (httpDrainWithin(grace)+httpDrainBeforeDocuments)/2; drained >= limit {
+		t.Fatalf("the HTTP drain gave up on the held write %s after SIGTERM, want under %s: DISPATCH_TEST_STOP_GRACE=%s "+
+			"drains for %s, a deployment's grace for %s", drained.Round(time.Millisecond), limit, grace, httpDrainWithin(grace), httpDrainBeforeDocuments)
+	}
 	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
 		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
+	}
+	exitBound := time.NewTimer(time.Until(signalled.Add(grace)))
+	defer exitBound.Stop()
+	select {
+	case <-process.Exited:
+	case <-exitBound.C:
+		t.Fatalf("Dispatch had not exited %s after SIGTERM, want an exit within DISPATCH_TEST_STOP_GRACE=%s once the held write commits",
+			time.Since(signalled).Round(time.Millisecond), grace)
 	}
 	process.WaitExit(t, "SIGTERM")
 	t.Logf("exited %v after SIGTERM", time.Since(signalled))

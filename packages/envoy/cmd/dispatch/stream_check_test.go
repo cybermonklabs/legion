@@ -132,7 +132,7 @@ func refusedDispatchPort(t *testing.T) int {
 
 func TestAServerWhoseBusDoesNotAnswerServes(t *testing.T) {
 	t.Parallel()
-	checkDispatchStartsWithoutNATS(t, "nats://"+testport.Refused(t), nil)
+	checkDispatchStartsWithoutNATS(t, "nats://"+testport.Refused(t), nil, nil)
 }
 
 // heldHandshakeBound bounds each NATS dial and handshake of a test process whose NATS never
@@ -140,21 +140,58 @@ func TestAServerWhoseBusDoesNotAnswerServes(t *testing.T) {
 // each connection it makes.
 const heldHandshakeBound = time.Second
 
+// heldAttemptLimit tells a held handshake attempt that ended at heldHandshakeBound from one that
+// waited a deployment's natsConnectTimeout out: halfway between the two.
+const heldAttemptLimit = (heldHandshakeBound + natsConnectTimeout) / 2
+
 func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	held := hold.Hold()
-	checkDispatchStartsWithoutNATS(t, hold.URL(), map[string]string{"DISPATCH_TEST_NATS_CONNECT_TIMEOUT": heldHandshakeBound.String()})
+	checkDispatchStartsWithoutNATS(t, hold.URL(), map[string]string{"DISPATCH_TEST_NATS_CONNECT_TIMEOUT": heldHandshakeBound.String()},
+		func(t *testing.T) { requireEachHeldAttemptEndedByTheBound(t, hold) })
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
 	hold.Release()
 }
 
-func checkDispatchStartsWithoutNATS(t *testing.T, url string, env map[string]string) *dispatchProcess {
+// requireEachHeldAttemptEndedByTheBound runs as /healthz first answers. Each NATS connection the
+// boot makes waits its first handshake out before the server serves, so by then at least one held
+// attempt has ended, and every attempt the hold has held, a reconnect still open included, must have
+// lasted under heldAttemptLimit: one connection that missed the shorter bound cannot hide in the
+// boot's total.
+func requireEachHeldAttemptEndedByTheBound(t *testing.T, hold *testnats.HandshakeHold) {
+	t.Helper()
+	now := time.Now()
+	attempts := hold.HeldAttempts()
+	ended := 0
+	for i, attempt := range attempts {
+		end, state := attempt.Ended, "ended"
+		if end.IsZero() {
+			end, state = now, "still open"
+		} else {
+			ended++
+		}
+		if lasted := end.Sub(attempt.Began); lasted >= heldAttemptLimit {
+			t.Errorf("held handshake attempt %d of %d lasted %s (%s), want under %s: a NATS connection waited past DISPATCH_TEST_NATS_CONNECT_TIMEOUT=%s, toward a deployment's %s",
+				i+1, len(attempts), lasted.Round(time.Millisecond), state, heldAttemptLimit, heldHandshakeBound, natsConnectTimeout)
+		}
+	}
+	if ended == 0 {
+		t.Fatalf("/healthz answered with none of the %d held handshake attempts ended: the server served before a held handshake ended at its bound", len(attempts))
+	}
+}
+
+// checkDispatchStartsWithoutNATS starts a server whose NATS does not answer and checks that it
+// serves. healthy, when not nil, runs as soon as /healthz first answers.
+func checkDispatchStartsWithoutNATS(t *testing.T, url string, env map[string]string, healthy func(*testing.T)) *dispatchProcess {
 	t.Helper()
 	database := storetest.Open(t)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url, SkipProvision: true, Env: env})
 	p.waitHealthy(t)
+	if healthy != nil {
+		healthy(t)
+	}
 	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS || health.MissingStreams != nil {
 		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
@@ -169,7 +206,7 @@ func TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt(t *testing.T) {
 	t.Parallel()
 	srv, url := testnats.Start(t)
 	srv.Stop(t)
-	p := checkDispatchStartsWithoutNATS(t, url, nil)
+	p := checkDispatchStartsWithoutNATS(t, url, nil, nil)
 	srv.Start(t)
 	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})

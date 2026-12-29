@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,9 +34,16 @@ type HandshakeHold struct {
 	release                 chan struct{}
 	held, heldEnded         chan struct{}
 	heldOnce, heldEndedOnce *sync.Once
+	heldAttempts            []HeldAttempt
 	attempts                atomic.Int64
 	dials                   atomic.Int64
 	ended                   atomic.Int64
+}
+
+// HeldAttempt is one handshake attempt the hold held: from the CONNECT it read to the end of the
+// attempt's connection. Ended is the zero time while that connection is still open.
+type HeldAttempt struct {
+	Began, Ended time.Time
 }
 
 func StartHandshakeHold(t testing.TB, target string) *HandshakeHold {
@@ -74,6 +82,25 @@ func (h *HandshakeHold) Ended() <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.heldEnded
+}
+
+// HeldAttempts returns each attempt the hold has held, in the order its CONNECT reached the hold.
+func (h *HandshakeHold) HeldAttempts() []HeldAttempt {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.heldAttempts)
+}
+
+func (h *HandshakeHold) beginHeldAttempt() (end func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	at := len(h.heldAttempts)
+	h.heldAttempts = append(h.heldAttempts, HeldAttempt{Began: time.Now()})
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.heldAttempts[at].Ended = time.Now()
+	}
 }
 
 func (h *HandshakeHold) HoldReconnect(t testing.TB, conn *natsgo.Conn) {
@@ -596,7 +623,11 @@ func (h *HandshakeHold) join(client net.Conn) {
 				if stream.connected {
 					h.attempts.Add(1)
 					heldOnce.Do(func() { close(held) })
-					endHeld = func() { heldEndedOnce.Do(func() { close(heldEnded) }) }
+					endAttempt := h.beginHeldAttempt()
+					endHeld = func() {
+						endAttempt()
+						heldEndedOnce.Do(func() { close(heldEnded) })
+					}
 				}
 			}
 		}

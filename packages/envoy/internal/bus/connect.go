@@ -348,7 +348,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
 		if dialer != nil {
-			dial = dialer.DialContext
+			dial = dialer.dialWithin(next.Timeout)
 		}
 		attempt := newSeverableDialer(natsconn.WithHandshakeDeadline(dial, next.Timeout))
 		next.CustomDialer = attempt

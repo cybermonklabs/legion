@@ -131,7 +131,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
 	}
 	if o.connectTimeout > 0 {
-		settings = append(settings, nats.Timeout(o.connectTimeout))
+		settings = append(settings, nats.Timeout(min(o.connectTimeout, connectTimeout)))
 	}
 	if len(settings) == 1 {
 		return credential
@@ -311,7 +311,8 @@ func WithReconnectWait(d time.Duration) DialOption {
 
 // WithConnectTimeout bounds each dial and handshake of the connection by d in place of
 // ConnectTimeout, for a test whose NATS never answers a handshake and would otherwise wait the
-// full bound out once per client. Zero keeps ConnectTimeout.
+// full bound out once per client. It only shortens the bound: zero, or a d longer than
+// ConnectTimeout, keeps ConnectTimeout.
 func WithConnectTimeout(d time.Duration) DialOption {
 	return func(o *connectOpts) { o.connectTimeout = d }
 }

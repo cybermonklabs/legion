@@ -95,7 +95,7 @@ func requireDrawnRedialWait(t *testing.T, pass int, wait time.Duration) {
 }
 
 // A connection bounds each dial and handshake by five seconds unless WithConnectTimeout names
-// another bound, which a test sets for a NATS that never answers a handshake.
+// a shorter bound, which a test sets for a NATS that never answers a handshake.
 func TestTheConnectTimeoutIsFiveSecondsUnlessAnOptionNamesAnother(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -106,6 +106,7 @@ func TestTheConnectTimeoutIsFiveSecondsUnlessAnOptionNamesAnother(t *testing.T) 
 		{"unset", nil, 5 * time.Second},
 		{"zero", []DialOption{WithConnectTimeout(0)}, 5 * time.Second},
 		{"one second", []DialOption{WithConnectTimeout(time.Second)}, time.Second},
+		{"six seconds", []DialOption{WithConnectTimeout(6 * time.Second)}, 5 * time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if opts := appliedRedialSettings(t, parseConnectOptions(row.dial), false); opts.Timeout != row.want {
