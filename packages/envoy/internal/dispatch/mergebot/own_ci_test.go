@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -970,4 +971,96 @@ func ownCIReadiness(t *testing.T, reads mergebotgithub.Reads, pr mergewindow.Pul
 	fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef)
 	results.CI = &fact
 	return mergebot.Ready(pr, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}, results, required, nil, "main", mergewindow.ApprovalCheck{})
+}
+
+// The bot's view keeps no WouldTake answer that rests on a ci stopped at its limit (R16,
+// dispatch://INFRA-7964/spec#b-r-timeout-ready). The take digest holds each check's name and
+// conclusion at the head, not its run or attempt, so ci stopped at its limit and a later attempt of
+// ci that failed for a test look the same to it: failure both times. When a later attempt of the
+// run fails, so that the fact no longer passes, the next pass must read the fact again and not take
+// the pull request. A view that keeps the first answer takes it on the stale fact. The control: an
+// answer that rests on ci's pass is kept, and the next pass reads no fact.
+func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
+	t.Parallel()
+	pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
+	pr.FailedChecks = []string{mergebot.CICheck}
+	pr.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "failure", Failed: true}}
+	snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
+		PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: "revision-1"}}}
+	var mu sync.Mutex
+	fact := mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit, Run: 1001}
+	reads := 0
+	bot := &mergebot.Bot{Modes: mergebot.Modes{ownCIRepo: mergebot.ModePrint},
+		OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI {
+			mu.Lock()
+			defer mu.Unlock()
+			reads++
+			return fact
+		},
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			return mergebot.IssueResults{Read: true}, nil
+		}}
+	setFact := func(f mergebot.OwnCI) {
+		mu.Lock()
+		defer mu.Unlock()
+		fact = f
+	}
+	readCount := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return reads
+	}
+	view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
+	if got := view.WouldTake(t.Context(), snapshot, pr); !got.Take || got.Unread != "" {
+		t.Fatalf("with ci stopped at its limit and ci not required, WouldTake answered %+v; want a take", got)
+	}
+	setFact(mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: 1001, Why: "failure"})
+	if got := view.WouldTake(t.Context(), snapshot, pr); got.Take || readCount() != 2 {
+		t.Fatalf("after a later attempt of ci failed, WouldTake answered %+v with %d reads of the fact; want no take, from a second read", got, readCount())
+	}
+
+	passed := pr
+	passed.FailedChecks, passed.PassedChecks = nil, append(slices.Clone(pr.PassedChecks), mergebot.CICheck)
+	passed.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "success"}}
+	snapshot.PullRequests = []mergewindow.PullRequest{passed}
+	setFact(mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: 1002})
+	if got := view.WouldTake(t.Context(), snapshot, passed); !got.Take || readCount() != 3 {
+		t.Fatalf("control: with ci passed, WouldTake answered %+v after %d reads of the fact; want a take from a third read", got, readCount())
+	}
+	if got := view.WouldTake(t.Context(), snapshot, passed); !got.Take || readCount() != 3 {
+		t.Fatalf("control: the next pass with nothing changed answered %+v after %d reads of the fact; want the kept take and no new read", got, readCount())
+	}
+}
+
+// The same rule with the GitHub reader's own answer to a second attempt of the run: the reader keys
+// its kept facts on run, attempt and conclusion, and a timeout of a rerun is unread ("rerun"). The
+// view must read that answer and not take the pull request on the first attempt's stop.
+func TestMergeBotViewReadsARerunOfCIStoppedAtItsLimitAgain(t *testing.T) {
+	t.Parallel()
+	pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
+	pr.FailedChecks = []string{mergebot.CICheck}
+	pr.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "failure", Failed: true}}
+	snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
+		PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: "revision-1"}}}
+	var mu sync.Mutex
+	fact := mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit, Run: 1001}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{ownCIRepo: mergebot.ModePrint},
+		OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI {
+			mu.Lock()
+			defer mu.Unlock()
+			return fact
+		},
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			return mergebot.IssueResults{Read: true}, nil
+		}}
+	view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
+	if got := view.WouldTake(t.Context(), snapshot, pr); !got.Take {
+		t.Fatalf("with ci stopped at its limit and ci not required, WouldTake answered %+v; want a take", got)
+	}
+	mu.Lock()
+	fact = mergebot.OwnCI{State: mergebot.OwnCIUnread, Run: 1001, Why: "rerun"}
+	mu.Unlock()
+	if got := view.WouldTake(t.Context(), snapshot, pr); got.Take || got.Unread == "" {
+		t.Fatalf("after a rerun's timeout at the same head, WouldTake answered %+v; want unread and no take", got)
+	}
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -382,7 +383,7 @@ func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
 func (e *windowBaseMoveOwed) Unwrap() error { return e.err }
 
 func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
 	}
@@ -559,7 +560,7 @@ func (in *Intake) windowLog() *slog.Logger {
 }
 
 func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) error {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
@@ -610,7 +611,7 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) 
 	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowParkWait)
 	defer cancel()
 	repo, number, _ := windowSubjectOf(in.windowRepos, subject)
-	if parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause); parkErr != nil {
+	if parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause); parkErr != nil && !errors.Is(parkErr, duty.ErrFenced) {
 		in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
 			"subject", subject, "error", parkErr)
 	}

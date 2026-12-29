@@ -235,6 +235,13 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 	}
 	for i, p := range processes {
+		faults := p.logLines("event horizon's pool")
+		if settings[i].set == roomsRole {
+			faults = p.logLines("level=ERROR")
+		}
+		if len(faults) != 0 {
+			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, strings.Join(faults, "\n"))
+		}
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
@@ -568,7 +575,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 					t.Errorf("process %s GET %s = %s, want %d (with %q when mounted)", id, path, answer, wantStatus, wantBody)
 				}
 			}
-			var wantedLogs []string
+			var wantedLogs [][3]string
 			for _, route := range routes {
 				path := probe.ReplaceAllString(route.Path, "00000000-0000-4000-8000-000000000001")
 				if path == "/api/github/rest/" {
@@ -576,7 +583,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				}
 				answer := roleRouteRequest(t, p, route.Method, path, "{", session)
 				if hasAPI {
-					wantedLogs = append(wantedLogs, fmt.Sprintf(" method=%s route=%s path=%s ", route.Method, route.Path, accesslog.Clip(path)))
+					wantedLogs = append(wantedLogs, [3]string{route.Method, route.Path, accesslog.Clip(path)})
 				} else if answer.status != http.StatusNotFound || string(answer.body) != "404 page not found\n" {
 					t.Errorf("process %s %s %s = %s, want the unmounted route's 404", id, route.Method, path, answer)
 				}
@@ -589,17 +596,20 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				if logout.status != http.StatusOK {
 					t.Errorf("POST /auth/logout = %s, want 200", logout)
 				}
-				wantedLogs = append(wantedLogs, " method=POST route=/auth/logout path=/auth/logout ")
+				wantedLogs = append(wantedLogs, [3]string{http.MethodPost, "/auth/logout", "/auth/logout"})
 				session = roleRouteSession(t, p)
 			} else if logout.status != http.StatusNotFound {
 				t.Errorf("POST /auth/logout = %s, want 404", logout)
 			}
 			if hasAPI {
-				testwait.Until(t, "access logs for the API route probes", func() ([]string, bool) {
-					output := strings.Join(accesslogtest.Lines(p.Output.String()), "\n")
-					var missing []string
+				testwait.Until(t, "access logs for the API route probes", func() ([][3]string, bool) {
+					logged := make(map[[3]string]bool)
+					for _, line := range accesslogtest.Lines(p.Output.String()) {
+						logged[[3]string{accesslogtest.Field(line, "method"), accesslogtest.Field(line, "route"), accesslogtest.Field(line, "path")}] = true
+					}
+					var missing [][3]string
 					for _, route := range wantedLogs {
-						if !strings.Contains(output, route) {
+						if !logged[route] {
 							missing = append(missing, route)
 						}
 					}
@@ -1150,6 +1160,7 @@ type workerTakeover struct {
 	pull      string
 	unitTest  string
 	otherTest string
+	fenced    bool
 }
 
 const (
@@ -1188,7 +1199,7 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
-	{name: cireconcile.Lease},
+	{name: cireconcile.Lease, fenced: true},
 	{name: cireconcile.VerifyLease},
 	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
@@ -1196,9 +1207,9 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
-	{name: "delivery-reconcile", doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
+	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-consumer-" + bus.DispatchDeliveryDurable},
-	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, durable: bus.DispatchDeliveryDurable,
+	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, fenced: true, durable: bus.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
 	{name: "delivery-consumer-" + bus.DispatchJobDurable},
 	{name: "delivery-intake-" + bus.DispatchJobDurable, durable: bus.DispatchJobDurable,
@@ -1209,7 +1220,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
 	{name: takeoverPushHold, doneSQL: duePushSent},
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
-	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
+	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, fenced: true, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
 	{name: legionfacts.Lease, wake: api.EventsChannel,
@@ -1500,6 +1511,11 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 						}
 					}
 					return completed >= want
+				})
+			}
+			if row.fenced {
+				testwait.Eventually(t, "D to move the generation past C's", func() bool {
+					return rig.sqlBool(`select coalesce((select generation >= 2 from duty_lease_generations where name = $1), false)`, row.name)
 				})
 			}
 		})
@@ -2138,6 +2154,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
+	{job: jobHorizonObserver, check: (*workerAloneRig).checkHorizonObserver, unitTests: []string{"TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears"}},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
 	{job: jobDeployFanOut, seed: (*workerAloneRig).seedDeployFanOut, check: workerAloneSQL(`select
 		(select count(*) from events where type = 'deploy.recorded' and issue_key = 'ACME-9'
@@ -2174,8 +2191,7 @@ var workerAloneWork = []workerAloneRow{
 		where a.slug = 'legacy-review' and r.content_sha256_source = 'backfill'
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
-	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: workerAloneSQL(`select exists (
-		select from ci_event_positions where durable = '` + bus.DispatchCICopiesPosition + `' and last_applied_seq > 0)`)},
+	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
 	{job: jobPrivateProjects, seed: (*workerAloneRig).seedPrivateProject, check: (*workerAloneRig).checkPrivateProject},
 }
 
@@ -2449,9 +2465,19 @@ func (r *workerAloneRig) publishCICopy() {
 		return err == nil
 	})
 	subject := contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("acme", "ci-alone", "workflow_job", "completed"))
+	payload, err := json.Marshal(map[string]any{
+		"action": "completed", "repository": map[string]any{"full_name": "acme/ci-alone"},
+		"workflow_job": map[string]any{
+			"id": 701, "run_id": 70, "run_attempt": 1, "name": "unit", "head_sha": strings.Repeat("7", 40),
+			"status": "completed", "conclusion": "success",
+		},
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "event-ci-alone", Source: "github", SourceEventID: "ci-alone", Topic: subject,
-		DedupeKey: contracts.GithubCICopyDedupeKey("ci-alone"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: `{}`,
+		DedupeKey: contracts.GithubCICopyDedupeKey("ci-alone"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: string(payload),
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -2459,6 +2485,17 @@ func (r *workerAloneRig) publishCICopy() {
 	if _, err := r.js.PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{"ci-alone"}}}); err != nil {
 		r.t.Fatalf("publish a CI copy: %v", err)
 	}
+}
+
+func (r *workerAloneRig) checkCIIntake() {
+	r.waitSQL(`select exists (select from ci_event_positions where durable = $1 and last_applied_seq > 0)`, bus.DispatchCICopiesPosition)
+	r.waitWebhookTime("ci", "check_states_owed")
+}
+
+func (r *workerAloneRig) waitWebhookTime(event, projection string) {
+	r.t.Helper()
+	sample := fmt.Sprintf("%s_count{event=%q,projection=%q}", delivery.WebhookProjectionMetric, event, projection)
+	r.waitFor("/metrics to serve "+sample, func() bool { return metricSample(r.t, scrapeMetrics(r.t, r.p), sample) > 0 })
 }
 
 func (r *workerAloneRig) seedPrivateProject() {
@@ -3279,6 +3316,12 @@ func (r *workerAloneRig) publishDelivery() {
 		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
 }
 
+func (r *workerAloneRig) checkHorizonObserver() {
+	r.waitFor("/metrics to serve the lag of the event horizon", func() bool {
+		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_horizon_lag_seconds ")
+	})
+}
+
 func (r *workerAloneRig) checkDeliveryIntakes() {
 	reading := testwait.ReadingContext(r.t)
 	r.waitFor("both live delivery-intake holds and a fetch of pull request 9 by the worker", func() bool {
@@ -3287,6 +3330,7 @@ func (r *workerAloneRig) checkDeliveryIntakes() {
 	})
 	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')
 		and exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`)
+	r.waitWebhookTime("pr", "head")
 }
 
 func (r *workerAloneRig) seedLegionIntake() {
