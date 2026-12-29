@@ -21,7 +21,7 @@ use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -372,7 +372,15 @@ impl World {
 
     /// The same for what was looked at. Where nothing is there, or for the read of a file, that look has the answer.
     fn right_at(&self, tid: i32, path: &[u8], kind: u8) {
-        if answer::stat(path, true).is_ok_and(|there| kind != READ || there.st_mode & S_IFMT != S_IFREG) {
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        let is_asked = |place: &usize| state.spans.targets[target].has(&Item::Path(*place, kind));
+        let is_asked = state.places.get(&*key(path, kind)).is_some_and(is_asked);
+        // Only a file that is there has a stamp for its content.
+        let is_file = state.places.get(path).is_some_and(|place| state.answers[*place].stamp.is_some());
+        drop(state);
+        let needs_it = || answer::stat(path, true).is_ok_and(|there| kind != READ || there.st_mode & S_IFMT != S_IFREG);
+        if is_asked || is_file && kind != READ || !is_file && needs_it() {
             self.right(tid, path, kind);
         }
     }
@@ -545,7 +553,8 @@ impl World {
                     }
                     Got::Found(content(&sum))
                 }
-                Err(error @ (EACCES | EPERM)) => answer::from(error),
+                // Where the stamp is another one now, it may be that the work could read it.
+                Err(error @ (EACCES | EPERM)) if is_same() => answer::from(error),
                 // The stamp says that the file was there when the work asked, so a path that leads nowhere now is no answer.
                 // Nor is what a file holds that somebody writes to.
                 Ok(_) | Err(_) => Got::Unknown,
@@ -953,6 +962,12 @@ impl World {
     /// The path as the recorder must name it. `/proc/self` means another process here, and what it links to is a path like
     /// any other. `None` where the path tells the work only about itself.
     fn own_view(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
+        if let Some(fact) = answer::of_the_moment(path) {
+            if let Some(fact) = fact {
+                self.host(tid, fact);
+            }
+            return None;
+        }
         let standard = [(&b"/dev/stdin"[..], &b"fd/0"[..]), (b"/dev/stdout", b"fd/1"), (b"/dev/stderr", b"fd/2")];
         let (who, what) = if let Some((_, fd)) = standard.iter().find(|(name, _)| *name == path) {
             (tid, fd.to_vec())
@@ -1818,6 +1833,32 @@ impl World {
     /// Whether some process marked the begin of this unit.
     pub fn is_marked(&self, unit: &str) -> bool {
         self.state().spans.is_marked(unit)
+    }
+
+    /// See [`crate::Watched::at_start`].
+    pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+        let state = self.state();
+        let Some((uses, open)) = state.spans.of_start(unit) else { return Vec::new() };
+        let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let (mut early, mut late) = (BTreeSet::new(), BTreeSet::new());
+        for (place, is_early) in uses {
+            let had = &state.answers[place];
+            if !files.iter().any(|at| below(&had.path, at)) {
+                continue;
+            }
+            let now = || answer::stat(&had.path, true).ok().map(|there| (there.st_dev, there.st_ino));
+            let file = had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)).or_else(now);
+            // What can not be asked any more can be one of those that were open.
+            let is_open = file.map_or(!open.is_empty(), |file| open.contains(&file));
+            if is_early && !is_open {
+                early.insert(&had.path)
+            } else {
+                late.insert(&had.path)
+            };
+        }
+        // Whoever names a path means all below it too.
+        let is_whole = |path: &&&Vec<u8>| !late.iter().any(|at| below(at, path));
+        early.iter().filter(is_whole).map(|path| self.named(path)).collect()
     }
 
     /// What families of processes used outside the units.

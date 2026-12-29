@@ -9,7 +9,7 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Handed, Observer, Output, Question, Ran, Unit, Use,
     Why,
 };
-use incremental::plugin::{Event, Plugin};
+use incremental::plugin::{Event, Plugin, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
@@ -114,6 +114,8 @@ pub struct Closures<'a> {
     pub ended: Cell<u64>,
     /// The places that it names.
     pub places: BTreeMap<String, String>,
+    /// What [`Plugin::look`] said, each time that it was not what it said before.
+    pub looks: Vec<(Option<u64>, Option<Vec<PathBuf>>)>,
     /// What it does at the start of each request for answers, as a plug-in that looks at the project once for each.
     pub begin: Option<Box<dyn FnMut() + 'a>>,
     /// What it read before the engine asked anything, and since when.
@@ -122,6 +124,8 @@ pub struct Closures<'a> {
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
     pub claims: RefCell<Vec<String>>,
+    /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
+    pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     events: VecDeque<Event>,
@@ -146,10 +150,12 @@ impl<'a> Closures<'a> {
             started: RefCell::default(),
             ended: Cell::new(0),
             places: BTreeMap::new(),
+            looks: Vec::new(),
             begin: None,
             loaded: None,
             claim: None,
             claims: RefCell::default(),
+            without_run: RefCell::default(),
             clock: None,
             events: VecDeque::new(),
         }
@@ -197,6 +203,12 @@ impl Plugin for Closures<'_> {
 
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
         self.loaded.clone()
+    }
+
+    fn look(&mut self, number: Option<u64>, put: Option<Vec<PathBuf>>) {
+        if self.looks.last().is_none_or(|(before, _)| *before != number) {
+            self.looks.push((number, put));
+        }
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
@@ -267,6 +279,12 @@ impl Plugin for Closures<'_> {
         if self.claim.is_some() {
             self.claims.borrow_mut().extend(units.iter().map(|unit| format!("{unit} let go")));
         }
+        Ok(())
+    }
+
+    fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        let started = self.started.borrow().len();
+        self.without_run.borrow_mut().extend(units.into_iter().map(|unit| (started, unit)));
         Ok(())
     }
 

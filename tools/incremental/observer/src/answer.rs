@@ -26,7 +26,7 @@ pub const NO_DIRECTORY: &str = "no directory";
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps.
 pub const HOST: &[&str] =
-    &["uname", "hostname", "cpus", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
+    &["uname", "hostname", "cpus", "processors", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
 
 /// What can be asked for with [`Ask::May`]: to read a file or to list a directory, to write to a file or to change the names
 /// in a directory, and to run a file or to go through a directory.
@@ -175,6 +175,44 @@ pub fn has_attributes(path: &[u8]) -> bool {
 pub fn has_capabilities(path: &[u8]) -> bool {
     let name = c"security.capability";
     cstr(path).is_some_and(|path| unsafe { getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) } > 0)
+}
+
+/// What the kernel makes up of the machine as it is at this moment, with the fact ([`host`]) that such a file has beside it.
+/// Its numbers are others at each read, so no answer about it could ever hold. They are as the time of day: work that rests
+/// on them can give another result each time, and nothing says so.
+pub fn of_the_moment(path: &[u8]) -> Option<Option<&'static str>> {
+    const FILES: [(&[u8], Option<&str>); 13] = [
+        (b"meminfo", Some("memory")),
+        (b"cpuinfo", Some("processors")),
+        (b"stat", Some("processors")),
+        (b"uptime", None),
+        (b"loadavg", None),
+        (b"vmstat", None),
+        (b"zoneinfo", None),
+        (b"buddyinfo", None),
+        (b"diskstats", None),
+        (b"interrupts", None),
+        (b"softirqs", None),
+        (b"schedstat", None),
+        (b"pressure", None),
+    ];
+    // Of a group of processes: what it uses now, beside the limits that it has.
+    const OF_A_GROUP: [&[u8]; 8] = [
+        b"memory.current",
+        b"memory.peak",
+        b"memory.stat",
+        b"memory.swap.current",
+        b"cpu.stat",
+        b"io.stat",
+        b"pids.current",
+        b"cgroup.stat",
+    ];
+    if let Some(name) = path.strip_prefix(b"/proc/") {
+        let name = name.split(|byte| *byte == b'/').next()?;
+        return FILES.iter().find(|(one, _)| *one == name).map(|(_, fact)| *fact);
+    }
+    let name = path.strip_prefix(b"/sys/fs/cgroup/")?.rsplit(|byte| *byte == b'/').next()?;
+    (OF_A_GROUP.contains(&name) || name.ends_with(b".pressure")).then_some(None)
 }
 
 /// A file whose content the kernel makes at each read, so that its stamp says nothing about it.
@@ -495,6 +533,12 @@ pub fn host(what: &str) -> Got {
                     return Got::Unknown;
                 }
                 CPU_COUNT(&may).to_string()
+            }
+            // Which processors the machine has and what they are, without the speed of each at this moment.
+            "processors" => {
+                let Ok(all) = std::fs::read_to_string("/proc/cpuinfo") else { return Got::Unknown };
+                let steady: Vec<&str> = all.lines().filter(|line| !line.starts_with("cpu MHz")).collect();
+                digest(steady.join("\n").as_bytes())
             }
             // What the work is given, which in a container is the smaller of the machine's and the group's limit.
             "memory" => {

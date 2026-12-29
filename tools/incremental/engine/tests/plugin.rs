@@ -121,6 +121,14 @@ fn a_plugin_that_breaks_the_messages_ends_the_engine_with_its_name() {
         (r#"{"answers": [true]}"#, "no reply"),
         (r#"{"answers": [{"answer": "a", "rest_on": []}]}"#, "no reply"),
         (r#"{"answers": [{"complete": true}]}"#, "no answer and no value"),
+        (
+            r#"{"ran": {"unit": "a", "ended": "done", "parts": [{"files": [], "asked": [], "start": "yes"}]}}"#,
+            "a boolean",
+        ),
+        (
+            r#"{"ran": {"unit": "a", "ended": "done", "parts": [{"files": [], "asked": [], "starts": true}]}}"#,
+            "`starts`",
+        ),
         (r#"{"failed": "a reason"}"#, "a reason"),
         (r#"{"done": 7}"#, "no request"),
     ] {
@@ -506,7 +514,7 @@ fn a_flipped_bit_or_a_missing_end_refuses_the_whole_file() {
             let mut store = scratch.store();
             let maker = Maker { plugin: "closures".to_owned(), version: "1".to_owned(), ..Maker::default() };
             let layers = store.layers(&maker, |_| 0).unwrap();
-            let there = [!store.records("u").is_empty(), !layers.is_empty(), !store.stamps().unwrap().is_empty()];
+            let there = [!store.records("u").is_empty(), !layers.is_empty(), !store.stamps().unwrap().files.is_empty()];
             assert_eq!(store.refused.len(), 1);
             assert_eq!(there, [0, 1, 2].map(|other| other != kind));
             count += 1;
@@ -597,8 +605,8 @@ fn a_file_is_read_again_only_when_its_stamp_changed() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
     runs_then_keeps(&scratch, &mut plugin);
     let mut stamps = scratch.store().stamps().unwrap();
-    let (_, content) = stamps.get_mut(&scratch.path("in")).expect("the file is among the stamps");
-    "planted".clone_into(content);
+    let known = stamps.files.get_mut(&scratch.path("in")).expect("the file is among the stamps");
+    known.content = Some("planted".to_owned());
     scratch.store().keep_stamps(&stamps).unwrap();
     let ends = scratch.drive(&mut plugin);
     let planted = Answer::Found("planted".to_owned());

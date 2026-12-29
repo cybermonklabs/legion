@@ -159,7 +159,8 @@ fn a_program_that_was_replaced_while_the_unit_ran() {
 #[test]
 fn where_a_program_is_counts_without_its_content() {
     use std::os::unix::fs::PermissionsExt;
-    let kinds = [(Question::OnPath as fn(String) -> Question, false), (Question::Program, true)];
+    type Kind = (fn(String) -> Question, bool);
+    let kinds: [Kind; 2] = [(Question::OnPath, false), (Question::Program, true)];
     for (kind, runs) in kinds {
         let scratch = Scratch::new();
         let can_run = |yes: bool| {
@@ -912,7 +913,7 @@ fn a_file_that_the_unit_itself_says_it_used_as_a_whole_and_in_part() {
     let run = |name: &str| {
         let asked = vec![got(own("first line", "module"), "a=1")];
         let mut ran = done(name, vec![Asked::Alone(file("module"))]);
-        ran.parts = vec![Part { files: vec!["module".to_owned()], asked }];
+        ran.parts = vec![Part { files: vec!["module".to_owned()], asked, start: false }];
         ran
     };
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
@@ -2307,6 +2308,44 @@ fn a_run_that_names_the_moment_of_its_look() {
             }
         }
     }
+}
+
+/// What the kernel makes up has no time that tells of a change. A process read such a file before the unit was decided, and the
+/// engine looked at it for that decision only after it had another content: nobody knows what the process saw. The looks of the
+/// engine began before both, for another unit.
+#[test]
+fn a_file_without_times_that_was_read_before_its_unit_was_decided() {
+    let scratch = Scratch::new();
+    let name = "/proc/self/comm";
+    let was = fs::read_to_string(name).unwrap();
+    let nanos = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let mut found = Vec::new();
+    for is_early in [false, true] {
+        let mut plugin = Closures::new(vec![unit("w"), unit("u")], |_, asked| yes(asked), |unit| done(unit, vec![]));
+        fs::write(name, "first").unwrap();
+        for turn in 0..2 {
+            let mut engine = scratch.engine(&mut plugin);
+            engine.share_looks();
+            engine.force(["u".to_owned()]);
+            engine.hold(&[unit("w")]).unwrap();
+            later();
+            let early = nanos();
+            later();
+            if turn == 1 {
+                fs::write(name, "second").unwrap();
+            }
+            engine.hold(&[unit("u")]).unwrap();
+            later();
+            let as_of = u64::try_from(if is_early { early } else { nanos() }).unwrap();
+            let asked = vec![Asked::AsOf { question: file(name), as_of, wrote_there: false }];
+            engine.hear(Event::Ran(done("u", asked))).unwrap();
+            engine.finish_all().unwrap();
+        }
+        found.push(scratch.store().records("u")[0].complete.clone());
+    }
+    fs::write(name, was.trim_end()).unwrap();
+    assert_eq!(found[0], Complete::Yes);
+    assert_ne!(found[1], Complete::Yes);
 }
 
 /// A run that puts its file into a directory under another name first, on each run, and doesn't know what it saw there. Its

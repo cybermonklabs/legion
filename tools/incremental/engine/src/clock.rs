@@ -67,11 +67,10 @@ impl Clock {
 
     /// The time now of each file system that holds one of these outputs, or what an output that is a link leads to.
     pub fn take<'o>(&self, outputs: impl IntoIterator<Item = &'o Output>) -> Said {
-        let store = fs::metadata(&self.store).map(|there| there.dev()).ok();
         let mut said = Said::default();
         for path in self.paths(outputs) {
             for (device, dir) in devices(&path) {
-                said.0.entry(device).or_insert_with(|| self.time(&dir, store == Some(device)));
+                said.0.entry(device).or_insert_with(|| self.time(&dir, device));
             }
         }
         said
@@ -79,9 +78,11 @@ impl Clock {
 
     /// The time of the file system of this directory, from a file without a name there, or from one of the store where that
     /// is on the same file system.
-    fn time(&self, dir: &Path, is_the_stores: bool) -> Result<Time, String> {
+    fn time(&self, dir: &Path, device: u64) -> Result<Time, String> {
+        let is_the_stores = || fs::metadata(&self.store).is_ok_and(|there| there.dev() == device);
         judged(
-            unnamed(dir).or_else(|error| if is_the_stores { moment_in(&self.store).map(time_of) } else { Err(error) }),
+            unnamed(dir)
+                .or_else(|error| if is_the_stores() { moment_in(&self.store).map(time_of) } else { Err(error) }),
             dir,
         )
     }
@@ -178,11 +179,12 @@ pub fn settle(paths: &[PathBuf]) {
 fn devices(path: &Path) -> Vec<(u64, PathBuf)> {
     let dir =
         |path: &Path, there: &Metadata| if there.is_dir() { path } else { path.parent().unwrap_or(path) }.to_owned();
-    let mut found = Vec::new();
-    if let Ok(there) = fs::symlink_metadata(path) {
-        found.push((there.dev(), dir(path, &there)));
-    }
-    if let Ok(real) = fs::canonicalize(path)
+    let Ok(there) = fs::symlink_metadata(path) else { return Vec::new() };
+    let mut found = vec![(there.dev(), dir(path, &there))];
+    // A path that does not end with a link leads to what is there itself, whatever links are on the way: the same file on
+    // the same file system. This needs only which file system that is, and the time comes after it ([`Clock::time`]).
+    if there.is_symlink()
+        && let Ok(real) = fs::canonicalize(path)
         && let Ok(there) = fs::metadata(&real)
     {
         found.push((there.dev(), dir(&real, &there)));
@@ -192,26 +194,29 @@ fn devices(path: &Path) -> Vec<(u64, PathBuf)> {
 
 /// The first answer of `look` for what is at this path, and then for what it leads to where it is a link, and for each entry
 /// below that where it is a directory.
+///
+/// Each file is looked at once. A second look right after the first would see a write only where it came in between, and
+/// none that comes later. Who asks whether an output changed has taken its content before ([`Said::changed`]), so one look
+/// sees each write that this content can hold; and who waits for the clock has done its writes ([`settle`]).
 fn first<T>(path: &Path, look: &mut dyn FnMut(&Path, &Metadata) -> Option<T>) -> io::Result<Option<T>> {
-    fn below<T>(path: &Path, look: &mut dyn FnMut(&Path, &Metadata) -> Option<T>) -> io::Result<Option<T>> {
+    fn below<T>(path: &Path, look: &mut dyn FnMut(&Path, &Metadata) -> Option<T>) -> io::Result<(Option<T>, bool)> {
         let there = fs::symlink_metadata(path)?;
         if let Some(why) = look(path, &there) {
-            return Ok(Some(why));
+            return Ok((Some(why), false));
         }
         if there.is_dir() {
             for entry in fs::read_dir(path)? {
-                if let Some(why) = below(&entry?.path(), look)? {
-                    return Ok(Some(why));
+                if let (Some(why), _) = below(&entry?.path(), look)? {
+                    return Ok((Some(why), false));
                 }
             }
         }
-        Ok(None)
+        Ok((None, there.is_symlink()))
     }
-    let link = fs::symlink_metadata(path)?;
-    if let Some(why) = look(path, &link) {
-        return Ok(Some(why));
+    match below(path, look)? {
+        (None, true) => Ok(below(&fs::canonicalize(path)?, look)?.0),
+        (found, _) => Ok(found),
     }
-    below(&fs::canonicalize(path)?, look)
 }
 
 /// The time that the file system of this directory gives now to a new file without a name, which nobody sees.
@@ -323,6 +328,32 @@ mod tests {
                 "cannot be told from a later change: the file system of {at} gave no time when the line came"
             ))
         );
+    }
+
+    /// Each path, whatever links it goes through or ends with, has the file system of where it leads.
+    #[test]
+    fn the_file_system_is_that_of_where_a_path_leads() {
+        let dir = scratch("leads");
+        let elsewhere = PathBuf::from("/dev/shm").join(format!("incremental-clock-leads-{}", std::process::id()));
+        let [here, there] = [dir.as_path(), Path::new("/dev/shm")].map(|dir| fs::metadata(dir).unwrap().dev());
+        assert_ne!(here, there);
+        fs::create_dir_all(elsewhere.join("deep")).unwrap();
+        fs::write(elsewhere.join("deep/file"), "made").unwrap();
+        fs::write(dir.join("plain"), "made").unwrap();
+        let links =
+            [("to_dir", elsewhere.clone()), ("to_link", dir.join("to_dir")), ("to_file", dir.join("to_dir/deep/file"))];
+        for (name, to) in links {
+            std::os::unix::fs::symlink(to, dir.join(name)).unwrap();
+        }
+        std::os::unix::fs::symlink("nothing", dir.join("to_nothing")).unwrap();
+        let of = |name: &str| devices(&dir.join(name)).into_iter().map(|(device, _)| device).collect::<Vec<_>>();
+        let found =
+            ["plain", "to_dir/deep", "to_link/deep/file", "to_dir", "to_link", "to_file", "to_nothing", "no"].map(of);
+        fs::remove_dir_all(&elsewhere).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let both = vec![here, there];
+        let is = [vec![here], vec![there], vec![there], both.clone(), both.clone(), both, vec![here], vec![]];
+        assert_eq!(found, is);
     }
 
     /// The time comes from the file system of the output, and not from the store, which here cannot give one.

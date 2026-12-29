@@ -110,6 +110,34 @@ pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
     link(&format!("/proc/{tid}/fd/{fd}"))
 }
 
+/// The regular files that these processes have open, by device and inode. `None` where nobody can tell: one of them says
+/// it to nobody, or has a file of `/proc` open, which is another file for each who looks.
+pub fn open_files(pids: &[i32]) -> Option<crate::span::Files> {
+    use std::os::unix::fs::MetadataExt;
+    let mut open = crate::span::Files::new();
+    for pid in pids {
+        let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            if is_dead(*pid) {
+                continue;
+            }
+            return None;
+        };
+        for entry in entries.flatten() {
+            // The process goes on while this looks, so one can be closed by now.
+            match std::fs::metadata(entry.path()) {
+                Ok(there) if !there.is_file() => {}
+                Ok(_) if std::fs::read_link(entry.path()).is_ok_and(|to| to.starts_with("/proc")) => return None,
+                Ok(there) => {
+                    open.insert((there.dev(), there.ino()));
+                }
+                Err(error) if error.raw_os_error() == Some(ENOENT) => {}
+                Err(_) => return None,
+            }
+        }
+    }
+    Some(open)
+}
+
 /// A link of a process in /proc: `cwd`, `root`, `exe`, `fd/N`.
 pub fn proc_link(pid: i32, what: &[u8]) -> Result<Vec<u8>, i32> {
     link(&format!("/proc/{pid}/{}", String::from_utf8_lossy(what)))

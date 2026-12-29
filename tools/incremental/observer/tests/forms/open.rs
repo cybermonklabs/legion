@@ -58,7 +58,11 @@ pub fn forms() -> Vec<Form> {
         }
     }
     all.push(of(
-        odd("the directory above an open one", &["holding", "{d}/s", "9", "read", "/proc/self/fd/9/../a"], runs("a")),
+        odd(
+            "the directory above an open one",
+            &["holding", "{d}/s", "9", "read", "/proc/self/fd/9/../a"],
+            runs("s/../a"),
+        ),
         "a",
     ));
     let one_more = |form: Form| {

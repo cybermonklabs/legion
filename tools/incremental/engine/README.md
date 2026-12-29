@@ -138,7 +138,13 @@ Your program lives until the engine ends, so it can keep workers warm between re
 - For an output of another unit, name that unit in `needs`.
   Without that, the two can run at the same time, and the record is not used.
   Name also each unit whose output one of your own questions can rest on, because the engine cannot see that for you.
-- A path with `..` leads nowhere while a directory before the `..` is not there, and somewhere once a unit puts something into that directory.
+  Where a record shows that a unit read an output that it does not name, the next run decides it after the unit that makes that output.
+
+- A path in a question can lead to an output and not say so: by a link, by a directory that is a link, or by `..` after one.
+  The engine finds whose output that is, also where a unit of the run points the link elsewhere.
+  It does not find it by a second name of the same file (a hard link) or by a mount.
+  An output that is a link is that link; what it leads to belongs to no unit.
+  A path with `..` leads nowhere while a directory before the `..` is not there, and somewhere once a unit puts something into that directory.
   Where a unit of the run got such an answer and the path leads elsewhere when the units are settled, the engine decides the units once more in the same run, and then runs that unit.
   Where that comes again, the run ends as one that read too early: run it again.
 
@@ -325,6 +331,12 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
   Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.
+  With `"start": true`, a part goes out only as far as the program used it to start, such as its own file: `[{"files": ["build/unit-test"], "asked": [0], "start": true}]`.
+  For that, the program looks at `$INCREMENTAL_MARK/ready/<unit>` right before the unit's own code begins.
+  A file that is used after that look or open at it, and each file where the look never comes, counts as if you had not named it.
+  If a process does several units one after another, only the first has a start.
+  If it does several at once, it looks for each, and the start is over at the first look.
+  What lies at the path of such a file goes out too.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.
@@ -368,8 +380,12 @@ It works on Linux with an x86-64 processor.
 
 ## An edit while a run goes on
 
-`incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until the run itself can change a file: a unit starts, or the engine puts an output back in its place.
-An edit that somebody makes after the look counts in the next run: this run may keep a unit on what it saw, and the next run runs it.
+`incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until a unit starts.
+Where the engine puts an output back in its place while no unit runs, it looks again only at the path of that output, above it and below it.
+A link or a mount can lead to the output by another path.
+So before the run ends or a unit starts, the engine finds each answer once more that served on after an output was put back.
+Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
+An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
