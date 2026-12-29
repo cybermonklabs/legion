@@ -198,11 +198,16 @@ func composedReaders(t *testing.T) {
 		t.Fatalf("registering the retained steps declaration = %d %s; want a refusal requiring a role", status, answer)
 	}
 	composedCapture(t, "readers-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
-	native := r.uploadDocument(parent.Key, "native-binding.md", ":::plan_task{#child role=\"implementer\" merges=\"true\" issue=\""+reference+"\"}\nBuild the parser.\n:::\n")
+	delegated := r.create(asPerson, "Existing delegated parser issue", map[string]any{"parent": parent.Key})
+	if delegated.Parent == nil || *delegated.Parent != parent.Key {
+		t.Fatalf("Dispatch created delegated issue %+v; want parent %s", delegated, parent.Key)
+	}
+	delegatedRef := "dispatch://" + delegated.Key
+	native := r.uploadDocument(parent.Key, "native-binding.md", ":::plan_task{#child role=\"implementer\" needs=\"\" merges=\"true\" issue=\""+delegatedRef+"\"}\nBuild the parser.\n:::\n")
 	status, answer = r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: grant(), Issue: parent.Key, ArtifactID: native, Version: 1,
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), child.Key) ||
+	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), delegated.Key) ||
 		!strings.Contains(string(answer), "separate merge") {
 		t.Fatalf("registering the native delegated task with a separate merge = %d %s; want a child-specific refusal", status, answer)
 	}
@@ -210,8 +215,10 @@ func composedReaders(t *testing.T) {
 	if after.Issues[parent.Key].Phase != phase.Admitted {
 		t.Fatalf("refused binding advanced source: %+v", after.Issues[parent.Key])
 	}
-	if _, exists := after.Issues[child.Key]; exists {
-		t.Fatal("refused binding started the child")
+	for _, key := range []string{child.Key, delegated.Key} {
+		if _, exists := after.Issues[key]; exists {
+			t.Fatalf("refused binding started %s", key)
+		}
 	}
 	composedCapture(t, "readers-native-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
 	const runnable = ":::plan_task{#build role=\"implementer\" needs=\"\" merges=\"false\"}\nBuild the parser.\n:::\n"
