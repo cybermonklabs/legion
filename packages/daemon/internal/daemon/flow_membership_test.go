@@ -66,8 +66,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.seedPhase("FP-11", phase.Implementing)
 	p.board.place("FP-99", "in_progress", "", false)
 	p.move(11, "in_progress", "FP-99")
-	testwait.Eventually(t, "FP-11 waits on FP-99 with no slot", func() bool {
-		state := p.state()
+	p.waitState("FP-11 waits on FP-99 with no slot", func(state api.State) bool {
 		waits, listed := blockedOn(state, "FP-11")
 		return listed && slices.Equal(waits, []string{"FP-99"}) && !holdsSlot(state, "FP-11")
 	})
@@ -297,27 +296,39 @@ func (r *flowLive) seedPhase(key string, at phase.Phase) {
 	r.board.approve("spec-"+key, 1, 1)
 }
 
-func (r *flowLive) state() api.State {
+func (r *flowLive) waitState(what string, holds func(api.State) bool) {
 	r.t.Helper()
-	return r.d.state()
-}
-
-func (r *flowLive) stateOf(key string) api.Issue {
-	r.t.Helper()
-	return r.state().Issues[key]
+	end := time.Now().Add(testwait.DefaultSpan)
+	if deadline, bounded := r.t.Deadline(); bounded && deadline.Add(-testwait.Margin()).Before(end) {
+		end = deadline.Add(-testwait.Margin())
+	}
+	testwait.Eventually(r.t, what, func() bool {
+		left := time.Until(end)
+		if left <= 0 {
+			return false
+		}
+		state, err := r.d.readSettledState(left)
+		if err != nil {
+			if !time.Now().Before(end) {
+				return false
+			}
+			r.t.Fatal(err)
+		}
+		return holds(state)
+	})
 }
 
 func (r *flowLive) waitStatus(key, status string) {
 	r.t.Helper()
-	testwait.Eventually(r.t, key+" reaches status "+status, func() bool {
-		return r.stateOf(key).Status == status
+	r.waitState(key+" reaches status "+status, func(state api.State) bool {
+		return state.Issues[key].Status == status
 	})
 }
 
 func (r *flowLive) waitSlot(key string) {
 	r.t.Helper()
-	testwait.Eventually(r.t, key+" holds an admission slot", func() bool {
-		return holdsSlot(r.state(), key)
+	r.waitState(key+" holds an admission slot", func(state api.State) bool {
+		return holdsSlot(state, key)
 	})
 }
 

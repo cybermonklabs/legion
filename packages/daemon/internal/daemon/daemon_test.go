@@ -1599,9 +1599,12 @@ func TestTheStateReaderReadsAgainOnlyOnAChangedReadWithinItsBound(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var reads atomic.Int32
+			var firstOnce sync.Once
+			var first time.Time
 			began := time.Now()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				status, body, delay := tc.answer(reads.Add(1), time.Since(began))
+				firstOnce.Do(func() { first = time.Now() })
+				status, body, delay := tc.answer(reads.Add(1), time.Since(first))
 				if delay > 0 {
 					time.Sleep(delay)
 				}
@@ -1613,8 +1616,9 @@ func TestTheStateReaderReadsAgainOnlyOnAChangedReadWithinItsBound(t *testing.T) 
 			}))
 			defer server.Close()
 			d := &daemon{t: t, client: server.Client(), base: server.URL}
+			start := time.Now()
 			_, err := d.readSettledState(bound)
-			took := time.Since(began)
+			took := time.Since(start)
 			if !tc.want(err) || !tc.reads(reads.Load()) || took < tc.atLeast || tc.atMost > 0 && took > tc.atMost {
 				t.Fatalf("the state read = error %v after %d reads in %v, want %s in at least %v and at most %v (0: no limit)",
 					err, reads.Load(), took, tc.wants, tc.atLeast, tc.atMost)
@@ -1625,9 +1629,13 @@ func TestTheStateReaderReadsAgainOnlyOnAChangedReadWithinItsBound(t *testing.T) 
 
 func (d *daemon) state() api.State {
 	d.t.Helper()
-	state, err := d.readSettledState(30 * time.Second)
-	if err != nil {
-		d.t.Fatal(err)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
+	if status != http.StatusOK {
+		d.t.Fatalf("GET the state = %d; body %s", status, body)
+	}
+	var state api.State
+	if err := json.Unmarshal(body, &state); err != nil {
+		d.t.Fatalf("decode the state %s: %v", body, err)
 	}
 	return state
 }
