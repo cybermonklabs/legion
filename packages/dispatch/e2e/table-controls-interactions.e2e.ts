@@ -1182,7 +1182,7 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   await viewTrigger.click();
   const viewMenu = page.getByRole("dialog", { name: "View" });
   await expect(viewMenu).toHaveCount(1);
-  const lastChoice = viewMenu.getByRole("group").last().getByRole("radio", { checked: true });
+  const lastChoice = viewMenu.getByRole("radiogroup").last().getByRole("radio", { checked: true });
   await tabOutOf(lastChoice);
   await expect(
     viewMenu,

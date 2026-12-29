@@ -1,12 +1,7 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { Radio, RadioGroup } from "@legion/design/ui";
+import type { ReactNode } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
-import {
-  focusVisibleRing,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
@@ -32,7 +27,6 @@ export interface DisplayMenuProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly openOnArrow?: boolean;
-  readonly optionClassName?: string;
   readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
@@ -43,71 +37,42 @@ export interface DisplayMenuProps {
 function Choice({
   chosen,
   close,
-  detail,
-  group,
-  height,
-  label,
   onChoose,
   onChosenPress,
-  value,
+  option,
 }: {
   chosen: boolean;
   close: (() => void) | undefined;
-  detail: ReactNode;
-  group: string;
-  height: string;
-  label: string;
   onChoose: (value: string) => void;
   onChosenPress: ((value: string) => void) | undefined;
-  value: string;
+  option: DisplayMenuOption;
 }): ReactNode {
-  const radio = useRef<HTMLInputElement>(null);
-  const opensHere = close !== undefined && chosen;
-  useEffect(() => {
-    if (opensHere) radio.current?.focus();
-  }, [opensHere]);
+  const { detail, label, value } = option;
   const pressChosen = () => {
     onChosenPress?.(value);
     close?.();
   };
-  const choose = () => {
-    onChoose(value);
-    close?.();
-  };
   return (
-    <label
-      className={`flex ${height} w-full cursor-pointer items-center gap-2 rounded px-2 text-left text-sm ${
-        chosen ? `font-semibold ${selectedCardBg} ${textSecondaryOnSurface}` : textSecondaryOnCanvas
-      }`}
-    >
-      <input
-        checked={chosen}
-        className={`size-4 shrink-0 outline-none focus-visible:ring-2 ${focusVisibleRing}`}
-        name={group}
-        onChange={choose}
-        onClick={chosen ? pressChosen : undefined}
-        onKeyDown={
-          close === undefined
-            ? undefined
-            : (event) => {
-                if (inputMethodKey(event)) return;
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  if (chosen) pressChosen();
-                  else choose();
-                } else if (event.key === " " && chosen) {
-                  event.preventDefault();
-                  pressChosen();
-                }
+    <Radio
+      detail={detail}
+      label={label}
+      onClick={chosen ? pressChosen : undefined}
+      onKeyDown={
+        close === undefined
+          ? undefined
+          : (event) => {
+              if (inputMethodKey(event)) return;
+              if (event.key === "Enter") {
+                if (chosen) pressChosen();
+                else onChoose(value);
+              } else if (event.key === " " && chosen) {
+                event.preventDefault();
+                pressChosen();
               }
-        }
-        ref={radio}
-        type="radio"
-        value={value}
-      />
-      {label}
-      {detail === undefined ? null : <> {detail}</>}
-    </label>
+            }
+      }
+      value={value}
+    />
   );
 }
 
@@ -118,14 +83,12 @@ export function DisplayMenu({
   onOpenChange,
   open,
   openOnArrow,
-  optionClassName = "min-h-11",
   role,
   sections,
   size,
   trigger,
   triggerClassName,
 }: DisplayMenuProps): ReactNode {
-  const id = useId();
   const face =
     appearance?.kind === "bar"
       ? { appearance, label }
@@ -151,29 +114,33 @@ export function DisplayMenu({
       size={size}
     >
       {(close) =>
-        sections.map((section) => (
-          <fieldset className="py-1" key={section.id}>
-            {section.label === undefined ? null : (
-              <legend className={`px-2 pb-1 text-xs font-semibold ${textMutedOnCanvas}`}>
-                {section.label}
-              </legend>
-            )}
-            {section.options.map((option) => (
-              <Choice
-                chosen={option.value === section.value}
-                close={closeOnChoice ? close : undefined}
-                detail={option.detail}
-                group={`${id}-${section.id}`}
-                height={optionClassName}
-                key={option.value}
-                label={option.label}
-                onChoose={section.onChange}
-                onChosenPress={section.onChosenPress}
-                value={option.value}
-              />
-            ))}
-          </fieldset>
-        ))
+        sections.map((section) => {
+          const choose = (value: string) => {
+            section.onChange(value);
+            if (closeOnChoice) close();
+          };
+          return (
+            <RadioGroup
+              key={section.id}
+              label={section.label ?? label}
+              labelHidden={section.label === undefined}
+              layout="list"
+              onValueChange={choose}
+              value={section.value}
+            >
+              {section.options.map((option) => (
+                <Choice
+                  chosen={option.value === section.value}
+                  close={closeOnChoice ? close : undefined}
+                  key={option.value}
+                  onChoose={choose}
+                  onChosenPress={section.onChosenPress}
+                  option={option}
+                />
+              ))}
+            </RadioGroup>
+          );
+        })
       }
     </PanelTrigger>
   );
