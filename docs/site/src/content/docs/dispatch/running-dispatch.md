@@ -1563,8 +1563,9 @@ What most of the release passes leave, and how some of them fail:
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.
-  With the migrate step off, server boot runs the fill. Until it finishes, the starting server
-  serves only `/livez`, `/readyz`, and `/metrics`. `/readyz` names `pass workflow-step-order-fill`.
+  With the migrate step off, the server runs the fill before it listens.
+  With the step on, the starting server serves only `/livez`, `/readyz`, and `/metrics` while it
+  waits for prerequisites. `/readyz` names `pass workflow-step-order-fill` while the fill is incomplete.
 
   If a logical replication subscriber receives both source and projection rows, disable the
   workflow step order triggers on the subscriber before applying rows. The triggers also fire in
