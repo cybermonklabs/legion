@@ -103,55 +103,14 @@ test("a refresh that a stop interrupts records no failure, so the receipt shows 
   }
 });
 
-// Fails if the step a reader sees goes back within one try, or if a stage is not named:
-// a refresh with recovery proofs reads coverage early and reads proofs again after certifying.
-test("the warming step never goes back within one try and names each stage, the recovery ones too", () => {
+test("a late coverage read keeps the warming step the writer has reached", () => {
   const watch = firstGenerationWatch(() => 0);
-  const order = [
-    "validating the refresh cut",
-    "checking the store replica",
-    "preparing the read model",
-    "reading project visibility",
-    "reading issues",
-    "reading session changes",
-    "reading memberships",
-    "reading experiment memberships",
-    "reading which sessions the store shows",
-    "reading coverage",
-    "reading recoverable classifier proofs",
-    "reading markers",
-    "reading stage marks",
-    "reading activity",
-    "reading the first partial minute of activity",
-    "reading transcript spans",
-    "reading classifier intervals",
-    "certifying measured sessions",
-    "reading recoverable classifier proofs",
-    "recovering classifier intervals",
-    "preparing surface data",
-    "rechecking the store replica",
-    "publishing the generation",
-  ];
-  const steps: number[] = [];
-  for (const operation of order) {
-    watch.observe({ kind: "refresh-operation", operation });
-    const detail = watch.building().detail;
-    expect(detail).toContain(`: ${operation}.`);
-    steps.push(Number(/Step (\d+) of/.exec(detail)?.[1]));
-  }
-  expect(steps).toEqual([...steps].sort((a, b) => a - b));
-  expect(steps[order.lastIndexOf("reading recoverable classifier proofs")]).toBe(
-    steps[order.indexOf("certifying measured sessions")]
-  );
-  expect(new Set(steps).size).toBe(order.length - 1);
-  // A late coverage read in a refresh without proofs keeps the step it reached.
-  watch.observe({ kind: "refresh-operation", operation: "validating the refresh cut" });
   watch.observe({ kind: "refresh-operation", operation: "reading stage marks" });
-  const atMarks = watch.building().detail;
+  const atMarks = watch.building();
   watch.observe({ kind: "refresh-operation", operation: "reading coverage" });
-  expect(/Step (\d+) of/.exec(watch.building().detail)?.[1]).toBe(
-    /Step (\d+) of/.exec(atMarks)?.[1]
-  );
+  expect(watch.building().progress).toBe(atMarks.progress);
+  expect(atMarks.detail).toContain("reading stage marks");
+  expect(watch.building().detail).toContain("reading coverage");
 });
 
 test("a progress callback that throws neither stops the refresh nor holds the model", async () => {

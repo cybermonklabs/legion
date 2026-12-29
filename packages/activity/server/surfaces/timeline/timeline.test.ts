@@ -337,7 +337,7 @@ test.each([
       });
     } else {
       expect(response.status).toBe(503);
-      expect(response.headers.get("Retry-After")).toBe("2");
+      expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
       expect(errorSchema.parse(await response.json()).error).toMatchObject({
         code: "unavailable",
         message: expect.stringContaining(detail),

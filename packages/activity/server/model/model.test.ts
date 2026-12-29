@@ -4,6 +4,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { firstGenerationWatch } from "../first-generation";
 import type { Sources } from "../sources/types";
 import { loadActivityPointsSlice } from "./activity-index";
 import {
@@ -213,8 +214,10 @@ test("refreshes the first partial activity minute for an unchanged member", asyn
   const window = 48 * 60 * 60_000;
   const before = { from: minute + 20_000, to: minute + window + 20_000 };
   const after = { from: minute + 40_000, to: minute + window + 40_000 };
+  const watch = firstGenerationWatch();
+  const stages: { operation: string; detail: string; progress: number }[] = [];
   let changeReads = 0;
-  const activityReads: { from: number; to: number }[] = [];
+  const activityReads: { from: number; to: number; progressDetail: string }[] = [];
   const input: Sources = {
     ...source(),
     async *memberships() {
@@ -232,7 +235,7 @@ test("refreshes the first partial activity minute for an unchanged member", asyn
       yield { ...key, from: minute + 25_000, to: minute + 55_000 };
     },
     async *activity(cut) {
-      activityReads.push({ from: cut.from, to: cut.to });
+      activityReads.push({ from: cut.from, to: cut.to, progressDetail: watch.building().detail });
       if (
         (cut.observedAt ?? cut.to) <= minute + 55_000 ||
         (cut.sessions &&
@@ -272,9 +275,23 @@ test("refreshes the first partial activity minute for an unchanged member", asyn
       { at: minute + 50_000, count: 1 },
     ]);
     activityReads.length = 0;
-    await incremental.refresh(input, { ...after, observedAt: after.to }, signal());
+    await incremental.refresh(input, { ...after, observedAt: after.to }, signal(), [], {
+      onOperation(operation) {
+        watch.observe({ kind: "refresh-operation", operation });
+        stages.push({ operation, ...watch.building() });
+      },
+    });
     expect(changeReads).toBe(1);
-    expect(activityReads).toEqual([{ from: minute + 40_000, to: minute + 60_000 }]);
+    expect(activityReads).toEqual([
+      {
+        from: after.from,
+        to: minute + 60_000,
+        progressDetail: expect.stringContaining("reading the first partial minute of activity"),
+      },
+    ]);
+    for (const { operation, detail } of stages) expect(detail).toContain(`: ${operation}.`);
+    const progress = stages.map((stage) => stage.progress);
+    expect(progress).toEqual([...progress].sort((a, b) => a - b));
     expect(incremental.db.query(points).all()).toEqual(full.db.query(points).all());
     expect(incremental.db.query(index).all()).toEqual(full.db.query(index).all());
   } finally {
