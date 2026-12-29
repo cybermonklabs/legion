@@ -5,7 +5,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { outsideReads, prepareOwnerRun } from "../owner-runtime";
 import { yqFixture } from "./runtime-tools";
 
-const directory = temporaryDirectory("owner-null-redirection-", { removeInBackground: true });
+const directory = temporaryDirectory("owner-null-redirection-");
 const transcript = (command: string) =>
   JSON.stringify({ type: "tool_execution_start", toolName: "bash", args: { command } });
 

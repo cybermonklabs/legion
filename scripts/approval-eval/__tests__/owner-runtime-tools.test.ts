@@ -4,7 +4,7 @@ import { chmod, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-const directory = temporaryDirectory("owner-runtime-tools-", { removeInBackground: true });
+const directory = temporaryDirectory("owner-runtime-tools-");
 const runtimePath = new URL("../owner-runtime.ts", import.meta.url).pathname;
 
 async function executable(path: string, body = "exit 99") {

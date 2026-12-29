@@ -7,7 +7,7 @@ import { SIGNATURE } from "../owner-eval";
 import type { SealedPacket } from "../owner-evidence";
 import { yqFixture } from "./runtime-tools";
 
-const directory = temporaryDirectory("c6-text-labels-", { removeInBackground: true });
+const directory = temporaryDirectory("c6-text-labels-");
 const labels = {
   C9: {
     selected: [],

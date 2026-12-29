@@ -28,7 +28,7 @@ function answer(sample: string, choice: string, actor = { kind: "user", id: owne
 }
 
 test("every eligible item draws against the same share regardless of source and verdict", () => {
-  const population = [item, { ...item, key: "b", source: "github", verdict: { choice: "remove", text: "Remove it." } }];
+  const population: SampleItem[] = [item, { ...item, key: "b", source: "github", verdict: { choice: "remove", text: "Remove it." } }];
   const values = [0.9, 0.1];
   expect(chooseSamples(population, 0.2, () => values.shift()!)).toEqual([{ item: population[1], draw: 0.1 }]);
   expect(chooseSamples(population, 0, () => 0)).toEqual([]);

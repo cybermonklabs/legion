@@ -6,7 +6,7 @@ import { servedModelFault } from "../models";
 import { prepareOwnerRun } from "../owner-runtime";
 import { yqFixture } from "./runtime-tools";
 
-const directory = temporaryDirectory("owner-served-model-", { removeInBackground: true });
+const directory = temporaryDirectory("owner-served-model-");
 const held =
   "VERDICT: LEAVE\nOPTIONS: []\nANSWER: The owner must decide.\nACTION: none\nBASIS: packet";
 async function fixture(name: string, fallbackFirst: boolean, requestedModel = "test-model") {

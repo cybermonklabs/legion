@@ -6,7 +6,7 @@ import { runC6 } from "../c6";
 import { SIGNATURE } from "../owner-eval";
 import { yqFixture } from "./runtime-tools";
 
-const directory = temporaryDirectory("c6-multi-ask-", { removeInBackground: true });
+const directory = temporaryDirectory("c6-multi-ask-");
 const asks = [
   {
     source: "dispatch://ACME-1/ask/aaaa",

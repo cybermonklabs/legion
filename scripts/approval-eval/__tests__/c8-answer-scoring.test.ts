@@ -10,7 +10,7 @@ import { cachePath } from "../round-io";
 import { historicalSkillFixture } from "./historical-skill-fixture";
 import { yqFixture } from "./runtime-tools";
 
-const directory = temporaryDirectory("c8-answer-scoring-", { removeInBackground: true });
+const directory = temporaryDirectory("c8-answer-scoring-");
 const unknown =
   "VERDICT: UNKNOWN\nOPTIONS: []\nANSWER: historical code not in corpus\nACTION: none\nBASIS: packet";
 const act =
@@ -27,6 +27,7 @@ function item(id: string, question: string): CaseRow {
       },
       []
     ),
+    decisionRequestedAt: "2026-01-02T01:00:00Z",
     options: [{ id: "keep", label: "Keep", description: "Recommended" }],
     selected: ["Keep"],
     words: null,

@@ -190,6 +190,7 @@ export async function prepareC8Packet(
     issueOwnerWords(issueEvents, person),
     cited.words
   );
+  cache.nearest = null;
   const base = buildC8Packet(row, cache, corpus, history, true, issueEvents);
   const prior = await ownerDecisionHistory(
     corpus,

@@ -5,7 +5,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { prepareOwnerRun } from "../owner-runtime";
 import { yqFixture } from "./runtime-tools";
 
-const directory = temporaryDirectory("owner-rate-limit-", { removeInBackground: true });
+const directory = temporaryDirectory("owner-rate-limit-");
 afterEach(() => {
   mock.restore();
   setSystemTime();
