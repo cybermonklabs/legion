@@ -191,7 +191,11 @@ describe("DispatchClient", () => {
       jsonResponse(history),
       jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
     ]);
-    const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
     await expect(
       client.reportWorkflowRun(
         "DSP-1",
@@ -237,9 +241,14 @@ describe("DispatchClient", () => {
       const { fetchImpl, requests } = fakeFetch([
         jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
       ]);
-      const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
-        retryNoRoute: false,
-      });
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          retryNoRoute: false,
+        }
+      );
       await expect(
         client.reportWorkflowRun(
           "DSP-1",
@@ -4113,6 +4122,63 @@ describe("a read that gets no answer is asked once more", () => {
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
   });
 
+  async function driveFiveSends(
+    dispatch: {
+      readonly asks: readonly SilentAsk[];
+      asked(count: number): Promise<unknown>;
+    },
+    before = 0
+  ): Promise<void> {
+    await dispatch.asked(before + 1);
+    dispatch.asks[before]?.socket.destroy();
+    await dispatch.asked(before + 2);
+    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
+    answerWith(dispatch.asks[before + 1], dead, "401 Unauthorized");
+    for (const count of [3, 4]) {
+      await dispatch.asked(before + count);
+      answerWith(dispatch.asks[before + count - 1], BUSY, "503 Service Unavailable");
+    }
+    await dispatch.asked(before + 5);
+  }
+
+  test.each([
+    ["its five tokens", false],
+    ["every token from listProjects after NO_ROUTE", true],
+  ] as const)("and an error that echoes %s shows none of them", async (_read, typed) => {
+    const tokens = Array.from({ length: typed ? 6 : 5 }, (_, index) => fixtureSecret(`t${index}`));
+    let made = 0;
+    const dispatch = await heldDispatch({
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
+        secret: () => "secret",
+        stale: () => {},
+      },
+    });
+    const read = (
+      typed ? dispatch.client.listProjects() : dispatch.client.readRoute("/api/v1/projects")
+    ).catch((error: unknown) => error);
+    if (typed) {
+      await dispatch.asked(1);
+      const missing = { code: "NO_ROUTE", error: "no route for GET /api/v1/projects" };
+      answerWith(dispatch.asks[0], missing, "404 Not Found");
+    }
+    await driveFiveSends(dispatch, typed ? 1 : 0);
+    answerWith(dispatch.asks[tokens.length - 1], { echoed: tokens }, "502 Bad Gateway");
+    const failure = await settled("the read", read);
+    expect(failure).toBeInstanceOf(DispatchGatewayError);
+    expect(dispatch.asks.map((ask) => ask.credential)).toEqual(
+      tokens.map((token) => `Bearer ${token}`)
+    );
+    const message = (failure as Error).message;
+    expect(message).toContain("echoed");
+    expect(message).toContain("[redacted]");
+    for (const token of tokens) {
+      expect(message).not.toContain(token);
+      expect(message).not.toContain(token.slice(-12));
+    }
+  });
+
   test("and an echo of the first of its five tokens is withheld", async () => {
     let made = 0;
     const dispatch = await heldDispatch({
@@ -4124,16 +4190,7 @@ describe("a read that gets no answer is asked once more", () => {
       },
     });
     const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
-    await dispatch.asked(1);
-    dispatch.asks[0]?.socket.destroy();
-    await dispatch.asked(2);
-    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
-    answerWith(dispatch.asks[1], dead, "401 Unauthorized");
-    for (const count of [3, 4]) {
-      await dispatch.asked(count);
-      answerWith(dispatch.asks[count - 1], BUSY, "503 Service Unavailable");
-    }
-    await dispatch.asked(5);
+    await driveFiveSends(dispatch);
     answerWith(dispatch.asks[4], { echoed: "sent-token-1" });
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
   });

@@ -328,7 +328,7 @@ test("the kind uses the port's glyph and word, including a card without an issue
 }) => {
   const card = await open(page, 1440, "no-issue");
   const kind = place(card, "kind");
-  await expect(kind.locator("[data-kind-mark]")).toHaveText("?");
+  await expect(kind.locator('[data-kind-mark] [data-kind-glyph="question"]')).toBeVisible();
   const glyph = await box(kind.locator("[data-kind-mark]"));
   const word = await box(kind.getByText("Question"));
   expect(word.x - glyph.right).toBe(8);
@@ -347,7 +347,7 @@ test("an ordinary kind without an issue stays readable until the card is narrowe
     const card = await open(page, 1440, `no-issue&cardWidth=${width}`);
     const kind = place(card, "kind");
     expect((await box(card.locator("header"))).width).toBe(width);
-    await expect(kind.locator("[data-kind-mark]")).toHaveText("?");
+    await expect(kind.locator('[data-kind-mark] [data-kind-glyph="question"]')).toBeVisible();
     const word = kind.getByText("Question", { exact: true });
     await expect(word).toHaveCSS("position", painted ? "static" : "absolute");
   }
@@ -356,7 +356,7 @@ test("an ordinary kind without an issue stays readable until the card is narrowe
 test("an approval without an issue still measures whether its kind word fits", async ({ page }) => {
   const card = await open(page, 1440, "no-issue&kind=approval&cardWidth=352");
   const kind = place(card, "kind");
-  await expect(kind.locator("[data-kind-mark]")).toHaveText("✓");
+  await expect(kind.locator('[data-kind-mark] [data-kind-glyph="approval"]')).toBeVisible();
   await expect(kind.getByText("Approval request", { exact: true })).toHaveCSS(
     "position",
     "absolute"
