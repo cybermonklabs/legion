@@ -436,7 +436,7 @@ go_test_part(
     shared = True,
     tags = [
         "cpu:4",
-        "resources:memory:1600",
+        "resources:memory:200",
     ],
 )
 
