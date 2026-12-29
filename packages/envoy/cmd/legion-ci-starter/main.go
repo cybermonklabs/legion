@@ -31,6 +31,8 @@ func main() {
 	}
 }
 
+const defaultReconcileInterval = 30 * time.Second
+
 func run(ctx context.Context) error {
 	stateDir := flag.String("state-dir", "", "private persistent attempt state directory")
 	worker := flag.String("worker", "", "absolute path to the immutable native worker adapter")
@@ -42,7 +44,7 @@ func run(ctx context.Context) error {
 	stagingOrigin := flag.String("staging-journal-origin", "", "protected Dispatch API origin for the authorized staging journal")
 	stagingCredential := flag.String("staging-journal-token-file", "", "absolute path to the scoped staging journal reader credential")
 	exactActors := flag.String("exact-target-actors", "", "comma-separated numeric GitHub IDs of the authorized exact-target callers")
-	interval := flag.Duration("interval", 30*time.Second, "interval between reconciliation passes, or zero for one pass")
+	interval := flag.Duration("interval", defaultReconcileInterval, "interval between reconciliation passes, or zero for one pass")
 	flag.Parse()
 	if !filepath.IsAbs(*stateDir) || !filepath.IsAbs(*worker) || !filepath.IsAbs(*appFile) ||
 		*recipe == "" || *bucket == "" || *prefix == "" || *interval < 0 || flag.NArg() != 0 {
@@ -86,8 +88,10 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
+	observers := newAllocationObservers(*worker)
+	defer observers.close()
 	ctrl := controller{
-		journal: journal, worker: execWorker(*worker),
+		journal: journal, worker: execWorker(*worker), observers: observers,
 		github: githubBoundary{client: github, appID: app.ID, stagingBase: stagingBase}, readEvidence: readEvidence,
 		now: time.Now,
 	}
@@ -134,7 +138,7 @@ func reconcilePass(ctx context.Context, ctrl *controller, github *githubapp.Clie
 	for i := range entries {
 		entry := &entries[i]
 		seen[entry.AttemptID] = true
-		if entry.Done {
+		if !entry.needsReconciliation() {
 			continue
 		}
 		if err := ctrl.reconcile(ctx, entry); err != nil {
@@ -155,8 +159,8 @@ func reconcilePass(ctx context.Context, ctrl *controller, github *githubapp.Clie
 			problems = append(problems, err)
 			continue
 		}
-		entry := attempt{workerRequest: workerRequest{AttemptID: id, Request: request, Labels: labels}}
-		if err := ctrl.journal.save(&entry); err != nil {
+		entry, err := ctrl.admit(request, labels)
+		if err != nil {
 			problems = append(problems, err)
 			continue
 		}

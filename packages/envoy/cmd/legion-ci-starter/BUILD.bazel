@@ -3,15 +3,16 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "legion-ci-starter_lib",
     srcs = [
+        "allocation_observer.go",
         "controller.go",
         "exact_target.go",
         "journal.go",
         "main.go",
         "required_bep.go",
+        "reserved_check.go",
         "staging.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/legion-ci-starter",
-    target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/clock",
@@ -34,8 +35,11 @@ go_test(
     name = "legion-ci-starter_test",
     size = "small",
     srcs = [
+        "allocation_observer_test.go",
         "controller_test.go",
         "reporter_failed_test.go",
+        "reservation_boundary_controls_test.go",
+        "reserved_check_test.go",
     ],
     embed = [":legion-ci-starter_lib"],
     target_compatible_with = ["@platforms//os:linux"],

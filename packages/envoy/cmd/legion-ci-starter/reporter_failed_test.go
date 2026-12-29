@@ -21,16 +21,22 @@ func TestPRStarterPreservesTheOriginalAfterItsReporterFails(t *testing.T) {
 		name, conclusion string
 		changeMerge      bool
 		observeFails     bool
+		resumeCancel     bool
+		queued           bool
 		want             []string
 	}{
-		{"failed reporter", "failure", false, false, []string{"observe"}},
-		{"explicit cancellation", "cancelled", false, false, []string{"observe", "cancel"}},
-		{"changed test merge", "failure", true, false, []string{"observe", "cancel"}},
-		{"explicit cancellation despite observe error", "cancelled", false, true, []string{"observe", "cancel"}},
-		{"changed test merge despite observe error", "failure", true, true, []string{"observe", "cancel"}},
+		{"failed reporter", "failure", false, false, false, false, []string{"observe"}},
+		{"explicit cancellation", "cancelled", false, false, false, false, []string{"observe", "cancel"}},
+		{"explicit cancellation while queued", "cancelled", false, false, false, true, []string{"observe", "cancel"}},
+		{"changed test merge", "failure", true, false, false, false, []string{"observe", "cancel"}},
+		{"explicit cancellation with unknown native state", "cancelled", false, true, false, false, []string{"observe"}},
+		{"changed test merge with unknown native state", "failure", true, true, false, false, []string{"observe"}},
+		{"resumed cancellation of a running worker", "cancelled", false, false, true, false, []string{"observe", "cancel"}},
+		{"resumed cancellation with unknown native state", "cancelled", false, true, true, false, []string{"observe"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entry, journal, now := testAttempt(t)
+			entry, journal, now, unlock := testAttemptWithUnlock(t)
+			t.Cleanup(func() { unlock() })
 			source, tested, base := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 			body := fmt.Sprintf(`{"repository_id":1146927990,"head_repository_id":1146927990,"workflow_id":397779729,"run_id":4,"run_attempt":1,"job_id":5,"job":"ci","mode":"pr","pull_request":11,"ref":"refs/pull/11/merge","base_ref":"main","source_sha":"%s","tested_sha":"%s","base_sha":"%s","recipe_sha":"%s","started_at":"%s"}`,
 				source, tested, base, base, entry.Request.StartedAt.Format(time.RFC3339))
@@ -38,7 +44,22 @@ func TestPRStarterPreservesTheOriginalAfterItsReporterFails(t *testing.T) {
 				t.Fatal(err)
 			}
 			entry.SubmitStarted = true
+			observationError := errors.New("original worker observation unavailable")
 			entry.workerIdentity = workerIdentity{ManagerJobUID: "manager", WorkerJobUID: "worker", PodUID: "pod"}
+			if tc.queued {
+				entry.WorkerJobUID, entry.PodUID = "", ""
+			}
+			if tc.resumeCancel {
+				entry.CancelStarted = true
+				if err := journal.save(entry); err != nil {
+					t.Fatal(err)
+				}
+				restored, err := journal.read(entry.AttemptID + ".json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry = &restored
+			}
 			merge := tested
 			if tc.changeMerge {
 				merge = strings.Repeat("9", 40)
@@ -75,6 +96,7 @@ func TestPRStarterPreservesTheOriginalAfterItsReporterFails(t *testing.T) {
 				t.Fatal(err)
 			}
 			var operations []string
+			acknowledged := false
 			controller := controller{journal: journal, github: githubBoundary{client: client}, now: now,
 				worker: func(_ context.Context, op string, req workerRequest) (workerReply, error) {
 					operations = append(operations, op)
@@ -82,24 +104,46 @@ func TestPRStarterPreservesTheOriginalAfterItsReporterFails(t *testing.T) {
 						t.Fatalf("operation uses another allocation: %v", req.workerIdentity)
 					}
 					reply := workerReply{AttemptID: req.AttemptID, State: "running", workerIdentity: req.workerIdentity}
+					if tc.queued {
+						reply.State = "pending"
+					}
 					if op == "cancel" {
+						saved, err := journal.read(req.AttemptID + ".json")
+						if err != nil || !saved.CancelStarted || saved.workerIdentity != req.workerIdentity {
+							t.Fatal("cancel did not follow the durable claim for the original identity")
+						}
 						reply.State = "absent"
 					} else if tc.observeFails {
-						return workerReply{}, errors.New("original worker observation unavailable")
+						return workerReply{}, observationError
+					} else if acknowledged {
+						reply.State = "cancelled"
+						reply.Cancellation = &workerCancellation{ManagerJobResourceVersion: "original-version"}
 					}
 					return reply, nil
 				}}
-			if err := controller.reconcile(t.Context(), entry); err != nil || !slices.Equal(operations, tc.want) {
+			if err := controller.reconcile(t.Context(), entry); !slices.Equal(operations, tc.want) ||
+				(tc.observeFails && !errors.Is(err, observationError)) || (!tc.observeFails && err != nil) {
 				t.Fatalf("native operations %v, want %v, error %v", operations, tc.want, err)
 			}
-			if entry.Receipt != nil || entry.Done != slices.Contains(tc.want, "cancel") {
-				t.Fatalf("unexpected receipt or state: %v, done %t", entry.Receipt, entry.Done)
+			if entry.Receipt != nil || entry.Done {
+				t.Fatalf("unacknowledged cancellation settled the original: %v, done %t", entry.Receipt, entry.Done)
 			}
+			want := slices.Clone(tc.want)
 			if tc.conclusion == "failure" && !tc.changeMerge {
 				controller.now = func() time.Time { return entry.Request.StartedAt.Add(97 * time.Minute) }
-				if err := controller.reconcile(t.Context(), entry); err != nil || !entry.Done ||
-					!slices.Equal(operations, []string{"observe", "observe", "cancel"}) {
-					t.Fatalf("original cutoff did not settle: %v, %v", operations, err)
+				want = append(want, "observe", "cancel")
+				if err := controller.reconcile(t.Context(), entry); err != nil || !entry.CancelStarted || entry.Done || !slices.Equal(operations, want) {
+					t.Fatalf("original cutoff did not start cancellation: %v, %v", operations, err)
+				}
+			}
+			if slices.Contains(want, "cancel") {
+				restored := restartReservationTest(t, &controller, &unlock, entry.AttemptID)
+				entry, journal = &restored, controller.journal
+				acknowledged = true
+				want = append(want, "observe")
+				if err := controller.reconcile(t.Context(), entry); err != nil || !entry.Done || entry.Receipt != nil ||
+					entry.CancellationTerminal == nil || !slices.Equal(operations, want) {
+					t.Fatalf("original acknowledgement did not settle without another cancel: %v, %v", operations, err)
 				}
 			}
 		})

@@ -35,7 +35,6 @@ ci_bazel_run() {
       bash -c 'exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
       "${bazel_locale[@]}" "$ci_bazel_binary" "$@" 3>&2 2>&1 >&4 4>&- | ci_bazel_said || ended=("${PIPESTATUS[@]}"); } 4>&1 || ended=(1 0)
     status=${ended[0]}
-    if [[ $command == guard ]]; then ci_bazel_guard_exit_code=$status; fi
     printf '%s\n' "$status" > "$state/$command.exit" || unwritten=1
     # 137 is also the status of a client that something else killed.
     if [[ $status == 124 ]] ||
@@ -68,10 +67,6 @@ record_phase() {
   esac
   if [[ -s "$state/$phase.exit" ]]; then
     status=$(<"$state/$phase.exit")
-  elif [[ $phase == guard && ${CI_CAPTURED_GUARD_EXIT_CODE:-} =~ ^[0-9]+$ ]]; then
-    status=$CI_CAPTURED_GUARD_EXIT_CODE
-  fi
-  if [[ -n $status ]]; then
     args+=(--exit-code "$status")
     case $status in
       8 | 12[4-9] | 1[3-9]? | 2??) termination=interrupted ;;

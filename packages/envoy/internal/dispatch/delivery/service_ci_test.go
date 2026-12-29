@@ -356,6 +356,45 @@ func TestServiceCIRedactsCommandsAndRejectsFailedOrUnrelatedExecution(t *testing
 			!strings.Contains(text, `"workflow_id":397779729`) {
 			t.Fatalf("required job lost its selection and workflow identity: %s", text)
 		}
+		originalTest := required.Test
+		for _, tc := range []struct {
+			options []string
+			want    string
+		}{
+			{[]string{"--package_path=%workspace%"}, "success"},
+			{[]string{"--package_path=/example/alternate"}, "failure"},
+			{[]string{"--package_path=%workspace%", "--package_path=%workspace%"}, "failure"},
+		} {
+			test := *originalTest
+			test.Command = append(slices.Clone(test.Command), tc.options...)
+			required.Test = &test
+			if text := publish(tc.want); strings.Contains(text, "--package_path") || strings.Contains(text, "/example/alternate") {
+				t.Fatal("the native package path leaked into the public command")
+			}
+		}
+		required.BazelBinary = "/work/private/required-tested-bazel"
+		wrapped := *originalTest
+		wrapped.Command = slices.Clone(originalTest.Command)
+		wrapped.Command[0] = required.BazelBinary
+		wrapped.Command = append(wrapped.Command, "--package_path=%workspace%")
+		const runUnder = "--run_under=/work/private/required-test-run-under"
+		for _, tc := range []struct {
+			options []string
+			want    string
+		}{
+			{[]string{runUnder}, "success"},
+			{[]string{runUnder, runUnder}, "failure"},
+			{[]string{"--run_under=/example/other/required-test-run-under"}, "failure"},
+		} {
+			test := wrapped
+			test.Command = append(slices.Clone(wrapped.Command), tc.options...)
+			required.Test = &test
+			if text := publish(tc.want); strings.Contains(text, "--run_under") || strings.Contains(text, "/work/private/") {
+				t.Fatal("the supervisor's wrapper path leaked into the public command")
+			}
+		}
+		required.BazelBinary = result.BazelBinary
+		required.Test = originalTest
 		failed := *required.Test
 		failed.ExitCode, failed.FailedTargets = &failure, []string{"//pkg:planted_failure"}
 		required.ObservedJobExitCode, required.Test = &workerFailed, &failed

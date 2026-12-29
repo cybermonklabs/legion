@@ -161,6 +161,7 @@ function liveView(
   const publisher = new AgentStreamPublisher({
     now: () => AT,
     publish: (_subject, payload) => published.push(JSON.parse(payload) as AgentStreamFrame),
+    transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
     ...claims,
@@ -282,7 +283,11 @@ test("native response blocks group by message ID, tool results attach, and only 
     join(project, `${SESSION}.jsonl`),
     `${rows.map((row) => JSON.stringify(row)).join("\n")}\n{"unfinished":`,
   )
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -430,7 +435,11 @@ test("a read places a row at the place its identity keeps and every other row by
     join(projects, `.${SESSION}.envoy-stream.jsonl`),
     identities.map((identity) => `${JSON.stringify(identity)}\n`).join(""),
   )
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -477,7 +486,11 @@ test("a read places a row with no timestamp a millisecond after the row before i
     join(project, `${SESSION}.jsonl`),
     `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
   )
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -628,7 +641,11 @@ test("a batch of parallel tool calls comes back with every call and every result
     join(project, `${SESSION}.jsonl`),
     `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
   )
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -676,7 +693,11 @@ test("a transcript that keeps growing by appends while it is read is still read"
     rows.push(user(`u${index}`, `u${index - 1}`, `${index} ${filler}`))
   }
   await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -787,7 +808,11 @@ async function twoRowTranscript(atFirstRow: (path: string) => void, clock?: Tran
   await mkdir(project, { recursive: true })
   const rows = [user("u1", null, "first"), user("u2", "u1", "second")]
   await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -1311,7 +1336,11 @@ test("indexes a split UTF-8 row only once complete and drops offsets after a rew
   const path = join(project, `${SESSION}.jsonl`)
   const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
   await mkdir(project, { recursive: true })
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -1400,7 +1429,11 @@ test("same-size rewrites, replacement and truncation invalidate native offsets",
   expect(second.length).toBe(first.length)
   expect(third.length).toBe(first.length)
   await writeFile(path, first)
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -1446,7 +1479,11 @@ test("an indexed body changed between the anchors is rejected and indexed again"
   const rewritten = `${JSON.stringify(user("first", null, "rewritten one"))}\n`
   expect(rewritten.length).toBe(original.length)
   await writeFile(path, `${filler}${original}${filler.repeat(4)}`)
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -1565,7 +1602,11 @@ test("a row reported before its native transcript exists keeps its live identity
   const path = join(project, `${SESSION}.jsonl`)
   const index = join(projects, `.${SESSION}.envoy-stream.jsonl`)
   await mkdir(project, { recursive: true })
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -2305,7 +2346,11 @@ test("a warm history page reads only the new tail, anchors and selected body dur
   }
   expect((await fs.stat(path)).size).toBeGreaterThan(fixtureBytes)
 
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,

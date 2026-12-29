@@ -421,6 +421,65 @@ class ReceiptTests(unittest.TestCase):
         del receipt['test'], receipt['selection']
         self.assertEqual(reporter['deadline_details'](receipt)['timeout_seconds'], 3600)
 
+    def test_required_stopped_failure_keeps_the_original_failure_and_native_exit(self):
+        binding = {**BINDING, 'workflow_id': 397779729, 'job': 'ci', 'started_at': '2026-12-29T09:59:57Z'}
+        label, first, frozen = '//pkg:first', '1' * 64, '2' * 64
+        receipt = raw_receipt(
+            **binding, native_exit=124, first_failed_phase='test', failed_targets=[label],
+            timeout_seconds=3600, prepare_budget_seconds=3590, stop_reason='build-test-deadline',
+            stopped_test_failure_sha256=first, test=phase(
+                'test', 143, failed_targets=[label], stopped_bep_bytes=500, stopped_bep_sha256=frozen),
+        )
+        del receipt['build'], receipt['test_build']
+        receipt['selection'].update(scope='required', patterns=1)
+        details = reporter['failure_details'](receipt)
+        self.assertEqual(details['failed_targets'], [label])
+        self.assertEqual(details['native_exit'], 124)
+        self.assertEqual(details['first_failed_exit_code'], 143)
+        self.assertEqual(details['stopped_test_failure_sha256'], first)
+        self.assertEqual(details['test']['stopped_bep_sha256'], frozen)
+        with self.assertRaises(ValueError):
+            verify_verdict(check_run(receipt=receipt), binding)
+        with self.assertRaises(ValueError):
+            reporter['deadline_details'](receipt)
+        for changes in ({'native_exit': 143}, {'stopped_test_failure_sha256': 'unknown'},
+                        {'test': phase('test', 143, failed_targets=[label], stopped_bep_bytes=500)}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                reporter['failure_details']({**receipt, **changes})
+        unavailable = dict(binding, archive_unavailable=True, reported_failure={
+            'first_failed_phase': 'test', 'exit_code': 124, 'stopped_test_failure_sha256': first,
+        })
+        self.assertEqual(reporter['failure_details'](unavailable)['reported_failure'], unavailable['reported_failure'])
+
+    def test_required_interrupted_failure_keeps_the_first_test_and_separate_exits(self):
+        binding = {**BINDING, 'workflow_id': 397779729, 'job': 'ci', 'started_at': '2026-12-29T09:59:57Z'}
+        label, first, frozen = '//pkg:first', '1' * 64, '2' * 64
+        receipt = raw_receipt(
+            **binding, native_exit=143, first_failed_phase='test', failed_targets=[label],
+            stopped_test_failure_sha256=first, test=phase(
+                'test', 137, failed_targets=[label], stopped_bep_bytes=500, stopped_bep_sha256=frozen),
+        )
+        del receipt['build'], receipt['test_build']
+        receipt['selection'].update(scope='required', patterns=1)
+        details = reporter['failure_details'](receipt)
+        self.assertEqual(details['failed_targets'], [label])
+        self.assertEqual(details['native_exit'], 143)
+        self.assertEqual(details['first_failed_exit_code'], 137)
+        self.assertEqual(details['stopped_test_failure_sha256'], first)
+        self.assertNotIn('stop_reason', details)
+        with self.assertRaises(ValueError):
+            reporter['deadline_details'](receipt)
+        with self.assertRaises(ValueError):
+            verify_verdict(check_run(receipt=receipt), binding)
+        unavailable = dict(binding, native_exit=143, archive_unavailable=True, reported_failure={
+            'first_failed_phase': 'test', 'exit_code': 143, 'stopped_test_failure_sha256': first,
+        })
+        self.assertEqual(reporter['failure_details'](unavailable)['reported_failure'], unavailable['reported_failure'])
+        with self.assertRaises(ValueError):
+            reporter['failure_details']({**unavailable, 'native_exit': 124})
+        with self.assertRaises(ValueError):
+            reporter['failure_details']({**receipt, 'stop_reason': 'build-test-deadline'})
+
     def test_required_preserves_the_native_module_failure_before_selection(self):
         module = {'module': 'scripts/nats-census', 'stage': 'vet', 'exit': 23}
         failure = {'first_failed_phase': 'module_vet', 'exit_code': 23, 'module_vet': module}

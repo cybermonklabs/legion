@@ -13,6 +13,8 @@ import yaml
 
 ROOT = Path(__file__).absolute().parents[2]
 STEPS = {step.get("name"): step.get("run") for step in yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]}
+COLD_STREAM = Path(__file__).with_name("testdata") / "bazel-cold-test-start.jsonl"
+COLD_LABEL = "//:check_ci_workflow_steps\n"
 HEAD = "a" * 40
 LIMIT, STEP_SECONDS = 1 << 20, 30
 BAZEL = r"""#!/usr/bin/env bash
@@ -21,6 +23,10 @@ printf '%s\n' "$@" > "$RUNNER_TEMP/$phase.argv"
 for arg in "$@"; do case $arg in --build_event_json_file=*) events=${arg#*=} ;; esac; done
 exit_name=BAZEL_EXIT_${phase//-/_} events_name=BAZEL_EVENTS_${phase//-/_}
 status=${!exit_name:-0}
+if [[ $phase == test && -n ${BAZEL_TEST_STREAM:-} ]]; then
+    printf '%s\n' "$BAZEL_TEST_STREAM" > "$events" || exit
+    exit "$status"
+fi
 printf '{"id":{"started":{}},"started":{"command":"%s"}}\n' "$1" > "$events"
 if [[ -n ${!events_name:-} ]]; then printf '%s\n' "${!events_name}" >> "$events"; fi
 case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/ci-build-and-test/$phase.exit" ;; esac
@@ -191,6 +197,15 @@ class RecorderTest(unittest.TestCase):
         return runner, cls.step("Build and test", runner, ("ci_bazel_prepare 3590", f"ci_bazel_prepare {deadline}"),
                                 unwritten_files_left_empty(before), **given)
 
+    def test_only_required_stops_on_the_first_build_or_test_failure(self):
+        for mode in ("required", "larger", ""):
+            with self.subTest(mode=mode):
+                runner, ran = self.build_and_test(f"stop-{mode}", LEGION_PACKAGE_TESTS=mode, BAZEL_EXIT_test="3")
+                self.assertEqual(ran.returncode, 3, ran.stderr)
+                arguments = (runner / "test.argv").read_text().splitlines()
+                for flag in ("--nokeep_going", "--notest_keep_going"):
+                    self.assertEqual(mode == "required", flag in arguments, flag)
+
     def test_required_runs_only_tests_and_preserves_their_exit(self):
         for status in (0, 1, 3, 4):
             runner, ran = self.build_and_test(f"required-{status}", LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test=str(status),
@@ -201,6 +216,58 @@ class RecorderTest(unittest.TestCase):
             self.assertIn("--flaky_test_attempts=1", (runner / "test.argv").read_text().splitlines())
             self.assertIn("--package_path=%workspace%", (runner / "test.argv").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.argv").read_text().splitlines())
+
+    def test_only_staging_pushes_run_every_test_size(self):
+        for name, ref, sizes in (
+            ("staging", "refs/heads/automation/merge-bot/group/1", "small,medium,large,enormous"),
+            ("main-cache", "refs/heads/main", "small"),
+        ):
+            with self.subTest(name=name):
+                runner, ran = self.build_and_test(name, GITHUB_EVENT_NAME="push", GITHUB_REF=ref)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(sorted(path.name for path in runner.glob("*.argv")), ["build.argv", "test.argv"])
+                self.assertIn(f"--test_size_filters={sizes}", (runner / "test.argv").read_text().splitlines())
+
+    def test_staging_size_filter_takes_precedence_over_package_modes(self):
+        for mode in ("required", "larger"):
+            with self.subTest(mode=mode):
+                runner, ran = self.build_and_test(
+                    f"staging-{mode}", GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/automation/merge-bot/group/1",
+                    LEGION_PACKAGE_TESTS=mode, BAZEL_EXIT_test="3",
+                )
+                self.assertEqual(ran.returncode, 3, ran.stderr)
+                self.assertIn("--test_size_filters=small,medium,large,enormous", (runner / "test.argv").read_text().splitlines())
+
+    def test_package_check_accepts_a_cold_bazel_stream(self):
+        _, ran = self.build_and_test("cold-package", selection=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+                                     BAZEL_TEST_STREAM=COLD_STREAM.read_text().rstrip("\n"))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    def test_package_check_rejects_missing_start_and_premature_evidence(self):
+        progress, fetch, start, *body = COLD_STREAM.read_text().splitlines()
+        preamble = [progress, fetch]
+        attempt = next(line for line in body if "testResult" in json.loads(line)["id"])
+        unknown = '{"id":{"unknownEvent":{}}}'
+        disguised = '{"id":{"progress":{}},"testResult":{"status":"PASSED"}}'
+        fetch_event = json.loads(fetch)
+        failed_finish = {"overallSuccess": False, "exitCode": {"name": "BUILD_FAILURE", "code": 1}}
+        disguised_finish = json.dumps(dict(fetch_event, finished=failed_finish))
+        missing_fetch_payload = json.dumps({"id": fetch_event["id"]})
+        for name, lines, diagnostic in (
+            ("no-start", [*preamble, *body], "Missing Bazel test start"),
+            ("duplicate-start", [*preamble, start, start, *body], "Expected one Bazel test command"),
+            ("early-attempt", [*preamble, attempt, start, *body], "Missing Bazel test start"),
+            ("unknown-before-start", [*preamble, unknown, start, *body], "Missing Bazel test start"),
+            ("disguised-attempt", [*preamble, disguised, start, *body], "Unexpected test evidence in progress"),
+            ("disguised-finish", [progress, disguised_finish, start, *body], "Malformed Bazel fetch event before test start"),
+            ("missing-fetch-payload", [progress, missing_fetch_payload, start, *body], "Malformed Bazel fetch event before test start"),
+            ("missing-attempt", [*preamble, start, *(line for line in body if line != attempt)], "Missing test events"),
+        ):
+            with self.subTest(name):
+                _, ran = self.build_and_test(name, selection=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+                                             BAZEL_TEST_STREAM="\n".join(lines))
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                self.assertIn(diagnostic, ran.stderr)
 
     def test_bazel_success_must_account_for_every_selected_package_test(self):
         passed = package_test()
@@ -314,18 +381,26 @@ class RecorderTest(unittest.TestCase):
         return self.record(runner)
 
     def test_launcher_forces_one_attempt_for_small_tests_and_workspace_guard(self):
+        trace = 'printf "%s\\n" "${ci_bazel_phase:-$1}" >> "$RUNNER_TEMP/guard-commands"; '
         for name, before in (
             ("single", ""),
             ("extra-attempt", 'if [[ $1 == test ]]; then set -- "$@" --flaky_test_attempts=3 --runs_per_test=2; fi; '),
         ):
             with self.subTest(name=name):
                 runner, ran = self.build_and_test(
-                    name, before=before, selection="//:small\n//bazel/go:check_go_work_sum\n",
+                    name, before=trace + before, selection=f"//:small\n{GUARD}\n",
                 )
                 self.assertEqual(ran.returncode, 0, ran.stderr)
-                for phase in ("test", "guard"):
-                    args = (runner / f"{phase}.argv").read_text().splitlines()
-                    self.assertEqual(args[-2:], ["--flaky_test_attempts=1", "--runs_per_test=1"])
+                self.assertEqual((runner / "guard-commands").read_text().splitlines(),
+                                 ["test-build", "test", "build"])
+                selection_file = runner / "affected-targets.txt"
+                args = (runner / "test.argv").read_text().splitlines()
+                self.assertIn(f"--target_pattern_file={selection_file}", args)
+                self.assertEqual(selection_file.read_text().splitlines(), ["//:small", GUARD])
+                if before:
+                    self.assertIn("--flaky_test_attempts=3", args[:-2])
+                    self.assertIn("--runs_per_test=2", args[:-2])
+                self.assertEqual(args[-2:], ["--flaky_test_attempts=1", "--runs_per_test=1"])
                 for phase in ("test-build", "build"):
                     args = (runner / f"{phase}.argv").read_text().splitlines()
                     self.assertFalse(any(arg.startswith(("--flaky_test_attempts=", "--runs_per_test=")) for arg in args))
@@ -430,43 +505,74 @@ class RecorderTest(unittest.TestCase):
                     "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
                     "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
 
-    def test_a_failed_go_workspace_check_has_its_own_record_and_the_tests_record_names_it(self):
+    def test_required_workspace_guard_uses_the_ordinary_small_test_report(self):
+        for status, records, failures in (
+            (0, package_events(*package_test(GUARD)), []),
+            (3, UNSUMMED, [("test", GUARD, "FAILED")]),
+        ):
+            with self.subTest(status=status):
+                runner, ran = self.build_and_test(f"required guard {status}", selection=f"{GUARD}\n",
+                                                 LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test=str(status),
+                                                 BAZEL_EVENTS_test=records)
+                self.assertEqual(ran.returncode, status, ran.stderr)
+                self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
+                args = (runner / "test.argv").read_text().splitlines()
+                self.assertIn("--test_size_filters=small", args)
+                self.assertIn("--test_timeout=60,300,900,4200", args)
+                self.assertFalse((runner / "bazel-bep/go-work-sum-bep.json").exists())
+                self.assertEqual(self.record(runner)["ci-failed-targets"],
+                                 ("test", "exited", status, "complete", failures, None))
+
+    def test_historical_go_workspace_check_has_its_own_record_and_the_tests_record_names_it(self):
         failed = dict(BAZEL_EXIT_guard="3", BAZEL_EVENTS_guard=UNSUMMED)
         unbuilt = dict(BAZEL_EXIT_guard="1", BAZEL_EVENTS_guard=UNBUILT)
         passed = "test", "exited", 0, "complete"
-        for name, given, change, step_exit, want in (
-            ("it alone fails", failed, None, 3,
+        for name, given, truncate, want in (
+            ("it alone fails", failed, False,
              {"ci-failed-targets": (*passed, [CHECKED], None),
               "ci-failed-targets-guard": ("test", "exited", 3, "complete", [CHECKED], None), "ci-failed-targets-build": LAST_BUILD}),
             ("the first build and the tests failed before it, and the last build cuts its event file",
-             dict(BOTH, **unbuilt), lambda file: cut(file, 1), 1,
+             dict(BOTH, **unbuilt), True,
              {"ci-failed-targets": ("test", "exited", 3, "complete", [BUILT, TESTED, UNCHECKED], FIRST_ERROR),
               "ci-failed-targets-test-build": FIRST_BUILD,
               "ci-failed-targets-guard": ("test", "exited", 1, "incomplete", [UNCHECKED], CHECK_ERROR), "ci-failed-targets-build": LAST_BUILD}),
-            ("the deadline stops it after its error", dict(unbuilt, BAZEL_EXIT_guard="124"), None, 124,
+            ("the deadline stops it after its error", dict(unbuilt, BAZEL_EXIT_guard="124"), False,
              {"ci-failed-targets": (*passed, [UNCHECKED], CHECK_ERROR),
               "ci-failed-targets-guard": ("test", "timed_out", 124, "incomplete", [UNCHECKED], CHECK_ERROR),
               "ci-failed-targets-build": (None, "not_started", None, "missing", [], None)}),
         ):
             with self.subTest(name):
-                runner, ran = self.build_and_test(f"guard, {name}", selection=f"//:small\n{GUARD}\n", **given)
-                self.assertEqual(ran.returncode, step_exit, ran.stderr)
-                if change:
-                    change(runner / "bazel-bep/go-work-sum-bep.json")
+                runner = self.temp / f"historical guard, {name}"
+                state = runner / "ci-build-and-test"
+                state.mkdir(parents=True)
+                records = runner / "bazel-bep"
+                records.mkdir()
+                deadline = given["BAZEL_EXIT_guard"] == "124"
+                for phase, filename, command in (
+                    ("test-build", "test-build", "build"),
+                    ("test", "bep", "test"),
+                    ("guard", "go-work-sum-bep", "test"),
+                    ("build", "build", "build"),
+                ):
+                    if (phase == "test-build" and "BAZEL_EXIT_test_build" not in given) or (phase == "build" and deadline):
+                        continue
+                    key = phase.replace("-", "_")
+                    status = int(given.get(f"BAZEL_EXIT_{key}", "0"))
+                    (state / f"{phase}.exit").write_text(f"{status}\n")
+                    contents = [events({"id": {"started": {}}, "started": {"command": command}})]
+                    if payload := given.get(f"BAZEL_EVENTS_{key}"):
+                        contents.append(payload)
+                    if phase == "guard" and deadline:
+                        (state / "guard.expired").touch()
+                    else:
+                        code = {"name": "EXIT", "code": status} if status else {"name": "SUCCESS"}
+                        contents.append(events({"id": {"buildFinished": {}}, "finished": {"exitCode": code}, "lastMessage": True}))
+                    (records / f"{filename}.json").write_text("\n".join(contents) + "\n")
+                if truncate:
+                    self.record(runner)
+                    cut(records / "go-work-sum-bep.json", 1)
+                    (state / "guard.exit").write_text("")
                 self.assertEqual(self.record(runner), want)
-
-    def test_a_guard_with_an_unwritten_exit_preserves_its_failure_before_the_build(self):
-        runner, ran = self.build_and_test("guard exit could not be written", selection=f"//:small\n{GUARD}\n",
-                                          BAZEL_EXIT_guard="1", BAZEL_EVENTS_guard=UNBUILT, BAZEL_FULL_DISK="guard")
-        self.assertEqual(ran.returncode, 1, ran.stderr)
-        self.assertTrue((runner / "build.argv").is_file())
-        cut(runner / "bazel-bep/go-work-sum-bep.json", 1)
-        self.assertIn("No space left on device", ran.stderr)
-        self.assertEqual((runner / "ci-build-and-test/guard.exit").read_bytes(), b"")
-        records = self.record(runner)
-        self.assertEqual(records["ci-failed-targets-guard"],
-                         ("test", "exited", 1, "incomplete", [UNCHECKED], CHECK_ERROR))
-        self.assertEqual(records["ci-failed-targets"][-2:], ([UNCHECKED], CHECK_ERROR))
 
     def test_a_step_whose_output_is_closed_fails_although_bazel_does_not_start(self):
         runner, ran = self.build_and_test("closed output", "exec >&-; ")

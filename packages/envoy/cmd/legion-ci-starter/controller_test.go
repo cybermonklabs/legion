@@ -22,6 +22,7 @@ import (
 const testEvidenceGeneration int64 = 7194806458233718
 
 type testGitHub struct {
+	githubBoundary
 	stale, loseCreateReply bool
 	created                int
 	published              *githubapp.CheckRunPost
@@ -61,6 +62,12 @@ func (g *testGitHub) createReceipt(_ context.Context, receipt githubapp.CheckRun
 }
 
 func testAttempt(t *testing.T) (*attempt, *journal, func() time.Time) {
+	entry, j, now, unlock := testAttemptWithUnlock(t)
+	t.Cleanup(unlock)
+	return entry, j, now
+}
+
+func testAttemptWithUnlock(t *testing.T) (*attempt, *journal, func() time.Time, func()) {
 	t.Helper()
 	var request delivery.AdmittedServiceCIRequest
 	recipe := strings.Repeat("a", 40)
@@ -73,13 +80,13 @@ func testAttempt(t *testing.T) (*attempt, *journal, func() time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(unlock)
 	if _, closeSecond, err := openJournal(state); err == nil {
 		closeSecond()
+		unlock()
 		t.Fatal("two controllers acquired the same private journal")
 	}
 	entry := &attempt{workerRequest: workerRequest{AttemptID: attemptID(4, 1, 5), Request: request}}
-	return entry, j, func() time.Time { return request.StartedAt.Add(time.Minute) }
+	return entry, j, func() time.Time { return request.StartedAt.Add(time.Minute) }, unlock
 }
 
 func TestStarterStagingJournalBindsTheExactOpenPush(t *testing.T) {
@@ -647,6 +654,47 @@ func TestRequiredTestEventsRejectsTheChangedDockerCountAndTestActions(t *testing
 	}
 }
 
+func TestRequiredFailFastClosesOnlyTheOriginalSummarizedAction(t *testing.T) {
+	const label = "//pkg:first"
+	const id = `"label":"//pkg:first","configuration":{"id":"configured"}`
+	const action = `"testResult":{` + id + `,"run":1,"shard":1,"attempt":1}`
+	const advertised = `{"id":{"targetCompleted":{` + id + `}},"completed":{"success":true},"children":[{` + action + `}]}` + "\n"
+	const failed = `{"id":{` + action + `},"testResult":{"status":"FAILED"}}` + "\n"
+	const summary = `{"id":{"testSummary":{` + id + `}},"testSummary":{"overallStatus":"FAILED"}}` + "\n"
+	const closure = `{"id":{` + action + `},"testResult":{"status":"FAILED_TO_BUILD"}}` + "\n"
+	const genuine = advertised + failed + summary + closure
+	for _, tc := range []struct {
+		name, events string
+		option       string
+		exit         int
+		want         bool
+	}{
+		{"exact closing event", genuine, "--notest_keep_going", 3, true},
+		{"ordinary test lacks full fail-fast pair", genuine, "", 3, false},
+		{"passing exit", genuine, "--notest_keep_going", 0, false},
+		{"second closure", genuine + closure, "--notest_keep_going", 3, false},
+		{"unadvertised action", failed + summary + closure, "--notest_keep_going", 3, false},
+		{"closure before summary", advertised + failed + closure + summary, "--notest_keep_going", 3, false},
+		{"normalized alias is not the same identity", advertised + failed + summary + strings.Replace(closure, label, "@@"+label, 1), "--notest_keep_going", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := tc.events + fmt.Sprintf("{\"finished\":{\"exitCode\":{\"code\":%d}},\"lastMessage\":true}\n", tc.exit)
+			data := testZIP(t, map[string]string{"bep.json": events})
+			archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := &delivery.ServiceCIResult{Test: &delivery.ServiceCIPhase{
+				Command:  []string{"bazel", "test", "--config=ci", "--nokeep_going", tc.option},
+				ExitCode: &tc.exit, FailedTargets: []string{label},
+			}}
+			if err := verifyRequiredTestEvents(archive, result, []string{label}); (err == nil) != tc.want {
+				t.Fatalf("exact fail-fast closure acceptance = %v, want %t", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRequiredTestEventsKeepsTheActualFailedLabel(t *testing.T) {
 	const first = `{"id":{"testSummary":{"label":"//pkg:first","configuration":{"id":"same"}}},"testSummary":{"overallStatus":"FAILED"}}` + "\n"
 	const unjudged = `{"id":{"testSummary":{"label":"//pkg:incomplete","configuration":{"id":"same"}}},"testSummary":{"overallStatus":"INCOMPLETE"}}` + "\n"
@@ -671,6 +719,51 @@ func TestRequiredTestEventsKeepsTheActualFailedLabel(t *testing.T) {
 	result.Test.FailedTargets = []string{"//pkg:first"}
 	if err := verifyRequiredTestEvents(archive, result, labels); err != nil {
 		t.Fatalf("the original failed label before the cutoff was lost: %v", err)
+	}
+}
+
+func TestRequiredStoppedPrefixBindsTheOriginalFailedSummary(t *testing.T) {
+	const one = `"label":"//pkg:first","configuration":{"id":"one"}`
+	const two = `"label":"//pkg:unfinished","configuration":{"id":"two"}`
+	const ready = `{"id":{"targetConfigured":{"label":"//pkg:first"}},"configured":{"testSize":"SMALL"},"children":[{"targetCompleted":{` + one + `}}]}` + "\n" +
+		`{"id":{"targetConfigured":{"label":"//pkg:unfinished"}},"configured":{"testSize":"SMALL"},"children":[{"targetCompleted":{` + two + `}}]}` + "\n"
+	const plan = ready + `{"id":{"targetCompleted":{` + one + `}},"aborted":{"reason":"NO_BUILD"}}` + "\n" +
+		`{"id":{"targetCompleted":{` + two + `}},"aborted":{"reason":"NO_BUILD"}}` + "\n" +
+		`{"finished":{"exitCode":{"code":1}},"lastMessage":true}` + "\n"
+	const first = `{"id":{"testSummary":{` + one + `}},"testSummary":{"overallStatus":"FAILED"}}` + "\n"
+	const later = `{"id":{"testSummary":{` + two + `}},"testSummary":{"overallStatus":"FAILED"}}` + "\n"
+	frozen := ready + first
+	hash := func(data string) string { return files.SHA256([]byte(data)) }
+	for _, tc := range []struct {
+		name, frozenFile, frozenHash, firstHash string
+		want                                    bool
+		cutoff                                  int64
+	}{
+		{"verified stopped prefix", frozen, hash(frozen), hash(first), true, int64(len(frozen))},
+		{"two selected failures before the stop", frozen + later, hash(frozen + later), hash(first), true, int64(len(frozen + later))},
+		{"substituted frozen bytes", frozen + later, hash(frozen), hash(first), false, int64(len(frozen))},
+		{"post-stop summary", frozen, hash(frozen), hash(later), false, int64(len(frozen))},
+		{"omitted first failure", frozen, hash(frozen), "", false, int64(len(frozen))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := testZIP(t, map[string]string{
+				"test-configuration.json": plan, "bep.stopped.json": tc.frozenFile, "bep.json": frozen + later,
+			})
+			archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result delivery.ServiceCIResult
+			raw := fmt.Sprintf(`{"Test":{"exit_code":124,"stopped_bep_bytes":%d,"stopped_bep_sha256":%q,"stopped_test_failure_sha256":%q,"failed_targets":["//pkg:first"]},`+
+				`"ReportedFailure":{"first_failed_phase":"test","exit_code":124,"stopped_test_failure_sha256":%q}}`, tc.cutoff, tc.frozenHash, tc.firstHash, tc.firstHash)
+			if err := json.Unmarshal([]byte(raw), &result); err != nil {
+				t.Fatal(err)
+			}
+			err = verifyRequiredTestEvents(archive, &result, []string{"//pkg:first", "//pkg:unfinished"})
+			if (err == nil) != tc.want {
+				t.Fatalf("stopped prefix verification = %v, want accepted %t", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -1107,6 +1200,172 @@ func TestStarterKeepsTheFirstFailureWhileCheckedResultIsPending(t *testing.T) {
 				!strings.Contains(raw, `"reported_failure":{"first_failed_phase":"test","exit_code":3}`) ||
 				strings.Contains(raw, `"evidence_sha256"`) || strings.Contains(raw, `"worker_record_sha256"`) {
 				t.Fatalf("cutoff lost the original diagnosis or granted archive proof: %s", raw)
+			}
+		})
+	}
+}
+
+func TestRequiredControllerSettlesOnlyTheAuthenticatedInfrastructureTerminal(t *testing.T) {
+	t.Run("ordinary reconciliation", func(t *testing.T) {
+		testRequiredControllerInfrastructureTerminal(t, false)
+	})
+	t.Run("after cancellation intent is saved", func(t *testing.T) {
+		testRequiredControllerInfrastructureTerminal(t, true)
+	})
+}
+
+func testRequiredControllerInfrastructureTerminal(t *testing.T, resumeCancel bool) {
+	t.Helper()
+	entry, j, now := testAttempt(t)
+	entry.Request.Mode, entry.Request.Job, entry.Request.WorkflowID = "pr", "ci", 397779729
+	entry.SubmitStarted = true
+	entry.workerIdentity = workerIdentity{ManagerJobUID: "manager", WorkerJobUID: "worker", PodUID: "pod"}
+	if resumeCancel {
+		entry.CancelStarted = true
+		if err := j.save(entry); err != nil {
+			t.Fatal(err)
+		}
+		restored, err := j.read(entry.AttemptID + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry = &restored
+	}
+	checks := new(testGitHub)
+	reply := workerReply{AttemptID: entry.AttemptID, State: "lost", workerIdentity: entry.workerIdentity}
+	observed := 0
+	ctrl := controller{journal: j, github: checks, now: now, worker: func(_ context.Context, op string, req workerRequest) (workerReply, error) {
+		if op != "observe" || req.workerIdentity != entry.workerIdentity {
+			t.Fatalf("an unverified allocation was used for %s", op)
+		}
+		observed++
+		return reply, nil
+	}}
+	if err := ctrl.reconcile(t.Context(), entry); err != nil || entry.Done || entry.Receipt != nil {
+		t.Fatalf("temporary loss settled the workflow: %v", err)
+	}
+	reply.State, reply.workerIdentity = "absent", workerIdentity{}
+	if err := ctrl.reconcile(t.Context(), entry); err != nil || entry.Done || entry.Receipt != nil {
+		t.Fatalf("identity-free absence settled the workflow: %v", err)
+	}
+	reply.workerIdentity = entry.workerIdentity
+	reply.State, reply.PodPhase = "infrastructure_lost", "Failed"
+	reply.InfrastructureFailure = &workerInfrastructureFailure{Reason: "Evicted", PodResourceVersion: "32"}
+	if err := ctrl.reconcile(t.Context(), entry); err != nil || !entry.Done || checks.created != 1 ||
+		checks.published.Conclusion != "failure" || !strings.Contains(checks.published.Text, `"infrastructure_failure":"Evicted"`) || observed != 3 {
+		t.Fatalf("eviction did not settle once without deletion: count=%d, error=%v", observed, err)
+	}
+	restored, err := j.read(entry.AttemptID + ".json")
+	if err != nil || !restored.Done || restored.InfrastructureTerminal == nil ||
+		restored.InfrastructureTerminal.InfrastructureFailure.PodResourceVersion != "32" {
+		t.Fatalf("restart lost the confirmed eviction: %v", err)
+	}
+}
+
+func TestRequiredCancelDoesNotSettleOnBareAbsence(t *testing.T) {
+	entry, journal, now := testAttempt(t)
+	entry.Request.Mode, entry.Request.Job, entry.Request.WorkflowID = "pr", "ci", 397779729
+	entry.SubmitStarted, entry.ManagerJobUID = true, "manager"
+	ctrl := controller{journal: journal, now: now,
+		worker: func(_ context.Context, op string, req workerRequest) (workerReply, error) {
+			if op != "cancel" {
+				t.Fatal("expected an original cancellation")
+			}
+			return workerReply{AttemptID: req.AttemptID, State: "absent"}, nil
+		}}
+	if err := ctrl.cancel(t.Context(), entry); err != nil || !entry.CancelStarted || entry.Done {
+		t.Fatalf("bare cancellation reply settled the original: %v", err)
+	}
+}
+
+func TestRequiredCancellationSettlesOnlyAnAcknowledgedOriginal(t *testing.T) {
+	for _, name := range []string{"queued", "running", "unknown version", "unclaimed", "different Pod", "queued with Pod evidence"} {
+		t.Run(name, func(t *testing.T) {
+			entry, journal, now, unlock := testAttemptWithUnlock(t)
+			defer func() { unlock() }()
+			entry.Request.Mode, entry.Request.Job, entry.Request.WorkflowID = "pr", "ci", 397779729
+			entry.SubmitStarted, entry.CancelStarted = true, name != "unclaimed"
+			entry.ManagerJobUID = "manager"
+			if name == "running" || name == "different Pod" {
+				entry.WorkerJobUID, entry.PodUID = "worker", "pod"
+			}
+			if err := journal.save(entry); err != nil {
+				t.Fatal(err)
+			}
+			unlock()
+			var err error
+			journal, unlock, err = openJournal(journal.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, err := journal.read(entry.AttemptID + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			observations := 0
+			reply := workerReply{AttemptID: restored.AttemptID, State: "absent"}
+			ctrl := controller{journal: journal, now: now, github: new(testGitHub),
+				worker: func(_ context.Context, op string, _ workerRequest) (workerReply, error) {
+					if op != "observe" {
+						t.Fatalf("recovery issued an unexpected %s", op)
+					}
+					observations++
+					return reply, nil
+				}}
+			if err := ctrl.reconcile(t.Context(), &restored); err != nil || restored.Done {
+				t.Fatalf("bare absence settled the original: %v", err)
+			}
+			reply.State, reply.workerIdentity = "cancelled", restored.workerIdentity
+			reply.Cancellation = &workerCancellation{ManagerJobResourceVersion: "original-version"}
+			switch name {
+			case "unknown version":
+				reply.Cancellation.ManagerJobResourceVersion = ""
+			case "different Pod":
+				reply.PodUID = "replacement"
+			case "queued with Pod evidence":
+				reply.PodPhase = "Running"
+			}
+			want := name == "queued" || name == "running"
+			err = ctrl.reconcile(t.Context(), &restored)
+			if (err == nil) != want || observations != 2 || restored.Done != want {
+				t.Fatalf("unexpected cancellation settlement: %v, observations %d", err, observations)
+			}
+			saved, err := journal.read(entry.AttemptID + ".json")
+			if err != nil || saved.Receipt != nil || saved.Terminal != nil ||
+				(want && (saved.CancellationTerminal == nil || saved.CancellationTerminal.workerIdentity != reply.workerIdentity ||
+					saved.CancellationTerminal.Cancellation.ManagerJobResourceVersion != "original-version")) ||
+				(!want && saved.CancellationTerminal != nil) {
+				t.Fatalf("journal did not retain exactly the accepted cancellation acknowledgement: %v", err)
+			}
+		})
+	}
+}
+
+func TestRequiredQueuedCancellationNeedsThePreviouslyKnownOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		name, saved, observed string
+	}{
+		{"manager unknown", "", ""},
+		{"first observed only after cancellation", "", "first-manager"},
+		{"replacement manager", "first-manager", "replacement-manager"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry, journal, now := testAttempt(t)
+			entry.Request.Mode, entry.Request.Job, entry.Request.WorkflowID = "pr", "ci", 397779729
+			entry.SubmitStarted, entry.ManagerJobUID = true, tc.saved
+			observations := 0
+			ctrl := controller{journal: journal, now: now, github: &testGitHub{stale: true},
+				worker: func(_ context.Context, op string, req workerRequest) (workerReply, error) {
+					if op != "observe" {
+						t.Fatal("unknown or replaced queued manager authorized a mutation")
+					}
+					observations++
+					return workerReply{AttemptID: req.AttemptID, State: "pending",
+						workerIdentity: workerIdentity{ManagerJobUID: tc.observed}}, nil
+				}}
+			_ = ctrl.reconcile(t.Context(), entry)
+			if observations == 0 || entry.CancelStarted || entry.CancellationTerminal != nil {
+				t.Fatal("reconcile did not preserve its queued identity boundary")
 			}
 		})
 	}

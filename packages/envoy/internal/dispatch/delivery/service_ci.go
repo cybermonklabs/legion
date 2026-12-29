@@ -647,11 +647,13 @@ func (s *ServiceCISelection) dockerRequirement(guard bool) (required, known bool
 }
 
 type ServiceCIPhase struct {
-	ExitCode        *int     `json:"exit_code"`
-	SelectionSHA256 string   `json:"selection_sha256"`
-	Command         []string `json:"command"`
-	FailedTargets   []string `json:"failed_targets,omitempty"`
-	StoppedBEPBytes *int64   `json:"stopped_bep_bytes,omitempty"`
+	ExitCode                 *int     `json:"exit_code"`
+	SelectionSHA256          string   `json:"selection_sha256"`
+	Command                  []string `json:"command"`
+	FailedTargets            []string `json:"failed_targets,omitempty"`
+	StoppedBEPBytes          *int64   `json:"stopped_bep_bytes,omitempty"`
+	StoppedBEPSHA256         string   `json:"stopped_bep_sha256,omitempty"`
+	StoppedTestFailureSHA256 string   `json:"stopped_test_failure_sha256,omitempty"`
 }
 
 // ServiceCIRuntime holds the controller's observed Linux sandbox, namespace and Docker controls.
@@ -712,11 +714,12 @@ type ServiceCIResult struct {
 
 // ServiceCIFailure identifies the first failure reported by the original native execution.
 type ServiceCIFailure struct {
-	FirstFailedPhase string                     `json:"first_failed_phase,omitempty"`
-	ExitCode         int                        `json:"exit_code"`
-	FailedTargets    []string                   `json:"failed_targets,omitempty"`
-	StopReason       string                     `json:"stop_reason,omitempty"`
-	ModuleVet        *ServiceCIModuleVetFailure `json:"module_vet,omitempty"`
+	FirstFailedPhase         string                     `json:"first_failed_phase,omitempty"`
+	ExitCode                 int                        `json:"exit_code"`
+	FailedTargets            []string                   `json:"failed_targets,omitempty"`
+	StopReason               string                     `json:"stop_reason,omitempty"`
+	ModuleVet                *ServiceCIModuleVetFailure `json:"module_vet,omitempty"`
+	StoppedTestFailureSHA256 string                     `json:"stopped_test_failure_sha256,omitempty"`
 }
 
 // ServiceCIModuleVetFailure records the first Go command that failed before selection.
@@ -729,6 +732,11 @@ type ServiceCIModuleVetFailure struct {
 func (f *ServiceCIFailure) valid(request AdmittedServiceCIRequest, nativeExit int) bool {
 	if nativeExit <= 0 || nativeExit > 255 || f.ExitCode < 0 || f.ExitCode > 255 ||
 		(f.ExitCode == 0 && len(f.FailedTargets) == 0) || len(f.FailedTargets) > 50 {
+		return false
+	}
+	if f.StoppedTestFailureSHA256 != "" && (!request.IsRequiredPackageCI() || f.FirstFailedPhase != "test" ||
+		(nativeExit != 124 && !serviceCIInterrupted(nativeExit)) || f.ExitCode != nativeExit ||
+		!serviceCISelectionDigest.MatchString(f.StoppedTestFailureSHA256)) {
 		return false
 	}
 	if f.FirstFailedPhase == "module_vet" {
@@ -758,8 +766,13 @@ func (f *ServiceCIFailure) valid(request AdmittedServiceCIRequest, nativeExit in
 	})
 }
 
+func serviceCIInterrupted(exit int) bool {
+	return exit == 130 || exit == 143
+}
+
 func (f *ServiceCIFailure) confirmedBy(verified *ServiceCIFailure) bool {
 	return verified != nil && verified.FirstFailedPhase == f.FirstFailedPhase && verified.ExitCode == f.ExitCode &&
+		verified.StoppedTestFailureSHA256 == f.StoppedTestFailureSHA256 &&
 		!slices.ContainsFunc(f.FailedTargets, func(label string) bool { return !slices.Contains(verified.FailedTargets, label) })
 }
 
@@ -786,55 +799,61 @@ func serviceCICheck(request AdmittedServiceCIRequest, jobUID string, result Serv
 	}
 	requiredPackages := request.IsRequiredPackageCI()
 	workerExit := *result.ObservedJobExitCode
+	stoppedDeadline := workerExit == 124 && result.StopReason == "build-test-deadline" && result.TimeoutSeconds == 3600 &&
+		result.PrepareBudgetSeconds > 0 && result.PrepareBudgetSeconds < result.TimeoutSeconds
+	stoppedSignal := serviceCIInterrupted(workerExit) && result.StopReason == "" && result.TimeoutSeconds == 0
 	reported := result.ReportedFailure
 	if reported != nil && (!reported.valid(request, workerExit) ||
+		(reported.StoppedTestFailureSHA256 != "" && serviceCIInterrupted(workerExit) && !stoppedSignal) ||
 		(reported.ModuleVet != nil && (result.SelectionComplete || result.Selection != (ServiceCISelection{}) ||
 			result.Build != nil || result.TestBuild != nil || result.Test != nil ||
 			result.WorkspaceGuardRequired || result.WorkspaceGuardPhase != nil))) {
 		return githubapp.CheckRunPost{}, errors.New("the original worker reported invalid failure evidence")
 	}
 	type reporterOutput struct {
-		RepositoryID           int64               `json:"repository_id"`
-		TestedSHA              string              `json:"tested_sha"`
-		BaseSHA                string              `json:"base_sha"`
-		RunID                  int64               `json:"run_id"`
-		RunAttempt             int                 `json:"run_attempt"`
-		JobID                  int64               `json:"job_id"`
-		WorkflowID             int64               `json:"workflow_id,omitempty"`
-		Job                    string              `json:"job,omitempty"`
-		StartedAt              *time.Time          `json:"started_at,omitempty"`
-		PullRequest            int                 `json:"pull_request"`
-		BaseRef                string              `json:"base_ref"`
-		SourceSHA              string              `json:"source_sha"`
-		Mode                   string              `json:"mode"`
-		Ref                    string              `json:"ref"`
-		RecipeSHA              string              `json:"recipe_sha,omitempty"`
-		PushBefore             string              `json:"push_before,omitempty"`
-		SelectAll              *bool               `json:"select_all,omitempty"`
-		RequestID              *string             `json:"request_id,omitempty"`
-		TargetEvidence         string              `json:"evidence,omitempty"`
-		LabelsSHA256           string              `json:"labels_sha256,omitempty"`
-		ObservedLabelsSHA256   string              `json:"observed_labels_sha256,omitempty"`
-		ExactTargetsVerified   bool                `json:"exact_targets_verified,omitempty"`
-		WorkerRecordSHA256     string              `json:"worker_record_sha256,omitempty"`
-		EvidenceSHA256         string              `json:"evidence_sha256,omitempty"`
-		Selection              *ServiceCISelection `json:"selection,omitempty"`
-		Build                  *ServiceCIPhase     `json:"build,omitempty"`
-		TestBuild              *ServiceCIPhase     `json:"test_build,omitempty"`
-		Test                   *ServiceCIPhase     `json:"test,omitempty"`
-		Inventory              bool                `json:"inventory"`
-		SlowCases              bool                `json:"slow_cases"`
-		Runtime                *ServiceCIRuntime   `json:"runtime,omitempty"`
-		WorkspaceGuard         bool                `json:"workspace_guard"`
-		WorkspaceGuardRequired bool                `json:"workspace_guard_required"`
-		WorkspaceGuardPhase    *ServiceCIPhase     `json:"workspace_guard_phase,omitempty"`
-		FirstFailedPhase       string              `json:"first_failed_phase,omitempty"`
-		FailedTargets          []string            `json:"failed_targets,omitempty"`
-		TimeoutSeconds         int                 `json:"timeout_seconds,omitempty"`
-		PrepareBudgetSeconds   int                 `json:"prepare_budget_seconds,omitempty"`
-		StopReason             string              `json:"stop_reason,omitempty"`
-		ArchiveUnavailable     bool                `json:"archive_unavailable,omitempty"`
-		ReportedFailure        *ServiceCIFailure   `json:"reported_failure,omitempty"`
+		RepositoryID             int64               `json:"repository_id"`
+		TestedSHA                string              `json:"tested_sha"`
+		BaseSHA                  string              `json:"base_sha"`
+		RunID                    int64               `json:"run_id"`
+		RunAttempt               int                 `json:"run_attempt"`
+		JobID                    int64               `json:"job_id"`
+		WorkflowID               int64               `json:"workflow_id,omitempty"`
+		Job                      string              `json:"job,omitempty"`
+		StartedAt                *time.Time          `json:"started_at,omitempty"`
+		PullRequest              int                 `json:"pull_request"`
+		BaseRef                  string              `json:"base_ref"`
+		SourceSHA                string              `json:"source_sha"`
+		Mode                     string              `json:"mode"`
+		Ref                      string              `json:"ref"`
+		RecipeSHA                string              `json:"recipe_sha,omitempty"`
+		PushBefore               string              `json:"push_before,omitempty"`
+		SelectAll                *bool               `json:"select_all,omitempty"`
+		RequestID                *string             `json:"request_id,omitempty"`
+		TargetEvidence           string              `json:"evidence,omitempty"`
+		LabelsSHA256             string              `json:"labels_sha256,omitempty"`
+		ObservedLabelsSHA256     string              `json:"observed_labels_sha256,omitempty"`
+		ExactTargetsVerified     bool                `json:"exact_targets_verified,omitempty"`
+		WorkerRecordSHA256       string              `json:"worker_record_sha256,omitempty"`
+		EvidenceSHA256           string              `json:"evidence_sha256,omitempty"`
+		Selection                *ServiceCISelection `json:"selection,omitempty"`
+		Build                    *ServiceCIPhase     `json:"build,omitempty"`
+		TestBuild                *ServiceCIPhase     `json:"test_build,omitempty"`
+		Test                     *ServiceCIPhase     `json:"test,omitempty"`
+		Inventory                bool                `json:"inventory"`
+		SlowCases                bool                `json:"slow_cases"`
+		Runtime                  *ServiceCIRuntime   `json:"runtime,omitempty"`
+		WorkspaceGuard           bool                `json:"workspace_guard"`
+		WorkspaceGuardRequired   bool                `json:"workspace_guard_required"`
+		WorkspaceGuardPhase      *ServiceCIPhase     `json:"workspace_guard_phase,omitempty"`
+		FirstFailedPhase         string              `json:"first_failed_phase,omitempty"`
+		FailedTargets            []string            `json:"failed_targets,omitempty"`
+		TimeoutSeconds           int                 `json:"timeout_seconds,omitempty"`
+		PrepareBudgetSeconds     int                 `json:"prepare_budget_seconds,omitempty"`
+		StopReason               string              `json:"stop_reason,omitempty"`
+		ArchiveUnavailable       bool                `json:"archive_unavailable,omitempty"`
+		ReportedFailure          *ServiceCIFailure   `json:"reported_failure,omitempty"`
+		NativeExit               *int                `json:"native_exit,omitempty"`
+		StoppedTestFailureSHA256 string              `json:"stopped_test_failure_sha256,omitempty"`
 	}
 	output := reporterOutput{RepositoryID: request.RepositoryID, TestedSHA: request.TestedSHA, BaseSHA: request.BaseSHA,
 		RunID: request.RunID, RunAttempt: request.RunAttempt, JobID: request.JobID, PullRequest: request.PullRequest,
@@ -919,6 +938,12 @@ func serviceCICheck(request AdmittedServiceCIRequest, jobUID string, result Serv
 				if *result.ObservedJobExitCode != 0 && (exit == 1 || exit == 3 || exit == 4 || len(phase.record.FailedTargets) != 0) {
 					verifiedFailure = &ServiceCIFailure{FirstFailedPhase: phase.name,
 						ExitCode: exit, FailedTargets: phase.record.FailedTargets}
+					if reported != nil && reported.StoppedTestFailureSHA256 != "" && phase.name == "test" &&
+						(exit == 8 || exit >= 124) && phase.record.StoppedBEPSHA256 != "" && len(phase.record.FailedTargets) != 0 &&
+						phase.reported.StoppedTestFailureSHA256 == reported.StoppedTestFailureSHA256 && (stoppedDeadline || stoppedSignal) {
+						verifiedFailure.ExitCode = workerExit
+						verifiedFailure.StoppedTestFailureSHA256 = reported.StoppedTestFailureSHA256
+					}
 					output.FirstFailedPhase = verifiedFailure.FirstFailedPhase
 					output.FailedTargets = verifiedFailure.FailedTargets
 				}
@@ -984,6 +1009,12 @@ func serviceCICheck(request AdmittedServiceCIRequest, jobUID string, result Serv
 			}
 		}
 		output.ReportedFailure = reported
+		if requiredPackages && workerExit > 0 && reported != nil {
+			output.NativeExit = &workerExit
+			if reported.StoppedTestFailureSHA256 != "" && result.StopReason == "build-test-deadline" {
+				output.StopReason = result.StopReason
+			}
+		}
 		if reported != nil && reported.ModuleVet != nil {
 			summary = fmt.Sprintf("Go %s failed in %s (exit %d). %s",
 				reported.ModuleVet.Stage, reported.ModuleVet.Module, reported.ModuleVet.Exit, summary)
@@ -1022,6 +1053,13 @@ func serviceCICheck(request AdmittedServiceCIRequest, jobUID string, result Serv
 		output.PrepareBudgetSeconds, output.StopReason = result.PrepareBudgetSeconds, result.StopReason
 	} else if output.FirstFailedPhase != "" {
 		summary = "The first failed Bazel phase was " + output.FirstFailedPhase + "."
+		if verifiedFailure.StoppedTestFailureSHA256 != "" {
+			output.NativeExit = &workerExit
+			output.StoppedTestFailureSHA256 = verifiedFailure.StoppedTestFailureSHA256
+			if stoppedDeadline {
+				output.TimeoutSeconds, output.PrepareBudgetSeconds, output.StopReason = result.TimeoutSeconds, result.PrepareBudgetSeconds, result.StopReason
+			}
+		}
 	} else if workerExit == 0 && !dockerKnown {
 		summary = "The service did not verify the configured tests' Docker requirements."
 	} else if *result.ObservedJobExitCode == 0 && !runtimeVerified {
@@ -1084,6 +1122,22 @@ func serviceCIPublicPhase(kind string, result ServiceCIResult, phase *ServiceCIP
 		bound = append(bound, "--nokeep_going")
 	}
 	var selectors int
+	allowPackagePath := kind == "test" && result.Request.IsRequiredPackageCI()
+	if allowPackagePath {
+		config := slices.Index(phase.Command, "--config=ci")
+		buildStop := slices.Index(phase.Command, "--nokeep_going")
+		testStop := slices.Index(phase.Command, "--notest_keep_going")
+		if buildStop >= 0 || testStop >= 0 {
+			if buildStop <= config || testStop <= config {
+				return nil
+			}
+			bound = append(bound, "--nokeep_going", "--notest_keep_going")
+		}
+	}
+	runUnder := ""
+	if allowPackagePath && path.Base(result.BazelBinary) == "required-tested-bazel" {
+		runUnder = "--run_under=" + path.Join(path.Dir(result.BazelBinary), "required-test-run-under")
+	}
 	seen := make(map[string]bool)
 	for _, arg := range phase.Command[2:] {
 		if slices.Contains(required, arg) || slices.Contains(bound, arg) {
@@ -1093,6 +1147,10 @@ func serviceCIPublicPhase(kind string, result ServiceCIResult, phase *ServiceCIP
 			seen[arg] = true
 		} else if path.IsAbs(result.SelectionFile) && arg == "--target_pattern_file="+result.SelectionFile {
 			selectors++
+		} else if allowPackagePath && arg == "--package_path=%workspace%" {
+			allowPackagePath = false
+		} else if runUnder != "" && arg == runUnder {
+			runUnder = ""
 		} else if !serviceCIPrivatePhaseOption(kind, arg) {
 			return nil
 		}
@@ -1123,6 +1181,10 @@ func serviceCIPublicPhase(kind string, result ServiceCIResult, phase *ServiceCIP
 		stopped && len(phase.FailedTargets) != 0 && (phase.StoppedBEPBytes == nil || *phase.StoppedBEPBytes == 0) {
 		return nil
 	}
+	if phase.StoppedBEPSHA256 != "" && (!stopped || kind != "test" || !result.Request.IsRequiredPackageCI() ||
+		phase.StoppedBEPBytes == nil || !serviceCISelectionDigest.MatchString(phase.StoppedBEPSHA256)) {
+		return nil
+	}
 	var labels []string
 	for _, label := range phase.FailedTargets {
 		if len(label) > 240 || !serviceCIPublicLabel.MatchString(label) {
@@ -1133,7 +1195,8 @@ func serviceCIPublicPhase(kind string, result ServiceCIResult, phase *ServiceCIP
 		}
 	}
 	return &ServiceCIPhase{ExitCode: &exit, SelectionSHA256: result.Selection.SHA256,
-		Command: append(command, required...), FailedTargets: labels, StoppedBEPBytes: phase.StoppedBEPBytes}
+		Command: append(command, required...), FailedTargets: labels, StoppedBEPBytes: phase.StoppedBEPBytes,
+		StoppedBEPSHA256: phase.StoppedBEPSHA256}
 }
 
 func serviceCIPrivatePhaseOption(kind, arg string) bool {

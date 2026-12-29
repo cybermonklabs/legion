@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -146,11 +150,21 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		})
 	}
 
-	const comment = "00000000-0000-0000-0009-000000000002"
-	sessionsKey := map[string]string{session: "agent." + session + "." + comment + ":session:" + session + ":steer"}
+	const (
+		comment = "00000000-0000-0000-0009-000000000002"
+		other   = "role:other"
+		free    = ""
+		holder  = "s-holder"
+	)
+	mentionOf := func(target string) string { return comment + ":" + target + ":steer" }
+	sessionsKey := map[string]string{session: "agent." + session + "." + mentionOf("session:"+session)}
+	rolesKey := map[string]string{session: "envoy.role.forward.publish." + mentionOf(other)}
 	type mention struct{ target, session, outcome string }
+	through := &toldRoles{}
 	for _, row := range []struct {
 		name     string
+		sender   rolesend.Sender
+		holder   string
 		mentions []mention
 		want     sendState
 		keys     map[string]string
@@ -162,6 +176,16 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			want: unsent, keys: sessionsKey},
 		{name: "the role's own mention was taken beside one on its way", mentions: []mention{{roleTarget, "", "kept"}, {"session:" + session, session, "pending"}},
 			want: skipped},
+		{name: "through the role service, a mention is on its way to another role", sender: through, holder: free,
+			mentions: []mention{{other, session, "pending"}}, want: waiting, settled: rolesKey},
+		{name: "through the role service, a mention of another role arrived", sender: through, holder: holder,
+			mentions: []mention{{other, session, "sent"}}, want: unsent, keys: rolesKey},
+		{name: "through the role service, a mention of the session arrived", sender: through, holder: holder,
+			mentions: []mention{{"session:" + session, session, "sent"}}, want: unsent, keys: sessionsKey},
+		{name: "through the role service, a mention reached the holder", sender: through, holder: session,
+			mentions: []mention{{other, session, "sent"}, {"session:s-later", "s-later", "pending"}}, want: skipped},
+		{name: "through the role service, the mention of the holder failed", sender: through, holder: session,
+			mentions: []mention{{other, session, "failed"}}, want: unsent, keys: rolesKey},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -184,11 +208,17 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				targets = append(targets, mentioned.target)
 			}
 			seedIntents(t, database, event, comment)
+			deps := Deps{Store: database, RoleSender: row.sender}
+			resolution := roleresolution.Resolution{State: roleresolution.Unclaimed}
+			if row.holder != "" {
+				resolution = roleresolution.Resolution{State: roleresolution.Live, Holder: row.holder}
+			}
 			decide := func() (sendState, *chainSend) {
 				t.Helper()
 				send := &chainSend{dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,
-					postIntentComment: comment, postIntentTargets: targets, forward: &roleForward{keptFor: role}}}
-				state, err := decideIntentCopy(t.Context(), Deps{Store: database}, send)
+					postIntentComment: comment, postIntentTargets: targets,
+					forward: eventRoleForward(deps, event, role, contracts.Envelope{}, roleResolution{resolution: resolution, at: time.Now()})}}
+				state, err := decideIntentCopy(t.Context(), deps, send)
 				if err != nil {
 					t.Fatalf("decide the role's copy: %v", err)
 				}
@@ -211,6 +241,60 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// toldRoles stands in for the role service. It answers each send with what the test told it, in turn,
+// then with rest, and names the sent event as the stored one where the answer names none.
+type toldRoles struct {
+	// stores is where a stored answer keeps its copy, on the role's kept lane, or nil for nowhere.
+	stores *envoybustest.Client
+
+	mu    sync.Mutex
+	next  []rolesend.Answer
+	rest  rolesend.Answer
+	asked []rolesend.Request
+}
+
+func (s *toldRoles) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
+	answer := s.answer(request)
+	if s.stores == nil || answer.Outcome != rolesend.Stored {
+		return answer
+	}
+	id := request.PublicationID
+	if id == request.Envelope.DedupeKey {
+		id = envoybustest.KeptMsgID(id, request.Role)
+	}
+	stored := s.stores.WindowUntil(nil).PublishStoredAsync(envoybustest.KeptRoleSubject(request.Role), request.Envelope, id)
+	if err := awaitAnswer(ctx, stored); err != nil {
+		return rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	}
+	return answer
+}
+
+func (s *toldRoles) answer(request rolesend.Request) rolesend.Answer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = append(s.asked, request)
+	answer := s.rest
+	if len(s.next) > 0 {
+		answer, s.next = s.next[0], s.next[1:]
+	}
+	if answer.EventID == "" && (answer.Outcome == rolesend.Delivered || answer.Outcome == rolesend.Stored) {
+		answer.EventID = request.Envelope.EventID
+	}
+	return answer
+}
+
+func (s *toldRoles) tell(rest rolesend.Answer, next ...rolesend.Answer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rest, s.next, s.asked = rest, next, nil
+}
+
+func (s *toldRoles) requests() []rolesend.Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.asked)
 }
 
 // A copy of a comment bound for a session that holds none of the comment's role mentions goes out
@@ -281,10 +365,10 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	const holder = "s-unheld-holder"
 	role := legionclaim.RoleToken("t", relayIssue, "reviewer")
 	target := "role:" + role
-	t.Run("the mention has one attempt", func(t *testing.T) {
-		t.Parallel()
+	oneAttempt := func(t *testing.T, options ...func(*api.DepsInput)) {
+		t.Helper()
 		listener := newStandInListener(t, map[string]string{claimant: answersStored, follower: answersStored}, nil)
-		rig := newRelayRig(t, listener)
+		rig := newRelayRig(t, listener, options...)
 		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
 		ask := seedAsk(t, rig.database, relayIssue, model.Actor{Kind: "user", ID: "alice"}, "Who reads the order?")
 		seedFollower(t, rig.database, ask, follower)
@@ -304,7 +388,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 		atRest("the outbox resting after the refused first try, with the mention kept")
 		attempt := commentAttempt(t, rig.database, comment, target, 1)
 		if attempt.state != model.DeliveryStateQueued || attempt.sessionID != nil {
-			t.Fatalf("the role mention's attempt reads %+v, want %s with no session: the listener kept it",
+			t.Fatalf("the role mention's attempt reads %+v, want %s with no session: it was kept",
 				attempt, model.DeliveryStateQueued)
 		}
 		if at := publishedAt(t, rig.database, created); at != nil {
@@ -320,6 +404,18 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 				t.Errorf("%s's subject holds %d copies of the comment's event, want 1 (%+v)",
 					session, copies, listener.lanes.of(session))
 			}
+		}
+	}
+	t.Run("the mention has one attempt", func(t *testing.T) {
+		t.Parallel()
+		oneAttempt(t)
+	})
+	t.Run("the role service kept the mention's one attempt", func(t *testing.T) {
+		t.Parallel()
+		sender := &keepingRoleSender{}
+		oneAttempt(t, func(input *api.DepsInput) { input.RoleSender = sender })
+		if sends := sender.sends.Load(); sends != 1 {
+			t.Errorf("the role service got %d sends of the mention, want 1", sends)
 		}
 	})
 
@@ -505,4 +601,11 @@ func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 		t.Fatalf("the settled intent's first try %v is not after its claim %v, want it stamped once the try that sent it had claimed it",
 			settled.FirstTriedAt, settled.ClaimedAt)
 	}
+}
+
+type keepingRoleSender struct{ sends atomic.Int32 }
+
+func (s *keepingRoleSender) Send(_ context.Context, request rolesend.Request) rolesend.Answer {
+	s.sends.Add(1)
+	return rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID}
 }

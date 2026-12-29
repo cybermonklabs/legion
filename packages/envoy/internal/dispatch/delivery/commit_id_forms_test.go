@@ -66,19 +66,24 @@ func TestCommitIDFormsUpsertHeadRowBase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			write := &commitIDFormsWrite{}
+			const heldRepositoryID int64 = 93
 			head := PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: tc.head, HeadRef: "feature", BaseRef: "main",
-				BaseSHA: tc.base, State: "merged", MergeCommitSHA: tc.merge, PullRepositoryID: 91, PullRequestID: 92}
+				BaseSHA: tc.base, State: "merged", MergeCommitSHA: tc.merge, PullRepositoryID: 91, PullRequestID: 92,
+				HeldRepositoryID: heldRepositoryID}
 			applied, err := upsertHeadRow(t.Context(), write, head)
 			if err != nil || !applied {
 				t.Fatalf("upsertHeadRow = %t, %v; want the fake write applied", applied, err)
 			}
-			if write.sql != upsertHeadQuery || len(write.args) != 24 {
-				t.Fatalf("upsertHeadRow sent %d values to another statement; want upsertHeadQuery's 24", len(write.args))
+			if write.sql != upsertHeadQuery || len(write.args) != 25 {
+				t.Fatalf("upsertHeadRow sent %d values; want the full 25-argument upsertHeadQuery", len(write.args))
 			}
 			// $3 is head_sha, $15 merge_commit_sha and $24 base_sha.
 			if write.args[2] != tc.head || write.args[14] != tc.merge || write.args[23] != tc.wantBase {
 				t.Fatalf("upsertHeadRow(head %d, base %d digits) sent head %q, merge %q, base %q; want head %q, merge %q, base %q",
 					len(tc.head), len(tc.base), write.args[2], write.args[14], write.args[23], tc.head, tc.merge, tc.wantBase)
+			}
+			if write.args[24] != heldRepositoryID {
+				t.Fatalf("upsertHeadRow sent the wrong held repository ID: %v", write.args[24])
 			}
 		})
 	}

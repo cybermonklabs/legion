@@ -22,7 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-const maxWireBytes = 256 << 10
+const (
+	maxWireBytes            = 256 << 10
+	nativeWorkerCallTimeout = 45 * time.Second
+)
 
 // workerIdentity is assigned by the manager and central worker APIs, never by test code.
 type workerIdentity struct {
@@ -42,21 +45,40 @@ type workerReply struct {
 	AttemptID string `json:"attempt_id"`
 	State     string `json:"state"`
 	workerIdentity
-	PodPhase         string                    `json:"pod_phase,omitempty"`
-	NativeExit       *int                      `json:"native_exit,omitempty"`
-	DispatchObserved bool                      `json:"dispatch_observed,omitempty"`
-	Result           *delivery.ServiceCIResult `json:"result,omitempty"`
+	PodPhase              string                       `json:"pod_phase,omitempty"`
+	NativeExit            *int                         `json:"native_exit,omitempty"`
+	DispatchObserved      bool                         `json:"dispatch_observed,omitempty"`
+	Result                *delivery.ServiceCIResult    `json:"result,omitempty"`
+	InfrastructureFailure *workerInfrastructureFailure `json:"infrastructure_failure,omitempty"`
+	Cancellation          *workerCancellation          `json:"cancellation,omitempty"`
+}
+
+type workerInfrastructureFailure struct {
+	Reason             string `json:"reason"`
+	PodResourceVersion string `json:"pod_resource_version"`
+}
+
+type workerCancellation struct {
+	ManagerJobResourceVersion string `json:"manager_job_resource_version"`
 }
 
 type attempt struct {
 	workerRequest
-	SubmitStarted  bool                    `json:"submit_started"`
-	CancelStarted  bool                    `json:"cancel_started"`
-	Terminal       *workerReply            `json:"terminal,omitempty"`
-	Receipt        *githubapp.CheckRunPost `json:"receipt,omitempty"`
-	PublishStarted bool                    `json:"publish_started"`
-	CheckID        int64                   `json:"check_id,omitempty"`
-	Done           bool                    `json:"done"`
+	SubmitStarted             bool                    `json:"submit_started"`
+	CancelStarted             bool                    `json:"cancel_started"`
+	Terminal                  *workerReply            `json:"terminal,omitempty"`
+	OriginalArchiveGeneration int64                   `json:"original_archive_generation,omitempty"`
+	InfrastructureTerminal    *workerReply            `json:"infrastructure_terminal,omitempty"`
+	CancellationTerminal      *workerReply            `json:"cancellation_terminal,omitempty"`
+	Receipt                   *githubapp.CheckRunPost `json:"receipt,omitempty"`
+	Reservation               *checkReservation       `json:"reservation,omitempty"`
+	PublishStarted            bool                    `json:"publish_started"`
+	CheckID                   int64                   `json:"check_id,omitempty"`
+	Done                      bool                    `json:"done"`
+}
+
+func (entry *attempt) needsReconciliation() bool {
+	return !entry.Done || (entry.Reservation != nil && entry.Receipt != nil && entry.PublishStarted && entry.CheckID == 0)
 }
 
 func attemptID(runID int64, runAttempt int, jobID int64) string {
@@ -67,26 +89,33 @@ type nativeWorker func(context.Context, string, workerRequest) (workerReply, err
 
 func execWorker(bin string) nativeWorker {
 	return func(ctx context.Context, op string, request workerRequest) (workerReply, error) {
-		var reply workerReply
 		payload, err := json.Marshal(request)
 		if err != nil || len(payload) > maxWireBytes {
-			return reply, errors.New("invalid worker request envelope")
+			return workerReply{}, errors.New("invalid worker request envelope")
 		}
-		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		defer cancel()
-		child := exec.CommandContext(ctx, bin, op)
-		child.Stdin = bytes.NewReader(payload)
-		child.Stderr = os.Stderr
-		out := boundedOutput{remaining: maxWireBytes}
-		child.Stdout = &out
-		if err := child.Run(); err != nil {
-			return reply, fmt.Errorf("native worker %s: %w", op, err)
-		}
-		if err := json.Unmarshal(out.body.Bytes(), &reply); err != nil {
-			return reply, fmt.Errorf("decode native worker %s reply: %w", op, err)
-		}
-		return reply, nil
+		return runNativeWorker(ctx, bin, op, payload, nil)
 	}
+}
+
+func runNativeWorker(ctx context.Context, bin, op string, payload []byte, socket *os.File) (workerReply, error) {
+	var reply workerReply
+	ctx, cancel := context.WithTimeout(ctx, nativeWorkerCallTimeout)
+	defer cancel()
+	child := exec.CommandContext(ctx, bin, op)
+	child.Stdin = bytes.NewReader(payload)
+	child.Stderr = os.Stderr
+	if socket != nil {
+		child.ExtraFiles = []*os.File{socket}
+	}
+	out := boundedOutput{remaining: maxWireBytes}
+	child.Stdout = &out
+	if err := child.Run(); err != nil {
+		return reply, fmt.Errorf("native worker %s: %w", op, err)
+	}
+	if err := json.Unmarshal(out.body.Bytes(), &reply); err != nil {
+		return reply, fmt.Errorf("decode native worker %s reply: %w", op, err)
+	}
+	return reply, nil
 }
 
 type boundedOutput struct {
@@ -106,23 +135,66 @@ type verdictGitHub interface {
 	recheck(context.Context, delivery.AdmittedServiceCIRequest) error
 	findReceipt(context.Context, githubapp.CheckRunPost) (int64, error)
 	createReceipt(context.Context, githubapp.CheckRunPost) (int64, error)
+	reservationAppID() int64
+	findReservation(context.Context, githubapp.CheckRunPost) (int64, error)
+	createReservation(context.Context, githubapp.CheckRunPost) (int64, error)
+	readReservedCheck(context.Context, int64) (observedReservedCheck, error)
+	completeReservation(context.Context, int64, githubapp.CheckRunPost) error
 }
 
 type controller struct {
 	journal      *journal
 	worker       nativeWorker
+	observers    *allocationObservers
 	github       verdictGitHub
 	readEvidence func(ctx context.Context, sha string, generation, limit int64) ([]byte, error)
 	now          func() time.Time
 }
 
 func (c *controller) workerCall(ctx context.Context, entry *attempt, op string) (workerReply, error) {
-	reply, err := c.worker(ctx, op, entry.workerRequest)
+	var reply workerReply
+	var err error
+	if op == "submit" && c.observers != nil {
+		recheck := func(ctx context.Context) error {
+			active, err := c.active(ctx, entry.Request)
+			if err == nil && !active {
+				err = errors.New("the claimed CI attempt is no longer active")
+			}
+			return err
+		}
+		beforeSubmit := func(ctx context.Context) error {
+			if entry.Reservation != nil {
+				if err := c.reserveCheck(ctx, entry); err != nil {
+					return err
+				}
+			}
+			return recheck(ctx)
+		}
+		reply, err = c.observers.submit(ctx, entry.workerRequest, reportingDeadline(entry.Request), recheck, beforeSubmit)
+	} else {
+		reply, err = c.worker(ctx, op, entry.workerRequest)
+	}
 	if err != nil {
 		return reply, err
 	}
 	if reply.AttemptID != entry.AttemptID {
 		return reply, errors.New("native worker replied for another attempt")
+	}
+	if reply.InfrastructureFailure != nil && reply.State != "infrastructure_lost" {
+		return reply, errors.New("native worker reported infrastructure evidence for an incompatible state")
+	}
+	if reply.Cancellation != nil && reply.State != "cancelled" {
+		return reply, errors.New("native worker reported cancellation evidence for an incompatible state")
+	}
+	if reply.State == "cancelled" {
+		if op != "observe" || !entry.SubmitStarted || !entry.CancelStarted ||
+			entry.ManagerJobUID == "" || reply.workerIdentity != entry.workerIdentity ||
+			reply.Cancellation == nil || strings.TrimSpace(reply.Cancellation.ManagerJobResourceVersion) == "" ||
+			reply.PodPhase != "" || reply.NativeExit != nil || reply.DispatchObserved || reply.Result != nil ||
+			entry.Terminal != nil || entry.InfrastructureTerminal != nil {
+			return reply, errors.New("native worker did not substantiate cancellation of the original allocation")
+		}
+		return reply, nil
 	}
 	if reply.State == "absent" {
 		if reply.workerIdentity != entry.workerIdentity && reply.workerIdentity != (workerIdentity{}) {
@@ -136,6 +208,13 @@ func (c *controller) workerCall(ctx context.Context, entry *attempt, op string) 
 	}
 	switch reply.State {
 	case "pending", "running", "terminal", "lost":
+	case "infrastructure_lost":
+		failure := reply.InfrastructureFailure
+		if op != "observe" || failure == nil || failure.PodResourceVersion == "" || reply.PodPhase != "Failed" ||
+			reply.WorkerJobUID == "" || reply.PodUID == "" || reply.NativeExit != nil || reply.DispatchObserved || reply.Result != nil ||
+			!slices.Contains([]string{"Evicted", "NodeLost", "Shutdown"}, failure.Reason) {
+			return reply, errors.New("native worker did not substantiate the original infrastructure failure")
+		}
 	default:
 		return reply, errors.New("native worker reported an unknown state")
 	}
@@ -170,12 +249,16 @@ func (c *controller) active(ctx context.Context, request delivery.AdmittedServic
 	return active, err
 }
 
-func (c *controller) withinReportingWindow(request delivery.AdmittedServiceCIRequest) bool {
+func reportingDeadline(request delivery.AdmittedServiceCIRequest) time.Time {
 	minutes := 100
 	if request.Mode == "exact-target" {
 		minutes = 45
 	}
-	return !request.StartedAt.IsZero() && c.now().Before(request.StartedAt.Add(time.Duration(minutes-3)*time.Minute))
+	return request.StartedAt.Add(time.Duration(minutes-3) * time.Minute)
+}
+
+func (c *controller) withinReportingWindow(request delivery.AdmittedServiceCIRequest) bool {
+	return !request.StartedAt.IsZero() && c.now().Before(reportingDeadline(request))
 }
 
 func (c *controller) activity(ctx context.Context, request delivery.AdmittedServiceCIRequest) (active, canReplay bool, err error) {
@@ -193,29 +276,61 @@ func (c *controller) activity(ctx context.Context, request delivery.AdmittedServ
 }
 
 func (c *controller) reconcile(ctx context.Context, entry *attempt) error {
+	if c.observers != nil {
+		defer func() {
+			if entry.Done || entry.CancelStarted || !c.withinReportingWindow(entry.Request) {
+				c.observers.stop(entry.AttemptID)
+			}
+		}()
+	}
 	if entry.Receipt != nil {
 		return c.finish(ctx, entry)
 	}
-	if entry.CancelStarted {
+	// A required CI cancellation claim can outlive the original running observation.
+	if entry.CancelStarted && !entry.Request.IsRequiredPackageCI() {
 		return c.remove(ctx, entry, "cancel")
 	}
 	if entry.Terminal != nil && entry.Terminal.Result.EvidenceGeneration > 0 {
-		return c.finishTerminal(ctx, entry)
+		return c.finishTerminal(ctx, entry, *entry.Terminal)
 	}
+	if entry.InfrastructureTerminal != nil {
+		check, err := infrastructureCheck(entry.Request, entry.InfrastructureTerminal.InfrastructureFailure.Reason)
+		if err != nil {
+			return err
+		}
+		return c.retainReceipt(ctx, entry, check)
+	}
+	observedRunning, observedQueued := false, false
 	if entry.SubmitStarted {
 		reply, err := c.workerCall(ctx, entry, "observe")
 		if err != nil {
 			if entry.Terminal != nil {
-				return c.finishTerminal(ctx, entry)
+				return c.finishTerminal(ctx, entry, *entry.Terminal)
 			}
 			if !c.withinReportingWindow(entry.Request) {
 				return c.retainReceipt(ctx, entry, unavailableCheck(entry.Request))
 			}
 			active, canReplay, activityErr := c.activity(ctx, entry.Request)
-			if activityErr == nil && !active && !canReplay && entry.ManagerJobUID != "" {
+			if !entry.Request.IsRequiredPackageCI() && activityErr == nil && !active && !canReplay && entry.ManagerJobUID != "" {
 				return c.cancel(ctx, entry)
 			}
 			return errors.Join(err, activityErr)
+		}
+		if reply.State == "cancelled" {
+			return c.retainCancellationTerminal(entry, reply)
+		}
+		observedRunning = reply.State == "running"
+		observedQueued = reply.State == "pending" && entry.ManagerJobUID != "" &&
+			entry.WorkerJobUID == "" && entry.PodUID == "" && reply.workerIdentity == entry.workerIdentity
+		if reply.State == "infrastructure_lost" {
+			if err := c.retainInfrastructureTerminal(entry, reply); err != nil {
+				return err
+			}
+			check, err := infrastructureCheck(entry.Request, reply.InfrastructureFailure.Reason)
+			if err != nil {
+				return err
+			}
+			return c.retainReceipt(ctx, entry, check)
 		}
 		if reply.State == "terminal" {
 			if err := c.retainTerminal(entry, reply); err != nil {
@@ -224,23 +339,38 @@ func (c *controller) reconcile(ctx context.Context, entry *attempt) error {
 			if entry.Terminal == nil {
 				return c.retainReceipt(ctx, entry, unavailableCheck(entry.Request))
 			}
+			if checked, ok := checkedOriginalTerminal(entry, reply); ok {
+				return c.finishTerminal(ctx, entry, checked)
+			}
 		}
 		if entry.Terminal != nil {
-			return c.finishTerminal(ctx, entry)
+			return c.finishTerminal(ctx, entry, *entry.Terminal)
 		}
 		if reply.State == "absent" {
+			if entry.Request.IsRequiredPackageCI() && c.withinReportingWindow(entry.Request) {
+				return nil
+			}
 			return c.retainReceipt(ctx, entry, unavailableCheck(entry.Request))
 		}
 		if err := c.retainWorkerIdentity(entry, reply.workerIdentity); err != nil {
 			return err
 		}
 		if reply.State == "lost" {
+			if entry.Request.IsRequiredPackageCI() && c.withinReportingWindow(entry.Request) {
+				return nil
+			}
 			return c.retainReceipt(ctx, entry, unavailableCheck(entry.Request))
 		}
 	}
 	active, canReplay, err := c.activity(ctx, entry.Request)
 	if err != nil {
 		return err
+	}
+	if c.observers != nil && observedRunning && (active || canReplay) && !entry.CancelStarted &&
+		entry.ManagerJobUID != "" && entry.WorkerJobUID != "" && entry.PodUID != "" {
+		if err := c.observers.resumeCapture(ctx, entry.workerRequest, reportingDeadline(entry.Request)); err != nil {
+			return err
+		}
 	}
 	if canReplay && entry.SubmitStarted {
 		return nil
@@ -250,10 +380,31 @@ func (c *controller) reconcile(ctx context.Context, entry *attempt) error {
 			entry.Done = true
 			return c.journal.save(entry)
 		}
+		if entry.Request.IsRequiredPackageCI() && !observedRunning && !observedQueued {
+			return c.retainReceipt(ctx, entry, unavailableCheck(entry.Request))
+		}
 		return c.cancel(ctx, entry)
 	}
 	if entry.SubmitStarted || entry.ManagerJobUID != "" {
 		return nil
+	}
+	if entry.Reservation == nil && c.github.reservationAppID() > 0 {
+		if err := c.saveReservation(entry, c.newReservation(entry.Request, entry.AttemptID)); err != nil {
+			return err
+		}
+	}
+	if entry.Reservation != nil {
+		if err := c.reserveCheck(ctx, entry); err != nil {
+			return err
+		}
+		active, err := c.active(ctx, entry.Request)
+		if err != nil {
+			return err
+		}
+		if !active {
+			entry.Done = true
+			return c.journal.save(entry)
+		}
 	}
 	original, err := c.journal.original(entry)
 	if err != nil {
@@ -293,17 +444,8 @@ func (c *controller) cancel(ctx context.Context, entry *attempt) error {
 func (c *controller) retainTerminal(entry *attempt, reply workerReply) error {
 	next := *entry
 	next.workerIdentity = reply.workerIdentity
-	if !boundTerminalResult(&next, reply) {
+	if entry.Terminal != nil || !boundTerminalResult(&next, reply) {
 		return nil
-	}
-	if first := entry.Terminal; first != nil {
-		original, checked := first.Result, *reply.Result
-		if checked.EvidenceGeneration <= 0 || *first.NativeExit != *reply.NativeExit ||
-			original.EvidenceSHA256 != checked.EvidenceSHA256 || original.WorkerRecordSHA256 != checked.WorkerRecordSHA256 {
-			return nil
-		}
-		checked.ReportedFailure = original.ReportedFailure
-		reply.Result = &checked
 	}
 	next.Terminal = &reply
 	if err := c.journal.save(&next); err != nil {
@@ -313,11 +455,11 @@ func (c *controller) retainTerminal(entry *attempt, reply workerReply) error {
 	return nil
 }
 
-func (c *controller) finishTerminal(ctx context.Context, entry *attempt) error {
-	if entry.Terminal.Result.EvidenceGeneration <= 0 {
+func (c *controller) finishTerminal(ctx context.Context, entry *attempt, reply workerReply) error {
+	if reply.Result.EvidenceGeneration <= 0 {
 		return c.finishUnavailable(ctx, entry, nil)
 	}
-	check, err := c.terminalReceipt(ctx, entry, *entry.Terminal)
+	check, err := c.terminalReceipt(ctx, entry, reply)
 	if err != nil {
 		return c.finishUnavailable(ctx, entry, err)
 	}
@@ -329,12 +471,17 @@ func (c *controller) finishTerminal(ctx context.Context, entry *attempt) error {
 }
 
 func (c *controller) finishUnavailable(ctx context.Context, entry *attempt, cause error) error {
+	result := *entry.Terminal.Result
+	reported := entry.Request.IsRequiredPackageCI() && result.EvidenceGeneration == 0 && result.ReportedFailure != nil
 	active, canReplay, err := c.activity(ctx, entry.Request)
-	if err != nil || active || canReplay {
+	if err != nil || ((active || canReplay) && !reported) {
 		return errors.Join(cause, err)
 	}
-	check, err := delivery.ServiceCIArchiveUnavailableCheck(entry.Request, entry.ManagerJobUID, *entry.Terminal.Result)
+	check, err := delivery.ServiceCIArchiveUnavailableCheck(entry.Request, entry.ManagerJobUID, result)
 	if err != nil {
+		if active || canReplay {
+			return err
+		}
 		check = unavailableCheck(entry.Request)
 	}
 	return c.retainReceipt(ctx, entry, check)
@@ -361,25 +508,45 @@ func boundTerminalResult(entry *attempt, reply workerReply) bool {
 		result.ObservedRecipeSHA == entry.Request.RecipeSHA
 }
 
+func checkedOriginalTerminal(entry *attempt, reply workerReply) (workerReply, bool) {
+	first := entry.Terminal
+	if first == nil || !boundTerminalResult(entry, reply) || reply.AttemptID != first.AttemptID ||
+		reply.workerIdentity != first.workerIdentity || *reply.NativeExit != *first.NativeExit ||
+		reply.Result.EvidenceGeneration <= 0 ||
+		(first.Result.EvidenceGeneration > 0 && reply.Result.EvidenceGeneration != first.Result.EvidenceGeneration) ||
+		reply.Result.EvidenceSHA256 != first.Result.EvidenceSHA256 ||
+		reply.Result.WorkerRecordSHA256 != first.Result.WorkerRecordSHA256 {
+		return workerReply{}, false
+	}
+	checked := *reply.Result
+	checked.ReportedFailure = first.Result.ReportedFailure
+	reply.Result = &checked
+	return reply, true
+}
+
 func (c *controller) terminalReceipt(ctx context.Context, entry *attempt, reply workerReply) (githubapp.CheckRunPost, error) {
 	if !boundTerminalResult(entry, reply) {
 		return unavailableCheck(entry.Request), nil
 	}
 	result := reply.Result
-	readContext, cancel := context.WithTimeout(ctx, files.OpenTimeout)
-	defer cancel()
-	data, err := c.readEvidence(readContext, result.EvidenceSHA256, result.EvidenceGeneration, mergebotgithub.ServiceCIEvidenceLimit)
-	if err != nil {
-		return githubapp.CheckRunPost{}, err
-	}
-	archive, err := verifyArchive(data, result.EvidenceSHA256, result.WorkerRecordSHA256)
+	archive, err := c.readTerminalArchive(ctx, result)
 	if err != nil {
 		return githubapp.CheckRunPost{}, err
 	}
 	if entry.Request.IsRequiredPackageCI() && verifyRequiredPackageArchive(archive, result) != nil {
 		unverified := *result
 		unverified.ReportedFailure = nil
+		if first := entry.Terminal; first != nil && first.Result.EvidenceGeneration == 0 {
+			unverified.ReportedFailure = first.Result.ReportedFailure
+		} else if failure := result.ReportedFailure; failure != nil && failure.StoppedTestFailureSHA256 != "" {
+			unverified.ReportedFailure = failure
+		}
 		return delivery.ServiceCIArchiveUnavailableCheck(entry.Request, entry.ManagerJobUID, unverified)
+	}
+	if entry.Request.IsRequiredPackageCI() && entry.Terminal != nil {
+		if err := c.retainOriginalArchive(entry, result.EvidenceGeneration); err != nil {
+			return githubapp.CheckRunPost{}, err
+		}
 	}
 	check, err := delivery.ServiceCICheck(entry.Request, entry.ManagerJobUID, *result)
 	if err == nil && check.Conclusion == "success" && entry.Request.Mode == "exact-target" {
@@ -388,6 +555,32 @@ func (c *controller) terminalReceipt(ctx context.Context, entry *attempt, reply 
 		}
 	}
 	return check, err
+}
+
+func (c *controller) readTerminalArchive(ctx context.Context, result *delivery.ServiceCIResult) (*zip.Reader, error) {
+	readContext, cancel := context.WithTimeout(ctx, files.OpenTimeout)
+	defer cancel()
+	data, err := c.readEvidence(readContext, result.EvidenceSHA256, result.EvidenceGeneration, mergebotgithub.ServiceCIEvidenceLimit)
+	if err != nil {
+		return nil, err
+	}
+	return verifyArchive(data, result.EvidenceSHA256, result.WorkerRecordSHA256)
+}
+
+func (c *controller) retainOriginalArchive(entry *attempt, generation int64) error {
+	if entry.OriginalArchiveGeneration == generation {
+		return nil
+	}
+	if entry.OriginalArchiveGeneration != 0 || generation <= 0 {
+		return errors.New("cannot replace the verified original archive generation")
+	}
+	next := *entry
+	next.OriginalArchiveGeneration = generation
+	if err := c.journal.save(&next); err != nil {
+		return err
+	}
+	*entry = next
+	return nil
 }
 
 func verifyArchive(data []byte, digest, original string) (*zip.Reader, error) {
@@ -455,6 +648,8 @@ func verifyRequiredPackageArchive(archive *zip.Reader, result *delivery.ServiceC
 		phase := original.Phases[0].ServiceCIPhase
 		if phase.ExitCode == nil || test.ExitCode == nil || *phase.ExitCode != *test.ExitCode ||
 			!sameComparablePointer(phase.StoppedBEPBytes, test.StoppedBEPBytes) ||
+			phase.StoppedBEPSHA256 != test.StoppedBEPSHA256 ||
+			phase.StoppedTestFailureSHA256 != test.StoppedTestFailureSHA256 ||
 			phase.SelectionSHA256 != test.SelectionSHA256 || !slices.Equal(phase.Command, test.Command) {
 			return errors.New("required test result differs from the original phase")
 		}
@@ -549,6 +744,9 @@ func (c *controller) retainReceipt(ctx context.Context, entry *attempt, check gi
 }
 
 func (c *controller) finish(ctx context.Context, entry *attempt) error {
+	if entry.Reservation != nil {
+		return c.finishReservedCheck(ctx, entry)
+	}
 	if entry.CheckID == 0 {
 		id, err := c.github.findReceipt(ctx, *entry.Receipt)
 		if err != nil {
@@ -556,7 +754,7 @@ func (c *controller) finish(ctx context.Context, entry *attempt) error {
 			if recheckErr != nil || active {
 				return errors.Join(err, recheckErr)
 			}
-			return c.remove(ctx, entry, "cleanup")
+			return c.finishCustody(ctx, entry)
 		}
 		if id == 0 {
 			active, err := c.active(ctx, entry.Request)
@@ -564,7 +762,7 @@ func (c *controller) finish(ctx context.Context, entry *attempt) error {
 				return err
 			}
 			if !active {
-				return c.remove(ctx, entry, "cleanup")
+				return c.finishCustody(ctx, entry)
 			}
 			if entry.PublishStarted {
 				return errors.New("check creation is uncertain; waiting for the existing receipt to appear")
@@ -587,16 +785,101 @@ func (c *controller) finish(ctx context.Context, entry *attempt) error {
 			return err
 		}
 	}
+	return c.finishCustody(ctx, entry)
+}
+
+func infrastructureCheck(request delivery.AdmittedServiceCIRequest, reason string) (githubapp.CheckRunPost, error) {
+	check := unavailableCheck(request)
+	check.Summary = "The original native Pod ended in an infrastructure failure."
+	text, err := json.Marshal(struct {
+		delivery.AdmittedServiceCIRequest
+		InfrastructureFailure string `json:"infrastructure_failure"`
+	}{request, reason})
+	check.Text = string(text)
+	return check, err
+}
+
+func (c *controller) retainInfrastructureTerminal(entry *attempt, reply workerReply) error {
+	if entry.Terminal != nil {
+		return errors.New("infrastructure observation conflicts with an authenticated native terminal")
+	}
+	next := *entry
+	next.workerIdentity = reply.workerIdentity
+	next.InfrastructureTerminal = &reply
+	if err := c.journal.save(&next); err != nil {
+		return err
+	}
+	*entry = next
+	return nil
+}
+
+func (c *controller) retainCancellationTerminal(entry *attempt, reply workerReply) error {
+	next := *entry
+	next.CancellationTerminal = &reply
+	next.Done = true
+	if err := c.journal.save(&next); err != nil {
+		return err
+	}
+	*entry = next
+	return nil
+}
+
+func (c *controller) finishCustody(ctx context.Context, entry *attempt) error {
+	if entry.Done {
+		return nil
+	}
+	if entry.InfrastructureTerminal != nil {
+		entry.Done = true
+		return c.journal.save(entry)
+	}
+	if !entry.Request.IsRequiredPackageCI() || entry.ManagerJobUID == "" || entry.OriginalArchiveGeneration > 0 {
+		return c.remove(ctx, entry, "cleanup")
+	}
+	reply, err := c.workerCall(ctx, entry, "observe")
+	if err == nil && reply.State == "cancelled" {
+		return c.retainCancellationTerminal(entry, reply)
+	}
+	if err == nil && reply.State == "infrastructure_lost" {
+		if err := c.retainInfrastructureTerminal(entry, reply); err != nil {
+			return err
+		}
+		entry.Done = true
+		return c.journal.save(entry)
+	}
+	if err != nil || reply.State != "terminal" {
+		return err
+	}
+	if err := c.retainTerminal(entry, reply); err != nil {
+		return err
+	}
+	checked, ok := checkedOriginalTerminal(entry, reply)
+	if !ok {
+		return nil
+	}
+	result := checked.Result
+	archive, err := c.readTerminalArchive(ctx, result)
+	if err != nil {
+		return err
+	}
+	if err := verifyRequiredPackageArchive(archive, result); err != nil {
+		return err
+	}
+	if err := c.retainOriginalArchive(entry, result.EvidenceGeneration); err != nil {
+		return err
+	}
 	return c.remove(ctx, entry, "cleanup")
 }
 
 func (c *controller) remove(ctx context.Context, entry *attempt, op string) error {
+	if op == "cancel" && c.observers != nil {
+		c.observers.stop(entry.AttemptID)
+	}
 	if entry.ManagerJobUID == "" {
 		entry.Done = true
 		return c.journal.save(entry)
 	}
 	reply, err := c.workerCall(ctx, entry, op)
-	if err != nil || reply.State != "absent" {
+	if err != nil || reply.State != "absent" || (op == "cancel" && entry.Request.IsRequiredPackageCI()) {
 		return err
 	}
 	entry.Done = true

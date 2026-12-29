@@ -98,6 +98,12 @@ def verify_phase(receipt, phase, digest, allowed, *, require_pass=True):
         if not stopped or type(cutoff) is not int or cutoff < 0:
             raise ValueError(f'build service receipt has an invalid {phase} event cutoff')
         result['stopped_bep_bytes'] = cutoff
+    if 'stopped_bep_sha256' in record:
+        frozen = record['stopped_bep_sha256']
+        if (phase != 'test' or not required_package_ci(receipt) or 'stopped_bep_bytes' not in result
+                or not isinstance(frozen, str) or not DIGEST.fullmatch(frozen)):
+            raise ValueError('build service receipt has an invalid frozen test stream')
+        result['stopped_bep_sha256'] = frozen
     if stopped and labels and not result.get('stopped_bep_bytes'):
         raise ValueError(f'build service receipt has {phase} failure labels without its event cutoff')
     if labels:
@@ -146,6 +152,18 @@ def reported_failure_details(receipt):
         raise ValueError('build service receipt has an invalid worker-reported failure')
     phase, code, reason = (reported.get(key) for key in ('first_failed_phase', 'exit_code', 'stop_reason'))
     labels = verified_failure_labels(reported)
+    stopped_failure = reported.get('stopped_test_failure_sha256')
+    if 'stopped_test_failure_sha256' in reported and (
+            not required_package_ci(receipt) or phase != 'test' or type(code) is not int or code not in (124, 130, 143)
+            or not isinstance(stopped_failure, str) or not DIGEST.fullmatch(stopped_failure)
+            or (code != 124 and (receipt.get('native_exit') != code or 'stop_reason' in receipt))):
+        raise ValueError('build service receipt has an invalid reported stopped test failure')
+    if 'native_exit' in receipt:
+        native = receipt['native_exit']
+        if (not required_package_ci(receipt) or type(native) is not int or not 0 < native <= 255
+                or (stopped_failure and native != code)):
+            raise ValueError('build service receipt has an invalid native exit')
+        details['native_exit'] = native
     if phase == 'module_vet':
         vet = reported.get('module_vet')
         if (not required_package_ci(receipt) or labels or reason is not None
@@ -175,10 +193,23 @@ def reported_failure_details(receipt):
         details['reported_failure']['failed_targets'] = labels
     if reason is not None:
         details['reported_failure']['stop_reason'] = reason
+    if stopped_failure:
+        details['reported_failure']['stopped_test_failure_sha256'] = stopped_failure
+        if 'stop_reason' in receipt:
+            if receipt['stop_reason'] != 'build-test-deadline':
+                raise ValueError('build service receipt has an invalid stopped test reason')
+            details['stop_reason'] = receipt['stop_reason']
     return details
 
 
 def failure_details(receipt):
+    if 'infrastructure_failure' in receipt:
+        reason = receipt['infrastructure_failure']
+        if (not required_package_ci(receipt) or reason not in ('Evicted', 'NodeLost', 'Shutdown')
+                or {'archive_unavailable', 'reported_failure', 'first_failed_phase', 'failed_targets',
+                    'evidence_sha256', 'worker_record_sha256', 'native_exit'} & receipt.keys()):
+            raise ValueError('build service receipt has invalid infrastructure failure evidence')
+        return {'infrastructure_failure': reason}
     if receipt.get('archive_unavailable') is True or 'reported_failure' in receipt:
         return reported_failure_details(receipt)
     if 'first_failed_phase' not in receipt:
@@ -200,6 +231,20 @@ def failure_details(receipt):
     failed_exits = set(range(1, 256)) - eligible_phase_exits(phase, selection)
     failure = verify_phase(receipt, phase, digest, failed_exits, require_pass=False)
     labels = failure.get('failed_targets', [])
+    stopped_failure = receipt.get('stopped_test_failure_sha256')
+    native = receipt.get('native_exit')
+    deadline_fields = ('timeout_seconds', 'prepare_budget_seconds', 'stop_reason')
+    if {'native_exit', 'stopped_test_failure_sha256'} & receipt.keys():
+        deadline = (native == 124 and receipt.get('stop_reason') == 'build-test-deadline'
+                    and type(receipt.get('timeout_seconds')) is int and receipt['timeout_seconds'] == 3600
+                    and type(receipt.get('prepare_budget_seconds')) is int
+                    and 0 < receipt['prepare_budget_seconds'] < receipt['timeout_seconds'])
+        interrupted = native in (130, 143) and not any(key in receipt for key in deadline_fields)
+        if (not required_package_ci(receipt) or phase != 'test' or type(native) is not int
+                or not labels or 'stopped_bep_sha256' not in failure
+                or not isinstance(stopped_failure, str) or not DIGEST.fullmatch(stopped_failure)
+                or not (deadline or interrupted)):
+            raise ValueError('build service receipt has an invalid verified stopped test failure')
     if failure['exit_code'] not in (1, 3, 4) and not labels:
         return {}
     if receipt.get('failed_targets', []) != labels:
@@ -216,6 +261,9 @@ def failure_details(receipt):
         'evidence_sha256': evidence,
         'worker_record_sha256': record,
     }
+    if stopped_failure:
+        result.update({key: receipt[key] for key in ('native_exit', 'stopped_test_failure_sha256', *deadline_fields)
+                       if key in receipt})
     for name in phases:
         key = 'workspace_guard_phase' if name == 'workspace_guard' else name
         if key in receipt:
@@ -230,7 +278,8 @@ def deadline_details(receipt):
     timeout, preparation = receipt.get('timeout_seconds'), receipt.get('prepare_budget_seconds')
     if (receipt['mode'] == 'exact-target' or type(timeout) is not int or timeout != 3600
             or type(preparation) is not int or preparation != 3590 or receipt.get('stop_reason') != 'build-test-deadline'
-            or {'archive_unavailable', 'reported_failure', 'first_failed_phase', 'failed_targets'} & receipt.keys()):
+            or {'archive_unavailable', 'reported_failure', 'first_failed_phase', 'failed_targets',
+                'native_exit', 'stopped_test_failure_sha256', 'infrastructure_failure'} & receipt.keys()):
         raise ValueError('build service receipt does not establish the build and test deadline')
     details = {key: receipt[key] for key in ('timeout_seconds', 'prepare_budget_seconds', 'stop_reason')}
     for key in ('evidence_sha256', 'worker_record_sha256'):
@@ -316,7 +365,10 @@ def verify_verdict(check, binding):
     verify_binding(receipt, binding)
     if 'archive_unavailable' in receipt or 'reported_failure' in receipt:
         raise ValueError('build service marked a receipt with an unavailable archive as passing')
-    if {'timeout_seconds', 'prepare_budget_seconds', 'stop_reason'} & receipt.keys():
+    if 'infrastructure_failure' in receipt:
+        raise ValueError('build service marked an infrastructure failure as passing')
+    if {'timeout_seconds', 'prepare_budget_seconds', 'stop_reason', 'native_exit',
+        'stopped_test_failure_sha256'} & receipt.keys():
         raise ValueError('build service marked a deadline receipt as passing')
     evidence = receipt.get('evidence_sha256')
     if not isinstance(evidence, str) or not DIGEST.fullmatch(evidence):

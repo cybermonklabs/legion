@@ -190,7 +190,8 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	if err != nil {
 		return mergebot.RunFailures{}, err
 	}
-	if r.staging && owner == "cybermonklabs" && name == "legion" && onlyCIJob(jobs) && failedOnlyAtServiceVerdict(jobs[0]) {
+	if r.staging && owner == "cybermonklabs" && name == "legion" &&
+		len(jobs) == 1 && jobs[0].Name == mergebot.CICheck && failedOnlyAtServiceVerdict(jobs[0]) {
 		return r.stagingServiceFailures(ctx, owner, name, run, jobs[0])
 	}
 	var byName map[string]delivery.FetchedArtifact
@@ -230,7 +231,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	oneJob := onlyCIJob(jobs)
+	_, oneJob := runJobLayout(jobs, staging)
 	verdictName := mergebot.CIOKCheck
 	for _, job := range jobs {
 		if job.Conclusion != nil {

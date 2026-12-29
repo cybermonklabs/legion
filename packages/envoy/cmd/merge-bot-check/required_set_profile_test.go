@@ -24,6 +24,9 @@ const (
 	ciInventoryStep = "Check test inventory against the comparison base"
 	ciSelectionStep = "Select affected targets with bazel-diff"
 	ciOOMStep       = "Check for runner out-of-memory kills"
+
+	ciSelectionAfterInventoryFailure = "success() || (!cancelled() && github.event_name == 'push' && " +
+		"github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')"
 )
 
 func TestCurrentSingleJobInventory(t *testing.T) {
@@ -38,6 +41,10 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		selectionLine = "      - name: " + ciSelectionStep + "\n"
 		ignoresError  = "        continue-on-error: true\n"
 		skipLine      = "        if: false\n"
+
+		selectionIf = "        if: >-\n" +
+			"          success() || (!cancelled() && github.event_name == 'push' &&\n" +
+			"          github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')\n"
 	)
 	for _, tc := range []struct {
 		name, old, replacement string
@@ -51,7 +58,8 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		{"inventory_continues_on_error", inventoryLine, inventoryLine + ignoresError, []string{`step "Check test inventory against the comparison base" continues on error`}},
 		{"inventory_skips_successful_runs", inventoryLine, inventoryLine + skipLine, []string{`step "Check test inventory against the comparison base" must use the default success condition`}},
 		{"selection_continues_on_error", selectionLine, selectionLine + ignoresError, []string{`step "Select affected targets with bazel-diff" continues on error`}},
-		{"selection_skips_successful_runs", selectionLine, selectionLine + skipLine, []string{`step "Select affected targets with bazel-diff" must use the default success condition`}},
+		{"selection_skips_successful_runs", selectionIf, skipLine, []string{`step "Select affected targets with bazel-diff" must use the default success condition`}},
+		{"selection_recovers_after_other_failures", selectionIf, "        if: ${{ !cancelled() }}\n", []string{`step "Select affected targets with bazel-diff" must use the default success condition`}},
 		{"renamed_build_step", buildLine, "      - name: Replacement build\n", []string{`ci has no step "Build and test"`}},
 		{"added_executable_step", freeDiskLine, "      - name: Check something new\n        run: 'true'\n" + freeDiskLine, nil},
 	} {
@@ -122,10 +130,18 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 					out.fail("step %q continues on error", name)
 					return
 				}
-				if name != ciOOMStep && !usesDefaultSuccessCondition(step.Field("if")) {
-					out.fail("step %q must use the default success condition", name)
-					return
+				if name == ciOOMStep {
+					continue
 				}
+				condition := step.Field("if")
+				if usesDefaultSuccessCondition(condition) {
+					continue
+				}
+				if name == ciSelectionStep && condition.IsText() && condition.Text() == ciSelectionAfterInventoryFailure {
+					continue
+				}
+				out.fail("step %q must use the default success condition", name)
+				return
 			}
 		}
 		if !waitedForFreeDisk {
