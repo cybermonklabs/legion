@@ -195,7 +195,7 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 }
 
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. Dispatch posts it as a message before closing.";
+  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event.";
 const reasonOnlyWithDone = (status: string): string =>
   `reason goes only with status done: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 

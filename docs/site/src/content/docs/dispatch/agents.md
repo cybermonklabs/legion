@@ -485,6 +485,15 @@ If a different row holds focus, it keeps focus.
   session did not answer. The turn may still stop."
   An older Dispatch build that does not say why it got no answer shows that same uncertain result.
   The uncertain result changes to "The turn has ended." when the session reports that the pressed turn ended.
+- **Activity** shows the session's whole to-do list and its subagents, if the session reports them.
+  The to-do list puts what is in progress first, then what is still open, then what is done or dropped.
+  A subagent shows its state, how long it has run, its tool calls and what it does now.
+  Those that ended are under **Finished**.
+
+  Where the conversation has at least 768 pixels, this is a pane beside it, and **Activity** in the header hides or shows the pane.
+  Dispatch remembers your choice in this browser.
+  With the pane hidden, or with less room, two buttons above the message box give the count of each list, and each opens its list.
+  Nothing shows until the session reports a to-do or a subagent.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
