@@ -269,6 +269,9 @@ class Seen:
     def set_variable(self, name: str) -> None:
         self.set_by_project.add(name)
 
+    def imported(self, module: str) -> None:
+        _kept.imported(module)
+
     def _is_compared(self, name: str) -> None:
         if name in _OF_A_SESSION:
             self.missed[f"it asked for {name}, which is not compared: each session has its own"] = (
@@ -345,6 +348,8 @@ class _Forked:
         self._tell(b"f" if by_project else b"v", name)
 
     def set_variable(self, name: str) -> None: ...
+
+    def imported(self, module: str) -> None: ...
 
     def named(self, name: str) -> None:
         self._tell(b"f", name)
@@ -899,13 +904,14 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     is_any = any(counted for _, counted, _ in paths) or asked or seen.before_python
     if not (is_any or seen.searched or takes_all or _files or _dirs):
         return
-    # A module of the project can have got all that the stage had, the values of the host too.
+    # A module of the project can have got all that the stage had, the values of the host too. One
+    # that the stage only imported has what was looked at for that.
     is_all = seen.is_between or _kept.is_something(seen.set_by_project)
-    is_some = is_all or _kept.is_library_other()
+    is_some = is_all or _kept.is_library_other() or _kept.is_new()
     for found, counted, left in paths:
         for path in counted:
             is_declared = path in _files or path in _dirs
-            is_left = is_all or _kept.is_kept_by_library(path)
+            is_left = is_all or _kept.is_kept(path)
             if is_left or (is_left is None and is_some and not is_declared):
                 left[path] = None
                 _earlier.found(path, seen.got.get(path, _hooks.SOMETHING))

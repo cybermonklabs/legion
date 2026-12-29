@@ -445,6 +445,72 @@ def test_a_module_that_a_stage_imports_can_keep_what_it_reads(
     monkeypatch.delitem(sys.modules, "late_settings")
 
 
+@pytest.fixture
+def imports(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Work]]:
+    """A stage that imports a new module of the project, and does more in its code."""
+
+    def imports(source: str, more: str = "") -> Work:
+        (root / "tables_of_a_stage.py").write_text(textwrap.dedent(source))
+        text = f"import tables_of_a_stage as tables\n{more}\n"
+        return lambda: exec(compile(text, str(root / "stage.py"), "exec"), {})
+
+    yield imports
+    sys.modules.pop("tables_of_a_stage", None)
+
+
+@pytest.mark.parametrize("more", ["", "tables.Table().level", "from tables_of_a_stage import text"])
+def test_a_module_that_a_stage_only_imports_has_nothing_of_what_that_declared(
+    more: str, root: pathlib.Path, stage: Finish, imports: Callable[..., Work]
+) -> None:
+    source = """
+        import re
+        text, names, pattern = "some", {"a": [1, 2]}, re.compile("a+")
+        class Table:
+            level = 1
+    """
+    declares(root, imports(source, more), "own.txt")
+    later = stage(lambda: None)
+    assert (later["files"], later["missed"]) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("source", "more", "files"),
+    [
+        ("text = open('table.txt').read()", "", ["table.txt"]),
+        ("text = None", "tables.text = open('own.txt').read()", ["own.txt", "table.txt"]),
+        ("texts = {}", "tables.texts['own'] = open('own.txt').read()", ["own.txt", "table.txt"]),
+        (
+            """
+            import threading
+            texts = []
+            reads = threading.Thread(target=lambda: texts.append(open('table.txt').read()))
+            reads.start()
+            reads.join()
+            """,
+            "",
+            ["table.txt"],
+        ),
+    ],
+)
+def test_a_module_that_a_stage_imports_has_what_its_import_read_or_the_stage_put_there(
+    source: str,
+    more: str,
+    files: list[str],
+    root: pathlib.Path,
+    stage: Finish,
+    imports: Callable[..., Work],
+) -> None:
+    declares(root, imports(source, more), "own.txt", "table.txt")
+    assert stage(lambda: None)["files"] == files
+
+
+def test_a_variable_that_a_module_takes_at_its_import_counts_for_a_later_stage(
+    stage: Finish, imports: Callable[..., Work]
+) -> None:
+    stage(imports("import os; level = os.environ.get('TABLE')"))
+    assert "TABLE" in stage(lambda: None)["variables"]
+
+
 def test_a_library_on_the_way_to_a_look_can_keep_it(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import _collections_abc
 import builtins
 import functools
+import importlib._bootstrap
 import importlib._bootstrap_external
 import importlib.machinery
 import opcode
@@ -83,6 +84,9 @@ class Listener(Protocol):
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def set_variable(self, name: str) -> None: ...
+    def imported(self, module: str) -> None:
+        """The import of this module is over: what it holds now, its own code gave it."""
+
     def named(self, name: str) -> None: ...
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
@@ -128,6 +132,7 @@ def install(host: tuple[str, ...]) -> None:
         _put_before(name)
     _put_before_open()
     _put_before_modules()
+    _put_before_ends_of_imports()
     _put_before_variables()
 
 
@@ -606,6 +611,26 @@ def _put_before_modules() -> None:
                     told.failed(error)
 
     _import_system._path_stat = _path_time = _path_stat
+
+
+def _put_before_ends_of_imports() -> None:
+    """The import system has a word for whoever wants to hear of each import that is over."""
+    bootstrap: Any = importlib._bootstrap
+    say = getattr(bootstrap, "_verbose_message", None)
+    if say is None:
+        return
+
+    @functools.wraps(say)
+    def _verbose_message(message: str, *args: Any, **named: Any) -> None:
+        told = listening()
+        if told is not None and args and message.startswith("import "):
+            try:
+                told.imported(args[0])
+            except Exception as error:
+                told.failed(error)
+        say(message, *args, **named)
+
+    bootstrap._verbose_message = _verbose_message
 
 
 def _names_for(finder: Any, time: float) -> Collection[str] | None:
